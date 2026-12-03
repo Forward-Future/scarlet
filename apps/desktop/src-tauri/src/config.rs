@@ -1,7 +1,7 @@
 //! Persistent desktop configuration (JSON file in the app config dir) and the
 //! directory layout under the app data dir.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -219,6 +219,35 @@ enum EditorAgent {
     Custom,
 }
 
+/// A keyboard shortcut preset the editor saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedShortcutPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub bindings: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_zoom: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheel_pan: Option<String>,
+}
+
+/// Keyboard shortcuts, timeline scrolling and saved presets, as the window last sent them (`shortcuts.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutSettings {
+    pub preset: String,
+    pub overrides: BTreeMap<String, Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wheel_zoom: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wheel_pan: Option<String>,
+    pub custom_presets: Vec<SavedShortcutPreset>,
+}
+
+const MAX_SHORTCUTS_BYTES: usize = 512 * 1024;
+
 impl Paths {
     pub fn new(
         config_file: PathBuf,
@@ -282,6 +311,44 @@ impl Paths {
         std::fs::create_dir_all(dir)?;
         let bytes = serde_json::to_vec(selection)?;
         crate::util::write_file_atomic(&path, &bytes, false)?;
+        Ok(())
+    }
+
+    fn shortcuts_file(&self) -> PathBuf {
+        self.config_file.with_file_name("shortcuts.json")
+    }
+
+    /// Keyboard shortcuts, timeline scrolling, and saved presets. Stored beside `desktop.json` so
+    /// app updates, WebView resets, and renderer origin changes never reset the editor's keys.
+    pub fn shortcuts(&self) -> Option<ShortcutSettings> {
+        let path = self.shortcuts_file();
+        let txt = match std::fs::read_to_string(&path) {
+            Ok(txt) => txt,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                log::warn!("could not read shortcut settings {}: {e}", path.display());
+                return None;
+            }
+        };
+        serde_json::from_str(txt.trim_start_matches('\u{feff}')).unwrap_or_else(|e| {
+            let mut kept = path.as_os_str().to_owned();
+            kept.push(".invalid");
+            let kept = PathBuf::from(kept);
+            match std::fs::write(&kept, &txt) {
+                Ok(()) => log::warn!("shortcut settings {} unreadable ({e}); using defaults. Its text is kept as {}", path.display(), kept.display()),
+                Err(copy) => log::warn!("shortcut settings {} unreadable ({e}); using defaults. Its text could not be kept: {copy}", path.display()),
+            }
+            None
+        })
+    }
+
+    pub fn save_shortcuts(&self, settings: &ShortcutSettings) -> Result<()> {
+        let path = self.shortcuts_file();
+        let dir = path.parent().context("missing desktop config directory")?;
+        std::fs::create_dir_all(dir)?;
+        let text = serde_json::to_string_pretty(settings)? + "\n";
+        anyhow::ensure!(text.len() <= MAX_SHORTCUTS_BYTES, "shortcut settings exceed maximum size");
+        crate::util::write_file_atomic(&path, text.as_bytes(), true)?;
         Ok(())
     }
 
@@ -660,5 +727,87 @@ mod tests {
         assert!(!p.data_dir().exists());
         std::fs::create_dir(p.data_dir()).unwrap();
         p.ensure().unwrap();
+    }
+
+    #[test]
+    fn remembers_shortcut_settings_and_custom_presets_across_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = paths(dir.path());
+        assert!(first.shortcuts().is_none());
+
+        let saved = serde_json::json!({
+            "preset": "preset_premiere",
+            "overrides": {
+                "keep": "G",
+                "reject": null
+            },
+            "wheelZoom": "alt",
+            "wheelPan": "scroll",
+            "customPresets": [
+                {
+                    "id": "preset_premiere",
+                    "name": "Premiere Pro",
+                    "bindings": {
+                        "playPause": "Space",
+                        "shuttleBack": "J",
+                        "shuttleStop": "K",
+                        "shuttleForward": "L"
+                    },
+                    "wheelZoom": "alt",
+                    "wheelPan": "scroll"
+                }
+            ]
+        });
+        let parsed: ShortcutSettings = serde_json::from_value(saved.clone()).unwrap();
+        first.save_shortcuts(&parsed).unwrap();
+
+        // Saving desktop.json (for example from an older release) leaves shortcuts.json intact.
+        AppConfig::default().save(&first.config_file).unwrap();
+
+        let next = paths(dir.path());
+        let loaded = next.shortcuts().expect("shortcuts should load after restart");
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), saved);
+
+        // Pretty-printed JSON with trailing newline and no leftover temp files.
+        let text = std::fs::read_to_string(first.shortcuts_file()).unwrap();
+        assert!(text.ends_with("}\n"), "{text}");
+
+        // A UTF-8 BOM (for example from Notepad) still loads cleanly.
+        std::fs::write(first.shortcuts_file(), format!("\u{feff}{text}")).unwrap();
+        assert_eq!(next.shortcuts(), Some(loaded));
+    }
+
+    #[test]
+    fn keeps_unreadable_shortcut_settings_aside_before_defaults_take_over() {
+        crate::util::test_log::capture();
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        // Missing file on first launch returns None silently.
+        assert!(p.shortcuts().is_none());
+        assert!(crate::util::test_log::find(&["shortcuts.json"]).is_none());
+
+        let file = p.shortcuts_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let broken = "{\"preset\":\"jkl\",}";
+        std::fs::write(&file, broken).unwrap();
+        assert!(p.shortcuts().is_none());
+        assert_eq!(std::fs::read_to_string(file.with_file_name("shortcuts.json.invalid")).unwrap(), broken);
+        let (level, _) = crate::util::test_log::find(&["shortcuts.json", "unreadable"]).expect("broken shortcuts.json was not logged");
+        assert_eq!(level, log::Level::Warn);
+    }
+
+    #[test]
+    fn rejects_oversized_shortcut_settings_without_clobbering_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let initial = ShortcutSettings { preset: "jkl".into(), ..Default::default() };
+        p.save_shortcuts(&initial).unwrap();
+
+        let huge = ShortcutSettings {
+            preset: "x".repeat(MAX_SHORTCUTS_BYTES + 1024),
+            ..Default::default()
+        };
+        assert!(p.save_shortcuts(&huge).is_err());
+        assert_eq!(p.shortcuts(), Some(initial));
     }
 }

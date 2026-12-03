@@ -2,17 +2,18 @@
 import { act, type ReactElement } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
-const { info, loadEditor, log, render, saveEditorModel } = vi.hoisted(() => ({
+const { info, loadEditor, log, render, saveEditorModel, saveShortcuts } = vi.hoisted(() => ({
   info: vi.fn(),
   loadEditor: vi.fn(),
   log: vi.fn(async () => {}),
   render: vi.fn(),
   saveEditorModel: vi.fn(async () => {}),
+  saveShortcuts: vi.fn(async () => {}),
 }));
 
 vi.mock("./lib/desktop", async (original) => ({
   ...await original<typeof import("./lib/desktop")>(),
-  desktop: { info, log, saveEditorModel },
+  desktop: { info, log, saveEditorModel, saveShortcuts },
 }));
 vi.mock("./App", () => { loadEditor(); return { App: () => null }; });
 vi.mock("react-dom/client", () => ({ createRoot: () => ({ render }) }));
@@ -157,4 +158,23 @@ it("migrates a previous WebView pick, including its legacy speed setting", async
   }));
   const { useUiStore } = await import("./stores/ui");
   expect(useUiStore.getState().agent).toMatchObject({ agent: "codex", model: "gpt-6.1-sol", serviceTier: "fast" });
+});
+
+it("restores keyboard shortcuts from the desktop app ahead of this WebView's copy", async () => {
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  localStorage.setItem("scarlet.shortcuts.v1", JSON.stringify({ preset: "jkl", overrides: {} }));
+  info.mockResolvedValueOnce({ platform: "macos", shortcuts: { preset: "default", overrides: { keep: "G" }, customPresets: [] } });
+  await import("./main");
+  await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(2));
+  const { useShortcutsStore } = await import("./stores/shortcuts");
+  expect(useShortcutsStore.getState()).toMatchObject({ preset: "default", bindings: { keep: "G" } });
+  expect(saveShortcuts).not.toHaveBeenCalled();
+});
+
+it("hands shortcuts saved by an earlier version to the desktop app", async () => {
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  localStorage.setItem("scarlet.shortcuts.v1", JSON.stringify({ preset: "jkl", overrides: { keep: "G" } }));
+  info.mockResolvedValueOnce({ platform: "macos", shortcuts: null });
+  await import("./main");
+  await vi.waitFor(() => expect(saveShortcuts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ preset: "jkl", overrides: { keep: "G" } })));
 });

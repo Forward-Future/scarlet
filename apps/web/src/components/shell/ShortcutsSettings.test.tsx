@@ -219,3 +219,54 @@ it("customizes timeline scrolling (Alt/Option + scroll to zoom, normal scroll to
   expect(dialog.textContent).toContain("Scroll along the timeline");
   expect(dialog.textContent).toContain("Draw freehand");
 });
+
+it("saves keys as a named preset, updates it, asks before switching drops changes, and deletes it", async () => {
+  await mount();
+  const card = () => el.querySelector<HTMLElement>(".shortcuts-preset-card")!;
+  const button = (text: string, within: ParentNode = card()) => [...within.querySelectorAll("button")].find(b => b.textContent === text);
+  const trigger = el.querySelector<HTMLButtonElement>("#shortcut-preset")!;
+  const rebind = async (id: string, key: string) => {
+    await click(el.querySelector<HTMLButtonElement>(`[data-shortcut-id="${id}"] .shortcuts-key-btn`)!);
+    await pressKey(key);
+  };
+  const name = async (value: string) => {
+    await click(button("Save as preset")!);
+    const input = card().querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => card().querySelector("form")!.requestSubmit());
+  };
+
+  await rebind("keep", "g");
+  await name("Scarlet default");
+  expect(card().querySelector('[role="alert"]')?.textContent).toMatch(/already/);
+  await click(button("Cancel")!);
+  await name("My keys");
+  expect(trigger.textContent).toBe("My keys");
+  expect(button("Save changes")).toBeUndefined();
+
+  await rebind("revise", "q");
+  expect(trigger.textContent).toBe("My keys (Custom)");
+  await click(button("Save changes")!);
+  expect(trigger.textContent).toBe("My keys");
+
+  // Unsaved changes would go with the switch, so it asks. Cancel keeps them.
+  await rebind("revise", "w");
+  await selectOption(trigger, /Scarlet default/);
+  await click(button("Cancel", el.querySelector("dialog")!)!);
+  expect(useShortcutsStore.getState().bindings.revise).toBe("W");
+  await selectOption(trigger, /Scarlet default/);
+  await click(button("Switch", el.querySelector("dialog")!)!);
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "K", revise: "R" });
+
+  // With nothing to lose it switches at once.
+  await selectOption(trigger, /My keys/);
+  expect(useShortcutsStore.getState().bindings).toMatchObject({ keep: "G", revise: "Q" });
+
+  await click(button("Delete")!);
+  await click(button("Delete", el.querySelector("dialog")!)!);
+  expect(trigger.textContent).toBe("Scarlet default");
+  expect(useShortcutsStore.getState().customPresets).toEqual([]);
+});

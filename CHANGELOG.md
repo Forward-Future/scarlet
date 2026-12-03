@@ -7,6 +7,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## December 3, 2026
 
 - When the edit named above the message box is too long to fit, rest on it to read it whole, or click it to open it in full and click again to fold it.
+- Your keyboard shortcuts now stay as you set them through updates, and Settings › Shortcuts can save your keys and timeline scrolling as presets of your own to switch between.
 - A small icon beside each computer’s name shows what kind of computer it is, even when it’s offline.
 
 ## December 2, 2026

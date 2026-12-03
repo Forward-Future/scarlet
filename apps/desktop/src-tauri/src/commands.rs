@@ -5,7 +5,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::config::EditorModelSelection;
+use crate::config::{EditorModelSelection, ShortcutSettings};
 use crate::engine::EngineStatus;
 use crate::host::login::LoginStatus;
 use crate::host::HostStatus;
@@ -328,6 +328,7 @@ pub struct DesktopInfo {
     pub custom_claude_models: Vec<String>,
     pub custom_gemini_models: Vec<String>,
     pub editor_model: Option<EditorModelSelection>,
+    pub shortcuts: Option<ShortcutSettings>,
     pub version: String,
     pub platform: String,
     pub arch: String,
@@ -347,6 +348,7 @@ pub fn desktop_info(app: AppHandle, state: State<'_, AppState>) -> DesktopInfo {
         custom_claude_models: state.paths.custom_claude_models(),
         custom_gemini_models: state.paths.custom_gemini_models(),
         editor_model: state.paths.editor_model(),
+        shortcuts: state.paths.shortcuts(),
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
@@ -363,6 +365,14 @@ pub fn desktop_info(app: AppHandle, state: State<'_, AppState>) -> DesktopInfo {
 pub fn save_editor_model(state: State<'_, AppState>, selection: EditorModelSelection) -> Result<(), String> {
     state.paths.save_editor_model(&selection).map_err(|e| {
         log::warn!("could not save the editor model preference: {e:#}");
+        e.to_string()
+    })
+}
+
+#[tauri::command]
+pub fn save_shortcuts(state: State<'_, AppState>, settings: ShortcutSettings) -> Result<(), String> {
+    state.paths.save_shortcuts(&settings).map_err(|e| {
+        log::warn!("could not save shortcut settings: {e:#}");
         e.to_string()
     })
 }

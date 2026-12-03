@@ -3200,6 +3200,10 @@
 }
 
 /* Settings → Shortcuts: preset picker + timeline scrolling + click-to-rebind key table in Scarlet's achromatic studio palette. */
+.shortcuts-preset-actions, .shortcuts-preset-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shortcuts-preset-actions { padding: 0 20px 16px; }
+.shortcuts-preset-actions .field { width: 220px; min-height: 32px; padding: 5px 10px; font-size: 12.5px; border: 1px solid var(--color-line); }
+.shortcuts-preset-actions [role="alert"] { font-size: 12px; color: var(--color-warn); }
 .shortcuts-scroll-top {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
   padding: 18px 20px 14px;
