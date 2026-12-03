@@ -4,6 +4,7 @@ import { Change, Id, MediaAsset, Note, Project, ProjectSettings } from "@scarlet
 import { ActivityEntry, Render } from "./api.js";
 import { AgentHost } from "./agents.js";
 import { Learning } from "./learnings.js";
+import { LearnSession } from "./learn.js";
 import { Skill } from "./skills.js";
 import { StyleGuideRecord } from "./styleGuides.js";
 import { Task, TaskEvent } from "./tasks.js";
@@ -48,6 +49,8 @@ export const WsEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("skill.updated"), skill: Skill }),
   z.object({ type: z.literal("style_guide.updated"), styleGuide: StyleGuideRecord }),
   z.object({ type: z.literal("style_guide.deleted"), styleGuideId: Id }),
+  z.object({ type: z.literal("learn_session.updated"), learnSession: LearnSession }),
+  z.object({ type: z.literal("learn_session.deleted"), learnSessionId: Id }),
   z.object({ type: z.literal("learning.updated"), projectId: Id, learning: Learning }),
   z.object({ type: z.literal("youtube.connection.updated"), status: YouTubeConnectionStatus }),
   z.object({ type: z.literal("youtube.upload.updated"), projectId: Id, upload: YouTubeUploadJob }),

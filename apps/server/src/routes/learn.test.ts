@@ -1,0 +1,236 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { findChrome, hasChrome, resolveFfmpeg } from "@scarlet/render";
+import { createProject, type Project } from "@scarlet/timeline";
+import { ATTEMPT_HEADER, TASK_HEADER, type LearnSession, type Skill, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
+import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
+import { run } from "../render/ffmpeg.js";
+import { waitForLearnPrep } from "../services/learn.js";
+import { saveTask } from "../services/tasks.js";
+
+let directory: string;
+let workspace: ScarletApp;
+let project: Project;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "scarlet-learn-test-"));
+  workspace = createApp({
+    dataDir: directory,
+    skillsSeedDir: join(directory, "empty-seed"),
+    env: hasChrome() ? { SCARLET_CHROME: findChrome() } : {},
+    log: () => {},
+  });
+  project = workspace.ctx.repos.projects.insert(
+    createProject("Learn Test", { width: 1280, height: 720, fps: 30, aspect: "16:9" }),
+  );
+});
+
+afterEach(async () => {
+  if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+const auth = () => ({ Authorization: `Bearer ${accessToken(workspace.ctx)}` });
+function api(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) {
+  return workspace.app.request("/api" + path, {
+    method,
+    body: body instanceof FormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
+    headers: {
+      ...auth(),
+      ...(body !== undefined && !(body instanceof FormData) && { "Content-Type": "application/json" }),
+      ...extraHeaders,
+    },
+  });
+}
+
+async function makeSyntheticVideo(filePath: string) {
+  // 2.4s synthetic video with a visual cut at 1.2s + 1kHz tone and silence gap so FFmpeg measurements exercise every metric.
+  await run(resolveFfmpeg(), [
+    "-hide_banner", "-loglevel", "error", "-nostdin",
+    "-f", "lavfi", "-i", "color=c=#18181b:s=320x180:d=1.2:r=24",
+    "-f", "lavfi", "-i", "color=c=#f59e0b:s=320x180:d=1.2:r=24",
+    "-f", "lavfi", "-i", "sine=frequency=440:duration=0.8",
+    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=0.8",
+    "-f", "lavfi", "-i", "sine=frequency=660:duration=0.8",
+    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a][4:a]concat=n=3:v=0:a=1[a]",
+    "-map", "[v]", "-map", "[a]",
+    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "64k", "-y", filePath,
+  ]);
+}
+
+describe("Learn mode server routes", () => {
+  it("supports session CRUD, video upload with deterministic FFmpeg measurements, frame/clip/audio extraction, draft updates, and atomic Style + Skill publish", async () => {
+    // 1. Create Learn session
+    const createdRes = await api("POST", "/learn", {});
+    expect(createdRes.status).toBe(201);
+    const { learnSession: created } = await createdRes.json() as { learnSession: LearnSession };
+    expect(created.id).toMatch(/^lrn_/);
+    expect(created.name).toBe("");
+
+    // 2. Upload synthetic reference video and await FFmpeg preparation
+    const samplePath = join(directory, "sample-ref.mp4");
+    await makeSyntheticVideo(samplePath);
+    const fd = new FormData();
+    fd.append("file", new Blob([readFileSync(samplePath)], { type: "video/mp4" }), "episode-01.mp4");
+    const uploadRes = await api("POST", `/learn/${created.id}/videos`, fd);
+    expect(uploadRes.status).toBe(201);
+    const { video } = await uploadRes.json() as { video: LearnSession["videos"][number] };
+    expect(video.name).toBe("episode-01.mp4");
+
+    await waitForLearnPrep(workspace.ctx, created.id);
+    const readyRes = await api("GET", `/learn/${created.id}`);
+    expect(readyRes.status).toBe(200);
+    const { learnSession: prepared } = await readyRes.json() as { learnSession: LearnSession };
+    const readyVideo = prepared.videos.find(v => v.id === video.id)!;
+    expect(readyVideo.status).toBe("ready");
+    expect(readyVideo.duration).toBeGreaterThan(2);
+    expect(readyVideo.measurements?.cutsPerMinute).toBeGreaterThan(0);
+    expect(readyVideo.measurements?.integratedLufs).toBeDefined();
+    expect(readyVideo.measurements?.pausesPerMinute).toBeGreaterThan(0);
+    expect(readyVideo.keyFrames.length).toBeGreaterThan(0);
+
+    // 3. Poster, key frame, dynamic frame, clip, and WAV audio endpoints all serve valid bytes
+    const posterRes = await api("GET", `/learn/${created.id}/videos/${video.id}/poster`);
+    expect(posterRes.status).toBe(200);
+    expect(posterRes.headers.get("content-type")).toBe("image/jpeg");
+
+    const kfRes = await api("GET", `/learn/${created.id}/videos/${video.id}/frames/${readyVideo.keyFrames[0]!.id}`);
+    expect(kfRes.status).toBe(200);
+    expect((await kfRes.arrayBuffer()).byteLength).toBeGreaterThan(100);
+
+    const frameRes = await api("GET", `/learn/${created.id}/videos/${video.id}/frame?t=0.5&w=320`);
+    expect(frameRes.status).toBe(200);
+    expect(frameRes.headers.get("content-type")).toBe("image/jpeg");
+
+    const clipRes = await api("GET", `/learn/${created.id}/videos/${video.id}/clip?from=0&to=1.5&h=180`);
+    expect(clipRes.status).toBe(200);
+    expect(clipRes.headers.get("content-type")).toBe("video/mp4");
+    expect((await clipRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+
+    const audioRes = await api("GET", `/learn/${created.id}/videos/${video.id}/audio?from=0&to=1.5`);
+    expect(audioRes.status).toBe(200);
+    expect(audioRes.headers.get("content-type")).toBe("audio/wav");
+    expect((await audioRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+
+    // 4. Direct learn_from_video task creation on project tasks is rejected
+    const badDirect = await api("POST", `/projects/${project.id}/tasks`, {
+      kind: "learn_from_video",
+      agent: "gemini",
+      instruction: "Study this",
+    });
+    expect(badDirect.status).toBe(400);
+
+    // 5. Launch via /learn/:id/run -> kept out of project tasks, generates Learn prompt, blocks project edits, allows authorized draft save
+    const runRes = await api("POST", `/learn/${created.id}/run`, {
+      prompt: "Match the pacing and lower thirds.",
+      agent: "gemini",
+    });
+    expect(runRes.status).toBe(201);
+    const { task } = await runRes.json() as { task: Task };
+    expect(task.kind).toBe("learn_from_video");
+    expect(task.context.learnSessionId).toBe(created.id);
+
+    // Excluded from project conversation tasks
+    const projectTasksRes = await api("GET", `/projects/${project.id}/tasks`);
+    expect((await projectTasksRes.json() as { tasks: Task[] }).tasks.some(t => t.id === task.id)).toBe(false);
+
+    // Prompt carries measurements & key frames
+    const promptRes = await api("GET", `/tasks/${task.id}/prompt`);
+    expect(promptRes.status).toBe(200);
+    const promptBody = await promptRes.json() as TaskPrompt;
+    expect(promptBody.systemPrompt).toContain("Scarlet Learn mode");
+    expect(promptBody.systemPrompt).toContain("episode-01.mp4");
+    expect(promptBody.systemPrompt).toContain("cuts/min");
+    expect(promptBody.workspace).toBe(true);
+
+    // Claim task as active on host_1
+    const startedAt = new Date().toISOString();
+    saveTask(workspace.ctx, { ...task, state: "running", hostId: "host_1", startedAt });
+    const attemptHeaders = { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
+
+    // Attempting to mutate the borrowed project fails with 403
+    const blockedEdit = await api("POST", `/projects/${project.id}/changes`, {
+      baseVersion: "ver_1",
+      description: "Should be blocked",
+      ops: [],
+    }, attemptHeaders);
+    expect(blockedEdit.status).toBe(403);
+
+    // Authorized draft save updates name, styleDraft, and skillDraft
+    const draftRes = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+      learnSessionId: created.id,
+      hostId: "host_1",
+      name: "clean-commentary",
+      style: {
+        description: "Dark studio cards with amber accents.",
+        instructions: "Keep cards minimal and dark.",
+        captionStyle: { fontFamily: "Inter", fontSize: 52, color: "#FFFFFF" },
+        graphics: [{
+          id: "gfx_lt",
+          name: "Lower third",
+          kind: "graphic",
+          html: "<div data-slot='title'>Speaker</div>",
+          editableText: true,
+          usageRule: "Introduce speaker",
+        }],
+        transitions: [{ id: "tr_1", name: "Quick dissolve", type: "dissolve", duration: 0.25, direction: "left", usageRule: "Between chapters" }],
+        sounds: [{ id: "sfx_1", name: "Soft whoosh", source: "builtin", builtInId: "whoosh-soft", volumeDb: -16, usageRule: "On chapter entry" }],
+      },
+      skill: {
+        description: "Fast commentary cuts with clean studio lower thirds.",
+        instructions: "Cut pauses over 0.45s and aim for ~14 cuts/min.",
+      },
+    }, attemptHeaders);
+    expect(draftRes.status).toBe(200);
+
+    // Follow-up draft omitting graphic HTML preserves saved HTML
+    const draft2Res = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+      learnSessionId: created.id,
+      hostId: "host_1",
+      style: {
+        graphics: [{ id: "gfx_lt", name: "Lower third", kind: "graphic", editableText: true, usageRule: "Updated rule" }],
+      },
+    }, attemptHeaders);
+    expect(draft2Res.status).toBe(200);
+    const { learnSession: afterDraft2 } = await draft2Res.json() as { learnSession: LearnSession };
+    expect(afterDraft2.styleDraft.graphics[0]?.html).toBe("<div data-slot='title'>Speaker</div>");
+    expect(afterDraft2.styleDraft.graphics[0]?.usageRule).toBe("Updated rule");
+
+    // Mark task done before publishing & deleting
+    saveTask(workspace.ctx, { ...task, state: "done", hostId: "host_1", startedAt });
+
+    // 6. Publish atomically to library -> creates linked @clean-commentary Style and /clean-commentary Skill
+    const saveRes = await api("POST", `/learn/${created.id}/save`, {});
+    expect(saveRes.status).toBe(200);
+    const saved = await saveRes.json() as { learnSession: LearnSession; styleGuide: StyleGuideRecord; skill: Skill };
+    expect(saved.styleGuide.name).toBe("clean-commentary");
+    expect(saved.styleGuide.graphics).toHaveLength(1);
+    expect(saved.skill.name).toBe("clean-commentary");
+    // Auto-links @clean-commentary so invoking /clean-commentary activates the style automatically
+    expect(saved.skill.content).toContain("@clean-commentary");
+    expect(saved.learnSession.styleGuideId).toBe(saved.styleGuide.id);
+    expect(saved.learnSession.skillId).toBe(saved.skill.id);
+
+    // Re-saving updates the SAME linked Style & Skill instead of duplicating
+    const resaveRes = await api("POST", `/learn/${created.id}/save`, { name: "clean-commentary-v2" });
+    expect(resaveRes.status).toBe(200);
+    const resaved = await resaveRes.json() as { learnSession: LearnSession; styleGuide: StyleGuideRecord; skill: Skill };
+    expect(resaved.styleGuide.id).toBe(saved.styleGuide.id);
+    expect(resaved.styleGuide.name).toBe("clean-commentary-v2");
+    expect(resaved.skill.id).toBe(saved.skill.id);
+    expect(resaved.skill.name).toBe("clean-commentary-v2");
+
+    // 7. Delete cleans up session folder while keeping saved library Style & Skill intact
+    const learnDir = workspace.ctx.paths.learnDir(created.id);
+    expect(existsSync(learnDir)).toBe(true);
+    const delRes = await api("DELETE", `/learn/${created.id}`);
+    expect(delRes.status).toBe(200);
+    expect(existsSync(learnDir)).toBe(false);
+    expect(workspace.ctx.repos.styleGuides.get(saved.styleGuide.id)?.name).toBe("clean-commentary-v2");
+    expect(workspace.ctx.repos.skills.get(saved.skill.id)?.name).toBe("clean-commentary-v2");
+  });
+});

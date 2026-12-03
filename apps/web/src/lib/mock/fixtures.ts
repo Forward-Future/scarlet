@@ -6,6 +6,7 @@
 import { builtInCommand, commandGuides, DEFAULT_ALPHA_FEATURES, DEFAULT_TASK_MODELS, skillRuns } from "@scarlet/shared";
 import type {
   Learning,
+  LearnSession,
   AgentHost,
   ProjectSummary,
   Render,
@@ -51,6 +52,7 @@ export interface MockDb {
   hosts: AgentHost[];
   skills: Skill[];
   styleGuides: StyleGuideRecord[];
+  learnSessions: LearnSession[];
   /** Files dropped on the message box, by project. */
   attachments: Record<string, TaskAttachment[]>;
   /** Rules Scarlet picked up from requests, waiting for the editor. */
@@ -713,6 +715,168 @@ export function buildDb(chatLayouts = false): MockDb {
     alphaFeatures: DEFAULT_ALPHA_FEATURES,
   };
 
+  const learnDemoTs = minutesAgo(35);
+  const learnDemoTask: Task = {
+    id: "tsk_learn_demo",
+    projectId: PRJ,
+    kind: "learn_from_video",
+    agent: "gemini",
+    model: "gemini-3-pro",
+    instruction: "Study both studio episodes and match their pacing, lower thirds, and callout cards.",
+    context: { learnSessionId: "lrn_demo", learnVideoIds: ["lv_demo_1", "lv_demo_2"] },
+    state: "done",
+    createdBy: editor,
+    hostId: "host_local",
+    question: null,
+    resultLearnSessionId: "lrn_demo",
+    changeIds: [],
+    summary: "Built @studio-commentary and /studio-commentary from both episodes: ~14 cuts/min, clean bottom-left lower thirds, frosted stat cards, and crisp −14 LUFS voice pacing. Click Compare to check it beside your reference frames, or ask to tweak anything.",
+    createdAt: minutesAgo(37),
+    startedAt: minutesAgo(37),
+    finishedAt: learnDemoTs,
+  };
+  tasks.push(learnDemoTask);
+
+  const learnSessions: LearnSession[] = [
+    {
+      id: "lrn_demo",
+      name: "studio-commentary",
+      videos: [
+        {
+          id: "lv_demo_1",
+          name: "studio-episode-01.mp4",
+          source: "upload",
+          duration: 422,
+          width: 1920,
+          height: 1080,
+          hasAudio: true,
+          size: 284_000_000,
+          status: "ready",
+          posterUpdatedAt: learnDemoTs,
+          measurements: {
+            cutsPerMinute: 14.2,
+            medianShotSeconds: 4.1,
+            sceneCount: 99,
+            integratedLufs: -14.3,
+            loudnessRangeLu: 5.8,
+            truePeakDbfs: -1.1,
+            pausesPerMinute: 1.8,
+            medianPauseSeconds: 0.45,
+            pausesOver1s: 2,
+          },
+          keyFrames: [
+            { id: "lf_demo_1", time: 2.0, label: "Opening" },
+            { id: "lf_demo_2", time: 58.4, label: "Lower third" },
+            { id: "lf_demo_3", time: 184.0, label: "Stat callout" },
+            { id: "lf_demo_4", time: 412.0, label: "Outro" },
+          ],
+          createdAt: minutesAgo(38),
+        },
+        {
+          id: "lv_demo_2",
+          name: "studio-episode-02.mp4",
+          source: "upload",
+          duration: 388,
+          width: 1920,
+          height: 1080,
+          hasAudio: true,
+          size: 251_000_000,
+          status: "ready",
+          posterUpdatedAt: learnDemoTs,
+          measurements: {
+            cutsPerMinute: 13.6,
+            medianShotSeconds: 4.3,
+            sceneCount: 88,
+            integratedLufs: -14.1,
+            loudnessRangeLu: 6.1,
+            truePeakDbfs: -1.0,
+            pausesPerMinute: 2.0,
+            medianPauseSeconds: 0.48,
+            pausesOver1s: 1,
+          },
+          keyFrames: [
+            { id: "lf_demo_5", time: 2.5, label: "Opening" },
+            { id: "lf_demo_6", time: 142.0, label: "Chapter card" },
+          ],
+          createdAt: minutesAgo(38),
+        },
+      ],
+      styleDraft: {
+        description: "Dark studio commentary look with amber accent rules, clean bottom-left lower thirds, and frosted stat cards.",
+        instructions: "Keep graphics dark neutral (#111111 at 88% opacity) with crisp 1px borders (#ffffff1f), clean Inter typography, and warm amber (#f59e0b) reserved strictly for active accent bars and stat highlights.",
+        captionStyle: {
+          fontFamily: "Inter",
+          fontSize: 54,
+          color: "#FFFFFF",
+          backgroundColor: "#000000B8",
+          y: 84,
+          uppercase: false,
+        },
+        transitions: [
+          { id: "tr_dissolve", name: "Chapter dissolve", type: "dissolve", duration: 0.25, direction: "left", isDefault: true, usageRule: "Use between major topic changes; keep regular talking cuts hard." },
+        ],
+        graphics: [
+          {
+            id: "gfx_lower_third",
+            name: "Lower third",
+            kind: "graphic",
+            duration: 3.5,
+            width: 1920,
+            height: 1080,
+            hasAlpha: true,
+            editableText: true,
+            placement: "Bottom-left safe area, 84px inset",
+            usageRule: "Introduce the speaker or topic once near the opening.",
+            html: "<div style='position:fixed;left:84px;bottom:84px;padding:14px 20px;background:rgba(17,17,17,.88);border-left:3px solid #f59e0b;border-radius:8px;color:#fff;font-family:Inter,sans-serif'><div data-slot='title' style='font-size:28px;font-weight:600'>Speaker Name</div><div data-slot='subtitle' style='font-size:18px;color:#a1a1aa;margin-top:2px'>Role or Topic</div></div>",
+          },
+          {
+            id: "gfx_stat_card",
+            name: "Stat callout card",
+            kind: "graphic",
+            duration: 4,
+            width: 1920,
+            height: 1080,
+            hasAlpha: true,
+            editableText: true,
+            placement: "Top-right safe area over talking head",
+            usageRule: "Pop in when citing a concrete metric or comparison.",
+            html: "<div style='position:fixed;right:84px;top:84px;padding:18px 24px;background:rgba(17,17,17,.88);border:1px solid rgba(255,255,255,.12);border-radius:12px;color:#fff;font-family:Inter,sans-serif'><div data-slot='label' style='font-size:15px;letter-spacing:.06em;text-transform:uppercase;color:#f59e0b'>Metric</div><div data-slot='value' style='font-size:44px;font-weight:700;margin-top:4px'>3.2× faster</div></div>",
+          },
+        ],
+        sounds: [
+          { id: "sfx_whoosh", name: "Soft whoosh", source: "builtin", builtInId: "whoosh-soft", volumeDb: -16, usageRule: "Subtle transition cue when a stat card or chapter enters." },
+        ],
+        colorLook: {
+          name: "Warm studio neutral",
+          notes: "Clean contrast with gentle shadow depth and slightly warm highlights.",
+          adjustments: { exposure: 0.05, contrast: 1.08, saturation: 1.04, warmth: 0.06, tint: 0, shadows: -0.04, highlights: -0.05, blacks: -0.02, whites: 0.02, gamma: 1 },
+        },
+        preview: { updatedAt: learnDemoTs, width: 1920, height: 1080 },
+      },
+      skillDraft: {
+        description: "Match the tight commentary pacing, subtle punch-ins, and @studio-commentary visual system.",
+        instructions: [
+          "Use the linked @studio-commentary style for all lower thirds, stat callout cards, captions, transitions, sound cues, and color.",
+          "",
+          "## Pacing & Cuts",
+          "- Aim for ~13–15 cuts per minute with a ~4 second median shot length.",
+          "- Trim dead pauses over 0.45 seconds while preserving natural breath cadence between thoughts.",
+          "- Use clean hard cuts during continuous talk; add a subtle 108%–112% punch-in on emphasis moments or after removing a retake.",
+          "",
+          "## Structure & Graphics",
+          "- Open directly on the core hook within the first 5 seconds; introduce the lower third once the premise lands.",
+          "- Bring in a stat callout card when quoting concrete figures or key takeaways, paired with the subtle whoosh cue at −16 dB.",
+          "- Reserve 0.25s dissolves strictly for chapter shifts.",
+          "",
+          "## Audio",
+          "- Target −14 LUFS integrated loudness with clean voice clarity and no competing music bed during dense explanations.",
+        ].join("\n"),
+      },
+      createdAt: minutesAgo(38),
+      updatedAt: learnDemoTs,
+    },
+  ];
+
   return {
     me,
     projects: [project, projectShort],
@@ -732,6 +896,7 @@ export function buildDb(chatLayouts = false): MockDb {
     hosts,
     skills,
     styleGuides: [],
+    learnSessions,
     attachments: {},
     learnings,
     skillVersions,

@@ -14,6 +14,7 @@ export * from "./transitions.js";
 export * from "./luts.js";
 export * from "./builtInSfx.js";
 export * from "./styleGuides.js";
+export * from "./learn.js";
 export * from "./kits.js";
 export * from "./youtube.js";
 export * from "./wsEvents.js";

@@ -44,6 +44,17 @@ import type {
   UpdateStyleGuideRequest,
 } from "./styleGuides.js";
 import type {
+  AddLearnVideoUrlRequest,
+  CreateLearnSessionRequest,
+  LearnPreviewRenderRequest,
+  LearnSession,
+  LearnVideo,
+  RunLearnRequest,
+  SaveLearnToLibraryRequest,
+  TaskLearnDraft,
+  UpdateLearnSessionRequest,
+} from "./learn.js";
+import type {
   YouTubeChaptersResponse,
   YouTubeConfigRequest,
   YouTubeConnectionStatus,
@@ -1014,6 +1025,114 @@ export class ScarletClient extends ClientTransport {
       `/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/style-guide-preview-backdrop`,
       body,
     );
+  }
+
+  // Learn mode (study reference videos into a linked @style and /skill)
+  learnSessions() {
+    return this.get<{ learnSessions: LearnSession[] }>("/learn");
+  }
+  learnSession(learnId: string) {
+    return this.get<{ learnSession: LearnSession; edits?: Task[] }>(`/learn/${apiPathId(learnId)}`);
+  }
+  createLearnSession(body: CreateLearnSessionRequest = {}) {
+    return this.post<{ learnSession: LearnSession }>("/learn", body);
+  }
+  updateLearnSession(learnId: string, body: UpdateLearnSessionRequest) {
+    return this.put<{ learnSession: LearnSession }>(`/learn/${apiPathId(learnId)}`, body);
+  }
+  deleteLearnSession(learnId: string) {
+    return this.delete<Record<string, never>>(`/learn/${apiPathId(learnId)}`);
+  }
+  uploadLearnVideo(learnId: string, file: Blob | { path: string }, name?: string) {
+    const path = `/learn/${apiPathId(learnId)}/videos`;
+    if (!(file instanceof Blob)) {
+      return this.post<{ video: LearnVideo; learnSession: LearnSession }>(path, { path: file.path });
+    }
+    const fd = new FormData();
+    fd.append("file", file, name ?? (typeof File !== "undefined" && file instanceof File ? file.name : "reference.mp4"));
+    return this.post<{ video: LearnVideo; learnSession: LearnSession }>(path, fd);
+  }
+  addLearnVideoUrl(learnId: string, body: AddLearnVideoUrlRequest) {
+    return this.post<{ video: LearnVideo; learnSession: LearnSession }>(`/learn/${apiPathId(learnId)}/videos/url`, body);
+  }
+  deleteLearnVideo(learnId: string, videoId: string) {
+    return this.delete<{ learnSession: LearnSession }>(`/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}`);
+  }
+  learnVideoPosterUrl(learnId: string, videoId: string, updatedAt?: string) {
+    return this.fileUrl(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/poster`,
+      updatedAt ? { v: updatedAt } : undefined,
+    );
+  }
+  learnVideoKeyFrameUrl(learnId: string, videoId: string, frameId: string, updatedAt?: string) {
+    return this.fileUrl(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/frames/${apiPathId(frameId)}`,
+      updatedAt ? { v: updatedAt } : undefined,
+    );
+  }
+  learnVideoFrameUrl(learnId: string, videoId: string, t: number, width?: number) {
+    return this.fileUrl(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/frame`,
+      { t: String(t), ...(width !== undefined && { w: String(width) }) },
+    );
+  }
+  learnVideoClipUrl(learnId: string, videoId: string, from: number, to: number, opts?: { slow?: number; height?: number }) {
+    return this.fileUrl(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/clip`,
+      { from: String(from), to: String(to), ...(opts?.slow && { slow: String(opts.slow) }), ...(opts?.height && { h: String(opts.height) }) },
+    );
+  }
+  learnVideoAudioUrl(learnId: string, videoId: string, from: number, to: number) {
+    return this.fileUrl(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/audio`,
+      { from: String(from), to: String(to) },
+    );
+  }
+  learnPreviewUrl(learnId: string, updatedAt?: string) {
+    return this.fileUrl(`/learn/${apiPathId(learnId)}/preview`, updatedAt ? { v: updatedAt } : undefined);
+  }
+  learnGraphicThumbnailUrl(learnId: string, graphicId: string, updatedAt?: string) {
+    return this.fileUrl(
+      `/learn/${apiPathId(learnId)}/graphics/${apiPathId(graphicId)}/thumbnail`,
+      updatedAt ? { v: updatedAt } : undefined,
+    );
+  }
+  runLearn(learnId: string, body: RunLearnRequest) {
+    return this.post<{ task: Task }>(`/learn/${apiPathId(learnId)}/run`, body);
+  }
+  saveLearnToLibrary(learnId: string, body: SaveLearnToLibraryRequest = {}) {
+    return this.post<{ learnSession: LearnSession; styleGuide: StyleGuideRecord; skill: Skill }>(
+      `/learn/${apiPathId(learnId)}/save`,
+      body,
+    );
+  }
+  saveTaskLearnDraft(projectId: string, taskId: string, body: TaskLearnDraft & { learnSessionId: string; hostId: string }) {
+    return this.post<{ learnSession: LearnSession }>(
+      `/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/learn-draft`,
+      body,
+    );
+  }
+  renderLearnPreview(learnId: string, body: LearnPreviewRenderRequest) {
+    return this.post<{
+      learnSession?: LearnSession;
+      preview?: StyleGuideRecord["preview"];
+      missingFonts: StyleGuidePreviewRenderResponse["missingFonts"];
+      jpeg?: string;
+    }>(`/learn/${apiPathId(learnId)}/preview`, body);
+  }
+  learnWatch(
+    projectId: string,
+    taskId: string,
+    body: { learnSessionId: string; learnVideoId: string; from: number; to: number; slow?: number; question: string; waitMs?: number; again?: boolean },
+  ) {
+    return this.post<WatchResult>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/learn-watch`, body);
+  }
+  learnListen(
+    projectId: string,
+    taskId: string,
+    body: { learnSessionId: string; learnVideoId: string; from: number; to: number; question: string; waitMs?: number; again?: boolean },
+  ) {
+    return this.post<ListenResult>(`/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/learn-listen`, body);
   }
 
   // Learnings: rules picked up from requests, waiting for the editor

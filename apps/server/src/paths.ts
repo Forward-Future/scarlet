@@ -108,6 +108,26 @@ export class Paths {
   styleGuideBackdrop(id: string) {
     return join(this.styleGuideDir(id), "backdrop");
   }
+  /** Learn mode sessions: reference videos, key frames, graphic thumbs and draft style previews. */
+  get learnLibrary() {
+    return join(this.root, "learn");
+  }
+  learnDir(id: string) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("Invalid learn session directory.");
+    return join(this.learnLibrary, id);
+  }
+  learnVideos(id: string) {
+    return join(this.learnDir(id), "videos");
+  }
+  learnFrames(id: string) {
+    return join(this.learnDir(id), "frames");
+  }
+  learnPreview(id: string) {
+    return join(this.learnDir(id), "preview");
+  }
+  learnGraphics(id: string) {
+    return join(this.learnDir(id), "graphics");
+  }
   get tmp() {
     return join(this.root, "tmp");
   }
@@ -183,5 +203,6 @@ export class Paths {
     ensureDirectory(this.transitions, this.root);
     ensureDirectory(this.luts, this.root);
     ensureDirectory(this.styleGuidesLibrary, this.root);
+    ensureDirectory(this.learnLibrary, this.root);
   }
 }

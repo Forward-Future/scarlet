@@ -48,7 +48,7 @@ describe("request kinds", () => {
 
   it("keeps every side check, skill and style-guide edit and retired B-roll run out of the conversation", () => {
     const aside = TaskKind.options.filter(kind => isAsideTask({ kind }));
-    expect(aside).toEqual(["skill_edit", "style_guide_edit", "learning_check", "area_check", "listen_check", "hand_off", "batch_summary", "broll_make"]);
+    expect(aside).toEqual(["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "hand_off", "batch_summary", "broll_make"]);
   });
 });
 

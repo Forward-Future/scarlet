@@ -29,6 +29,7 @@ function LegacyStyleRedirect({ to }: { to?: string }) {
 
 const loadSkillEditor = async () => ({ Component: (await import("./pages/SkillEditorPage")).SkillEditorPage });
 const loadStyleGuideEditor = async () => ({ Component: (await import("./pages/StyleGuideEditorPage")).StyleGuideEditorPage });
+const loadLearnEditor = async () => ({ Component: (await import("./pages/LearnEditorPage")).LearnEditorPage });
 
 const router = createBrowserRouter(createRoutesFromElements(
   <>
@@ -40,6 +41,7 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/settings" lazy={async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage })}>
         <Route path="skills" lazy={async () => ({ Component: (await import("./pages/SkillsPage")).SkillsPage })} />
         <Route path="styles" lazy={async () => ({ Component: (await import("./pages/StyleGuidesPage")).StyleGuidesPage })} />
+        <Route path="learn" lazy={async () => ({ Component: (await import("./pages/LearnPage")).LearnPage })} />
         <Route path="kits" lazy={async () => ({ Component: (await import("./pages/KitsPage")).KitsPage })} />
         <Route path="style-guides" element={<LegacyStyleRedirect to="/settings/styles" />} />
       </Route>
@@ -47,6 +49,8 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/settings/skills/:skillId" lazy={loadSkillEditor} />
       <Route path="/settings/styles/new" lazy={loadStyleGuideEditor} />
       <Route path="/settings/styles/:styleGuideId" lazy={loadStyleGuideEditor} />
+      <Route path="/settings/learn/new" lazy={loadLearnEditor} />
+      <Route path="/settings/learn/:learnId" lazy={loadLearnEditor} />
       <Route path="/settings/style-guides/new" element={<LegacyStyleRedirect to="/settings/styles/new" />} />
       <Route path="/settings/style-guides/:styleGuideId" element={<LegacyStyleRedirect />} />
       <Route path="/p/:id" lazy={async () => ({ Component: (await import("./components/shell/ProjectLayout")).ProjectLayout })}>

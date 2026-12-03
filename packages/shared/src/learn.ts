@@ -1,0 +1,201 @@
+/** Learn mode: study reference videos to produce a linked @style and /skill. */
+import { z } from "zod/v3";
+import { CaptionStyle, Id } from "@scarlet/timeline";
+import { RunChoice } from "./agents.js";
+import { SkillSlug } from "./skills.js";
+import {
+  StyleGuideColorLook,
+  StyleGuideGraphic,
+  StyleGuidePreview,
+  StyleGuideSound,
+  StyleGuideTransition,
+  TaskStyleGuideDraft,
+} from "./styleGuides.js";
+
+/** One sampled key frame from a reference video, used by Scarlet and the Compare view. */
+export const LearnVideoKeyFrame = z.object({
+  id: Id,
+  time: z.number().nonnegative(),
+  label: z.string().trim().max(120).optional(),
+});
+export type LearnVideoKeyFrame = z.infer<typeof LearnVideoKeyFrame>;
+
+/** Deterministic FFmpeg measurements extracted from a reference video before the model studies it. */
+export const LearnVideoMeasurements = z.object({
+  cutsPerMinute: z.number().nonnegative().optional(),
+  medianShotSeconds: z.number().nonnegative().optional(),
+  sceneCount: z.number().int().nonnegative().optional(),
+  integratedLufs: z.number().optional(),
+  loudnessRangeLu: z.number().nonnegative().optional(),
+  truePeakDbfs: z.number().optional(),
+  pausesPerMinute: z.number().nonnegative().optional(),
+  medianPauseSeconds: z.number().nonnegative().optional(),
+  pausesOver1s: z.number().int().nonnegative().optional(),
+});
+export type LearnVideoMeasurements = z.infer<typeof LearnVideoMeasurements>;
+
+/** One reference video added to a Learn session (local upload/file or downloaded web video). */
+export const LearnVideo = z.object({
+  id: Id,
+  name: z.string().trim().min(1).max(255),
+  source: z.enum(["upload", "url"]),
+  sourceUrl: z.string().max(2048).optional(),
+  duration: z.number().nonnegative().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  hasAudio: z.boolean().optional(),
+  size: z.number().int().nonnegative().optional(),
+  status: z.enum(["preparing", "ready", "failed"]),
+  error: z.string().max(500).optional(),
+  posterUpdatedAt: z.string().datetime().optional(),
+  measurements: LearnVideoMeasurements.optional(),
+  keyFrames: z.array(LearnVideoKeyFrame).max(24).default([]),
+  createdAt: z.string().datetime(),
+});
+export type LearnVideo = z.infer<typeof LearnVideo>;
+
+/** Draft Style rules and assets built during a Learn session before (and after) saving to the library. */
+export const LearnStyleDraft = z.object({
+  description: z.string().max(500).default(""),
+  instructions: z.string().max(50_000).default(""),
+  captionStyle: CaptionStyle.partial().optional(),
+  transitions: z.array(StyleGuideTransition).max(40).default([]),
+  graphics: z.array(StyleGuideGraphic).max(40).default([]),
+  sounds: z.array(StyleGuideSound).max(40).default([]),
+  colorLook: StyleGuideColorLook.optional(),
+  preview: StyleGuidePreview.optional(),
+});
+export type LearnStyleDraft = z.infer<typeof LearnStyleDraft>;
+
+/** Draft Skill description and instructions built during a Learn session. */
+export const LearnSkillDraft = z.object({
+  description: z.string().max(500).default(""),
+  instructions: z.string().max(50_000).default(""),
+});
+export type LearnSkillDraft = z.infer<typeof LearnSkillDraft>;
+
+/** A Learn session: reference videos, live Style + Skill drafts, and optional links to saved library records. */
+export const LearnSession = z.object({
+  id: Id,
+  /** Slug shared by the saved @style and /skill. Empty while untitled. */
+  name: z.string().max(64).default(""),
+  videos: z.array(LearnVideo).max(12).default([]),
+  styleDraft: LearnStyleDraft.default({}),
+  skillDraft: LearnSkillDraft.default({}),
+  /** Saved library Style created or updated by this session. */
+  styleGuideId: Id.optional(),
+  /** Saved library Skill created or updated by this session. */
+  skillId: Id.optional(),
+  savedAt: z.string().datetime().optional(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type LearnSession = z.infer<typeof LearnSession>;
+
+export const CreateLearnSessionRequest = z.object({
+  name: z.union([SkillSlug, z.literal("")]).optional(),
+}).strict();
+export type CreateLearnSessionRequest = z.infer<typeof CreateLearnSessionRequest>;
+
+export const UpdateLearnStyleDraftRequest = z.object({
+  description: z.string().max(500).optional(),
+  instructions: z.string().max(50_000).optional(),
+  captionStyle: CaptionStyle.partial().nullable().optional(),
+  transitions: z.array(StyleGuideTransition).max(40).optional(),
+  graphics: z.array(StyleGuideGraphic).max(40).optional(),
+  sounds: z.array(StyleGuideSound).max(40).optional(),
+  colorLook: StyleGuideColorLook.nullable().optional(),
+}).strict();
+export type UpdateLearnStyleDraftRequest = z.infer<typeof UpdateLearnStyleDraftRequest>;
+
+export const UpdateLearnSkillDraftRequest = z.object({
+  description: z.string().max(500).optional(),
+  instructions: z.string().max(50_000).optional(),
+}).strict();
+export type UpdateLearnSkillDraftRequest = z.infer<typeof UpdateLearnSkillDraftRequest>;
+
+export const UpdateLearnSessionRequest = z.object({
+  name: z.union([SkillSlug, z.literal("")]).optional(),
+  styleDraft: UpdateLearnStyleDraftRequest.optional(),
+  skillDraft: UpdateLearnSkillDraftRequest.optional(),
+}).strict();
+export type UpdateLearnSessionRequest = z.infer<typeof UpdateLearnSessionRequest>;
+
+export const AddLearnVideoUrlRequest = z.object({
+  url: z.string().trim().min(1).max(2048),
+}).strict();
+export type AddLearnVideoUrlRequest = z.infer<typeof AddLearnVideoUrlRequest>;
+
+export const RunLearnRequest = RunChoice.extend({
+  prompt: z.string().max(10_000).default(""),
+  videoIds: z.array(Id).max(12).optional(),
+}).strict();
+export type RunLearnRequest = z.infer<typeof RunLearnRequest>;
+
+/** What Scarlet saves to a Learn session during an active `learn_from_video` task. */
+export const TaskLearnDraft = z.object({
+  name: SkillSlug.optional(),
+  style: TaskStyleGuideDraft.optional(),
+  skill: z.object({
+    description: z.string().max(500).optional(),
+    instructions: z.string().max(50_000).optional(),
+  }).strict().optional(),
+}).strict();
+export type TaskLearnDraft = z.infer<typeof TaskLearnDraft>;
+
+export const SaveLearnToLibraryRequest = z.object({
+  name: SkillSlug.optional(),
+}).strict();
+export type SaveLearnToLibraryRequest = z.infer<typeof SaveLearnToLibraryRequest>;
+
+export const LearnPreviewRenderRequest = z.object({
+  html: z.string().min(1).max(200_000),
+  width: z.number().int().min(320).max(3840).optional(),
+  height: z.number().int().min(180).max(2160).optional(),
+  at: z.number().min(0).max(30).optional(),
+}).strict();
+export type LearnPreviewRenderRequest = z.infer<typeof LearnPreviewRenderRequest>;
+
+/** Whether a Learn session has any Style or Skill content ready to review or save. */
+export function hasLearnDraftContent(session: Pick<LearnSession, "styleDraft" | "skillDraft">): boolean {
+  const s = session.styleDraft;
+  const k = session.skillDraft;
+  return Boolean(
+    s.preview
+    || s.description.trim()
+    || s.instructions.trim()
+    || s.graphics.length
+    || s.transitions.length
+    || s.sounds.length
+    || s.colorLook
+    || (s.captionStyle && Object.keys(s.captionStyle).length > 0)
+    || k.description.trim()
+    || k.instructions.trim(),
+  );
+}
+
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"')\]}]+/gi;
+
+/** Extract http(s) URLs from a chat message (stripped of trailing sentence punctuation) alongside the remaining prose. */
+export function extractUrlsFromMessage(text: string): { urls: string[]; remainingText: string } {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const remaining = text.replace(URL_IN_TEXT, raw => {
+    const clean = raw.replace(/[.,;:!?]+$/, "");
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        const href = parsed.toString();
+        if (!seen.has(href)) {
+          seen.add(href);
+          urls.push(href);
+        }
+        return "";
+      }
+    } catch {
+      // Leave invalid URL-like text intact.
+    }
+    return raw;
+  });
+  return { urls, remainingText: remaining.replace(/[ \t]{2,}/g, " ").trim() };
+}

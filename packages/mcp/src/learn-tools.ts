@@ -1,0 +1,271 @@
+import { z } from "zod/v3";
+import {
+  learnSessionTarget,
+  TaskLearnDraft,
+  type AgentCapabilities,
+  type Listener,
+  type ScarletClient,
+  type Task,
+} from "@scarlet/shared";
+import { errorText, json, type ToolRegistrar } from "./tool-result.js";
+
+export interface LearnToolsDeps {
+  tool: ToolRegistrar;
+  client: ScarletClient;
+  projectId: string;
+  taskId?: string;
+  agent?: string;
+  task?: Task;
+  caps: AgentCapabilities;
+  listener?: Listener;
+  watcher?: Listener;
+  fetchImpl: typeof fetch;
+  writeArtifact: (path: string, data: Uint8Array) => Promise<string>;
+}
+
+async function fetchBytes(fetchImpl: typeof fetch, url: string): Promise<Buffer> {
+  const res = await fetchImpl(url);
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ""}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+export function registerLearnTools(deps: LearnToolsDeps) {
+  const { tool, client, caps, fetchImpl, writeArtifact } = deps;
+
+  // Helper listen_check runs spawned by learn_watch / learn_listen also need learn_video_clip / learn_video_audio.
+  const listenLearnSessionId = deps.task?.kind === "listen_check"
+    ? deps.task.context.listenCheck?.learnSessionId
+    : undefined;
+  const watchLearnSessionId = deps.task?.kind === "listen_check"
+    ? deps.task.context.watchCheck?.learnSessionId
+    : undefined;
+
+  const target = deps.task && deps.task.id === deps.taskId && (!deps.agent || deps.task.agent === deps.agent)
+    ? learnSessionTarget(deps.task, deps.projectId)
+    : undefined;
+
+  const activeSessionId = target?.learnSessionId ?? watchLearnSessionId ?? listenLearnSessionId;
+  if (!activeSessionId) return;
+
+  if (target && deps.task) {
+    const taskId = deps.task.id;
+
+    tool(
+      "learn_session_get",
+      "Read this Learn study: every reference video (with its duration, resolution, deterministic FFmpeg pacing/loudness/pause measurements, and pre-extracted key frames), plus the current draft Style and Skill.",
+      {},
+      async () => {
+        const { learnSession } = await client.learnSession(target.learnSessionId);
+        return json({
+          id: learnSession.id,
+          name: learnSession.name,
+          savedAt: learnSession.savedAt ?? null,
+          videos: learnSession.videos.map(v => ({
+            id: v.id,
+            name: v.name,
+            source: v.source,
+            status: v.status,
+            ...(v.error && { error: v.error }),
+            duration: v.duration,
+            width: v.width,
+            height: v.height,
+            hasAudio: v.hasAudio,
+            measurements: v.measurements ?? null,
+            keyFrames: v.keyFrames,
+          })),
+          styleDraft: learnSession.styleDraft,
+          skillDraft: learnSession.skillDraft,
+        });
+      },
+    );
+
+    tool(
+      "learn_video_frame",
+      "Look at one still frame from a reference video (by pre-extracted frameId or any timestamp t in seconds) to inspect typography, colors, lower thirds, callout cards, captions, framing, and color look.",
+      {
+        videoId: z.string().min(1).describe("Reference video id from learn_session_get or the prompt"),
+        frameId: z.string().min(1).optional().describe("Pre-extracted key frame id (faster than decoding a new timestamp)"),
+        t: z.number().nonnegative().optional().describe("Timestamp in seconds (used when frameId is omitted)"),
+        width: z.number().int().min(320).max(1920).optional().describe("JPEG width in px; default 1280"),
+      },
+      async ({ videoId, frameId, t, width }) => {
+        if (!frameId && t === undefined) return errorText("Provide either frameId or t (seconds).");
+        const url = frameId
+          ? client.learnVideoKeyFrameUrl(target.learnSessionId, videoId, frameId)
+          : client.learnVideoFrameUrl(target.learnSessionId, videoId, t!, width ?? 1280);
+        const bytes = await fetchBytes(fetchImpl, url);
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ videoId, ...(frameId ? { frameId } : { t }) }) },
+            { type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" },
+          ],
+        };
+      },
+    );
+
+    if (deps.watcher) {
+      tool(
+        "learn_watch",
+        `Ask Scarlet's vision helper (${deps.watcher.label ?? deps.watcher.agent}) to watch a stretch of a reference video and describe pacing, transitions, motion graphics animations, captions, framing, and delivery. Use when your own model cannot watch MP4 files directly.`,
+        {
+          videoId: z.string().min(1).describe("Reference video id"),
+          from: z.number().nonnegative().describe("Start second"),
+          to: z.number().positive().describe("End second (up to 120s per clip)"),
+          slow: z.number().int().min(1).max(4).optional().describe("Slow down 2x–4x to inspect fast transitions or motion curves"),
+          question: z.string().min(1).max(2000).describe("Open, specific question about what happens on screen"),
+          again: z.boolean().optional().describe("Ask again even if this stretch was already watched"),
+        },
+        async ({ videoId, from, to, slow, question, again }) => {
+          const res = await client.learnWatch(deps.projectId, taskId, {
+            learnSessionId: target.learnSessionId,
+            learnVideoId: videoId,
+            from,
+            to,
+            ...(slow && { slow }),
+            question,
+            ...(again && { again }),
+          });
+          return json(res);
+        },
+      );
+    }
+
+    if (deps.listener) {
+      tool(
+        "learn_listen",
+        `Ask Scarlet's listening helper (${deps.listener.label ?? deps.listener.agent}) to listen to a stretch of a reference video and describe speech pacing, pauses, music bed, sound effects, transitions, and vocal energy. Use when your own model cannot hear audio directly.`,
+        {
+          videoId: z.string().min(1).describe("Reference video id"),
+          from: z.number().nonnegative().describe("Start second"),
+          to: z.number().positive().describe("End second (up to 120s per passage)"),
+          question: z.string().min(1).max(2000).describe("Open question about what is heard"),
+          again: z.boolean().optional().describe("Ask again even if this passage was already heard"),
+        },
+        async ({ videoId, from, to, question, again }) => {
+          const res = await client.learnListen(deps.projectId, taskId, {
+            learnSessionId: target.learnSessionId,
+            learnVideoId: videoId,
+            from,
+            to,
+            question,
+            ...(again && { again }),
+          });
+          return json(res);
+        },
+      );
+    }
+
+    tool(
+      "learn_save_draft",
+      "Save or update the Learn session's Style draft, Skill draft, and optional suggested slug name. Omitted sections stay as they are. " +
+        "Keep every rule 100% transferable to future videos with zero topic, person, brand, or product names from the reference clips. " +
+        "In style.graphics, write clean reusable HTML/CSS templates using data-slot=\"name\" (and data-slot-lines=\"name\" for lists) so Scarlet can populate them on any future video. " +
+        "In skill.instructions, describe pacing, structure, camera/framing, dialogue rhythm, graphic timing, and audio mix in clear plain English referencing the linked @style.",
+      TaskLearnDraft.shape,
+      async ({ name, style, skill }) => {
+        if (name === undefined && style === undefined && skill === undefined) {
+          return errorText("Provide at least one field to save: name, style, or skill.");
+        }
+        const { learnSession } = await client.saveTaskLearnDraft(deps.projectId, taskId, {
+          learnSessionId: target.learnSessionId,
+          hostId: target.hostId,
+          ...(name !== undefined && { name }),
+          ...(style !== undefined && { style }),
+          ...(skill !== undefined && { skill }),
+        });
+        return json({
+          learnSessionId: learnSession.id,
+          name: learnSession.name,
+          graphicsCount: learnSession.styleDraft.graphics.length,
+          transitionsCount: learnSession.styleDraft.transitions.length,
+          soundsCount: learnSession.styleDraft.sounds.length,
+          hasCaptionStyle: Boolean(learnSession.styleDraft.captionStyle && Object.keys(learnSession.styleDraft.captionStyle).length),
+          hasColorLook: Boolean(learnSession.styleDraft.colorLook),
+          hasSkill: Boolean(learnSession.skillDraft.instructions.trim()),
+        });
+      },
+    );
+
+    tool(
+      "learn_preview_render",
+      "Render a 16:9 visual Style preview (1920x1080) from complete HTML/CSS and save it as this Learn study's live Style preview. Show the learned visual system in action (a lower third, callout/stat card, chapter title, and caption sample using generic placeholder words — never words from the reference video). Returns the rendered image so you can verify typography, contrast, and alignment.",
+      {
+        html: z.string().min(1).max(200_000).describe("Complete HTML/CSS document for the 16:9 Style preview"),
+        width: z.number().int().min(320).max(3840).optional().describe("Default 1920"),
+        height: z.number().int().min(180).max(2160).optional().describe("Default 1080"),
+        at: z.number().min(0).max(30).optional().describe("Seconds into animation to capture; default 0.5"),
+      },
+      async ({ html, width, height, at }) => {
+        const res = await client.renderLearnPreview(target.learnSessionId, { html, width, height, at });
+        const summary = {
+          saved: !res.missingFonts.length,
+          missingFonts: res.missingFonts,
+          ...(res.preview && { preview: res.preview }),
+        };
+        if (res.jpeg) {
+          return {
+            content: [
+              { type: "text", text: JSON.stringify(summary) },
+              { type: "image", data: res.jpeg, mimeType: "image/jpeg" },
+            ],
+          };
+        }
+        return json(summary);
+      },
+    );
+  }
+
+  // Video clip extraction: offered to learn_from_video runs whose harness can open local video files, AND to watch helpers.
+  if ((target && caps.videoFiles && caps.files) || watchLearnSessionId) {
+    const sid = target?.learnSessionId ?? watchLearnSessionId!;
+    tool(
+      "learn_video_clip",
+      "Save a short MP4 clip (up to 120s, 360p with audio unless slowed) of a reference video to your task folder so you can watch its motion, transitions, timing, and delivery directly.",
+      {
+        videoId: z.string().min(1).describe("Reference video id"),
+        from: z.number().nonnegative().describe("Start second"),
+        to: z.number().positive().describe("End second"),
+        slow: z.number().int().min(1).max(4).optional().describe("Slow down 2x–4x (mutes audio)"),
+      },
+      async ({ videoId, from, to, slow }) => {
+        const url = client.learnVideoClipUrl(sid, videoId, from, to, { ...(slow && { slow }) });
+        const bytes = await fetchBytes(fetchImpl, url);
+        const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}${slow && slow > 1 ? `-${slow}x` : ""}.mp4`;
+        const path = await writeArtifact(fileName, bytes);
+        return json({ path, videoId, from, to, ...(slow && { slow }), bytes: bytes.byteLength });
+      },
+    );
+  }
+
+  // Audio passage extraction: offered to learn_from_video runs whose harness can hear audio, AND to listen helpers.
+  if ((target && (caps.audio || (caps.audioFiles && caps.files))) || listenLearnSessionId) {
+    const sid = target?.learnSessionId ?? listenLearnSessionId!;
+    tool(
+      "learn_video_audio",
+      "Extract a WAV audio passage (up to 120s) from a reference video to hear speech rhythm, pauses, sound effects, and music bed.",
+      {
+        videoId: z.string().min(1).describe("Reference video id"),
+        from: z.number().nonnegative().describe("Start second"),
+        to: z.number().positive().describe("End second"),
+      },
+      async ({ videoId, from, to }) => {
+        const url = client.learnVideoAudioUrl(sid, videoId, from, to);
+        const bytes = await fetchBytes(fetchImpl, url);
+        if (caps.audio) {
+          return {
+            content: [
+              { type: "text", text: JSON.stringify({ videoId, from, to, bytes: bytes.byteLength }) },
+              { type: "audio", data: bytes.toString("base64"), mimeType: "audio/wav" },
+            ],
+          };
+        }
+        const fileName = `learn-${videoId}-${Math.round(from)}-${Math.round(to)}.wav`;
+        const path = await writeArtifact(fileName, bytes);
+        return json({ path, videoId, from, to, bytes: bytes.byteLength });
+      },
+    );
+  }
+}

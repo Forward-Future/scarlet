@@ -147,6 +147,15 @@ const FEATURES = [
   ["POST", "/style-guides/:styleGuideId/preview-backdrop", "style_guide.preview_backdrop_set"],
   ["DELETE", "/style-guides/:styleGuideId/preview-backdrop", "style_guide.preview_backdrop_clear"],
 
+  ["POST", "/learn", "learn.create"],
+  ["PUT", "/learn/:learnId", "learn.update"],
+  ["DELETE", "/learn/:learnId", "learn.delete"],
+  ["POST", "/learn/:learnId/videos", "learn.video_add"],
+  ["POST", "/learn/:learnId/videos/url", "learn.video_url"],
+  ["DELETE", "/learn/:learnId/videos/:videoId", "learn.video_delete"],
+  ["POST", "/learn/:learnId/run", "learn.run"],
+  ["POST", "/learn/:learnId/save", "learn.save"],
+
   ["POST", "/transitions/import", "transition.import"],
   ["DELETE", "/transitions/:packId", "transition.delete"],
   ["POST", "/luts/import", "lut.import"],

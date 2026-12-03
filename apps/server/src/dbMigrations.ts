@@ -454,6 +454,17 @@ export function ensureGraphics(db: Db): void {
   CREATE UNIQUE INDEX IF NOT EXISTS style_guides_name ON style_guides(name COLLATE NOCASE);`);
 }
 
+/** Learn mode sessions: reference videos studied into linked styles and skills. */
+export function ensureLearnSessions(db: Db): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS learn_sessions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`);
+}
+
 /** These derived lookups can coexist with any library that has task events and transcripts.
  * A checkout and a newer release can share them without taking each other's migration numbers. */
 export function ensureReadIndexes(db: Db): void {

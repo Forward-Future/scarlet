@@ -13,6 +13,7 @@ import { useHostsStore } from "../stores/hosts";
 import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
+import { useLearnStore } from "../stores/learn";
 import { useYouTubeStore } from "../stores/youtube";
 import { useUiStore } from "../stores/ui";
 
@@ -76,6 +77,12 @@ export function dispatchWsEvent(ev: WsEvent) {
       return;
     case "style_guide.deleted":
       useStyleGuidesStore.getState().removeLocal(ev.styleGuideId);
+      return;
+    case "learn_session.updated":
+      useLearnStore.getState().apply(ev.learnSession);
+      return;
+    case "learn_session.deleted":
+      useLearnStore.getState().removeLocal(ev.learnSessionId);
       return;
     case "youtube.connection.updated":
       useYouTubeStore.getState().applyStatus(ev.status);
@@ -252,7 +259,7 @@ export function reconnectRealtime() {
 
 /** What a computer reports of itself rather than of a project: the lists Settings shows. */
 const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "style_guide.updated",
-  "style_guide.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated"]);
+  "style_guide.deleted", "learn_session.updated", "learn_session.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated"]);
 
 /**
  * Settings opened over a project on another computer: the project's connection stays as it is, and this computer's own

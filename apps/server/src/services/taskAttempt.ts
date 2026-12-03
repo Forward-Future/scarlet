@@ -29,6 +29,9 @@ export function requireProjectEditAttempt(ctx: Ctx, attempt: TaskAttempt | undef
   if (task?.kind === "style_guide_edit") {
     throw forbidden("This task works on a style guide and cannot change the project.");
   }
+  if (task?.kind === "learn_from_video") {
+    throw forbidden("This task works in Learn mode and cannot change the project.");
+  }
   if (task?.kind === "area_check") {
     throw forbidden("This task says what of a recording viewers may see and cannot change the project.");
   }

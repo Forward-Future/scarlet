@@ -20,6 +20,7 @@ const READ_TOOLS = new Set<string>([
   "edits_list", "mix_list", "version_history", "tasks_list", "scarlet_status",
   "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "change_review_cut", "source_audio", "listen", "watch_video", "watch",
   "screen_text", "screen_reading", "screen_motion", "faces", "lip_sync", "multicam_analyze", "graphic_get", "attachment_read", "style_guide_get", "style_guide_preview_get",
+  "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen",
 ]);
 
 /** A page or a video from the web: it changes nothing in the project, and what it reads is the open web. */
