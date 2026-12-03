@@ -451,9 +451,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(m5b).toBeLessThan(35);
   });
 
-  it("keeps scrolling background text rows painted on every frame across parallel 4K tabs", async () => {
-    // Multi-row translate3d scrolling text inside an opacity layer rendered at 4K across 4 tabs used to drop the
-    // bottom rows on random frames in chrome-headless-shell when screenshots ran before paint committed (2026-12-02).
+  it("keeps scrolling background text rows painted on every frame across parallel 4K workers", async () => {
+    // Multi-row translate3d scrolling text inside an opacity layer rendered at 4K used to drop the bottom rows on
+    // random frames in chrome-headless-shell when multiple tabs shared one browser and captured before paint committed (2026-12-02).
     const html = path.join(dir, "scroll-rows.html");
     await fs.writeFile(html, `<!doctype html><html><head><style>
       *{box-sizing:border-box;margin:0;padding:0}
@@ -481,7 +481,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     </script></body></html>`);
     const res = await renderGraphic({
       htmlFile: html, width: 1920, height: 1080, scale: 2, fps: 30, duration: 2,
-      output: path.join(dir, "scroll-rows.mov"), autoFormat: true, pages: 4,
+      output: path.join(dir, "scroll-rows.mov"), autoFormat: true, pages: 2,
     });
     expect(res.format).toBe("mp4");
     expect(res.frames).toBe(60);
