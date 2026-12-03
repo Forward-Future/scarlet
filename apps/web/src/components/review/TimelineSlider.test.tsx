@@ -183,3 +183,16 @@ it("keeps the glide and the playhead's own layer on transform alone, so no move 
   // The label glides with its layer (and, in the simple stage, keeps only its fade, as before).
   expect(rule(".timeline-playhead-label")).toMatch(/transition: inherit;/);
 });
+
+it("docks the workspace timeline edge-to-edge across the player column without clipping the playhead cap", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(`${import.meta.dirname}/../../workspace.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(r => r[1]!.trim() === selector)?.[2] ?? "";
+  const panel = rule('.simple-stage .cut-preview:not([data-expanded="true"]) .timeline-panel');
+  expect(panel).toMatch(/width:\s*auto;/);
+  expect(panel).toMatch(/margin-inline:\s*calc\(-1 \* var\(--stage-pad-x,\s*28px\)\);/);
+  expect(panel).toMatch(/padding:\s*6px 5px 12px;/);
+  expect(panel).toMatch(/border-radius:\s*0;/);
+  expect(rule('.simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel)')).toMatch(/padding-bottom:\s*0;/);
+  expect(rule('.simple-stage .cut-preview[data-expanded="true"]')).toMatch(/padding:\s*0;/);
+});
