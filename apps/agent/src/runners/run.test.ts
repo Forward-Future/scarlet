@@ -915,6 +915,20 @@ describe("runGemini", { timeout: 20_000 }, () => {
     expect(quiet.result.error).toBe("agy exited with code 1");
   });
 
+  it("fails a turn agy ended on an error of its own, which it reports as finished", async () => {
+    const say = (text: string) => upd({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    const lost = "\n⚠ There was a network issue connecting to the server, please try again.\n";
+    const { result, events } = await run(runGemini, { acp: true, lines: [say("Designing the graphic."), say(lost)] }, { agent: "gemini" });
+    expect(result).toMatchObject({ ok: false, summary: "Designing the graphic.", error: "There was a network issue connecting to the server, please try again." });
+    expect(events.filter((e) => e.type === "result")).toEqual([]);
+
+    // One Gemini got past, and a warning in its own words, aren't how the turn ended.
+    const recovered = await run(runGemini, { acp: true, lines: [say(lost), say("Added the chart.")] }, { agent: "gemini" });
+    expect(recovered.result).toMatchObject({ ok: true, summary: "Added the chart." });
+    const own = await run(runGemini, { acp: true, lines: [say("Added it.\n⚠ Check the date.\n")] }, { agent: "gemini" });
+    expect(own.result.ok).toBe(true);
+  });
+
   it("stops once the engine has the question, and carries on after one Scarlet refused or one with no words", async () => {
     const ask = (id: string, input: object, status: string, rawOutput: unknown) => [
       upd({ sessionUpdate: "tool_call", toolCallId: id, name: "mcp_scarlet_task_question", rawInput: input }),

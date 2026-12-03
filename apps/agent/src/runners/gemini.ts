@@ -182,6 +182,7 @@ async function runGeminiAttempt(
   const sendTurn = (text: string) => {
     step = "prompt";
     refused = [];
+    st.turnError = undefined;
     sendRequest("session/prompt", {
       sessionId: st.sessionId!,
       prompt: [{ type: "text", text }],
@@ -351,6 +352,10 @@ async function runGeminiAttempt(
       return;
     }
     if (stopReason === "end_turn" && carryOnAfterRefusal()) return;
+    if (st.turnError) {
+      failSession(st.turnError);
+      return;
+    }
     if (stopReason === "end_turn" || stopReason === "max_tokens" || stopReason === "stop_sequence") {
       st.completed = true;
       opts.onEvent({
