@@ -1276,6 +1276,82 @@ describe("scarlet server", () => {
     for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
   });
 
+  it("allows trimming contradicted phrases inside approved quotations while still rejecting unapproved rewrites, and lets a rule dismissed after a failed save be offered again", async () => {
+    const content = [
+      "---",
+      "name: trim-style",
+      "description: House rules",
+      "---",
+      "",
+      "- **Build directly.** Directly source, render, and place B-roll, editorial cards, motion graphics, and tactile SFX across the cut timeline.",
+      "- **Visual rhythm, craft, and tactile SFX:** Front-load visual momentum. Punctuate hits with quiet SFX well under speech.",
+      "- **Sponsor returns:** Whenever returning from a sponsor (and sparingly at section resets), use a stepped wipe.",
+      "",
+    ].join("\n");
+    const skill = (await api<{ skill: Skill }>("POST", "/skills", { body: { name: "trim-style", description: "House rules", content } })).json.skill;
+    for (const queued of scarlet.ctx.repos.tasks.select("project_id = ? AND state = 'queued'", [project.id])) await api("POST", `/tasks/${queued.id}/cancel`);
+    const asked = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "No sound effects except full-page wipes." } })).json.task;
+    const check = scarlet.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asked.id])[0]!;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: check.id } });
+    const offerUrl = `/projects/${project.id}/tasks/${check.id}/learnings`;
+    const ruleText = "Do not add sound effects anywhere in the edit except on full-page wipe transitions.";
+    const replaces = [
+      "Directly source, render, and place B-roll, editorial cards, motion graphics, and tactile SFX across the cut timeline.",
+      "Visual rhythm, craft, and tactile SFX:",
+      "Punctuate hits with quiet SFX well under speech.",
+      "and sparingly at section resets",
+    ];
+    const offered = (await api<{ learning: Learning }>("POST", offerUrl, { body: { rule: ruleText, skill: skill.id, replaces } })).json.learning;
+    const saving = (await api<{ learning: Learning }>("POST", `/projects/${project.id}/learnings/${offered.id}/approve`, { body: {} })).json.learning;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: saving.editTaskId } });
+    const saveUrl = `/projects/${project.id}/tasks/${saving.editTaskId}/skill-edit`;
+    const baseDraft = { skillId: skill.id, hostId: host.id, description: "House rules" };
+
+    // Invented words, conjunction swaps ("and" -> "or"), or reordered words inside an approved quote are still rejected.
+    for (const bad of [
+      "- **Build directly.** Directly source, render, and place B-roll, editorial cards, or motion graphics across the cut timeline.\n- **Visual rhythm and craft:** Front-load visual momentum. " + ruleText + "\n- **Sponsor returns:** Whenever returning from a sponsor, use a stepped wipe.",
+      "- **Build directly.** Never source B-roll across the cut timeline.\n- **Visual rhythm and craft:** Front-load visual momentum. " + ruleText + "\n- **Sponsor returns:** Whenever returning from a sponsor, use a stepped wipe.",
+      "- **Build directly.** Place motion graphics, editorial cards, and B-roll across the cut timeline.\n- **Visual rhythm and craft:** Front-load visual momentum. " + ruleText + "\n- **Sponsor returns:** Whenever returning from a sponsor, use a stepped wipe.",
+    ]) {
+      const rejected = await api<{ error: { code: string } }>("POST", saveUrl, { body: { ...baseDraft, instructions: bad } });
+      expect(rejected.json.error.code).toBe("unapproved_skill_rewrite");
+    }
+
+    // Trimming ", and tactile SFX" out of both sentences (shifting the existing "and" in the list), replacing the third quote
+    // with the approved rule, and dropping the now-empty parentheses around the removed fourth quote all succeed.
+    const trimmed = [
+      "- **Build directly.** Directly source, render, and place B-roll, editorial cards, and motion graphics across the cut timeline.",
+      `- **Visual rhythm and craft:** Front-load visual momentum. ${ruleText}`,
+      "- **Sponsor returns:** Whenever returning from a sponsor, use a stepped wipe.",
+    ].join("\n");
+    const saved = await api<{ skill: Skill }>("POST", saveUrl, { body: { ...baseDraft, instructions: trimmed } });
+    expect(saved.status).toBe(200);
+    expect(saved.json.skill.version).toBe(2);
+    expect(saved.json.skill.content).toContain("editorial cards, and motion graphics");
+    expect(saved.json.skill.content).toContain("Visual rhythm and craft:");
+    expect(saved.json.skill.content).toContain("Whenever returning from a sponsor, use a stepped wipe.");
+    await api("POST", `/tasks/${saving.editTaskId}/complete`, { body: { state: "done" } });
+
+    // If an approved rule fails to save and the editor dismisses the stuck card, it isn't treated as declined on its merits
+    // and can be suggested again later; a rule declined without ever being approved still stays blocked.
+    const retryRule = "Never add background music automatically.";
+    const failedOffer = (await api<{ learning: Learning }>("POST", offerUrl, { body: { rule: retryRule, skill: skill.id } })).json.learning;
+    const failedSave = (await api<{ learning: Learning }>("POST", `/projects/${project.id}/learnings/${failedOffer.id}/approve`, { body: {} })).json.learning;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: failedSave.editTaskId } });
+    await api("POST", `/tasks/${failedSave.editTaskId}/complete`, { body: { state: "done", summary: "Couldn't save." } });
+    await api("POST", `/projects/${project.id}/learnings/${failedOffer.id}/decline`);
+    await api("POST", `/tasks/${check.id}/complete`, { body: { state: "done" } });
+    const askedAgain = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Stop adding background music." } })).json.task;
+    const checkAgain = scarlet.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [askedAgain.id])[0]!;
+    expect((await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, { body: { taskId: checkAgain.id } })).json.task?.id).toBe(checkAgain.id);
+    const recheckPrompt = (await api<{ systemPrompt: string }>("GET", `/tasks/${checkAgain.id}/prompt`)).json.systemPrompt;
+    expect(recheckPrompt).not.toContain(`“${retryRule}” (declined by the editor`);
+    const reoffered = await api<{ learning: Learning }>("POST", `/projects/${project.id}/tasks/${checkAgain.id}/learnings`, { body: { rule: retryRule, skill: skill.id } });
+    expect(reoffered.status).toBe(201);
+
+    for (const open of [asked.id, askedAgain.id, checkAgain.id]) await api("POST", `/tasks/${open}/cancel`);
+  });
+
   it("carries on a rule's save that a quit cut short before it starts the skill's next rule", async () => {
     const skill = (await api<{ skill: Skill }>("POST", "/skills", { body: { name: "resumed-style", description: "House rules", content: "---\nname: resumed-style\ndescription: House rules\n---\n\nKeep the cold open.\n" } })).json.skill;
     for (const queued of scarlet.ctx.repos.tasks.select("project_id = ? AND state = 'queued'", [project.id])) await api("POST", `/tasks/${queued.id}/cancel`);

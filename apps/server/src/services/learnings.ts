@@ -243,7 +243,9 @@ export function learningCheckContext(ctx: Ctx, check: Task): LearningCheckContex
         ...(t.projectId !== asked.projectId && { elsewhere: true }) };
     });
   // A rule the editor declined is listed too, so it isn't offered again in other words.
+  // One the editor approved whose save failed before they dismissed it wasn't declined on its merits.
   const rules = ctx.repos.learnings.select("1=1", [], `created_at DESC, rowid DESC LIMIT ${KNOWN_RULES}`).reverse()
+    .filter(l => !(l.state === "declined" && l.approvedBy))
     .map(l => ({ rule: l.rule, skill: named(l.skillId), state: l.state === "saved" ? "saved" as const : l.state === "declined" ? "declined" as const : "offered" as const }));
   const offered = rulesFromDecisions(ctx);
   const decided = recentDecisions(ctx, RECENT_DECISIONS).reverse().map(d => {
@@ -283,54 +285,138 @@ function quotedFrom(skill: Skill, quotes: string[] | undefined): string[] | unde
   return kept.length ? kept : undefined;
 }
 
-/** A learning can insert the approved wording and remove passages the editor saw. The agent chooses where it fits.
+const QUOTE_PUNCT = new Set([",", ";", ":", ".", "(", ")", "-", "–", "—", "/", "&"]);
+const QUOTE_CONJ = new Set(["and", "or"]);
+
+/**
+ * An approved quotation may be removed whole, kept verbatim, or trimmed to keep its surviving words in order
+ * (for example trimming ", and tactile SFX" from a list and shifting the existing "and" before the last item).
+ * No words outside the quotation may be introduced.
+ */
+function isTrimmedQuote(quote: string[], slice: string[]): boolean {
+  if (slice.length === 0) return true;
+  if (slice.length > quote.length) return false;
+  if (slice.length === quote.length && quote.every((word, j) => slice[j] === word)) return true;
+  const quotePunct = new Set(quote.filter(t => QUOTE_PUNCT.has(t)));
+  const words: string[] = [];
+  for (const tok of slice) {
+    if (QUOTE_PUNCT.has(tok)) {
+      if (!quotePunct.has(tok) && tok !== "," && tok !== "." && tok !== ";" && tok !== ":") return false;
+    } else {
+      words.push(tok);
+    }
+  }
+  if (words.length === 0) return slice.length <= 1;
+  const qAnd = quote.filter(t => t === "and" || t === "&").length;
+  const qOr = quote.filter(t => t === "or").length;
+  const sAnd = words.filter(t => t === "and").length;
+  const sOr = words.filter(t => t === "or").length;
+  if (sAnd > qAnd || sOr > qOr) return false;
+  const qContent = quote.filter(t => !QUOTE_PUNCT.has(t) && !QUOTE_CONJ.has(t));
+  const sContent = words.filter(t => !QUOTE_CONJ.has(t));
+  if (sContent.length === 0) return false;
+  let qi = 0;
+  for (const word of sContent) {
+    while (qi < qContent.length && qContent[qi] !== word) qi++;
+    if (qi >= qContent.length) return false;
+    qi++;
+  }
+  return true;
+}
+
+/** A learning can insert the approved wording and remove or trim passages the editor saw. The agent chooses where it fits.
  * Compare prose tokens to allow Markdown emphasis, list markers, spacing and line wrapping around those edits. */
 export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft, learning: Learning): void {
   const tokens = (value: string): string[] => plain(value.replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+[.)]|>)[ \t]+/gm, ""))
     .match(/[\p{L}\p{M}\p{N}]+|[^\s]/gu) ?? [];
-  const at = (source: string[], index: number, passage: string[]) => passage.every((word, j) => source[index + j] === word);
+  const at = (source: string[], index: number, passage: string[]) =>
+    index + passage.length <= source.length && passage.every((word, j) => source[index + j] === word);
   const quotes = (learning.replaces ?? []).map(tokens).filter(q => q.length).sort((a, b) => b.length - a.length);
   const rule = tokens(learning.rule);
 
-  // Each original token must survive, except a quoted passage which can survive or be removed as one piece.
-  function matches(original: string[], revised: string[], insertRule: boolean) {
-    const pieces: { words: string[]; optional: boolean }[] = [];
-    for (let i = 0; i < original.length;) {
-      const quoted = quotes.find(passage => at(original, i, passage));
-      const words = quoted ?? [original[i]!];
-      pieces.push({ words, optional: !!quoted });
-      i += words.length;
-    }
-    // Match from both ends. At the insertion point the only space between the two matches must hold the rule.
-    const suffix = [revised.length];
-    for (let i = pieces.length - 1, end = revised.length; i >= 0; i--) {
-      const { words, optional } = pieces[i]!;
-      if (end >= words.length && at(revised, end - words.length, words)) end -= words.length;
-      else if (!optional) end = -1;
-      suffix.push(end);
-    }
-    if (suffix.at(-1) === 0) return !insertRule || revised.some((_, i) => at(revised, i, rule));
-    if (!insertRule) return false;
-    for (let i = 0, start = 0; i <= pieces.length; i++) {
-      const end = suffix[pieces.length - i]!;
-      if (at(revised, start, rule)) {
-        const afterRule = start + rule.length;
-        if (end === afterRule) return true;
-        // A sentence can share an existing full stop, or supply one for a rule the editor typed without punctuation.
-        if (rule.at(-1) === "." && end === afterRule - 1) return true;
-        if (rule.at(-1) !== "." && revised[afterRule] === "." && end === afterRule + 1) return true;
+  function matchesWithoutRule(fixed: string[][], quotedSpans: string[][], revised: string[]): boolean {
+    const memo = new Map<string, boolean>();
+    const canMatch = (j: number, pos: number, skipFirst: boolean): boolean => {
+      const key = `${j}:${pos}:${skipFirst ? 1 : 0}`;
+      const cached = memo.get(key);
+      if (cached !== undefined) return cached;
+      const f = skipFirst ? fixed[j]!.slice(1) : fixed[j]!;
+      let ok = false;
+      if (j === quotedSpans.length) {
+        ok = pos + f.length === revised.length && at(revised, pos, f);
+      } else {
+        const q = quotedSpans[j]!;
+        // Normal branch: unquoted run matches verbatim, approved quotation is removed, kept, or trimmed.
+        if (at(revised, pos, f)) {
+          const afterF = pos + f.length;
+          const maxNext = Math.min(revised.length, afterF + q.length);
+          for (let nextPos = afterF; nextPos <= maxNext; nextPos++) {
+            if (isTrimmedQuote(q, revised.slice(afterF, nextPos)) && canMatch(j + 1, nextPos, false)) {
+              ok = true;
+              break;
+            }
+          }
+        }
+        // Seam cleanup when a quoted passage is removed whole: drop empty "()" or a dangling "," / ";" right before it.
+        if (!ok && f.length > 0) {
+          const last = f.at(-1);
+          const fTrim = f.slice(0, -1);
+          if (last === "(" && fixed[j + 1]![0] === ")" && at(revised, pos, fTrim) && canMatch(j + 1, pos + fTrim.length, true)) {
+            ok = true;
+          } else if ((last === "," || last === ";") && at(revised, pos, fTrim) && canMatch(j + 1, pos + fTrim.length, false)) {
+            ok = true;
+          }
+        }
       }
-      const piece = pieces[i];
-      if (!piece) break;
-      if (at(revised, start, piece.words)) start += piece.words.length;
-      else if (!piece.optional) break;
-    }
-    return false;
+      memo.set(key, ok);
+      return ok;
+    };
+    return canMatch(0, 0, false);
   }
+
+  // Every unquoted token must survive verbatim; each approved quotation may be kept, removed, or trimmed in place.
+  function matches(original: string[], revised: string[], insertRule: boolean): boolean {
+    const spans: Array<[number, number]> = [];
+    for (let i = 0; i < original.length; i++) {
+      const quoted = quotes.find(passage => at(original, i, passage));
+      if (!quoted) continue;
+      const end = i + quoted.length;
+      const prev = spans.at(-1);
+      if (prev && i < prev[1]) prev[1] = Math.max(prev[1], end);
+      else spans.push([i, end]);
+    }
+    const fixed: string[][] = [];
+    const quotedSpans: string[][] = [];
+    let cursor = 0;
+    for (const [start, end] of spans) {
+      fixed.push(original.slice(cursor, start));
+      quotedSpans.push(original.slice(start, end));
+      cursor = end;
+    }
+    fixed.push(original.slice(cursor));
+
+    if (!insertRule) return matchesWithoutRule(fixed, quotedSpans, revised);
+
+    let hasRule = false;
+    for (let i = 0; i <= revised.length - rule.length; i++) {
+      if (!at(revised, i, rule)) continue;
+      hasRule = true;
+      const ends = [i + rule.length];
+      // A sentence can share an existing full stop, or supply one for a rule the editor typed without punctuation.
+      if (rule.at(-1) === ".") ends.push(i + rule.length - 1);
+      else if (revised[i + rule.length] === ".") ends.push(i + rule.length + 1);
+      for (const end of ends) {
+        const withoutRule = revised.slice(0, i).concat(revised.slice(end));
+        if (matchesWithoutRule(fixed, quotedSpans, withoutRule)) return true;
+      }
+    }
+    return hasRule && matchesWithoutRule(fixed, quotedSpans, revised);
+  }
+
   if (rule.length && matches(tokens(skill.description), tokens(draft.description), false)
       && matches(tokens(stripFrontmatter(skill.content)), tokens(draft.instructions), true)) return;
   throw conflict("unapproved_skill_rewrite",
-    "Save the rule in the editor’s approved wording, keeping the rest of the skill except for approved quotations. If another passage must change, quote it in your closing message for the editor to approve. If the rule needs different wording, ask the editor to reword it in Learnings.");
+    "Save the rule in the editor’s approved wording, keeping the rest of the skill except for approved quotations (which may be removed or trimmed). If another passage must change, quote it in your closing message for the editor to approve. If the rule needs different wording, ask the editor to reword it in Learnings.");
 }
 
 /** A rule normalized for duplicate checks: ignores case, quote styles, whitespace and trailing punctuation. */
@@ -356,14 +442,15 @@ export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningReque
   if (!skill) throw notFound(`a skill named "${body.skill}". Use skills_list to find the editor's skills`);
   const replaces = quotedFrom(skill, body.replaces);
   // The editor's decline stands: the same rule isn't put to them again for the same skill.
+  // If they had approved it and dismissed it only after saving failed, allow offering it again.
   const rule = ruleKey(body.rule);
   const forSkill = ctx.repos.learnings.select("json_extract(json, '$.skillId') = ?", [skill.id]);
-  if (forSkill.some(l => l.state === "declined" && ruleKey(l.rule) === rule))
+  if (forSkill.some(l => l.state === "declined" && !l.approvedBy && ruleKey(l.rule) === rule))
     throw conflict("declined", `The editor declined this rule for ${skill.name}. Don’t offer it again.`);
   const same = ctx.repos.learnings.select("project_id = ? AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id])
-    .find(l => ruleKey(l.rule) === rule);
+    .find(l => ruleKey(l.rule) === rule && !(l.state === "declined" && l.approvedBy));
   if (same) return { learning: same, skill: ctx.repos.skills.get(same.skillId) ?? skill };
-  const duplicate = forSkill.find(l => ruleKey(l.rule) === rule);
+  const duplicate = forSkill.find(l => l.state !== "declined" && ruleKey(l.rule) === rule);
   if (duplicate)
     throw conflict("already_offered", `This rule is already ${duplicate.state === "saved" ? "saved in" : "offered for"} ${skill.name}. Don’t offer it again.`);
   const alsoOffered = ctx.repos.learnings.count("project_id = ? AND state = 'suggested' AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id]);
