@@ -127,7 +127,11 @@ it("says where a style's transitions, sounds and color look come from when it ha
 
 it("plays a transition in the picture with its sound, then goes back to the graphics", async () => {
   await show();
+  const showing = () => picture().querySelector(".sg-viewer-showing")!.textContent;
+  expect(showing()).toBe("Overview");
   await press("Section push");
+  // The viewer says what the picture shows.
+  expect(showing()).toBe("Section push");
   expect(picture().querySelector(".sg-ab-stage")).not.toBeNull();
   expect(picture().querySelector(".graphics")).toBeNull();
   expect(row("Section push").classList.contains("is-active")).toBe(true);
@@ -140,6 +144,29 @@ it("plays a transition in the picture with its sound, then goes back to the grap
   expect(picture().querySelector(".sg-ab-stage")).toBeNull();
   expect(picture().querySelector(".graphics")).not.toBeNull();
   expect(row("Section push").classList.contains("is-active")).toBe(false);
+  expect(showing()).toBe("Overview");
+});
+
+it("sets the picture in a viewer, lit by the style's own preview, that says a click shows the overview full size", async () => {
+  await show();
+  // With no preview picture there is no light behind it, and no word about full size.
+  expect(picture().classList.contains("sg-viewer")).toBe(true);
+  expect(picture().querySelector(".sg-viewer-glow")).toBeNull();
+  expect(picture().querySelector(".sg-viewer-tip")).toBeNull();
+  // The description and the preview footage sit at the viewer's foot, under the picture.
+  const foot = picture().querySelector(".sg-viewer-foot")!;
+  expect(foot.querySelector(".style-guide-preview-caption")!.textContent).toBe("Dark editorial kit");
+  expect(foot.querySelector(".sg-backdrop-bar")).not.toBeNull();
+  expect(picture().querySelector(".sg-viewer-frame .graphics")).not.toBeNull();
+  await show({ glowUrl: "http://engine/preview.png", zoomable: true });
+  const glow = picture().querySelector<HTMLImageElement>(".sg-viewer-glow")!;
+  expect(glow.getAttribute("src")).toBe("http://engine/preview.png");
+  expect(glow.getAttribute("aria-hidden")).toBe("true");
+  expect(picture().querySelector(".sg-viewer-tip")!.textContent).toBe("Click the picture to see it full size");
+  // Only the overview opens full size, so the word goes while something else is in the picture.
+  await press("Warm studio");
+  expect(picture().querySelector(".sg-viewer-showing")!.textContent).toBe("Warm studio");
+  expect(picture().querySelector(".sg-viewer-tip")).toBeNull();
 });
 
 it("plays a sound on a press, replays on a second press without deselecting, and stops when clicking outside", async () => {

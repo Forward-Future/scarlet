@@ -254,6 +254,8 @@ export function StyleStage({
   disabled,
   player,
   graphics,
+  glowUrl,
+  zoomable = false,
   onSave,
   onGuideUpdated,
 }: {
@@ -262,6 +264,10 @@ export function StyleStage({
   player: StyleSoundPlayer;
   /** The style's graphics preview, which the picture shows whenever no row is playing or showing in it. */
   graphics: ReactNode;
+  /** The style's preview picture, blurred behind the viewer's picture as a soft light in the style's own colours. */
+  glowUrl?: string;
+  /** Whether a click on the overview opens it full size, which the viewer says while the overview shows. */
+  zoomable?: boolean;
   onSave(patch: Pick<UpdateStyleGuideRequest, "transitions" | "graphics" | "sounds" | "colorLook">): Promise<void>;
   onGuideUpdated(next: StyleGuideRecord): void;
 }) {
@@ -426,6 +432,9 @@ export function StyleStage({
   const playingSound = Boolean(soundRow && player.playingId === soundRow);
   const hasSelection = Boolean(playback.transition || shownGraphic || showingLook || playingSound);
   const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
+  /** What the picture shows, said at the viewer's top. */
+  const showingName = playback.transition?.name ?? shownGraphic?.name ?? (showingLook ? look?.name || "Camera look" : "Overview");
+  const showingOverview = !playback.transition && !shownGraphic && !showingLook;
   const backdropPosterUrl = guide?.previewBackdrop
     ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "poster", guide.previewBackdrop.updatedAt)
     : undefined;
@@ -637,21 +646,36 @@ export function StyleStage({
 
   return (
     <div ref={shellRef} className={`sg-stage-shell ${holds > 0 ? "has-list" : ""}`}>
-      <div className="style-guide-preview-stage">
-        {playback.transition
-          ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
-          : shownGraphic && guide
-            ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
-            : showingLook
-              ? <ColorLookPreview look={look} backdropUrl={backdropPosterUrl} />
-              : graphics}
-        {guide?.description && <p className="style-guide-preview-caption">{guide.description}</p>}
+      {/* A viewer round the picture: what it shows at the top, the picture as large as fits, lit softly by the style's
+          own preview, and the style's description and preview footage at its foot (the editor chose it on 2026-12-03). */}
+      <div className="style-guide-preview-stage sg-viewer">
+        <div className="sg-viewer-head">
+          <span className="sg-viewer-showing">{showingName}</span>
+          {zoomable && showingOverview && <span className="sg-viewer-tip">Click the picture to see it full size</span>}
+        </div>
+        <div className="sg-viewer-mid">
+          <div className="sg-viewer-pic">
+            {glowUrl && <img className="sg-viewer-glow" src={glowUrl} alt="" aria-hidden="true" />}
+            <div className="sg-viewer-frame">
+              {playback.transition
+                ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
+                : shownGraphic && guide
+                  ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
+                  : showingLook
+                    ? <ColorLookPreview look={look} backdropUrl={backdropPosterUrl} />
+                    : graphics}
+            </div>
+          </div>
+        </div>
         {guide && (
-          <PreviewBackdropBar
-            guide={guide}
-            disabled={locked}
-            onBackdropChanged={handleBackdropChanged}
-          />
+          <div className="sg-viewer-foot">
+            {guide.description && <p className="style-guide-preview-caption">{guide.description}</p>}
+            <PreviewBackdropBar
+              guide={guide}
+              disabled={locked}
+              onBackdropChanged={handleBackdropChanged}
+            />
+          </div>
         )}
       </div>
 
