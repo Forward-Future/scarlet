@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { AimHostContext, AimRow } from "./AimRow";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AimHostContext, AimRow, AimWords } from "./AimRow";
 
 let container: HTMLElement, host: HTMLElement, root: Root;
 beforeEach(() => {
@@ -28,4 +28,34 @@ it("draws the open row's number and words on the message box's line, and nothing
   expect(host.textContent).toBe("");
   await act(async () => root.render(rows("wrap", null)));
   expect([host.textContent, container.textContent]).toEqual(["", "captionswrap"]);
+});
+
+it("opens words the line is too narrow for on a click, folds them on the next, and leaves the cursor in the message", async () => {
+  const tooLong = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(36);
+  try {
+    const text = "Added Charles Hoskinson's post as a card over the picture";
+    const line = (on: boolean) => <AimHostContext.Provider value={host}><AimRow on={on}><AimWords text={text} /></AimRow></AimHostContext.Provider>;
+    await act(async () => root.render(line(true)));
+    const words = () => host.querySelector<HTMLButtonElement>("button.composer-aim-words")!;
+    expect(words().textContent).toBe(text);
+    // Resting on them says them whole too.
+    expect([words().disabled, words().getAttribute("aria-expanded"), words().title]).toEqual([false, "false", text]);
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    await act(async () => { words().dispatchEvent(press); words().click(); });
+    expect(press.defaultPrevented).toBe(true);
+    expect([words().getAttribute("aria-expanded"), words().title]).toEqual(["true", ""]);
+    await act(async () => words().click());
+    expect(words().getAttribute("aria-expanded")).toBe("false");
+    // The next edit's words start folded.
+    await act(async () => words().click());
+    await act(async () => root.render(line(false)));
+    await act(async () => root.render(line(true)));
+    expect(words().getAttribute("aria-expanded")).toBe("false");
+  } finally { tooLong.mockRestore(); }
+});
+
+it("gives words that fit nothing to press", async () => {
+  await act(async () => root.render(<AimWords text="Captions" />));
+  const words = container.querySelector<HTMLButtonElement>("button.composer-aim-words")!;
+  expect([words.disabled, words.hasAttribute("aria-expanded"), words.hasAttribute("title")]).toEqual([true, false, false]);
 });
