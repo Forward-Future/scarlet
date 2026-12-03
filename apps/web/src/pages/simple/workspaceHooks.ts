@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { isPublishedCall, makeStagedCutMapper, type Change, type Timeline } from "@scarlet/timeline";
+import { isPublishedCall, makeStagedCutMapper, type Change, type MediaAsset, type Project, type Timeline } from "@scarlet/timeline";
 import { ScarletApiError, type Task, type ThreadEdit } from "@scarlet/shared";
 import { appLog } from "../../lib/appLog";
-import { api, errorMessage, UNEXPLAINED } from "../../lib/client";
+import { activeDevice, api, errorMessage, UNEXPLAINED } from "../../lib/client";
+import { deviceName } from "../../lib/deviceScope";
+import { buildWorkspaceSnapshot, captureFrameDataUrl, frameSourceAtPlayhead, loadRemoteSnapshot, saveRemoteSnapshot } from "../../lib/remoteSnapshot";
+import type { RailStore } from "./railStore";
 import { editKindWord } from "../../lib/editKind";
 import type { Moment } from "../../lib/editMoments";
 import { distinctClock, parseTimestamp } from "../../lib/format";
@@ -526,4 +529,97 @@ export function useChatAutoFollow(
       mutationObserver?.disconnect();
     };
   }, [chat, follow]);
+}
+
+/**
+ * Keep a compact, offline-ready snapshot of the workspace whenever a project hosted on another computer is open.
+ * Next time Scarlet opens on this remote project while reconnecting, it renders this remembered state greyed out
+ * behind the Reconnecting panel instead of looking frozen on a generic splash screen.
+ */
+export function useRemoteWorkspaceSnapshot(args: {
+  project: Project;
+  timeline: Timeline | null;
+  media: readonly MediaAsset[];
+  threads: readonly Thread[];
+  rail: RailStore;
+  marks: ReadonlyArray<{ time: number; need?: boolean }>;
+  reviewStatus?: "loading" | "error";
+}) {
+  const { project, timeline, media, threads, rail, marks, reviewStatus } = args;
+  const deviceId = activeDevice;
+  const latest = useRef(args);
+  latest.current = args;
+  const posterRef = useRef<{ projectKey: string; frameKey?: string; dataUrl?: string }>({ projectKey: "" });
+  const projectKey = `${deviceId}:${project.id}`;
+  if (deviceId && posterRef.current.projectKey !== projectKey) {
+    posterRef.current = {
+      projectKey,
+      dataUrl: loadRemoteSnapshot(deviceId, project.id)?.posterDataUrl,
+    };
+  }
+
+  const flush = useRef<() => void>(() => {});
+  flush.current = () => {
+    if (!deviceId) return;
+    const cur = latest.current;
+    // Wait until edit history has finished loading so we never overwrite remembered turns/edits with empty arrays.
+    if (cur.reviewStatus) return;
+    const view = cur.rail.view();
+    saveRemoteSnapshot(buildWorkspaceSnapshot({
+      deviceId,
+      deviceName: deviceName(deviceId),
+      project: cur.project,
+      timeline: cur.timeline,
+      media: cur.media,
+      threads: cur.threads,
+      rail: {
+        need: view.need,
+        optional: view.optional,
+        working: view.display.working,
+        done: view.display.done,
+        youRows: view.display.sections.you,
+        marks: cur.marks,
+      },
+      playhead: usePlayerStore.getState().time,
+      posterDataUrl: posterRef.current.dataUrl,
+    }));
+  };
+
+  // Save whenever project, timeline, turns, or rail rows settle, and immediately when hiding/unmounting.
+  useEffect(() => {
+    if (!deviceId || reviewStatus) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => { timer = undefined; flush.current(); }, 350);
+    };
+    schedule();
+    const unsubRail = rail.subscribe(schedule);
+    const onHide = () => { if (document.visibilityState === "hidden") flush.current(); };
+    const onPageHide = () => flush.current();
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsubRail();
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
+      flush.current();
+    };
+  }, [deviceId, project, timeline, media, threads, marks, rail, reviewStatus]);
+
+  // Capture a compact JPEG of the current video frame once per clip/timestamp so the greyed-out player shows real footage.
+  const source = deviceId && !reviewStatus ? frameSourceAtPlayhead(timeline, media, usePlayerStore.getState().time) : null;
+  const frameKey = source ? `${source.mediaId}:${source.time}` : "";
+  useEffect(() => {
+    if (!deviceId || !source || !frameKey || posterRef.current.frameKey === frameKey) return;
+    const controller = new AbortController();
+    const url = api.frameUrl(source.mediaId, source.time, 480);
+    void captureFrameDataUrl(url, controller.signal).then(dataUrl => {
+      if (controller.signal.aborted || !dataUrl) return;
+      posterRef.current = { projectKey, frameKey, dataUrl };
+      flush.current();
+    });
+    return () => controller.abort();
+  }, [deviceId, projectKey, frameKey]); // eslint-disable-line react-hooks/exhaustive-deps
 }

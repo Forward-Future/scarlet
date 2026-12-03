@@ -15,7 +15,10 @@ import { ExportStarNotice } from "./ExportStarNotice";
 import { ShortcutsModal } from "./ShortcutsModal";
 import { StartupRecovery } from "./StartupRecovery";
 import { BootSplash, startup } from "./BootSplash";
-import { captureProjectPlace } from "../../lib/updatePlace";
+import { RemoteReconnectView } from "./RemoteReconnectView";
+import { deviceName, projectDevice } from "../../lib/deviceScope";
+import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
+import { captureProjectPlace, rememberProject } from "../../lib/updatePlace";
 
 /** How long the startup screen may stay before we admit something is wrong and offer logs. */
 const SLOW_START_MS = 45_000;
@@ -154,7 +157,26 @@ export function AppShell() {
   );
   // On startup the engine is still booting, so "offline" is expected: the startup screen stays instead of an error.
   // An engine replaced later takes the window for a moment too, and the screen says what that is.
-  if (status !== "ready" || returning || (library && !startup.done)) return <BootSplash line={startup.done ? "Reconnecting to Scarlet…" : undefined} />;
+  // When opening a project hosted on another computer, show its greyed-out remembered state and Reconnecting screen
+  // right away (with an option to go to Projects) instead of looking stuck on the generic startup splash.
+  if (status !== "ready" || returning || (library && !startup.done)) {
+    const remoteDevice = projectDevice(location.pathname, location.search);
+    const remoteMatch = remoteDevice ? /^\/p\/([^/]+)/.exec(location.pathname) : null;
+    if (remoteDevice && remoteMatch?.[1]) {
+      const remoteProjectId = decodeURIComponent(remoteMatch[1]);
+      return (
+        <RemoteReconnectView
+          deviceId={remoteDevice}
+          deviceName={deviceName(remoteDevice)}
+          projectId={remoteProjectId}
+          status={startup.done ? "reconnecting" : "connecting"}
+          snapshot={loadRemoteSnapshot(remoteDevice, remoteProjectId)}
+          onGoToProjects={() => rememberProject(null)}
+        />
+      );
+    }
+    return <BootSplash line={startup.done ? "Reconnecting to Scarlet…" : undefined} />;
+  }
 
   return (
     <div className="h-full flex flex-col">

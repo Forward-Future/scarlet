@@ -1,5 +1,6 @@
 import { deviceCall } from "../../lib/linkedDevices";
 import { projectAddress } from "../../lib/deviceScope";
+import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
 import type { ImportSource } from "../../components/media/importQueue";
 import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
@@ -166,7 +167,9 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       e.preventDefault();
       checkbox.current?.focus();
       onSelect(e.shiftKey);
+      return;
     }
+    if (p.device) seedRemoteProjectHint(p.device.id, p.device.name, p);
   }
   const deviceName = here ? p.device?.name ?? here.name : "";
   const deviceLabel = here ? `${deviceName}${p.offline ? " · Offline" : ""}` : "";

@@ -87,6 +87,8 @@ interface ProjectState {
   trashedProject: TrashedProject | null;
   status: Status;
   error: string | null;
+  errorStatus: number | null;
+  errorCode: string | null;
   /** `tries` is the store's own: which try this is at reading the open project again, after a read of it failed. */
   load(id: string, tries?: number): Promise<void>;
   refreshHead(projectId?: string): Promise<void>;
@@ -394,6 +396,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     trashedProject: null,
     status: "idle",
     error: null,
+    errorStatus: null,
+    errorCode: null,
     async load(id, tries = 0) {
       // Whatever reads a project takes over from a wait to read one again, or to read its timeline again.
       dropReadAgain();
@@ -403,7 +407,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const request = ++projectLoad;
       const same = get().current?.id === id;
       if (!same) {
-        set({ status: "loading", error: null, current: null, trashedProject: null });
+        set({ status: "loading", error: null, errorStatus: null, errorCode: null, current: null, trashedProject: null });
       }
       const pending = { id, events: [] as WsEvent[], imports: [] as MediaAsset[] };
       opening = pending;
@@ -427,7 +431,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         // A fresh read replaces the snapshot held. A rename or a filing still on its way stays on top of it.
         const project = heldProject.resetOnLoad(id, detail.project, readAt, !!prev);
         set({
-          status: "ready", error: null,
+          status: "ready", error: null, errorStatus: null, errorCode: null,
           current: {
             id, project, timeline: sameVersion(prev?.timeline, detail.timeline), media: detail.project.media,
             changes: prev?.changes ?? [], notes: prev?.notes ?? [], learnings: prev?.learnings, tasks: prev?.tasks ?? [], renders: [],
@@ -509,7 +513,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           trashedProject = trash?.projects.find((project) => project.id === id) ?? null;
         }
         const message = errorMessage(err);
-        set({ status: "error", error: message, trashedProject, current: trashedProject ? null : get().current });
+        const errorStatus = err instanceof ScarletApiError ? err.status : null;
+        const errorCode = err instanceof ScarletApiError ? err.code : null;
+        set({ status: "error", error: message, errorStatus, errorCode, trashedProject, current: trashedProject ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
           replayPending();
           patch(id, d => ({ reviewStatus: d.reviewStatus ? "error" : undefined, reviewError: message }));

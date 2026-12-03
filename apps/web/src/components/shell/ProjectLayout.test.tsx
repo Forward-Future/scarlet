@@ -4,7 +4,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { ScarletApiError } from "@scarlet/shared";
 import { api } from "../../lib/client";
+import { rememberDevice } from "../../lib/deviceScope";
+import { saveRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { useProjectStore } from "../../stores/project";
 import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
@@ -142,5 +145,74 @@ it("ends hold-to-talk on a custom ⌘ shortcut when ⌘ is let go, and when the 
     expect(useUiStore.getState().voiceHold).toBe(false);
   } finally {
     await act(() => root.unmount());
+  }
+});
+
+it("shows the remembered state greyed out with Reconnecting and Go to Projects while opening a remote project, and handles genuine remote 404s", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  const deviceId = "11111111-1111-4111-8111-111111111111";
+  const projectId = "prj_remote_1";
+  rememberDevice({ id: deviceId, name: "Mac Studio" });
+  saveRemoteSnapshot({
+    version: 1,
+    savedAt: Date.now(),
+    deviceId,
+    deviceName: "Mac Studio",
+    projectId,
+    projectName: "Remote Documentary",
+    aspect: "16:9",
+    width: 1920,
+    height: 1080,
+    duration: 30,
+    playhead: 8,
+    hasMedia: true,
+    full: true,
+    turns: [{ id: "t1", prompt: "Trim the intro", reply: "Trimmed 3 seconds." }],
+    needsCount: 1,
+    needsRows: [{ key: "r1", time: "0:08", label: "Intro trim", needs: true }],
+    safeCount: 0,
+    workingCount: 0,
+    doneCount: 1,
+    clips: [{ start: 0, end: 30 }],
+    marks: [{ time: 8, need: true }],
+  });
+
+  // 1. Slow/offline remote computer keeps the remembered state greyed out with Reconnecting and Go to Projects.
+  const offlineErr = new ScarletApiError(503, "device_offline", "Mac Studio is offline.");
+  const loadMock = vi.fn(async () => {
+    useProjectStore.setState({ status: "error", error: offlineErr.message, errorStatus: 503, errorCode: "device_offline", current: null, trashedProject: null });
+  });
+  useProjectStore.setState({ load: loadMock, status: "loading", error: null, errorStatus: null, errorCode: null, current: null, trashedProject: null });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={[`/p/${projectId}?device=${deviceId}`]}>
+        <Routes>
+          <Route path="/" element={<p>Projects home</p>} />
+          <Route path="/p/:id" element={<ProjectLayout />}>
+            <Route index element={<Destination />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    ));
+    expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Trim the intro");
+    expect(container.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Intro trim");
+    expect(container.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
+    expect(container.querySelector(".remote-reconnect-card")?.textContent).toContain("Remote Documentary");
+    expect(container.querySelector(".remote-reconnect-card")?.textContent).toContain("Mac Studio appears offline");
+    expect(container.querySelector('a[href="/"]')?.textContent).toBe("Go to Projects");
+
+    // 2. A genuine 404 from a reachable remote computer shows the not-found error instead of reconnecting forever.
+    await act(async () => {
+      useProjectStore.setState({ status: "error", error: "Project not found.", errorStatus: 404, errorCode: "not_found", current: null, trashedProject: null });
+    });
+    expect(container.querySelector(".remote-reconnect-card")).toBeNull();
+    expect(container.textContent).toContain("Couldn’t open the project");
+    expect(container.textContent).toContain("Project not found.");
+  } finally {
+    await act(() => root.unmount());
+    localStorage.clear();
   }
 });
