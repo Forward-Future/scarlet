@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,11 +52,22 @@ type Config struct {
 	Logf                                      func(string, ...any)
 }
 
+type whoEntry struct {
+	stableID  string
+	keyExpiry time.Time
+	checkedAt time.Time
+}
+
 type Node struct {
 	cfg Config
 	srv *tsnet.Server
 	lc  *local.Client
 	ln  net.Listener
+
+	mu           sync.RWMutex
+	allowedIPs   map[string]struct{}
+	allowedUntil time.Time
+	whoCache     map[string]whoEntry
 }
 
 type Peer struct {
@@ -116,12 +128,50 @@ func Start(cfg Config) (*Node, error) {
 		srv.Close()
 		return nil, err
 	}
-	n := &Node{cfg: cfg, srv: srv, lc: lc, ln: ln}
+	n := &Node{
+		cfg:        cfg,
+		srv:        srv,
+		lc:         lc,
+		ln:         ln,
+		allowedIPs: map[string]struct{}{},
+		whoCache:   map[string]whoEntry{},
+	}
 	go n.serve()
 	return n, nil
 }
 
 func (n *Node) Close() error { return n.srv.Close() }
+
+func (n *Node) clearCaches() {
+	n.mu.Lock()
+	n.allowedIPs = map[string]struct{}{}
+	n.allowedUntil = time.Time{}
+	n.whoCache = map[string]whoEntry{}
+	n.mu.Unlock()
+}
+
+func (n *Node) cacheAllowedPeers(peers []Peer) {
+	ips := make(map[string]struct{}, len(peers)*2)
+	for _, p := range peers {
+		for _, ip := range p.IPs {
+			ips[ip] = struct{}{}
+		}
+	}
+	n.mu.Lock()
+	n.allowedIPs = ips
+	n.allowedUntil = time.Now().Add(30 * time.Second)
+	n.mu.Unlock()
+}
+
+func (n *Node) isCachedAllowedIP(host string) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if time.Now().After(n.allowedUntil) {
+		return false
+	}
+	_, ok := n.allowedIPs[host]
+	return ok
+}
 
 func (n *Node) Status(ctx context.Context) (Status, error) {
 	st, err := n.lc.Status(ctx)
@@ -130,6 +180,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 	}
 	out := Status{State: st.BackendState, AuthURL: st.AuthURL, Peers: []Peer{}}
 	if st.Self == nil || st.BackendState != "Running" || st.Self.UserID == 0 {
+		n.clearCaches()
 		return out, nil
 	}
 	user := st.Self.UserID
@@ -155,6 +206,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		seen := p.LastSeen
 		out.Peers = append(out.Peers, view(p.ID, p.HostName, p.OS, p.TailscaleIPs, p.Online, &seen))
 	}
+	n.cacheAllowedPeers(out.Peers)
 	return out, nil
 }
 
@@ -184,10 +236,22 @@ func (n *Node) Login(ctx context.Context) (Status, error) {
 }
 
 func (n *Node) Logout(ctx context.Context) (Status, error) {
+	n.clearCaches()
 	if err := n.lc.Logout(ctx); err != nil {
 		return Status{}, err
 	}
 	return n.Status(ctx)
+}
+
+func enableKeepAlive(conn net.Conn) {
+	type keepAliver interface {
+		SetKeepAlive(bool) error
+		SetKeepAlivePeriod(time.Duration) error
+	}
+	if ka, ok := conn.(keepAliver); ok {
+		_ = ka.SetKeepAlive(true)
+		_ = ka.SetKeepAlivePeriod(20 * time.Second)
+	}
 }
 
 // Dial reaches another Scarlet in the same account. Anything else in the account, or outside it, is refused.
@@ -196,18 +260,66 @@ func (n *Node) Dial(ctx context.Context, addr string) (net.Conn, error) {
 	if err != nil || port != fmt.Sprint(LinkPort) {
 		return nil, errors.New("not a Scarlet address")
 	}
-	st, err := n.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range st.Peers {
-		for _, ip := range p.IPs {
-			if ip == host {
-				return n.srv.Dial(ctx, "tcp", addr)
+	if !n.isCachedAllowedIP(host) {
+		st, err := n.Status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		allowed := false
+		for _, p := range st.Peers {
+			for _, ip := range p.IPs {
+				if ip == host {
+					allowed = true
+					break
+				}
+			}
+			if allowed {
+				break
 			}
 		}
+		if !allowed {
+			return nil, errors.New("not one of this account's computers running Scarlet")
+		}
 	}
-	return nil, errors.New("not one of this account's computers running Scarlet")
+	conn, err := n.srv.Dial(ctx, "tcp", addr)
+	if err == nil {
+		enableKeepAlive(conn)
+	}
+	return conn, err
+}
+
+func (n *Node) authorizeRemote(ctx context.Context, remoteAddr string) (string, bool) {
+	now := time.Now()
+	n.mu.RLock()
+	cached, ok := n.whoCache[remoteAddr]
+	n.mu.RUnlock()
+	if ok && now.Sub(cached.checkedAt) < 15*time.Second && (cached.keyExpiry.IsZero() || cached.keyExpiry.After(now)) {
+		return cached.stableID, true
+	}
+
+	whoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	who, err := n.lc.WhoIs(whoCtx, remoteAddr)
+	self, serr := n.lc.StatusWithoutPeers(whoCtx)
+	cancel()
+	if err != nil || serr != nil || who.Node == nil || self.Self == nil ||
+		self.Self.UserID == 0 || who.Node.User != self.Self.UserID ||
+		who.Node.StableID == "" ||
+		(!who.Node.KeyExpiry.IsZero() && who.Node.KeyExpiry.Before(now)) ||
+		!who.Node.Hostinfo.Valid() || !strings.HasPrefix(strings.ToLower(who.Node.Hostinfo.Hostname()), Prefix) {
+		n.mu.Lock()
+		delete(n.whoCache, remoteAddr)
+		n.mu.Unlock()
+		return "", false
+	}
+
+	stableID := string(who.Node.StableID)
+	n.mu.Lock()
+	if len(n.whoCache) >= 256 {
+		n.whoCache = map[string]whoEntry{}
+	}
+	n.whoCache[remoteAddr] = whoEntry{stableID: stableID, keyExpiry: who.Node.KeyExpiry, checkedAt: now}
+	n.mu.Unlock()
+	return stableID, true
 }
 
 // serve answers the other computers: each request goes on to the engine's link server, tagged with the computer it
@@ -225,23 +337,16 @@ func (n *Node) serve() {
 	}
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		IdleTimeout:       5 * time.Minute,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Del("X-Scarlet-Net")
 			r.Header.Del("X-Scarlet-Computer")
-			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-			who, err := n.lc.WhoIs(ctx, r.RemoteAddr)
-			self, serr := n.lc.StatusWithoutPeers(ctx)
-			cancel()
-			if err != nil || serr != nil || who.Node == nil || self.Self == nil ||
-				self.Self.UserID == 0 || who.Node.User != self.Self.UserID ||
-				who.Node.StableID == "" ||
-				(!who.Node.KeyExpiry.IsZero() && who.Node.KeyExpiry.Before(time.Now())) ||
-				!who.Node.Hostinfo.Valid() || !strings.HasPrefix(strings.ToLower(who.Node.Hostinfo.Hostname()), Prefix) {
+			stableID, ok := n.authorizeRemote(r.Context(), r.RemoteAddr)
+			if !ok {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			r.Header.Set("X-Scarlet-Computer", string(who.Node.StableID))
+			r.Header.Set("X-Scarlet-Computer", stableID)
 			proxy.ServeHTTP(w, r)
 		}),
 	}

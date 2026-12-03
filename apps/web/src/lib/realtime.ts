@@ -82,6 +82,9 @@ export function dispatchWsEvent(ev: WsEvent) {
     case "youtube.upload.updated":
       useYouTubeStore.getState().applyUpload(ev.upload);
       return;
+    case "devices.updated":
+      window.dispatchEvent(new Event("scarlet:device-change"));
+      return;
     case "notification":
       // The window shows no list of notifications.
       return;

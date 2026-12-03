@@ -85,3 +85,25 @@ it("keeps the Offline notice and Reconnect status unclipped for long computer na
   expect(studioCss).toMatch(/\.project-review\s*\{[^}]*min-width:\s*0/);
   expect(studioCss).toMatch(/\.grid\s+\.project-link\s*\{[^}]*minmax\(0,\s*1fr\)\s+auto/);
 });
+
+it("shows Reconnecting… instead of Offline or Reconnect while connecting to another computer", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, pendingChanges: 2, device: studio, offline: false, reconnecting: true };
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} homes={[here]} refresh={() => {}} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  expect(el.textContent).toContain("Mac Studio · Reconnecting…");
+  expect(el.textContent).toContain("Reconnecting…");
+  expect(el.textContent).not.toContain("Offline");
+  expect(button("Reconnect")).toBeUndefined();
+  expect(el.querySelector(".device-reconnecting-card")).not.toBeNull();
+  expect(el.querySelector(".device-offline")).toBeNull();
+  expect(el.querySelector("a.project-link")).toBeNull();
+
+  // Once connected, it becomes clickable again with its review badge.
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={{ ...project, reconnecting: false }} here={here} homes={[here, studio]} refresh={() => {}} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  expect(el.textContent).not.toContain("Reconnecting…");
+  expect(el.querySelector("a.project-link")).not.toBeNull();
+  expect(el.textContent).toContain("2 need you");
+});

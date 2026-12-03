@@ -129,6 +129,14 @@ func TestSameAccountLinks(t *testing.T) {
 	if line := <-gotA; line != a.cfg.Token+" "+stA.Peers[0].ID+"|ping" {
 		t.Fatalf("engine got %q", line)
 	}
+	// A second request over the same persistent connection reuses it and still strips forged headers.
+	status2, reply2 := call(t, conn, map[string]string{"X-Scarlet-Computer": "forged-2", "X-Scarlet-Net": "wrong"})
+	if status2 != 200 || reply2 != "pong" {
+		t.Fatalf("keep-alive reply %d %q", status2, reply2)
+	}
+	if line := <-gotA; line != a.cfg.Token+" "+stA.Peers[0].ID+"|ping" {
+		t.Fatalf("engine got %q on reused conn", line)
+	}
 	if _, err := b.Dial(ctx, "8.8.8.8:43872"); err == nil {
 		t.Fatal("dialled outside the account")
 	}
