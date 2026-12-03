@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - You can approve a learning in a project that’s on another of your computers. Before, it said the rule belonged to that computer’s settings.
 - When Scarlet finishes, it sums up what it did in one short, plain sentence instead of a paragraph.
+- Voices sound clearer in the player and in High exports, without the roughness the old sound compression added.
 - Settings › Kits is much simpler: pictures of your looks, one line on what goes in your kit, and Save. Press Change to choose what goes in.
 - The player has a mute button beside the playback speed. It silences only the player, never your video or an export.
 - In Settings › Shortcuts, presets now sit right above the list of keys, and the note describing each preset’s keys is gone.

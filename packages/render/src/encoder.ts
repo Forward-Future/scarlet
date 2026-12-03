@@ -1,7 +1,12 @@
 import { FFMPEG_BASE_ARGS, FfmpegError, failureReason, ffmpegEncoders, fnum, logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 
-export const PROGRAM_AUDIO_BITRATE = "192k";
+/**
+ * The player's preview and a High export. FFmpeg's AAC encoder changes the 3–12 kHz of a voice about 20 dB more at 128 kb/s
+ * than at 256, where it was the largest change to the sound in a preview the editor found distorted (2026-12-03).
+ */
+export const PROGRAM_AUDIO_BITRATE = "256k";
 export const BEST_AUDIO_BITRATE = "320k";
+/** A Compressed export, where a small file is what the editor asked for. */
 export const COMPRESSED_AUDIO_BITRATE = "128k";
 export const PROXY_AUDIO_BITRATE = "96k";
 
