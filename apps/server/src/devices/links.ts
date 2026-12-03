@@ -177,6 +177,7 @@ export class DeviceLinks {
     const device = { id: this.id, name: this.name };
     if (!this.factory) return { state: "unavailable", device, peers: [] };
     if (!this.signedIn()) return { state: "off", device, peers: [] };
+    if (!this.net && this.opening) await this.opening.catch(() => {});
     await this.refresh();
     const st = this.last;
     if (st.state === "Running") return { state: "on", account: st.account, device, peers: this.computers() };
@@ -339,7 +340,9 @@ export class DeviceLinks {
   }
 
   private async connection(id: string, signal?: AbortSignal) {
-    if (!this.signedIn() || !this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
+    if (!this.signedIn()) throw conflict("devices_off", "Sign in to reach your other computers.");
+    if (!this.net) await this.start();
+    if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
     const row = this.row(id);
     if (!row || row.removed) throw notFound("Linked computer");
     let peer = this.present().get(row.node);

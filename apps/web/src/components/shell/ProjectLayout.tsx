@@ -1,8 +1,10 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { ScarletApiError, type TrashedProject } from "@scarlet/shared";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ScarletApiError, type LinkedDevicesView, type TrashedProject } from "@scarlet/shared";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, api, errorMessage } from "../../lib/client";
-import { reconnectDevice } from "../../lib/linkedDevices";
+import { deviceName, projectDevice, rememberDevice } from "../../lib/deviceScope";
+import { deviceCall, devicesAvailable, reconnectDevice } from "../../lib/linkedDevices";
+import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { useHotkeys } from "../../lib/hotkeys";
 import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
 import { player } from "../../lib/player";
@@ -19,6 +21,8 @@ import { DesktopAgents } from "./DesktopSettings";
 import { ModelSettings } from "./ModelSettings";
 import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
+import { openExternal } from "./ReconnectButton";
+import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
 
 const SkillCreator = lazy(async () => ({ default: (await import("../../pages/SkillEditorPage")).SkillEditorPage }));
 
@@ -60,11 +64,220 @@ function TrashedProjectView({ project }: { project: TrashedProject }) {
   );
 }
 
+/** A 404 from a reachable remote computer means the project itself is gone, not a connection drop. */
+function isRemoteConnectivityError(errorStatus: number | null, errorCode: string | null, error: string | null): boolean {
+  if ((errorStatus === 404 || errorCode === "not_found") && !/Linked computer/i.test(error ?? "")) return false;
+  return true;
+}
+
+function useRemoteReconnect(args: {
+  deviceId: string;
+  projectId: string;
+  active: boolean;
+  loadStatus: "idle" | "loading" | "ready" | "error";
+  errorCode: string | null;
+  errorStatus: number | null;
+  reload: () => Promise<void>;
+}) {
+  const { deviceId, projectId, active, loadStatus, errorCode, errorStatus, reload } = args;
+  const [status, setStatus] = useState<RemoteReconnectStatus>("connecting");
+  const [hostName, setHostName] = useState(() => (deviceId ? deviceName(deviceId) : ""));
+  const [lastSeen, setLastSeen] = useState<string | undefined>();
+  const [authURL, setAuthURL] = useState<string | undefined>();
+  const [detail, setDetail] = useState<string | undefined>();
+  const [retrying, setRetrying] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
+  useEffect(() => {
+    setStatus("connecting");
+    setHostName(deviceId ? deviceName(deviceId) : "");
+    setLastSeen(undefined);
+    setAuthURL(undefined);
+    setDetail(undefined);
+    setFeedback("");
+  }, [deviceId, projectId]);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  const applyView = useCallback((view: LinkedDevicesView): { online: boolean; nextDelayMs?: number } => {
+    view.peers.forEach(rememberDevice);
+    const peer = view.peers.find(p => p.id === deviceId);
+    if (peer?.name) setHostName(peer.name);
+    setLastSeen(peer?.lastSeen);
+    setAuthURL(view.authURL);
+    if (view.state === "off" || view.state === "unavailable") {
+      setStatus("off");
+      setDetail(undefined);
+      return { online: false };
+    }
+    if (view.state === "signingIn") {
+      setStatus("signingIn");
+      setDetail(undefined);
+      return { online: false, nextDelayMs: 2000 };
+    }
+    if (view.state === "starting") {
+      setStatus("reconnecting");
+      setDetail("Starting connection to your other computers…");
+      return { online: false, nextDelayMs: 1500 };
+    }
+    if (!peer) {
+      setStatus("removed");
+      setDetail(undefined);
+      return { online: false };
+    }
+    if (!peer.online) {
+      setStatus("offline");
+      setDetail(undefined);
+      return { online: false, nextDelayMs: 3500 };
+    }
+    setStatus("reconnecting");
+    setDetail(undefined);
+    return { online: true, nextDelayMs: 2500 };
+  }, [deviceId]);
+
+  // Whenever the initial remote load fails due to connectivity, inspect device link state and keep retrying cleanly.
+  useEffect(() => {
+    if (!active || !deviceId || loadStatus !== "error") return;
+    let live = true;
+    let timer: number | undefined;
+    let tries = 0;
+    let offlinePolls = 0;
+    let wasNotOnline = false;
+
+    const fallbackState = () => {
+      if (errorCode === "devices_off") { setStatus("off"); return undefined; }
+      if (errorStatus === 404) { setStatus("removed"); return undefined; }
+      setStatus(errorCode === "device_offline" ? "offline" : "reconnecting");
+      return 3500;
+    };
+
+    const probe = async () => {
+      if (!live) return;
+      if (!devicesAvailable) {
+        const delay = fallbackState();
+        if (live && delay) {
+          timer = window.setTimeout(() => {
+            if (!live) return;
+            reconnectRealtime();
+            void reloadRef.current();
+          }, delay);
+        }
+        return;
+      }
+      try {
+        // After a failed dial, the engine holds a computer offline for 30 s unless reconnect clears it.
+        // Periodically nudge reconnect while waiting on this screen so a waking computer reconnects promptly.
+        const nudge = wasNotOnline && offlinePolls > 0 && offlinePolls % 2 === 0;
+        const view = nudge
+          ? await reconnectDevice(deviceId).catch(() => deviceCall<LinkedDevicesView>(""))
+          : await deviceCall<LinkedDevicesView>("");
+        if (!live) return;
+        const { online, nextDelayMs } = applyView(view);
+        if (online) {
+          if (wasNotOnline) {
+            reconnectRealtime();
+            void reloadRef.current();
+            return;
+          }
+          // Wait briefly on repeated attempts so a transient dial failure doesn't spin in a tight loop.
+          const wait = tries === 0 ? 1500 : Math.min(5000, 2000 + tries * 1000);
+          tries++;
+          timer = window.setTimeout(() => {
+            if (!live) return;
+            reconnectRealtime();
+            void reloadRef.current();
+          }, wait);
+          return;
+        }
+        wasNotOnline = true;
+        offlinePolls++;
+        if (nextDelayMs) {
+          timer = window.setTimeout(() => void probe(), nextDelayMs);
+        }
+      } catch {
+        if (!live) return;
+        const delay = fallbackState();
+        if (delay) timer = window.setTimeout(() => void probe(), delay);
+      }
+    };
+
+    void probe();
+    return () => {
+      live = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [active, deviceId, loadStatus, errorCode, errorStatus, applyView]);
+
+  const tryNow = useCallback(async () => {
+    if (!deviceId || retrying) return;
+    setRetrying(true);
+    setFeedback("");
+    try {
+      if (!devicesAvailable) {
+        reconnectRealtime();
+        await reloadRef.current();
+        return;
+      }
+      const view = await reconnectDevice(deviceId);
+      if (view.state === "signingIn" && view.authURL) {
+        applyView(view);
+        await openExternal(view.authURL);
+        setFeedback("Finish signing in in your browser.");
+        return;
+      }
+      const { online } = applyView(view);
+      if (online) {
+        reconnectRealtime();
+        await reloadRef.current();
+      } else {
+        setFeedback("Still offline");
+      }
+    } catch (err) {
+      setFeedback(errorMessage(err));
+    } finally {
+      setRetrying(false);
+    }
+  }, [deviceId, retrying, applyView]);
+
+  const signIn = useCallback(async () => {
+    if (!deviceId || retrying) return;
+    setRetrying(true);
+    setFeedback("");
+    try {
+      if (authURL) {
+        await openExternal(authURL);
+        setFeedback("Finish signing in in your browser.");
+      } else {
+        const view = await reconnectDevice(deviceId);
+        applyView(view);
+        if (view.authURL) {
+          await openExternal(view.authURL);
+          setFeedback("Finish signing in in your browser.");
+        }
+      }
+    } catch (err) {
+      setFeedback(errorMessage(err));
+    } finally {
+      setRetrying(false);
+    }
+  }, [deviceId, retrying, authURL, applyView]);
+
+  return { status, hostName, lastSeen, detail, retrying, feedback, tryNow, signIn };
+}
+
 export function ProjectLayout() {
   const { id = "" } = useParams();
   const load = useProjectStore((s) => s.load);
   const status = useProjectStore((s) => s.status);
   const error = useProjectStore((s) => s.error);
+  const errorStatus = useProjectStore((s) => s.errorStatus);
+  const errorCode = useProjectStore((s) => s.errorCode);
   const opened = useProjectStore(s => !!id && s.current?.id === id);
   const projectLoad = useProjectStore(s => s.current?.id === id ? s.current?.loadRevision : undefined);
   const reviewStatus = useProjectStore(s => s.current?.reviewStatus);
@@ -72,6 +285,22 @@ export function ProjectLayout() {
   const trashedProject = useProjectStore((s) => s.trashedProject);
   const navigate = useNavigate();
   const location = useLocation();
+  const remoteDevice = activeDevice || projectDevice(location.pathname, location.search);
+  const remoteSnapshot = useMemo(
+    () => (remoteDevice && id && !opened ? loadRemoteSnapshot(remoteDevice, id) : null),
+    [remoteDevice, id, opened],
+  );
+  const remoteConnectivity = !!remoteDevice && !opened && trashedProject?.id !== id
+    && (status !== "error" || isRemoteConnectivityError(errorStatus, errorCode, error));
+  const remoteReconnect = useRemoteReconnect({
+    deviceId: remoteDevice,
+    projectId: id,
+    active: remoteConnectivity,
+    loadStatus: status,
+    errorCode,
+    errorStatus,
+    reload: () => load(id),
+  });
   const query = new URLSearchParams(location.search);
   const creatingSkill = query.has("createSkill");
   const backToEdit = () => {
@@ -105,6 +334,7 @@ export function ProjectLayout() {
   useEffect(() => {
     if (!opened || !id) return;
     rememberProject(id);
+    rememberPlace();
     void resumeImports(id, useProjectStore.getState().current?.media ?? []);
   }, [opened, id, projectLoad]);
 
@@ -156,6 +386,27 @@ export function ProjectLayout() {
       <div className="flex-1 min-h-0 overflow-y-auto">{content}</div>
     </div>
   );
+  // A project hosted on another computer shows the last remembered state greyed out with Reconnecting and a way back
+  // to Projects instead of hanging on the generic startup splash or dropping straight into a blank error page.
+  if (remoteConnectivity) {
+    startup.done = true;
+    return (
+      <RemoteReconnectView
+        deviceId={remoteDevice}
+        deviceName={remoteReconnect.hostName}
+        projectId={id}
+        status={remoteReconnect.status}
+        snapshot={remoteSnapshot}
+        lastSeen={remoteReconnect.lastSeen}
+        detail={remoteReconnect.detail}
+        retrying={remoteReconnect.retrying}
+        feedback={remoteReconnect.feedback}
+        onTryNow={() => void remoteReconnect.tryNow()}
+        onSignIn={() => void remoteReconnect.signIn()}
+        onGoToProjects={() => rememberProject(null)}
+      />
+    );
+  }
   // Scarlet reopening its last project is still starting, so the startup screen stays up until the project can show
   // or says why it can't. A project opened after that waits under a line of its own.
   if (waiting) return startup.done ? withDragStrip(<Loading label={waiting} />) : <BootSplash />;
@@ -163,11 +414,11 @@ export function ProjectLayout() {
   if (trashedProject?.id === id) return withDragStrip(<TrashedProjectView key={id} project={trashedProject} />);
   // A project on another computer that couldn't be reached offers Reconnect: it tries that computer now, then opens it.
   const reopen = () => {
-    if (!activeDevice) { void load(id); return; }
-    void reconnectDevice(activeDevice).catch(() => undefined).then(() => { reconnectRealtime(); return load(id); });
+    if (!remoteDevice) { void load(id); return; }
+    void reconnectDevice(remoteDevice).catch(() => undefined).then(() => { reconnectRealtime(); return load(id); });
   };
   if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined}
-    onRetry={reopen} retryLabel={activeDevice ? "Reconnect" : "Retry"} /></div>);
+    onRetry={reopen} retryLabel={remoteDevice ? "Reconnect" : "Retry"} /></div>);
   if (needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);
 
   return (

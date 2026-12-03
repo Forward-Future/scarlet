@@ -406,3 +406,25 @@ it("clears previously linked computers on sign-out so signing back in on one com
   expect(await laptop.links.catalogs()).toEqual([]);
 }, 60000);
 
+it("waits for a signed-in computer's link startup before rejecting an immediate remote project request", async () => {
+  const account = new Account();
+  account.approve = true;
+  const studio = await machine("Mac Studio", account);
+  const laptop = await machine("MacBook Pro", account);
+  await Promise.all([studio.links.signIn(), laptop.links.signIn()]);
+  await vi.waitFor(async () => {
+    await Promise.all([studio.links.refresh(), laptop.links.refresh()]);
+    expect(laptop.links.peers().some(p => p.id === studio.links.id && p.online)).toBe(true);
+  });
+
+  // Simulate restarting the local laptop engine while signed in: the same Tailscale node comes back up and a remote
+  // project request arrives immediately before the constructor's background `start()` finishes initializing `this.net`.
+  const laptopNode = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
+  const restartedLinks = new DeviceLinks(laptop.ctx, laptop.links.localPort, {
+    name: "MacBook Pro",
+    net: () => laptopNode,
+  });
+  const reply = await restartedLinks.request(studio.links.id, "/api/projects");
+  expect(reply.status).toBe(200);
+}, 30000);
+

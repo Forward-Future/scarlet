@@ -1,0 +1,616 @@
+/* Remote project reconnecting view: shows the last remembered workspace greyed out behind a calm,
+   monochrome reconnecting panel with an immediate path back to Projects. Self-contained so it renders
+   identically before lazy workspace stylesheets load. */
+.remote-reconnect {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+.remote-reconnect-drag {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 54px;
+  z-index: 25;
+}
+
+/* Greyed-out remembered workspace layer */
+.remote-reconnect-backdrop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  filter: grayscale(0.88) brightness(0.76) contrast(0.95);
+  opacity: 0.88;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rr-chat {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--color-seam);
+  background: var(--color-panel);
+}
+
+.rr-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 54px;
+  padding: 0 14px 0 18px;
+  border-bottom: 1px solid var(--color-seam);
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .rr-chat > .rr-head {
+  padding-left: 100px;
+}
+
+.rr-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.rr-head-pill {
+  display: inline-block;
+  height: 22px;
+  width: 78px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 6%);
+}
+
+.rr-head-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--color-dim);
+}
+
+.rr-chat-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 20px;
+  padding: 16px 18px 14px;
+}
+
+.rr-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rr-bubble {
+  align-self: flex-end;
+  max-width: 86%;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: #2a2a2a;
+  color: var(--color-fg);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.rr-reply {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  color: #c8c8c8;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.rr-reply p {
+  margin: 0;
+}
+
+.rr-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px 0 6px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 5%);
+  color: var(--color-muted);
+  font: 500 11.5px/17px var(--font-time);
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-empty {
+  margin: 0;
+  color: var(--color-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.rr-composer {
+  flex: none;
+  padding: 0 12px 12px;
+}
+
+.rr-composer-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 2.5%);
+  color: var(--color-dim);
+  font-size: 13px;
+}
+
+/* Middle Edits column (3-column default layout) */
+.rr-edits {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--color-seam);
+  background: #131313;
+}
+
+.rr-edits-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-warn);
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-edits-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 10px 12px 12px;
+}
+
+.rr-edit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rr-edit-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--color-fg);
+}
+
+.rr-edit-time {
+  justify-self: start;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 6%);
+  color: var(--color-dim);
+  font: 11.5px/17px var(--font-time);
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-edit-time.is-need {
+  background: color-mix(in srgb, var(--color-warn) 16%, transparent);
+  color: var(--color-warn);
+  font-weight: 500;
+}
+
+.rr-edit-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rr-edit-val {
+  color: var(--color-dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-edits-sep {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 6px 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-seam);
+  color: var(--color-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-edits-sep.is-first {
+  margin-top: 0;
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.rr-edits-end {
+  margin: 22px 0 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-dim);
+}
+
+.rr-edits-foot {
+  flex: none;
+  border-top: 1px solid var(--color-seam);
+  padding-bottom: 8px;
+}
+
+.rr-sec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 18px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.rr-sec.is-none {
+  color: var(--color-dim);
+}
+
+.rr-sec b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Right Player & Timeline column */
+.rr-stage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0b0b0b;
+}
+
+.rr-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px clamp(16px, 2vw, 28px) 16px;
+}
+
+.rr-frame {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: var(--rr-aspect, 16 / 9);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #141414;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 5%);
+  display: grid;
+  place-items: center;
+}
+
+.rr-poster {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.rr-frame-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-dim);
+  font-size: 12.5px;
+  padding: 16px;
+  text-align: center;
+}
+
+/* Docked edge-to-edge timeline */
+.rr-timeline {
+  flex: none;
+  padding: 8px 5px 12px;
+  border-top: 1px solid var(--color-seam);
+  background: #131313;
+}
+
+.rr-ruler {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 4px 6px;
+  color: #8f8f8f;
+  font: 11px/1 var(--font-time);
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-lanes {
+  position: relative;
+  height: clamp(78px, 9.8vh, 96px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #0e0e0e;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%);
+}
+
+.rr-filmstrip {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: repeating-linear-gradient(90deg, rgb(255 255 255 / 4%) 0 1px, transparent 1px 64px);
+}
+
+.rr-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 11%), rgb(255 255 255 / 5%));
+  border: 1px solid rgb(255 255 255 / 8%);
+}
+
+.rr-dot {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 55%);
+}
+
+.rr-dot.is-need {
+  background: var(--color-warn);
+}
+
+.rr-wave {
+  flex: 0 0 30%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-top: 1px solid rgb(255 255 255 / 6%);
+  background: #111111;
+}
+
+.rr-wave span {
+  flex: 1;
+  height: var(--h, 40%);
+  border-radius: 1px;
+  background: rgb(255 255 255 / 26%);
+}
+
+.rr-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 8px rgb(255 255 255 / 35%);
+}
+
+.rr-timeline-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 9px;
+  padding-inline: 9px;
+  color: var(--color-muted);
+  font: 12px/1 var(--font-time);
+  font-variant-numeric: tabular-nums;
+}
+
+.rr-clock-dim {
+  color: var(--color-dim);
+}
+
+/* Subtle placeholder skeletons when no full workspace snapshot exists yet */
+.rr-skel-bubble {
+  align-self: flex-end;
+  height: 36px;
+  width: 68%;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 5%);
+}
+
+.rr-skel-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rr-skel-line {
+  height: 11px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 5%);
+}
+
+.rr-skel-row {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 10px;
+  align-items: center;
+  padding: 6px;
+}
+
+.rr-skel-row i {
+  display: block;
+  height: 16px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 5%);
+}
+
+.rr-skel-row span {
+  display: block;
+  height: 12px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 4.5%);
+}
+
+/* Calm scrim and centered Reconnecting overlay card */
+.remote-reconnect-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: radial-gradient(circle at 50% 48%, rgb(11 11 11 / 18%), rgb(11 11 11 / 42%) 78%);
+  pointer-events: none;
+}
+
+.remote-reconnect-center {
+  position: relative;
+  z-index: 20;
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 64px 20px 24px;
+}
+
+.remote-reconnect-card {
+  width: min(392px, 100%);
+  padding: 22px 24px 20px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-panel) 92%, #000);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 24px 72px rgb(0 0 0 / 62%), inset 0 1px 0 rgb(255 255 255 / 6%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.remote-reconnect-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.remote-reconnect-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--color-fg);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.remote-reconnect-spin {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.75px solid rgb(255 255 255 / 20%);
+  border-top-color: var(--color-fg);
+  border-right-color: var(--color-fg);
+  animation: rr-spin 0.9s linear infinite;
+}
+
+.remote-reconnect-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-dim);
+}
+
+.remote-reconnect-dot.is-warn {
+  background: var(--color-warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warn) 18%, transparent);
+}
+
+.remote-reconnect-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-fg);
+  opacity: 0.88;
+}
+
+.remote-reconnect-project span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-reconnect-detail {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-muted);
+}
+
+.remote-reconnect-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.remote-reconnect-feedback {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-dim);
+}
+
+@keyframes rr-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 900px) {
+  .rr-edits { display: none; }
+}
+
+@media (max-width: 680px) {
+  .rr-chat { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-reconnect-spin {
+    animation: none;
+    border-color: var(--color-muted);
+  }
+}
