@@ -201,6 +201,7 @@ pub fn run() {
             commands::desktop_log,
             commands::desktop_info,
             commands::save_editor_model,
+            commands::save_shortcuts,
             logs::export_logs,
             logs::save_problem_report,
             logs::send::send_problem_report,

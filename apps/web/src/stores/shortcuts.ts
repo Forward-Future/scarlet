@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { desktop, isDesktop, type SavedShortcuts } from "../lib/desktop";
 
 export type ShortcutPresetId = "default" | "jkl";
 
@@ -230,69 +231,109 @@ const STORAGE_KEY = "scarlet.shortcuts.v1";
 const VALID_WHEEL_ZOOM = new Set<WheelZoomBinding>(["scroll", "alt", "mod", "shift", "off"]);
 const VALID_WHEEL_PAN = new Set<WheelPanBinding>(["shift", "scroll", "alt", "mod", "sideways"]);
 
-interface SavedShortcuts {
-  preset: ShortcutPresetId;
+/** A preset the editor saved: every key, and how the timeline scrolls. */
+export interface CustomPreset {
+  id: string;
+  name: string;
+  bindings: Partial<BindingMap>;
+  wheelZoom: WheelZoomBinding;
+  wheelPan: WheelPanBinding;
+}
+
+/** What the editor chose. `overrides` are their changes to the preset in use since it was picked or saved. */
+interface ShortcutChoices {
+  /** A built-in preset, or the id of one of `customPresets`. */
+  preset: string;
   overrides: Partial<BindingMap>;
-  wheelZoom?: WheelZoomBinding;
-  wheelPan?: WheelPanBinding;
+  wheelZoom: WheelZoomBinding;
+  wheelPan: WheelPanBinding;
+  customPresets: CustomPreset[];
 }
 
-function loadSaved(): Required<SavedShortcuts> {
-  const fallback: Required<SavedShortcuts> = {
-    preset: "default",
-    overrides: {},
-    wheelZoom: DEFAULT_WHEEL_ZOOM,
-    wheelPan: DEFAULT_WHEEL_PAN,
-  };
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<SavedShortcuts>;
-    const preset: ShortcutPresetId = parsed.preset === "jkl" ? "jkl" : "default";
-    const overrides: Partial<BindingMap> = {};
-    if (parsed.overrides && typeof parsed.overrides === "object") {
-      for (const action of SHORTCUT_ACTIONS) {
-        const val = parsed.overrides[action.id];
-        if (val === null || (typeof val === "string" && val.length > 0)) {
-          overrides[action.id] = val;
-        }
-      }
-    }
-    const wheelZoom = parsed.wheelZoom && VALID_WHEEL_ZOOM.has(parsed.wheelZoom) ? parsed.wheelZoom : DEFAULT_WHEEL_ZOOM;
-    const wheelPan = parsed.wheelPan && VALID_WHEEL_PAN.has(parsed.wheelPan) ? parsed.wheelPan : DEFAULT_WHEEL_PAN;
-    return { preset, overrides, wheelZoom, wheelPan };
-  } catch {
-    return fallback;
-  }
-}
+export const isBuiltInPreset = (id: string): id is ShortcutPresetId => Object.hasOwn(SHORTCUT_PRESETS, id);
 
-function saveShortcuts(
-  preset: ShortcutPresetId,
-  overrides: Partial<BindingMap>,
-  wheelZoom: WheelZoomBinding,
-  wheelPan: WheelPanBinding,
-) {
-  try {
-    const wheelDefault = wheelZoom === DEFAULT_WHEEL_ZOOM && wheelPan === DEFAULT_WHEEL_PAN;
-    if (preset === "default" && Object.keys(overrides).length === 0 && wheelDefault) {
-      localStorage.removeItem(STORAGE_KEY);
-    } else {
-      const payload: SavedShortcuts = { preset, overrides };
-      if (wheelZoom !== DEFAULT_WHEEL_ZOOM) payload.wheelZoom = wheelZoom;
-      if (wheelPan !== DEFAULT_WHEEL_PAN) payload.wheelPan = wheelPan;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    }
-  } catch { /* Keep the choice for this session. */ }
-}
-
-function resolveBindings(preset: ShortcutPresetId, overrides: Partial<BindingMap>): BindingMap {
-  const base = SHORTCUT_PRESETS[preset].bindings;
-  const out = { ...base };
-  for (const key of Object.keys(overrides) as ShortcutActionId[]) {
-    if (key in base) out[key] = overrides[key] ?? null;
+function readBindings(saved: unknown): Partial<BindingMap> {
+  const out: Partial<BindingMap> = {};
+  if (!saved || typeof saved !== "object") return out;
+  for (const { id } of SHORTCUT_ACTIONS) {
+    const val = (saved as Record<string, unknown>)[id];
+    if (val === null || (typeof val === "string" && val.length > 0)) out[id] = val;
   }
   return out;
 }
+
+function readWheel(saved: { wheelZoom?: unknown; wheelPan?: unknown }) {
+  const zoom = saved.wheelZoom as WheelZoomBinding, pan = saved.wheelPan as WheelPanBinding;
+  return {
+    wheelZoom: VALID_WHEEL_ZOOM.has(zoom) ? zoom : DEFAULT_WHEEL_ZOOM,
+    wheelPan: VALID_WHEEL_PAN.has(pan) ? pan : DEFAULT_WHEEL_PAN,
+  };
+}
+
+/** Saved settings may come from another version of Scarlet: what this one can't read is left out, and the rest is kept. */
+function readChoices(saved: Partial<SavedShortcuts>): ShortcutChoices {
+  const customPresets = (Array.isArray(saved.customPresets) ? saved.customPresets : [])
+    .filter(p => typeof p?.id === "string" && typeof p.name === "string" && !isBuiltInPreset(p.id))
+    .map(p => ({ id: p.id, name: p.name, bindings: readBindings(p.bindings), ...readWheel(p) }));
+  const known = typeof saved.preset === "string" && (isBuiltInPreset(saved.preset) || customPresets.some(p => p.id === saved.preset));
+  return { preset: known ? saved.preset! : "default", overrides: readBindings(saved.overrides), ...readWheel(saved), customPresets };
+}
+
+function loadLocal(): ShortcutChoices {
+  try {
+    return readChoices(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") ?? {});
+  } catch {
+    return readChoices({});
+  }
+}
+
+let nativeWrite = Promise.resolve();
+/**
+ * The desktop app keeps these in a file of its own. The window's storage belongs to the address it was opened from and
+ * can start empty after an update, so it is only a second copy.
+ */
+function persist({ preset, overrides, wheelZoom, wheelPan, customPresets }: ShortcutChoices) {
+  const saved: SavedShortcuts = { preset, overrides };
+  if (wheelZoom !== DEFAULT_WHEEL_ZOOM) saved.wheelZoom = wheelZoom;
+  if (wheelPan !== DEFAULT_WHEEL_PAN) saved.wheelPan = wheelPan;
+  if (customPresets.length > 0) saved.customPresets = customPresets;
+  try {
+    if (preset === "default" && Object.keys(overrides).length === 0 && Object.keys(saved).length === 2) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+  } catch { /* The native write can still succeed. */ }
+  // An earlier change must finish saving before the next one can replace it.
+  if (isDesktop()) nativeWrite = nativeWrite.then(() => desktop.saveShortcuts(saved)).catch(() => undefined);
+}
+
+/**
+ * `chosen` over `base`. An action the editor hasn't chosen a key for gives its own up to one they have: an update can
+ * add a shortcut whose default is a key they already use.
+ */
+function layBindings(base: BindingMap, chosen: Partial<BindingMap>): BindingMap {
+  const out = { ...base, ...chosen };
+  for (const action of SHORTCUT_ACTIONS) {
+    const own = out[action.id];
+    if (action.id in chosen || !own) continue;
+    if (SHORTCUT_ACTIONS.some(other => other.id in chosen && actionsConflict(action, other) && sameKeys(action.id, own, other.id, out[other.id]))) out[action.id] = null;
+  }
+  return out;
+}
+
+/** A preset as it was saved, before the editor's changes to it. */
+export function presetBase(preset: string, customPresets: CustomPreset[]) {
+  const custom = customPresets.find(p => p.id === preset);
+  return {
+    label: custom?.name ?? SHORTCUT_PRESETS[isBuiltInPreset(preset) ? preset : "default"].label,
+    bindings: custom ? layBindings(SHORTCUT_PRESETS.default.bindings, custom.bindings) : SHORTCUT_PRESETS[isBuiltInPreset(preset) ? preset : "default"].bindings,
+    wheelZoom: custom?.wheelZoom ?? DEFAULT_WHEEL_ZOOM,
+    wheelPan: custom?.wheelPan ?? DEFAULT_WHEEL_PAN,
+  };
+}
+
+const withBindings = (choices: ShortcutChoices) => ({
+  ...choices,
+  bindings: layBindings(presetBase(choices.preset, choices.customPresets).bindings, choices.overrides),
+});
 
 /** True on macOS browsers and webviews. */
 export function isMacPlatform(): boolean {
@@ -591,13 +632,14 @@ export function validateBinding(
   return { ok: true };
 }
 
-interface ShortcutsState {
-  preset: ShortcutPresetId;
-  overrides: Partial<BindingMap>;
+interface ShortcutsState extends ShortcutChoices {
   bindings: BindingMap;
-  wheelZoom: WheelZoomBinding;
-  wheelPan: WheelPanBinding;
-  setPreset(preset: ShortcutPresetId): void;
+  setPreset(preset: string): void;
+  /** Save the current keys and scrolling as a new preset and use it. Returns why it couldn't. */
+  savePreset(name: string): string | null;
+  /** Save the changes made since into the editor's preset in use. */
+  updatePreset(): void;
+  deletePreset(id: string): void;
   setBinding(id: ShortcutActionId, binding: string | null): void;
   swapBindings(id: ShortcutActionId, otherId: ShortcutActionId, newBinding: string): void;
   replaceBinding(id: ShortcutActionId, otherId: ShortcutActionId, newBinding: string): void;
@@ -608,117 +650,114 @@ interface ShortcutsState {
   resetAll(): void;
 }
 
-function buildInitial(): Pick<ShortcutsState, "preset" | "overrides" | "bindings" | "wheelZoom" | "wheelPan"> {
-  const { preset, overrides, wheelZoom, wheelPan } = loadSaved();
-  return { preset, overrides, bindings: resolveBindings(preset, overrides), wheelZoom, wheelPan };
-}
-
-function updateOverrides(
-  preset: ShortcutPresetId,
-  nextOverrides: Partial<BindingMap>,
-  wheelZoom: WheelZoomBinding,
-  wheelPan: WheelPanBinding,
-) {
-  const base = SHORTCUT_PRESETS[preset].bindings;
-  const cleaned: Partial<BindingMap> = {};
-  for (const id of Object.keys(nextOverrides) as ShortcutActionId[]) {
-    if (nextOverrides[id] !== base[id]) cleaned[id] = nextOverrides[id];
-  }
-  saveShortcuts(preset, cleaned, wheelZoom, wheelPan);
-  return { preset, overrides: cleaned, bindings: resolveBindings(preset, cleaned), wheelZoom, wheelPan };
-}
-
-export const useShortcutsStore = create<ShortcutsState>((set, get) => ({
-  ...buildInitial(),
-  setPreset: (preset) => {
-    const { wheelZoom, wheelPan } = get();
-    saveShortcuts(preset, {}, wheelZoom, wheelPan);
-    set({ preset, overrides: {}, bindings: resolveBindings(preset, {}) });
-  },
-  setBinding: (id, binding) => {
-    const { preset, overrides, wheelZoom, wheelPan } = get();
-    set(updateOverrides(preset, { ...overrides, [id]: binding }, wheelZoom, wheelPan));
-  },
-  swapBindings: (id, otherId, newBinding) => {
-    const { preset, overrides, bindings, wheelZoom, wheelPan } = get();
-    const prev = bindings[id];
-    set(updateOverrides(preset, { ...overrides, [id]: newBinding, [otherId]: prev }, wheelZoom, wheelPan));
-  },
-  replaceBinding: (id, otherId, newBinding) => {
-    const { preset, overrides, wheelZoom, wheelPan } = get();
-    set(updateOverrides(preset, { ...overrides, [id]: newBinding, [otherId]: null }, wheelZoom, wheelPan));
-  },
-  setWheelZoom: (next) => {
-    const { preset, overrides, wheelZoom, wheelPan } = get();
-    if (next === wheelZoom) return;
-    let nextPan: WheelPanBinding = wheelPan;
-    if (next !== "off" && next === wheelPan) {
-      nextPan = wheelZoom === "off" ? "sideways" : wheelZoom;
-    } else if (wheelZoom === "scroll" && next !== "scroll" && wheelPan === "shift") {
-      nextPan = "scroll";
-    }
-    saveShortcuts(preset, overrides, next, nextPan);
-    set({ wheelZoom: next, wheelPan: nextPan });
-  },
-  setWheelPan: (next) => {
-    const { preset, overrides, wheelZoom, wheelPan } = get();
-    if (next === wheelPan) return;
-    let nextZoom: WheelZoomBinding = wheelZoom;
-    if (next !== "sideways" && next === wheelZoom) {
-      nextZoom = next === "scroll" && wheelPan === "shift"
-        ? "alt"
-        : wheelPan === "sideways" ? "off" : wheelPan;
-    }
-    saveShortcuts(preset, overrides, nextZoom, next);
-    set({ wheelZoom: nextZoom, wheelPan: next });
-  },
-  resetTimelineScroll: () => {
-    const { preset, overrides } = get();
-    saveShortcuts(preset, overrides, DEFAULT_WHEEL_ZOOM, DEFAULT_WHEEL_PAN);
-    set({ wheelZoom: DEFAULT_WHEEL_ZOOM, wheelPan: DEFAULT_WHEEL_PAN });
-  },
-  resetOne: (id) => {
-    const { preset, overrides, bindings, wheelZoom, wheelPan } = get();
-    const base = SHORTCUT_PRESETS[preset].bindings;
-    const restored = base[id];
-    const next = { ...overrides };
-    delete next[id];
-    if (restored) {
-      const action = ACTION_BY_ID[id];
-      const conflict = SHORTCUT_ACTIONS.find(other =>
-        actionsConflict(action, other) && sameKeys(id, restored, other.id, bindings[other.id]),
-      );
-      if (conflict) {
-        // If resetting undoes a swap back to the other action's default, restore it cleanly. Otherwise it goes back to
-        // its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
-        const own = base[conflict.id];
-        const ownFree = !!own && !sameKeys(conflict.id, own, id, restored) && !SHORTCUT_ACTIONS.some(other =>
-          other.id !== id && actionsConflict(conflict, other) && sameKeys(conflict.id, own, other.id, bindings[other.id]));
-        next[conflict.id] = bindings[id] === own || ownFree ? own : null;
+export const useShortcutsStore = create<ShortcutsState>((set, get) => {
+  const base = () => presetBase(get().preset, get().customPresets);
+  const commit = (change: Partial<ShortcutChoices>) => {
+    const { preset, overrides, wheelZoom, wheelPan, customPresets } = get();
+    const next = { preset, overrides, wheelZoom, wheelPan, customPresets, ...change };
+    persist(next);
+    set(withBindings(next));
+  };
+  const override = (overrides: Partial<BindingMap>) => {
+    const { bindings } = base();
+    commit({ overrides: Object.fromEntries(Object.entries(overrides).filter(([id, key]) => key !== bindings[id as ShortcutActionId])) });
+  };
+  return {
+    ...withBindings(loadLocal()),
+    setPreset: (preset) => {
+      const { preset: from, customPresets } = get();
+      // The built-in presets are keys alone: between them, the timeline goes on scrolling as the editor set it.
+      const { wheelZoom, wheelPan } = presetBase(preset, customPresets);
+      commit({ preset, overrides: {}, ...(isBuiltInPreset(from) && isBuiltInPreset(preset) ? {} : { wheelZoom, wheelPan }) });
+    },
+    savePreset: (typed) => {
+      const name = typed.trim();
+      if (!name) return "Give the preset a name.";
+      const { bindings, wheelZoom, wheelPan, customPresets } = get();
+      const taken = [...Object.values(SHORTCUT_PRESETS).map(p => p.label), ...customPresets.map(p => p.name)];
+      if (taken.some(other => other.toLowerCase() === name.toLowerCase())) return `There is already a preset named “${name}”.`;
+      const id = crypto.randomUUID();
+      commit({ preset: id, overrides: {}, customPresets: [...customPresets, { id, name, bindings, wheelZoom, wheelPan }] });
+      return null;
+    },
+    updatePreset: () => {
+      const { preset, bindings, wheelZoom, wheelPan, customPresets } = get();
+      if (isBuiltInPreset(preset)) return;
+      commit({ overrides: {}, customPresets: customPresets.map(p => p.id === preset ? { ...p, bindings, wheelZoom, wheelPan } : p) });
+    },
+    deletePreset: (id) => {
+      if (get().preset === id) get().setPreset("default");
+      commit({ customPresets: get().customPresets.filter(p => p.id !== id) });
+    },
+    setBinding: (id, binding) => override({ ...get().overrides, [id]: binding }),
+    swapBindings: (id, otherId, newBinding) => override({ ...get().overrides, [id]: newBinding, [otherId]: get().bindings[id] }),
+    replaceBinding: (id, otherId, newBinding) => override({ ...get().overrides, [id]: newBinding, [otherId]: null }),
+    setWheelZoom: (next) => {
+      const { wheelZoom, wheelPan } = get();
+      if (next === wheelZoom) return;
+      let nextPan: WheelPanBinding = wheelPan;
+      if (next !== "off" && next === wheelPan) {
+        nextPan = wheelZoom === "off" ? "sideways" : wheelZoom;
+      } else if (wheelZoom === "scroll" && next !== "scroll" && wheelPan === "shift") {
+        nextPan = "scroll";
       }
-    }
-    set(updateOverrides(preset, next, wheelZoom, wheelPan));
-  },
-  resetAll: () => {
-    const { preset } = get();
-    saveShortcuts(preset, {}, DEFAULT_WHEEL_ZOOM, DEFAULT_WHEEL_PAN);
-    set({
-      overrides: {},
-      bindings: resolveBindings(preset, {}),
-      wheelZoom: DEFAULT_WHEEL_ZOOM,
-      wheelPan: DEFAULT_WHEEL_PAN,
-    });
-  },
-}));
+      commit({ wheelZoom: next, wheelPan: nextPan });
+    },
+    setWheelPan: (next) => {
+      const { wheelZoom, wheelPan } = get();
+      if (next === wheelPan) return;
+      let nextZoom: WheelZoomBinding = wheelZoom;
+      if (next !== "sideways" && next === wheelZoom) {
+        nextZoom = next === "scroll" && wheelPan === "shift"
+          ? "alt"
+          : wheelPan === "sideways" ? "off" : wheelPan;
+      }
+      commit({ wheelZoom: nextZoom, wheelPan: next });
+    },
+    resetTimelineScroll: () => {
+      const { wheelZoom, wheelPan } = base();
+      commit({ wheelZoom, wheelPan });
+    },
+    resetOne: (id) => {
+      const { overrides, bindings } = get();
+      const saved = base().bindings;
+      const restored = saved[id];
+      const next = { ...overrides };
+      delete next[id];
+      if (restored) {
+        const action = ACTION_BY_ID[id];
+        const conflict = SHORTCUT_ACTIONS.find(other =>
+          actionsConflict(action, other) && sameKeys(id, restored, other.id, bindings[other.id]),
+        );
+        if (conflict) {
+          // If resetting undoes a swap back to the other action's default, restore it cleanly. Otherwise it goes back to
+          // its own default when no other action has that key, and is unbound when one does, so no duplicate exists.
+          const own = saved[conflict.id];
+          const ownFree = !!own && !sameKeys(conflict.id, own, id, restored) && !SHORTCUT_ACTIONS.some(other =>
+            other.id !== id && actionsConflict(conflict, other) && sameKeys(conflict.id, own, other.id, bindings[other.id]));
+          next[conflict.id] = bindings[id] === own || ownFree ? own : null;
+        }
+      }
+      override(next);
+    },
+    resetAll: () => {
+      const { wheelZoom, wheelPan } = base();
+      commit({ overrides: {}, wheelZoom, wheelPan });
+    },
+  };
+});
+
+/** Use what the desktop app has saved. With nothing saved there yet, hand it what this window kept from an earlier version. */
+export function restoreShortcuts(native: SavedShortcuts | null | undefined) {
+  if (native) return useShortcutsStore.setState(withBindings(readChoices(native)));
+  try {
+    if (localStorage.getItem(STORAGE_KEY)) persist(useShortcutsStore.getState());
+  } catch { /* Nothing was kept in this window. */ }
+}
 
 /** Reset the store cleanly in tests (also clears persisted localStorage). */
 export function resetShortcutsStore() {
-  saveShortcuts("default", {}, DEFAULT_WHEEL_ZOOM, DEFAULT_WHEEL_PAN);
-  useShortcutsStore.setState({
-    preset: "default",
-    overrides: {},
-    bindings: resolveBindings("default", {}),
-    wheelZoom: DEFAULT_WHEEL_ZOOM,
-    wheelPan: DEFAULT_WHEEL_PAN,
-  });
+  const fresh = readChoices({});
+  persist(fresh);
+  useShortcutsStore.setState(withBindings(fresh));
 }

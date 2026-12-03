@@ -3,12 +3,12 @@ import { isComposing } from "../../lib/hotkeys";
 import {
   ACTION_BY_ID,
   bindingTokens,
-  DEFAULT_WHEEL_PAN,
-  DEFAULT_WHEEL_ZOOM,
   eventToBinding,
   FIXED_SHORTCUTS,
   formatBinding,
+  isBuiltInPreset,
   isMacPlatform,
+  presetBase,
   SHORTCUT_ACTIONS,
   SHORTCUT_GROUPS,
   SHORTCUT_PRESETS,
@@ -17,12 +17,11 @@ import {
   validateBinding,
   type ShortcutActionId,
   type ShortcutGroup,
-  type ShortcutPresetId,
   type WheelPanBinding,
   type WheelZoomBinding,
 } from "../../stores/shortcuts";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
-import { Kbd } from "../ui/primitives";
+import { ConfirmDialog, Kbd } from "../ui/primitives";
 
 type CategoryFilter = "all" | ShortcutGroup | "fixed";
 
@@ -34,7 +33,7 @@ interface RowNotice {
   message: string;
 }
 
-const PRESET_OPTIONS: { value: ShortcutPresetId; label: string; detail: string }[] = [
+const PRESET_OPTIONS: { value: string; label: string; detail: string }[] = [
   { value: "default", label: SHORTCUT_PRESETS.default.label, detail: SHORTCUT_PRESETS.default.detail },
   { value: "jkl", label: SHORTCUT_PRESETS.jkl.label, detail: SHORTCUT_PRESETS.jkl.detail },
 ];
@@ -93,7 +92,11 @@ export function ShortcutsSettings() {
   const bindings = useShortcutsStore(s => s.bindings);
   const wheelZoom = useShortcutsStore(s => s.wheelZoom);
   const wheelPan = useShortcutsStore(s => s.wheelPan);
+  const customPresets = useShortcutsStore(s => s.customPresets);
   const setPreset = useShortcutsStore(s => s.setPreset);
+  const savePreset = useShortcutsStore(s => s.savePreset);
+  const updatePreset = useShortcutsStore(s => s.updatePreset);
+  const deletePreset = useShortcutsStore(s => s.deletePreset);
   const setBinding = useShortcutsStore(s => s.setBinding);
   const swapBindings = useShortcutsStore(s => s.swapBindings);
   const replaceBinding = useShortcutsStore(s => s.replaceBinding);
@@ -107,12 +110,25 @@ export function ShortcutsSettings() {
   const [query, setQuery] = useState("");
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [notice, setNotice] = useState<RowNotice | null>(null);
+  /** The name being typed for a new preset, and why the last one was refused. */
+  const [naming, setNaming] = useState<{ name: string; error?: string | null } | null>(null);
+  const [switchTo, setSwitchTo] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const mac = isMacPlatform();
+  const builtIn = isBuiltInPreset(preset);
+  const base = presetBase(preset, customPresets);
   const keysCustomized = Object.keys(overrides).length > 0;
-  const wheelCustomized = wheelZoom !== DEFAULT_WHEEL_ZOOM || wheelPan !== DEFAULT_WHEEL_PAN;
+  const wheelCustomized = wheelZoom !== base.wheelZoom || wheelPan !== base.wheelPan;
   const customized = keysCustomized || wheelCustomized;
-  const presetInfo = SHORTCUT_PRESETS[preset];
+  // A saved preset holds its scrolling too, so a change to that is a change to the preset.
+  const presetCustomized = keysCustomized || (!builtIn && wheelCustomized);
+
+  function pickPreset(next: string) {
+    setPreset(next);
+    setRecordingId(null);
+    setNotice(null);
+  }
 
   useEffect(() => {
     if (!recordingId) return;
@@ -195,7 +211,7 @@ export function ShortcutsSettings() {
   const nothingMatches = groupRows.length === 0 && filteredFixed.length === 0;
 
   return (
-    <div className="space-y-5" data-escape-owner={recordingId ? "" : undefined}>
+    <div className="space-y-5" data-escape-owner={recordingId || naming ? "" : undefined}>
       <section className="card transcription-preferences shortcuts-preset-card" aria-labelledby="shortcuts-preset-heading">
         <div className="transcription-header">
           <div className="transcription-heading">
@@ -210,18 +226,73 @@ export function ShortcutsSettings() {
             <PreferenceSelect
               id="shortcut-preset"
               value={preset}
-              valueLabel={keysCustomized ? `${presetInfo.label} (Custom)` : undefined}
-              options={PRESET_OPTIONS}
+              valueLabel={presetCustomized ? `${base.label} (Custom)` : undefined}
+              options={[...PRESET_OPTIONS, ...customPresets.map(p => ({ value: p.id, label: p.name, detail: "Saved by you · keys and timeline scrolling" }))]}
               onChange={next => {
-                setPreset(next);
-                setRecordingId(null);
-                setNotice(null);
+                const losesScroll = wheelCustomized && !(builtIn && isBuiltInPreset(next));
+                if (keysCustomized || losesScroll) setSwitchTo(next);
+                else pickPreset(next);
               }}
             />
           </div>
         </div>
-        <p className="transcription-status text-muted">{presetInfo.summary}</p>
+        <p className="transcription-status text-muted">
+          {builtIn ? SHORTCUT_PRESETS[preset].summary : "Your own preset, with its keys and timeline scrolling."}
+        </p>
+        <div className="shortcuts-preset-actions">
+          {naming ? (
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                const error = savePreset(naming.name);
+                setNaming(error ? { ...naming, error } : null);
+              }}
+              onKeyDown={e => {
+                if (e.key !== "Escape" || isComposing(e.nativeEvent)) return;
+                e.stopPropagation();
+                setNaming(null);
+              }}
+            >
+              <input
+                autoFocus
+                className="field"
+                aria-label="Preset name"
+                placeholder="Preset name"
+                maxLength={60}
+                value={naming.name}
+                onChange={e => setNaming({ name: e.target.value })}
+              />
+              <button type="submit" className="btn-primary" disabled={!naming.name.trim()}>Save</button>
+              <button type="button" className="btn-ghost" onClick={() => setNaming(null)}>Cancel</button>
+              {naming.error && <span role="alert">{naming.error}</span>}
+            </form>
+          ) : (
+            <>
+              {!builtIn && presetCustomized && <button type="button" className="btn-primary" onClick={updatePreset}>Save changes</button>}
+              <button type="button" className="btn-ghost" onClick={() => { setRecordingId(null); setNaming({ name: "" }); }}>Save as preset</button>
+              {!builtIn && <button type="button" className="btn-ghost" onClick={() => setDeleting(true)}>Delete</button>}
+            </>
+          )}
+        </div>
       </section>
+
+      <ConfirmDialog
+        open={switchTo !== null}
+        onClose={() => setSwitchTo(null)}
+        onConfirm={() => pickPreset(switchTo!)}
+        title="Switch presets?"
+        body={`Your changes to “${base.label}” aren’t saved in a preset, so switching drops them. To keep them, cancel and save them first.`}
+        confirmLabel="Switch"
+      />
+      <ConfirmDialog
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        onConfirm={() => { deletePreset(preset); setRecordingId(null); setNotice(null); }}
+        title={`Delete “${base.label}”?`}
+        body="Your shortcuts go back to Scarlet default."
+        confirmLabel="Delete"
+        danger
+      />
 
       <section className="card transcription-preferences shortcuts-scroll-card" aria-labelledby="shortcuts-scroll-heading">
         <div className="shortcuts-scroll-top">

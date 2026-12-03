@@ -68,12 +68,22 @@ export interface AgentPick {
   serviceTier?: string;
 }
 
+/** Keyboard shortcuts and timeline scrolling as they are saved. `stores/shortcuts.ts` reads what it knows from them. */
+export interface SavedShortcuts {
+  preset: string;
+  overrides: Record<string, string | null>;
+  wheelZoom?: string;
+  wheelPan?: string;
+  customPresets?: { id: string; name: string; bindings: Record<string, string | null>; wheelZoom?: string; wheelPan?: string }[];
+}
+
 export interface DesktopInfo {
   updates?: UpdateSource | null;
   customOpenaiModels?: string[];
   customClaudeModels?: string[];
   customGeminiModels?: string[];
   editorModel?: AgentPick | null;
+  shortcuts?: SavedShortcuts | null;
   version: string;
   platform: string;
   arch: string;
@@ -248,6 +258,7 @@ export const desktop = {
   pickFiles: () => invoke<string[]>("pick_files"),
   info: () => invoke<DesktopInfo>("desktop_info"),
   saveEditorModel: (selection: AgentPick) => invoke<void>("save_editor_model", { selection }),
+  saveShortcuts: (settings: SavedShortcuts) => invoke<void>("save_shortcuts", { settings }),
   /** A verified build that installs on restart, and the build the updater has under way. */
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   checkForRelease: () => invoke<string | null>("check_for_release"),

@@ -31,7 +31,7 @@ async function launch() {
   });
   try {
     const [native, view] = await Promise.all([desktop.info(), opening]);
-    const { platform, updates, customOpenaiModels, customClaudeModels, customGeminiModels, editorModel } = native;
+    const { platform, updates, customOpenaiModels, customClaudeModels, customGeminiModels, editorModel, shortcuts } = native;
     if (platform !== "macos" && platform !== "windows" && platform !== "linux") {
       view.render(desktopOnly);
       return;
@@ -45,10 +45,11 @@ async function launch() {
       enableUpdateStatus(updates);
     }
     restoreLastProject();
-    const [{ App }, { restoreAgentSelection, useUiStore }, { startRequestLog }, hosts] = await Promise.all([
+    const [{ App }, { restoreAgentSelection, useUiStore }, { startRequestLog }, { restoreShortcuts }, hosts] = await Promise.all([
       import("./App"),
       import("./stores/ui"),
       import("./lib/requestLog"),
+      import("./stores/shortcuts"),
       customOpenaiModels?.length || customClaudeModels?.length || customGeminiModels?.length ? import("./stores/hosts") : undefined,
     ]);
     hosts?.useHostsStore.setState({
@@ -57,6 +58,7 @@ async function launch() {
       customGeminiModels: customGeminiModels ?? [],
     });
     restoreAgentSelection(editorModel);
+    restoreShortcuts(shortcuts);
     startRequestLog(useUiStore);
     view.render(<StrictMode>
       {updates ? <UpdateButton /> : __SCARLET_RELEASE_CHANNEL__ && <ReleaseUpdateNotice channel={__SCARLET_RELEASE_CHANNEL__} />}

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { desktop } from "../lib/desktop";
 import {
   bindingTokens,
   DEFAULT_WHEEL_PAN,
@@ -11,6 +12,7 @@ import {
   matchesShortcutRelease,
   matchesZoomShortcut,
   resetShortcutsStore,
+  restoreShortcuts,
   SHORTCUT_PRESETS,
   timelineScrollSummary,
   timelineZoomWheelHint,
@@ -323,4 +325,96 @@ it("unlocks timeline zoom, suggestion/to-do, and frame-marking keys with accurat
   // Frame marking tools live in their own scope: D on Draw doesn't conflict with D on Mark done, but does conflict with Box.
   expect(validateBinding(bindings, "markDraw", "B", true).conflictId).toBe("markBox");
   expect(validateBinding(bindings, "markDraw", "K", true).ok).toBe(true);
+});
+
+/** What a save wrote, read back the way a fresh window reads it. */
+const restart = (saved: unknown) => {
+  localStorage.clear();
+  resetShortcutsStore();
+  restoreShortcuts(saved as Parameters<typeof restoreShortcuts>[0]);
+  return useShortcutsStore.getState();
+};
+
+it("saves the current keys and scrolling as a preset, switches away and back, and updates it", () => {
+  const s = useShortcutsStore.getState();
+  s.setBinding("keep", "G");
+  s.setWheelZoom("alt");
+  expect(s.savePreset("  My keys ")).toBeNull();
+  const { preset, customPresets, overrides } = useShortcutsStore.getState();
+  expect(customPresets).toMatchObject([{ id: preset, name: "My keys", wheelZoom: "alt", wheelPan: "scroll" }]);
+  expect(overrides).toEqual({});
+
+  s.setPreset("default");
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "scroll", wheelPan: "shift", bindings: { keep: "K" } });
+  s.setPreset(preset);
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", wheelPan: "scroll", bindings: { keep: "G" } });
+
+  // A change waits on the preset until it is saved into it. Reset all goes back to the preset as saved.
+  s.setBinding("revise", "Q");
+  s.resetAll();
+  expect(useShortcutsStore.getState()).toMatchObject({ wheelZoom: "alt", bindings: { keep: "G", revise: "R" } });
+  s.setBinding("revise", "Q");
+  s.updatePreset();
+  s.setPreset("jkl");
+  s.setPreset(preset);
+  expect(useShortcutsStore.getState()).toMatchObject({ overrides: {}, bindings: { keep: "G", revise: "Q" } });
+});
+
+it("refuses a preset with no name or a name already in use", () => {
+  const { savePreset } = useShortcutsStore.getState();
+  expect(savePreset("  ")).toMatch(/name/i);
+  expect(savePreset("scarlet DEFAULT")).toMatch(/already/);
+  expect(savePreset("Mine")).toBeNull();
+  expect(savePreset("mine")).toMatch(/already/);
+  expect(useShortcutsStore.getState().customPresets).toHaveLength(1);
+});
+
+it("goes back to Scarlet default when the preset in use is deleted, and leaves the keys alone otherwise", () => {
+  const s = useShortcutsStore.getState();
+  s.setBinding("keep", "G");
+  s.savePreset("One");
+  s.savePreset("Two");
+  const [one, two] = useShortcutsStore.getState().customPresets;
+  s.deletePreset(one!.id);
+  expect(useShortcutsStore.getState()).toMatchObject({ preset: two!.id, bindings: { keep: "G" } });
+  s.deletePreset(two!.id);
+  expect(useShortcutsStore.getState()).toMatchObject({ preset: "default", customPresets: [], bindings: { keep: "K" } });
+});
+
+it("saves every change with the desktop app, in order, and restores it when the window's own storage is empty", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const save = vi.spyOn(desktop, "saveShortcuts").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue();
+  try {
+    const s = useShortcutsStore.getState();
+    s.setBinding("keep", "G");
+    s.savePreset("Mine");
+    s.setBinding("reject", null);
+    // The first write failing doesn't stop the ones after it.
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+    const saved = JSON.parse(JSON.stringify(save.mock.lastCall![0]));
+    vi.unstubAllGlobals();
+    expect(restart(saved)).toMatchObject({ customPresets: [{ name: "Mine" }], overrides: { reject: null }, bindings: { keep: "G", reject: null } });
+  } finally {
+    vi.unstubAllGlobals();
+    save.mockRestore();
+  }
+});
+
+it("keeps the editor's keys when an update adds a shortcut whose default they already use", () => {
+  // Saved before Mark done (D) existed: the editor's own D stays, and the new shortcut has no key until they give it one.
+  expect(restart({ preset: "default", overrides: { revise: "D" }, customPresets: [] }).bindings).toMatchObject({ revise: "D", markDone: null });
+  const bindings = { ...SHORTCUT_PRESETS.default.bindings, revise: "D" } as Record<string, string | null>;
+  delete bindings.markDone;
+  delete bindings.voiceHold;
+  const s = restart({ preset: "p1", overrides: {}, customPresets: [{ id: "p1", name: "Mine", bindings }] });
+  expect(s.bindings).toMatchObject({ revise: "D", markDone: null, voiceHold: "V" });
+});
+
+it("drops what it can't read in saved settings and keeps the rest", () => {
+  const s = restart({
+    preset: "gone", overrides: { keep: "G", revise: 4, retired: "Z" }, wheelZoom: "nope",
+    customPresets: [null, { id: "default", name: "Clash", bindings: {} }, { id: "ok", name: "Fine", bindings: { keep: "Y" } }],
+  });
+  expect(s).toMatchObject({ preset: "default", overrides: { keep: "G" }, wheelZoom: DEFAULT_WHEEL_ZOOM });
+  expect(s.customPresets.map(p => p.name)).toEqual(["Fine"]);
 });
