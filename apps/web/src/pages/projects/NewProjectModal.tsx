@@ -91,15 +91,19 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     }
   };
 
+  const made = useRef<{ home: string; id: string } | undefined>(undefined);
   const create = async () => {
     if (busy) return;
     setBusy(true);
     setErr(null);
     try {
       if (home && homes[0]?.id!==home) {
-        const { project }=await clientForDevice(home).createProject({name:name.trim()||"Untitled project"});
-        if(files.length) await addDeviceFiles(home,project.id,files);
-        window.location.assign(projectAddress(project.id,home,!!files.length));
+        // Files that couldn't be read leave the dialog open. Trying again adds to the project already made.
+        if (made.current?.home !== home) made.current = { home, id: (await clientForDevice(home).createProject({name:name.trim()||"Untitled project"})).project.id };
+        const { id } = made.current;
+        // The files are sent in the background. Media shows how far they are, as it does for a project here.
+        if(files.length) await addDeviceFiles(home,id,files);
+        window.location.assign(projectAddress(id,home,!!files.length));
         return;
       }
       const project = await createProject({ name: name.trim() || "Untitled project" });

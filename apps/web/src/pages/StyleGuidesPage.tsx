@@ -5,9 +5,11 @@ import { BUILTIN_STYLE_GUIDES, builtinStyleGuideByName, type BuiltinStyleGuide }
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
+import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
-import { EmptyState, ErrorState, Icon, InlineError, Loading, SectionTitle, Spinner } from "../components/ui/primitives";
+import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
+import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, SectionTitle, Spinner } from "../components/ui/primitives";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
 
 const JSON_FILE = /\.json$/i;
@@ -19,6 +21,37 @@ function guideMetaSummary(guide: StyleGuideRecord): string {
   if (guide.sounds.length) parts.push(`${guide.sounds.length} ${guide.sounds.length === 1 ? "sound" : "sounds"}`);
   if (guide.colorLook) parts.push("Color look");
   return parts.join(" · ");
+}
+
+/** The ⋯ menu on a style's card, beside the card's link so a press on it doesn't open the style. */
+function StyleActions({ guide }: { guide: StyleGuideRecord }) {
+  const remove = useStyleGuidesStore(s => s.remove);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  return <>
+    <div className="style-guide-actions">
+      <Dropdown label={`Actions for @${guide.name}`} align="right" width={144}
+        button={<span className="btn-icon" title="Style actions"><Icon name="more" size={18} /></span>}>
+        {close => <>
+          <MenuItem to={`/settings/styles/${guide.id}`}>Edit</MenuItem>
+          <MenuItem danger onClick={() => { close(); setConfirmDelete(true); }}>Delete</MenuItem>
+        </>}
+      </Dropdown>
+    </div>
+    <ConfirmDialog
+      open={confirmDelete}
+      onClose={() => setConfirmDelete(false)}
+      title={`Delete style “@${guide.name}”?`}
+      body="Scarlet will stop using this style and remove its attached files and preview."
+      confirmLabel="Delete"
+      danger
+      onConfirm={async () => {
+        // The gallery doesn't follow a style's chat, so whether Scarlet is on it is read now, as its own page knows it.
+        const { edits } = await computerApi().styleGuide(guide.id);
+        if (edits?.some(edit => isActiveTask(edit.state))) throw new Error("Wait for Scarlet to finish updating this style.");
+        await remove(guide.id);
+      }}
+    />
+  </>;
 }
 
 export function StyleGuidesPage() {
@@ -182,31 +215,34 @@ export function StyleGuidesPage() {
                 const fallbackPreset = !guide.preview ? builtinStyleGuideByName(guide.name) : undefined;
                 const meta = guideMetaSummary(guide);
                 return (
-                  <Link key={guide.id} to={`/settings/styles/${guide.id}`} className="style-guide-card">
-                    <div className="style-guide-thumb">
-                      {guide.preview ? (
-                        <img
-                          src={computerApi().styleGuidePreviewUrl(guide.id, guide.preview.updatedAt)}
-                          alt={`Preview of @${guide.name}`}
-                          loading="lazy"
-                        />
-                      ) : fallbackPreset ? (
-                        <StyleSpecimen preset={fallbackPreset} />
-                      ) : (
-                        <span className="style-guide-thumb-empty">No preview yet</span>
-                      )}
-                    </div>
-                    <div className="style-guide-card-body">
-                      <div className="style-guide-card-head">
-                        <span className="style-guide-slug">@{guide.name}</span>
-                        {guide.isDefault && <span className="style-guide-default-badge">Default</span>}
+                  <div key={guide.id} className="style-guide-entry">
+                    <Link to={`/settings/styles/${guide.id}`} className="style-guide-card">
+                      <div className="style-guide-thumb">
+                        {guide.preview ? (
+                          <img
+                            src={computerApi().styleGuidePreviewUrl(guide.id, guide.preview.updatedAt)}
+                            alt={`Preview of @${guide.name}`}
+                            loading="lazy"
+                          />
+                        ) : fallbackPreset ? (
+                          <StyleSpecimen preset={fallbackPreset} />
+                        ) : (
+                          <span className="style-guide-thumb-empty">No preview yet</span>
+                        )}
                       </div>
-                      <p className="style-guide-desc">
-                        {guide.description || "Describe a style in chat to render a preview."}
-                      </p>
-                      {meta && <div className="style-guide-card-meta">{meta}</div>}
-                    </div>
-                  </Link>
+                      <div className="style-guide-card-body">
+                        <div className="style-guide-card-head">
+                          <span className="style-guide-slug">@{guide.name}</span>
+                          {guide.isDefault && <span className="style-guide-default-badge">Default</span>}
+                        </div>
+                        <p className="style-guide-desc">
+                          {guide.description || "Describe a style in chat to render a preview."}
+                        </p>
+                        {meta && <div className="style-guide-card-meta">{meta}</div>}
+                      </div>
+                    </Link>
+                    <StyleActions guide={guide} />
+                  </div>
                 );
               })}
             </div>
