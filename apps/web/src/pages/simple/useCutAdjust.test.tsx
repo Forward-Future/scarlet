@@ -2,10 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTrack, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
 import type { Call } from "../../lib/passCalls";
-import { footageEnds, meetingCuts, useCutAdjust } from "./useCutAdjust";
+import { cutLockText, footageEnds, meetingCuts, useCutAdjust } from "./useCutAdjust";
 import { cutsOnVersion } from "./useCallListen";
 
 vi.mock("../../components/transcript/useTranscriptWindow", () => ({ useTranscriptWindow: () => ({ transcripts: [] }) }));
@@ -104,9 +104,9 @@ describe("an applied cut's edges", () => {
     return { ...base, version: "v1", tracks: base.tracks.map(t => t.kind === "video" ? { ...t, clips: [makeMediaClip("med_a", 0, 60, 0, { id: "clip_a" })] } : t) };
   })();
   const head: Timeline = { ...applyOps(take, [{ op: "rippleDelete", start: 13, end: 20 }, { op: "rippleDelete", start: 10, end: 12 }]), version: "v2" };
-  function Applied({ removed, at, otherCuts }: { removed: TimeRange; at: number; otherCuts: TimeRange[] }) {
+  function Applied({ removed, at, otherCuts, timeline = head }: { removed: TimeRange; at: number; otherCuts: TimeRange[]; timeline?: Timeline }) {
     adjust = useCutAdjust({
-      projectId: "prj_test", head: "v2", timeline: head, media: [], fps: FPS, otherCuts, stagedAround: [], setCutSide: () => {}, onAppliedRejected: () => {},
+      projectId: "prj_test", head: "v2", timeline, media: [], fps: FPS, otherCuts, stagedAround: [], setCutSide: () => {}, onAppliedRejected: () => {},
       focusThread: { id: "thr" } as never, cutKey: "cut", appliedCut: removed, beforeTimeline: take,
       reviewingEdit: { changeId: "chg_pass", spot: 1, label: "Cut tangent", range: { start: at, end: at }, at, beforeCut: { version: "v1", removed }, previous: [] } as never,
       setListening: () => {}, onDecideCall: () => {},
@@ -146,5 +146,26 @@ describe("an applied cut's edges", () => {
   it("keep the edge they share with a cut they met, and move the other", async () => {
     expect(meetingCuts({ start: 12, end: 20 }, [{ start: 10, end: 12 }, { start: 30, end: 31 }], FPS)).toEqual({ lead: 2, trail: 0 });
     expect(meetingCuts({ start: 10, end: 12 }, [{ start: 12, end: 20 }], FPS)).toEqual({ lead: 0, trail: 8 });
+  });
+
+  it("still show, dimmed, saying why, when a clip laid across the join keeps them from moving", async () => {
+    // A graphic laid over 0:08–0:15 runs across the pause's join at 0:10.
+    const graphics = { ...makeTrack("video", "Graphics", "v2"), clips: [makeMediaClip("med_g", 0, 7, 8, { id: "clip_g", label: "Joint statement" })] };
+    const over: Timeline = { ...head, tracks: [...head.tracks, graphics] };
+    await act(async () => root.render(<Applied removed={{ start: 10, end: 12 }} at={10} otherCuts={[{ start: 13, end: 20 }]} timeline={over} />));
+    expect(adjust?.locked).toBe("Can’t drag this cut: “Joint statement” runs across it. Revise (R) to change it.");
+    // Nothing moves: the edges are held where they are.
+    expect(adjust?.bounds).toEqual({ minStart: 10, maxStart: 10, minEnd: 12, maxEnd: 12 });
+    // A cut that moves says nothing of the kind.
+    await act(async () => root.render(<Applied removed={{ start: 10, end: 12 }} at={10} otherCuts={[{ start: 13, end: 20 }]} />));
+    expect(adjust?.locked).toBeUndefined();
+  });
+
+  it("say plainly what holds a cut", () => {
+    expect(cutLockText({ why: "transition" })).toBe("Can’t drag this cut: a transition sits on it. Revise (R) to change it.");
+    expect(cutLockText({ why: "across", clip: { kind: "caption", id: "c" } as never, track: { kind: "video" } as never }))
+      .toBe("Can’t drag this cut: a caption runs across it. Revise (R) to change it.");
+    expect(cutLockText({ why: "across", clip: { kind: "media", id: "m" } as never, track: { kind: "audio" } as never }))
+      .toBe("Can’t drag this cut: a sound runs across it. Revise (R) to change it.");
   });
 });

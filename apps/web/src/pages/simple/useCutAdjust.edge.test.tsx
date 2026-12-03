@@ -121,16 +121,23 @@ describe("an applied cut's edges", () => {
     expect(adjust!.bounds.maxEnd).toBe(52);
   });
 
-  it("don't move for a cut too short to hold, an interior cut mapped onto 0:00, or a join the working cut doesn't have", async () => {
+  it("don't move for a cut too short to hold, an interior cut mapped onto 0:00, or a join the working cut doesn't have, and say why", async () => {
+    // Held where they are, with the reason on the dimmed handles instead of a move.
+    const held = (why: string) => {
+      expect(adjust?.locked).toBe(`Can’t drag this cut: ${why}. Revise (R) to change it.`);
+      expect(adjust?.describeEdge).toBeUndefined();
+      expect(adjust?.bounds.minStart).toBe(adjust?.bounds.maxStart);
+      expect(adjust?.bounds.minEnd).toBe(adjust?.bounds.maxEnd);
+    };
     await render(applied({ reviewingEdit: { ...appliedEdit, beforeCut: { version: "v1", removed: { start: 50, end: 50.01 } } } }));
-    expect(adjust).toBeUndefined();
+    held("a later edit changed the footage around it");
     await render(applied({ reviewingEdit: { ...appliedEdit, at: 0 } }));
-    expect(adjust).toBeUndefined();
+    held("a later edit changed the footage around it");
     await render(applied({ reviewingEdit: { ...appliedEdit, at: 120 } }));
-    expect(adjust).toBeUndefined();
+    held("a later edit changed the footage around it");
     // Hemmed in a frame from the cuts either side, neither edge has anywhere to go.
     await render(applied({ appliedCut: { start: 50, end: 50 }, otherCuts: [{ start: 49, end: 50 - PAD }], stagedAround: [{ removed: { start: 50 + PAD, end: 51 } }] }));
-    expect(adjust).toBeUndefined();
+    held("neither edge has anywhere to go");
   });
 
   it("don't move for a rejected cut, a marker, one on its way out, or with nothing open", async () => {

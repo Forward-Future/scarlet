@@ -348,3 +348,26 @@ it("cancels cleanly on Esc while in drag-up precise mode without committing", as
   expect(container.querySelector(".timeline-range-loupe")).toBeNull();
   expect(onCommit).not.toHaveBeenCalled();
 });
+
+it("shows a cut's edges that can't move, dimmed, saying why, and lets a press scrub the timeline instead", async () => {
+  const onCommit = vi.fn();
+  const why = "Can’t drag this cut: “Theme” runs across it. Revise (R) to change it.";
+  const handle = await mountStopped({ bounds: { minStart: 2, maxStart: 2, minEnd: 4, maxEnd: 4 }, locked: why, onCommit });
+  for (const edge of ["start", "end"] as const) {
+    expect(handle(edge).classList.contains("is-locked")).toBe(true);
+    expect(handle(edge).title).toBe(why);
+    expect(handle(edge).getAttribute("aria-disabled")).toBe("true");
+  }
+  await down(handle("start"), 1, 200);
+  await move(1, 260);
+  await up(1, 260);
+  expect(onCommit).not.toHaveBeenCalled();
+  expect(container.querySelector(".timeline-cut-readout")).toBeNull();
+  // The press went on to the timeline under it, which went to where it was pressed.
+  expect(usePlayerStore.getState().time).toBeCloseTo(2, 1);
+  await act(async () => {
+    handle("start").focus();
+    handle("start").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  expect(onCommit).not.toHaveBeenCalled();
+});

@@ -51,6 +51,11 @@ export interface CutAdjustOptions {
   describeEdge?(edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout | undefined;
   /** A move is being saved, or is saved and the band doesn't show it yet. Neither edge starts another until it does. */
   busy?(): boolean;
+  /**
+   * The edges can't move on the spot, and this says why and what to do instead. They still show on hover, dimmed, with
+   * it as their note; a press on one scrubs the timeline as anywhere else does.
+   */
+  locked?: string;
   /** Commit the adjusted range (in the timeline's displayed clock) on drag release or keyboard nudge. */
   onCommit(next: TimeRange): void;
 }
@@ -206,7 +211,7 @@ export function useCutTrim({
 
   const begin = (e: PointerEvent<HTMLElement>, edge: "start" | "end") => {
     const el = slider.current;
-    if (!el || !band || !cutAdjust || leaving || drag.current || gesture.current || e.button !== 0 || !e.isPrimary || !(span > 0)) return false;
+    if (!el || !band || !cutAdjust || cutAdjust.locked !== undefined || leaving || drag.current || gesture.current || e.button !== 0 || !e.isPrimary || !(span > 0)) return false;
     // The last move isn't on the band yet, so a drag would start from where that move began and be worked out against
     // where it landed. The press is still the handle's: it moves nothing, and doesn't scrub the timeline under it.
     if (cutAdjust.busy?.()) return true;
@@ -323,7 +328,7 @@ export function useCutTrim({
   };
 
   const nudge = (edge: "start" | "end", e: KeyboardEvent<HTMLButtonElement>) => {
-    if (!band || !cutAdjust || leaving || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!band || !cutAdjust || cutAdjust.locked !== undefined || leaving || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     e.stopPropagation();
@@ -353,9 +358,27 @@ export function useCutTrim({
     const subject = tone === "edit" ? "edit" : "cut";
     const visEps = Math.max(1e-6, span * 1e-6);
     const handle = (edge: "start" | "end") => {
-      if (edge === "start" ? !canMoveStart : !canMoveEnd) return null;
+      const locked = cutAdjust.locked;
+      if (locked === undefined && (edge === "start" ? !canMoveStart : !canMoveEnd)) return null;
       const time = edge === "start" ? shown.start : shown.end;
       if (time < from - visEps || time > from + span + visEps) return null;
+      if (locked !== undefined) {
+        // Shown so the editor finds the edge and learns why it stays: the press goes on to the timeline under it.
+        return (
+          <button
+            key={edge}
+            type="button"
+            className={`timeline-cut-handle is-${edge} is-locked`}
+            style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
+            aria-disabled="true"
+            aria-label={`${edge === "start" ? "Start" : "End"} of cut, ${formatDisplayTime(time, displayClock)}. ${locked}`}
+            title={locked}
+            data-cut-handle={edge}
+            data-cut-locked=""
+            data-no-scrub-preview=""
+          />
+        );
+      }
       const held = live?.edge === edge;
       const meet = edge === "start" ? cutAdjust.meets?.start : cutAdjust.meets?.end;
       // On the cut beside it, its grip says so with a ring, as a marked stretch's end does on an edit's edge.
