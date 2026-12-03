@@ -4,16 +4,17 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, calls: [] as string[], refresh: vi.fn(), opened: [] as string[] }));
+const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, calls: [] as string[], bodies: [] as unknown[], refresh: vi.fn(), opened: [] as string[], awakeAsked: 0 }));
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
   useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: "" }),
-  deviceCall: vi.fn(async (path: string, method = "GET") => {
+  deviceCall: vi.fn(async (path: string, method = "GET", body?: unknown) => {
     state.calls.push(method + " " + path);
+    if (body !== undefined) state.bodies.push(body);
     return path === "/sign-in" ? { ...state.view, state: "signingIn", authURL: "https://login.tailscale.com/a/abc" } : state.view;
   }),
 }));
-vi.mock("../../lib/desktop", () => ({ isDesktop: () => true, desktop: { openUrl: async (url: string) => { state.opened.push(url); } } }));
+vi.mock("../../lib/desktop", () => ({ isDesktop: () => true, desktop: { openUrl: async (url: string) => { state.opened.push(url); }, stayAwakeRefresh: async () => { state.awakeAsked++; } } }));
 const { LinkedDevicesSettings } = await import("./LinkedDevicesSettings");
 
 let el: HTMLDivElement;
@@ -26,7 +27,7 @@ const text = () => el.textContent?.replace(/\s+/g, " ") ?? "";
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  state.calls = []; state.opened = [];
+  state.calls = []; state.bodies = []; state.opened = []; state.awakeAsked = 0;
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -84,6 +85,25 @@ describe("LinkedDevicesSettings", () => {
     expect(state.calls).toEqual(["DELETE /peers/" + studio.id]);
     await act(async () => button("Sign out")!.click());
     expect(state.calls).toContain("POST /sign-out");
+  });
+
+  it("stays awake for the other computers by default, and turns it off with one switch", async () => {
+    await show({ state: "on", account: "you@gmail.com", stayAwake: true, device, peers: [{ ...studio, online: true, projects: 0 }] });
+    expect(text()).toContain("Stay awake for your other computers");
+    expect(text()).toContain("The screen still locks and turns off.");
+    const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Stay awake for your other computers"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(state.calls).toEqual(["PUT /stay-awake"]);
+    expect(state.bodies).toEqual([{ on: false }]);
+    // The desktop app asks the engine again at once instead of at its next look.
+    expect(state.awakeAsked).toBe(1);
+    expect(state.refresh).toHaveBeenCalled();
+    await show({ state: "on", account: "you@gmail.com", stayAwake: false, device, peers: [{ ...studio, online: true, projects: 0 }] });
+    expect(el.querySelector('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
+    // Signed out, there's nothing to stay awake for, and no switch.
+    await show({ state: "off", device, peers: [] });
+    expect(el.querySelector('[role="switch"]')).toBeNull();
   });
 
   it("stays out of a build that can't link computers", async () => {

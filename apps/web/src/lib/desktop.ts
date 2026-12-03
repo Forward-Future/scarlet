@@ -254,6 +254,8 @@ export const desktop = {
   latestUpdateRevision: () => invoke<string>("latest_update_revision"),
   updateChangelog: (revision: string) => invoke<string>("update_changelog", { revision }),
   restartForUpdate: (revision: string) => invoke<void>("restart_for_update", { revision }),
+  /** Ask the engine again now whether to hold off idle sleep for the editor's other computers (after the Settings switch). */
+  stayAwakeRefresh: () => invoke<void>("stay_awake_refresh").catch(() => undefined),
   log: (message: string | string[], level: "info" | "warn" | "error" | "debug" = "info") => invoke<void>("desktop_log", { level, message }).catch(() => undefined),
 
   async onEngineStatus(cb: (s: EngineStatus) => void): Promise<Unlisten> {

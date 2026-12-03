@@ -4,7 +4,7 @@ import { errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
 import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
-import { ConfirmDialog, InlineError } from "../ui/primitives";
+import { ConfirmDialog, InlineError, Toggle } from "../ui/primitives";
 
 function ComputersMark() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden>
@@ -55,6 +55,11 @@ export function LinkedDevicesSettings() {
     if (next.authURL) await openExternal(next.authURL);
   });
   const signOut = () => run(async () => { await deviceCall("/sign-out", "POST"); });
+  // Stay awake (on by default): the desktop app holds off idle sleep while this computer is linked to another.
+  const setStayAwake = (on: boolean) => run(async () => {
+    await deviceCall("/stay-awake", "PUT", { on });
+    if (isDesktop()) await desktop.stayAwakeRefresh();
+  });
   const quiet = "btn-quiet text-[12px] py-1 px-2";
   const dot = view.state === "on" ? "bg-ok" : waiting ? "bg-fg pulse" : "bg-dim";
   const status = view.state === "on" ? `Signed in as ${view.account ?? "your Tailscale account"}`
@@ -87,6 +92,11 @@ export function LinkedDevicesSettings() {
         <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
       </div>)}
       {!view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}
+      <div className="linked-setting-row">
+        <span className="min-w-0"><strong>Stay awake for your other computers</strong>
+          <small>Keeps this computer from going to sleep by itself while it’s locked or idle, so your other computers can still reach its projects. The screen still locks and turns off.</small></span>
+        <Toggle checked={view.stayAwake !== false} disabled={busy} label="Stay awake for your other computers" onChange={on => void setStayAwake(on)} />
+      </div>
     </div>}
     <div className="transcription-status flex flex-wrap items-center justify-between gap-2 text-muted" role="status">
       <div className="flex items-center gap-2.5 min-w-0">

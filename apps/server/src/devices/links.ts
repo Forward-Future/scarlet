@@ -127,6 +127,9 @@ export class DeviceLinks {
     db.exec(`CREATE TABLE IF NOT EXISTS device_link (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, signed_in INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS device_peers (id TEXT PRIMARY KEY, node TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         removed INTEGER NOT NULL DEFAULT 0, projects TEXT, seen INTEGER NOT NULL DEFAULT 0)`);
+    // Stay awake: on by default, so a computer that locks or sits idle stays reachable from the editor's others.
+    const linkColumns = db.prepare("PRAGMA table_info(device_link)").all() as Array<{ name: string }>;
+    if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
     this.id = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
     this.name = options.name ?? computerName();
@@ -148,6 +151,19 @@ export class DeviceLinks {
   signedIn() { return !!(this.ctx.db.prepare("SELECT signed_in FROM device_link").get() as { signed_in: number }).signed_in; }
   /** Linked and reachable: signed in, and the account is up. */
   enabled() { return this.signedIn() && this.last.state === "Running"; }
+
+  /** The editor's choice to keep this computer from sleeping by itself while it is linked (Settings, on by default). */
+  stayAwake() { return !!(this.ctx.db.prepare("SELECT stay_awake FROM device_link").get() as { stay_awake: number }).stay_awake; }
+  async setStayAwake(on: boolean) {
+    this.ctx.db.prepare("UPDATE device_link SET stay_awake=?").run(on ? 1 : 0);
+    return this.view();
+  }
+  /**
+   * Whether this computer should hold off idle sleep now: the editor wants it, it is signed in, and it has another
+   * computer to stay reachable for. The desktop app asks every few seconds and holds the system's own keep-awake
+   * (the screen may still lock and turn off); this engine holds nothing itself.
+   */
+  keepAwake() { return !!this.factory && this.signedIn() && this.stayAwake() && this.rows().length > 0; }
 
   private rows(): PeerRow[] {
     return this.ctx.db.prepare("SELECT * FROM device_peers WHERE removed=0 ORDER BY name").all() as PeerRow[];
@@ -174,7 +190,7 @@ export class DeviceLinks {
     const st = this.last;
     if (st.state === "Running") {
       const present = this.present();
-      return { state: "on", account: st.account, device, peers: this.rows().filter(r => present.has(r.node)).map(r => {
+      return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers: this.rows().filter(r => present.has(r.node)).map(r => {
         const peer = present.get(r.node)!;
         const lastSeen = peer.online ? undefined : peer.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
         // How many projects it has, once it has said: never a guess of 0.

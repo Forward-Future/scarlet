@@ -7,6 +7,7 @@ pub mod copies;
 pub mod engine;
 pub mod host;
 pub mod util;
+mod awake;
 mod crisper;
 mod ffmpeg;
 mod export;
@@ -213,6 +214,7 @@ pub fn run() {
             updates::check_for_release,
             updates::update_changelog,
             updates::restart_for_update,
+            awake::stay_awake_refresh,
         ])
         .setup(|app| {
             #[cfg(windows)]
@@ -276,6 +278,8 @@ pub fn run() {
             let host = Arc::new(HostManager::new(handle.clone(), paths.clone(), config.clone(), mcp));
             let login = Arc::new(LoginManager::new(handle.clone(), paths.home.clone(), host.clone()));
             app.manage(AppState { paths: paths.clone(), config: config.clone(), engine: engine.clone(), host: host.clone(), login });
+            // Stay awake for the editor's other computers while linked (Settings), as the engine says.
+            app.manage(awake::StayAwake::start(engine.clone()));
 
             // The native interview demo uses in-memory fixtures and has no engine jobs.
             if is_demo(&handle) {
