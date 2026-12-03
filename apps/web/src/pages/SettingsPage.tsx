@@ -23,11 +23,11 @@ import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
 import { TaskModelsSettings } from "../components/shell/TaskModelsSettings";
 import { DesktopAgents, DesktopDiagnostics, ExportLogs } from "../components/shell/DesktopSettings";
-import { FfmpegSetupCard } from "../components/shell/FfmpegSetup";
+import { FfmpegSetupCard, useFfmpegMissing } from "../components/shell/FfmpegSetup";
 import { YouTubeSettings } from "../components/shell/YouTubeSettings";
 import { EditingToolsSettings } from "../components/shell/EditingToolsSettings";
 import { useUiStore } from "../stores/ui";
-import { ErrorState, Field, Icon, InlineError, Loading, Modal, PageHeading, SectionTitle, Spinner, Toggle } from "../components/ui/primitives";
+import { ErrorState, Field, Icon, InlineError, Loading, Modal, SectionTitle, Spinner, Toggle } from "../components/ui/primitives";
 
 /**
  * Clear an emptied optional field on the wire: JSON omits undefined, which tells the engine to keep the previous value,
@@ -296,18 +296,34 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   );
 }
 
-const tabs = [
-  { id: "general", label: "General", to: "/settings" },
-  { id: "models", label: "Models", to: "/settings#models" },
-  { id: "tools", label: "Skills", to: "/settings/skills" },
-  { id: "style-guides", label: "Styles", to: "/settings/styles" },
-  { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
-  { id: "usage", label: "Usage", to: "/settings#usage" },
-  { id: "advanced", label: "Advanced", to: "/settings#advanced" },
-  { id: "about", label: "About", to: "/settings#about" },
+type SettingsTab = { id: string; label: string; to: string };
+/**
+ * The sections down the left of Settings, in groups: what Scarlet is and connects to, how editing works, then the
+ * workings. A new setting goes in the section it's about, and a new section in the group it belongs with.
+ */
+const tabGroups: SettingsTab[][] = [
+  [
+    { id: "general", label: "General", to: "/settings" },
+    { id: "accounts", label: "Accounts", to: "/settings#accounts" },
+    { id: "models", label: "Models", to: "/settings#models" },
+    { id: "media", label: "Media", to: "/settings#media" },
+  ],
+  [
+    { id: "tools", label: "Skills", to: "/settings/skills" },
+    { id: "style-guides", label: "Styles", to: "/settings/styles" },
+    { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
+  ],
+  [
+    { id: "usage", label: "Usage", to: "/settings#usage" },
+    { id: "advanced", label: "Advanced", to: "/settings#advanced" },
+    { id: "about", label: "About", to: "/settings#about" },
+  ],
 ];
+const tabs = tabGroups.flat();
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills" };
+// Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
+const cardTabs: Record<string, string> = { "#hosts": "accounts", "#youtube": "accounts", "#linked-settings": "accounts" };
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
@@ -317,6 +333,8 @@ export function SettingsPage() {
   const stylesMatch = useMatch("/settings/styles");
   const legacyStylesMatch = useMatch("/settings/style-guides");
   const styleGuides = stylesMatch || legacyStylesMatch;
+  // A section with something for the editor to do carries the amber dot, as the menus do.
+  const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined };
   // Esc leaves Settings like the back link, unless a menu, dialog or text field is using it.
   // Leaving would drop a form's unsaved changes, so until they're saved Esc moves focus to its Save instead.
   useEscapeToLeave(() => {
@@ -325,74 +343,100 @@ export function SettingsPage() {
     else navigate(returnTo ?? "/", { replace: !!returnTo });
   });
   if (movedTabs[hash]) return <Navigate replace to={movedTabs[hash]} />;
-  const tab = skills ? "tools" : styleGuides ? "style-guides" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? "general";
+  const tab = skills ? "tools" : styleGuides ? "style-guides" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash] ?? "general";
+  const current = tabs.find(t => t.id === tab)!;
   const backLabel = returnTo ? "Back to project" : "Projects";
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      {/* On macOS the window moves by its top edge here too, however far the page under it has scrolled. */}
-      <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
-      <div className="flex-1 overflow-y-auto">
-      <div className="page-wrap settings-page space-y-5">
-        <PageHeading title="Settings" back={
-          <Link className="btn-quiet" to={returnTo ?? "/"} replace={!!returnTo} aria-label={backLabel} aria-keyshortcuts="Escape" title={`${backLabel} (Esc)`}>
-            ← {backLabel}
-          </Link>}>
-          <nav className="control-tabs" aria-label="Settings sections">
-            {tabs.map((t) => (
-              <Link key={t.id} to={t.to} aria-current={tab === t.id} className={`rounded-md px-2 py-1.5 text-[13px] whitespace-nowrap ${tab === t.id ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}>
-                {t.label}
-              </Link>
+    <div className="settings-layout">
+      <aside className="settings-sidebar">
+        {/* On macOS the window moves by its top edge, over the sections as over the page. */}
+        <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
+        <div className="settings-sidebar-body">
+          <div className="settings-sidebar-head" data-tauri-drag-region="deep">
+            <Link className="btn-quiet settings-back" to={returnTo ?? "/"} replace={!!returnTo} aria-label={backLabel} aria-keyshortcuts="Escape" title={`${backLabel} (Esc)`}>
+              ← {backLabel}
+            </Link>
+            <h1>Settings</h1>
+          </div>
+          <nav className="settings-nav" aria-label="Settings sections">
+            {tabGroups.map((group, i) => (
+              <div key={i} className="settings-nav-group">
+                {group.map(t => (
+                  <Link key={t.id} to={t.to} aria-current={tab === t.id ? "page" : undefined} aria-description={attention[t.id]} title={attention[t.id]}>
+                    {t.label}
+                    {attention[t.id] && <span className="settings-nav-dot" aria-hidden />}
+                  </Link>
+                ))}
+              </div>
             ))}
           </nav>
-          <WindowActions inSettings />
-        </PageHeading>
-        {tab === "general" && (
-          <>
-            <LinkedDevicesSettings />
-            <DesktopAgents />
-            <FfmpegSetupCard />
-            <YouTubeSettings />
-            <ServerSettingsForm section="general" />
-            <CheckInSettings />
-            <LearningSettings />
-            <MediaStorageSettings />
-            <TalkingToYouSettings />
-            <WorkspaceLayoutSettings />
-          </>
-        )}
-        {tab === "models" && (
-          <>
-            <ModelSettings />
-            <ListeningSettings />
-            <VisionSettings />
-            <TaskModelsSettings />
-            <ProviderSettings />
-          </>
-        )}
-        {tab === "tools" && (
-          <>
-            <Outlet />
-            <EditingToolsSettings />
-          </>
-        )}
-        {tab === "style-guides" && <Outlet />}
-        {tab === "shortcuts" && <ShortcutsSettings />}
-        {tab === "usage" && (
-          <div className="usage-page">
-            <UsageSettings />
-            <StorageSettings />
+        </div>
+      </aside>
+      <div className="settings-main">
+        {/* The window moves by its top edge here too, however far the page under it has scrolled. */}
+        <div className="window-drag-strip" data-tauri-drag-region="deep" aria-hidden />
+        <div className="settings-scroll">
+          <div className="page-wrap settings-page space-y-5">
+            <header className="page-heading" data-tauri-drag-region="deep">
+              <h2 className="settings-section-title">{current.label}</h2>
+              <WindowActions inSettings />
+            </header>
+            {tab === "general" && (
+              <>
+                <WorkspaceLayoutSettings />
+                <TalkingToYouSettings />
+                <CheckInSettings />
+                <LearningSettings />
+              </>
+            )}
+            {tab === "accounts" && (
+              <>
+                <DesktopAgents />
+                <YouTubeSettings />
+                <LinkedDevicesSettings />
+              </>
+            )}
+            {tab === "models" && (
+              <>
+                <ModelSettings />
+                <ListeningSettings />
+                <VisionSettings />
+                <TaskModelsSettings />
+                <ProviderSettings />
+              </>
+            )}
+            {tab === "media" && (
+              <>
+                <FfmpegSetupCard />
+                <ServerSettingsForm section="general" />
+                <MediaStorageSettings />
+              </>
+            )}
+            {tab === "tools" && (
+              <>
+                <Outlet />
+                <EditingToolsSettings />
+              </>
+            )}
+            {tab === "style-guides" && <Outlet />}
+            {tab === "shortcuts" && <ShortcutsSettings />}
+            {tab === "usage" && (
+              <div className="usage-page">
+                <UsageSettings />
+                <StorageSettings />
+              </div>
+            )}
+            {tab === "about" && <AboutSettings />}
+            {tab === "advanced" && (
+              <>
+                <AlphaSettings />
+                <ExportLogs />
+                <ServerSettingsForm section="advanced" />
+                <DesktopDiagnostics />
+              </>
+            )}
           </div>
-        )}
-        {tab === "about" && <AboutSettings />}
-        {tab === "advanced" && (
-          <>
-            <AlphaSettings />
-            <ExportLogs />
-            <ServerSettingsForm section="advanced" />
-            <DesktopDiagnostics />
-          </>
-        )}
-      </div>
+        </div>
       </div>
     </div>
   );

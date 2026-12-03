@@ -561,17 +561,43 @@
 .media-still-info { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .media-still-info .media-name { font-size: 11.5px; }
 .media-still-info .media-meta { font-size: 10.5px; }
-.settings-page { max-width: 980px; }
-/* The way back, the title and every tab share one row at the window's narrowest (1100px). */
-.settings-page .page-heading { column-gap: 16px; }
-.settings-page .page-heading h1 { font-size: clamp(24px, 2.4vw, 36px); }
-.settings-page .heading-actions { flex-wrap: nowrap; gap: 6px; }
+/* Settings: the sections down the left, in their own column that stays put, and the open section's page beside it,
+   scrolling on its own. The column has room for many more sections than fit across a heading. */
+.settings-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 212px minmax(0, 1fr); }
+.settings-sidebar { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--color-seam); }
+.settings-sidebar-body { flex: 1; min-height: 0; overflow-y: auto; padding: clamp(22px, 3.4vw, 48px) 12px 24px; }
+.settings-sidebar-head { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 0 8px 18px; }
+.settings-sidebar-head .settings-back { margin-left: -12px; }
+.settings-sidebar-head h1 { font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -.035em; }
+.settings-nav { display: flex; flex-direction: column; gap: 14px; }
+.settings-nav-group { display: flex; flex-direction: column; gap: 1px; }
+.settings-nav-group + .settings-nav-group { padding-top: 14px; border-top: 1px solid var(--color-seam); }
+.settings-nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.settings-nav a:hover { color: var(--color-fg); background: var(--color-hi-dim); }
+.settings-nav a[aria-current="page"] { color: var(--color-fg); background: var(--color-raised); }
+.settings-nav-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-warn); }
+.settings-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.settings-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.settings-page { max-width: 860px; }
+.settings-page .page-heading { align-items: center; }
+.settings-section-title { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.13; font-weight: 600; letter-spacing: -.045em; }
 /* macOS: scrollable pages (Projects, Settings, project fallbacks) scroll under a fixed 54px strip matching the rest of
    the app's headers, so the window always moves from its top edge even once the heading has scrolled away, and scrolled
    content stays clear of the traffic lights. Windows and Linux keep their own title bar, and full screen has none. */
 .window-drag-strip { display: none; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip { display: block; flex: none; height: 54px; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .page-wrap { padding-top: 0; }
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + .settings-sidebar-body { padding-top: 0; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .library-page { padding-top: 4px; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .library-page .library-heading { margin-top: -4px; padding-top: 4px; }
 :root[data-title-bar="overlay"]:not([data-fullscreen]) .window-drag-strip + div > .library-welcome { min-height: 100%; }

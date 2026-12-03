@@ -188,7 +188,7 @@ it("keeps Settings open on Esc while custom local model paths are unsaved and mo
 });
 
 it("leaves Esc to an open list, which closes without leaving Settings", async () => {
-  await open();
+  await open("/settings#media");
   await act(async () => transcribeWith().click());
   expect(document.querySelector('[role="listbox"]')).not.toBeNull();
   // Transcription can't be turned off: the list offers only the ways to run it.
@@ -201,13 +201,20 @@ it("leaves Esc to an open list, which closes without leaving Settings", async ()
   expect(el.textContent).toBe("Project library");
 });
 
-it("says who is signed in once on General, in the card, and has no default to pick that the selector would override", async () => {
+it("says who is signed in once on Accounts, in the card, and has no default to pick on Media that the selector would override", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
-  await open();
+  await open("/settings#accounts");
   // No menu over the card lists the same sign-ins again.
   expect(el.querySelector('[aria-haspopup="menu"]')).toBeNull();
   expect(el.querySelectorAll("#hosts")).toHaveLength(1);
   expect(el.querySelector(".settings-page")!.firstElementChild!.nextElementSibling!.id).toBe("hosts");
+  // A link to the sign-in card opens the section it's in.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  await open("/settings#hosts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Accounts");
+  expect(el.querySelectorAll("#hosts")).toHaveLength(1);
+  await press("Media");
   // The model is picked in the selector, which a default here never changed once one was picked.
   expect(el.querySelector("form h2")?.textContent).toBe("Speech transcription");
   expect([...el.querySelectorAll<HTMLLabelElement>("form label")].map(label => [label.htmlFor, label.textContent])).toEqual([["tr-provider", "Preferred model"]]);
@@ -284,7 +291,7 @@ it("asks before a tab or the back link drops unsaved custom local model paths", 
   await typeInto(model(), "/models/new.bin");
   await press("About");
   expect(asking()).toContain("These settings have unsaved changes.");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("Advanced");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("Advanced");
   // Stay keeps the change where it was.
   await press("Stay");
   expect(asking()).toBe("");
@@ -292,7 +299,7 @@ it("asks before a tab or the back link drops unsaved custom local model paths", 
   // Discard leaves without saving, and the old value is what comes back.
   await press("About");
   await press("Discard changes");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("About");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("About");
   expect(save).not.toHaveBeenCalled();
   await press("Advanced");
   expect(model().value).toBe("/models/old.bin");
@@ -327,19 +334,19 @@ it("waits for an immediate Advanced save before switching tabs and puts the choi
   await open("/settings#advanced");
   await act(async () => hardwareAccel().click());
   await press("About");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("Advanced");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("Advanced");
   expect(el.textContent).toContain("Saving…");
   await act(async () => fail());
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("Advanced");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("Advanced");
   expect(el.querySelector('form [role="alert"]')?.textContent).toBe("Engine unreachable");
   expect(hardwareAccel().getAttribute("aria-checked")).toBe("true");
   await press("About");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("About");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("About");
 });
 
 it("saves a General dropdown as it is chosen, with no Save to press", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } as typeof settings }));
-  await open();
+  await open("/settings#media");
   expect(el.querySelector('button[type="submit"]')).toBeNull();
   await selectOption(transcribeWith(), "CrisperWhisper 2.0");
   expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "whispercpp", localModel: "crisperwhisper" }) });
@@ -349,7 +356,7 @@ it("saves a General dropdown as it is chosen, with no Save to press", async () =
   expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({ provider: "openai" }) });
   await press("About");
   expect(asking()).toBe("");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("About");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("About");
 });
 
 it.each(["Advanced", "← Projects"])("waits for General to save before going to %s", async destination => {
@@ -361,14 +368,14 @@ it.each(["Advanced", "← Projects"])("waits for General to save before going to
       resolve({ settings: saved });
     };
   }));
-  await open();
+  await open("/settings#media");
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   expect(save).toHaveBeenCalledOnce();
   await press(destination);
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("General");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("Media");
   expect(el.textContent).toContain("Saving…");
   await act(async () => finish());
-  expect(el.querySelector('[aria-current="true"]')?.textContent ?? el.textContent)
+  expect(el.querySelector('[aria-current="page"]')?.textContent ?? el.textContent)
     .toBe(destination === "Advanced" ? destination : "Project library");
 });
 
@@ -377,21 +384,21 @@ it("shows a General save error if the editor tried to change tabs during the sav
   vi.spyOn(api, "updateSettings").mockImplementation(() => new Promise((_resolve, reject) => {
     fail = () => reject(new Error("Engine unreachable"));
   }));
-  await open();
+  await open("/settings#media");
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   await press("Advanced");
   await act(async () => fail());
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("General");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("Media");
   expect(el.querySelector('form [role="alert"]')?.textContent).toBe("Engine unreachable");
   expect(transcribeWith().textContent).toContain("OpenAI Whisper");
   await press("Advanced");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("Advanced");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("Advanced");
 });
 
 it("defaults fresh local settings to bundled Whisper without CrisperWhisper setup", async () => {
   vi.mocked(api.settings).mockResolvedValue({ settings: freshLocalSettings, transcriptionAvailable: true });
   vi.mocked(api.localModelStatus).mockResolvedValue({ state: "ready", selected: "whispercpp", active: "whispercpp", fallback: false });
-  await open();
+  await open("/settings#media");
   expect(transcribeWith().textContent).toBe("Whisper large-v3-turbo (default)");
   expect(el.querySelector("form details")).toBeNull();
   expect(el.querySelector("form")?.textContent).not.toContain("Set up CrisperWhisper");
@@ -401,7 +408,7 @@ it("shows the bundled fallback for first-install CrisperWhisper and opens its pi
   vi.mocked(api.settings).mockResolvedValue({ settings: crisperLocalSettings, transcriptionAvailable: true });
   vi.mocked(api.localModelStatus).mockResolvedValue({ state: "ready", selected: "crisperwhisper", active: "whispercpp", fallback: true });
   const browse = vi.spyOn(desktop, "openUrl").mockResolvedValue();
-  await open();
+  await open("/settings#media");
   expect(transcribeWith().textContent).toBe("CrisperWhisper 2.0");
   expect(el.querySelector('form [role="status"]')?.textContent).toContain("Using bundled Whisper");
   const guide = el.querySelector<HTMLDetailsElement>("form details")!;
@@ -424,7 +431,7 @@ it("names the bundled Whisper fallback while its download is still in progress",
   vi.mocked(api.localModelStatus).mockResolvedValue({
     state: "downloading", selected: "crisperwhisper", active: "whispercpp", fallback: true, received: 35, total: 100,
   });
-  await open();
+  await open("/settings#media");
   expect(transcribeWith().textContent).toContain("CrisperWhisper");
   const status = el.querySelector('form [role="status"]')?.textContent;
   expect(status).toMatch(/bundled Whisper/i);
@@ -435,7 +442,7 @@ it("names the bundled Whisper fallback while its download is still in progress",
 
 it("shows where audio goes when switching between cloud, bundled and custom transcription", async () => {
   vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
-  await open();
+  await open("/settings#media");
   const form = el.querySelector("form")!;
   const cloud = "Audio is sent to OpenAI for transcription.";
   const local = "Audio stays on this computer.";
@@ -457,7 +464,7 @@ it("cancels the native folder picker without starting or saving an installation"
   const pick = vi.spyOn(desktop, "pickFolder").mockResolvedValue(null);
   const install = vi.spyOn(desktop, "installCrisperModel");
   const save = vi.spyOn(api, "updateSettings");
-  await open();
+  await open("/settings#media");
   await act(async () => el.querySelector<HTMLElement>("form summary")!.click());
   await press("Install from folder…");
   expect(pick).toHaveBeenCalledExactlyOnceWith("Choose the CrisperWhisper model folder");
@@ -466,14 +473,14 @@ it("cancels the native folder picker without starting or saving an installation"
   expect(setupButton("Install from folder…").disabled).toBe(false);
 });
 
-it("can retry an installation error and keeps showing a pending install when General reopens", async () => {
+it("can retry an installation error and keeps showing a pending install when Media reopens", async () => {
   vi.mocked(api.settings).mockResolvedValue({ settings: crisperLocalSettings, transcriptionAvailable: true });
   vi.mocked(api.localModelStatus).mockResolvedValue({ state: "ready", selected: "crisperwhisper", active: "whispercpp", fallback: true });
   const pick = vi.spyOn(desktop, "pickFolder").mockResolvedValueOnce("/models/partial").mockResolvedValueOnce("/models/complete checkpoint");
   const issue = "The model folder is missing tokenizer.json.";
   let finish!: () => void;
   const install = vi.spyOn(desktop, "installCrisperModel").mockRejectedValueOnce(issue).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  await open();
+  await open("/settings#media");
   const expand = () => act(async () => el.querySelector<HTMLElement>("form summary")!.click());
   await expand();
   await press("Install from folder…");
@@ -482,7 +489,7 @@ it("can retry an installation error and keeps showing a pending install when Gen
   expect(install.mock.calls).toEqual([["/models/partial"], ["/models/complete checkpoint"]]);
   expect(el.querySelector("form details [role=alert]")).toBeNull();
   await press("About");
-  await press("General");
+  await press("Media");
   await expand();
   const pending = setupButton("Installing CrisperWhisper…");
   expect(pending.disabled).toBe(true);
@@ -498,7 +505,7 @@ it("hides CrisperWhisper setup while checking and when CrisperWhisper is already
   vi.mocked(api.settings).mockResolvedValue({ settings: crisperLocalSettings, transcriptionAvailable: true });
   let resolveStatus!: (status: Awaited<ReturnType<typeof api.localModelStatus>>) => void;
   vi.mocked(api.localModelStatus).mockImplementation(() => new Promise(resolve => { resolveStatus = resolve; }));
-  await open();
+  await open("/settings#media");
   expect(el.querySelector('form [role="status"]')?.textContent).toBe("Checking model…");
   expect(el.querySelector("form details")).toBeNull();
   await act(async () => resolveStatus({ state: "ready", selected: "crisperwhisper", active: "crisperwhisper", fallback: false }));
@@ -511,7 +518,7 @@ it("can turn on the local default from a previously disabled transcription provi
   const disabled: ServerSettings = { ...defaults, transcription: { ...defaults.transcription, provider: "none" } };
   vi.mocked(api.settings).mockResolvedValue({ settings: disabled, transcriptionAvailable: false });
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...disabled, ...patch } }));
-  await open();
+  await open("/settings#media");
   expect(transcribeWith().textContent).toBe("Transcription unavailable");
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   expect(save).toHaveBeenCalledExactlyOnceWith({ transcription: expect.objectContaining({ provider: "whispercpp", localModel: "whispercpp" }) });
@@ -522,7 +529,7 @@ it("uses the engine's recognized preset for older paths and explains when there 
   vi.mocked(api.settings).mockResolvedValue({ settings: previous, transcriptionAvailable: true });
   const reason = "CrisperWhisper is not installed and the bundled Whisper runtime is unavailable.";
   vi.mocked(api.localModelStatus).mockResolvedValue({ state: "missing", selected: "crisperwhisper", fallback: false, reason });
-  await open();
+  await open("/settings#media");
   expect(transcribeWith().textContent).toBe("CrisperWhisper 2.0");
   expect(el.querySelector('form [role="status"]')?.textContent).toBe(reason);
 });
@@ -536,7 +543,7 @@ it("discovers existing custom paths, browses for replacements and saves them acr
     return { settings: current };
   });
   const pick = vi.spyOn(desktop, "pickFile").mockResolvedValueOnce(null).mockResolvedValueOnce("/models/my model.bin").mockResolvedValueOnce("/adapters/my adapter");
-  await open();
+  await open("/settings#media");
   expect(transcribeWith().textContent).toBe("Custom local model");
   await press("Configure model file and adapter");
   const model = el.querySelector<HTMLInputElement>("#tr-modelpath")!;
@@ -552,7 +559,7 @@ it("discovers existing custom paths, browses for replacements and saves them acr
   await act(async () => saveButton().click());
   const replacement = { whisperModelPath: "/models/my model.bin", whisperCppPath: "/adapters/my adapter" };
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ transcription: expect.objectContaining({ ...replacement, localModel: "custom" }) }));
-  await press("General");
+  await press("Media");
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   expect(save).toHaveBeenLastCalledWith({ transcription: expect.objectContaining({ ...replacement, provider: "whispercpp", localModel: "whispercpp" }) });
   await selectOption(transcribeWith(), "OpenAI Whisper (cloud)");
@@ -565,7 +572,7 @@ it("discovers existing custom paths, browses for replacements and saves them acr
 
 it("puts a General dropdown back and says why when its choice can't be saved", async () => {
   vi.spyOn(api, "updateSettings").mockRejectedValue(new Error("Engine unreachable"));
-  await open();
+  await open("/settings#media");
   await selectOption(transcribeWith(), "Whisper large-v3-turbo (default)");
   expect(transcribeWith().textContent).toContain("OpenAI Whisper");
   expect(el.querySelector('form [role="alert"]')?.textContent).toBe("Engine unreachable");
@@ -584,14 +591,14 @@ it("counts a custom path put back as no change: Save goes dim and leaving doesn'
   expect(saveButton().disabled).toBe(true);
   await press("About");
   expect(asking()).toBe("");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("About");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("About");
 });
 
 it("leaves by a tab without asking when nothing is unsaved", async () => {
   await open();
   await press("About");
   expect(asking()).toBe("");
-  expect(el.querySelector('[aria-current="true"]')?.textContent).toBe("About");
+  expect(el.querySelector('[aria-current="page"]')?.textContent).toBe("About");
 });
 
 it("says on Models what is true signed in or not: no models until Claude Code or Codex is online", async () => {
@@ -647,9 +654,9 @@ it("shows Alpha features directly in Advanced (including on public builds) and o
   expect(useUiStore.getState().alphaFeatures.transitions).toBe(true);
 });
 
-it("saves the Imported footage storage setting on General and updates its description", async () => {
+it("saves the Imported footage storage setting on Media and updates its description", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
-  await open("/settings");
+  await open("/settings#media");
   expect(el.querySelector("#media-storage-heading")?.textContent).toBe("Imported footage");
   const select = el.querySelector<HTMLButtonElement>("#media-storage")!;
   expect(select.textContent).toContain("Automatic");
@@ -664,10 +671,26 @@ it("saves the Imported footage storage setting on General and updates its descri
   expect(el.textContent).toContain("Copies every local file you add into Scarlet’s project library");
 });
 
-it("keeps a fixed top window drag strip above the scrolling Settings page", async () => {
+it("keeps a fixed top window drag strip above the sections and above the scrolling Settings page", async () => {
   await open("/settings");
-  const strip = el.querySelector(".window-drag-strip");
-  expect(strip?.getAttribute("data-tauri-drag-region")).toBe("deep");
-  expect(strip?.nextElementSibling?.querySelector(".page-wrap.settings-page")).not.toBeNull();
+  const [sidebarStrip, pageStrip] = [...el.querySelectorAll(".window-drag-strip")];
+  for (const strip of [sidebarStrip, pageStrip]) expect(strip?.getAttribute("data-tauri-drag-region")).toBe("deep");
+  expect(sidebarStrip?.nextElementSibling?.querySelector('nav[aria-label="Settings sections"]')).not.toBeNull();
+  expect(pageStrip?.nextElementSibling?.querySelector(".page-wrap.settings-page")).not.toBeNull();
   expect(el.querySelector("header.page-heading")?.getAttribute("data-tauri-drag-region")).toBe("deep");
+});
+
+it("lists the sections down the left in groups, with the open one named over its page", async () => {
+  await open("/settings");
+  const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
+  expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
+    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+  expect(heading()).toBe("Settings");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
+  // General is how Scarlet works with the editor; what it signs in to and the footage have sections of their own.
+  for (const card of [".check-in-preferences", ".learning-preferences"]) expect(el.querySelector(card)).not.toBeNull();
+  for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
+  await press("Accounts");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Accounts");
+  expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Accounts");
 });
