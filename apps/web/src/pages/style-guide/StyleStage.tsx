@@ -182,6 +182,7 @@ function Row({
   trailing,
   hint,
   pressed,
+  badge,
   chips,
   rule,
   detail,
@@ -197,7 +198,10 @@ function Row({
   /** What a press does, said on hover. */
   hint: string;
   pressed?: boolean;
-  chips: ReactNode;
+  /** A small tag beside the name, such as Default. */
+  badge?: ReactNode;
+  /** The row's facts (kind, length, level, sound), read as one quiet line under the name. */
+  chips?: ReactNode;
   rule?: string;
   detail?: string;
   locked: boolean;
@@ -209,16 +213,17 @@ function Row({
       <button type="button" className="sg-item-main" title={hint} aria-pressed={pressed} onClick={onPress}>
         {leading ?? (
           <span className="sg-item-play" aria-hidden="true">
-            <Icon name={icon} size={11} />
+            <Icon name={icon} size={12} />
           </span>
         )}
-        <div className="min-w-0 flex-1">
+        <div className="sg-item-text">
           <div className="sg-item-title-line">
             <span className="sg-item-name">{name}</span>
-            {chips}
+            {badge}
           </div>
+          {chips && <div className="sg-item-meta">{chips}</div>}
           {rule && <div className="sg-item-rule">{rule}</div>}
-          {detail && <div className="sg-item-rule tnum">{detail}</div>}
+          {detail && <div className="sg-item-rule is-detail tnum">{detail}</div>}
         </div>
         {trailing}
       </button>
@@ -501,10 +506,10 @@ export function StyleStage({
         name={tr.name}
         active={playback.transition?.id === tr.id}
         hint="Play this transition"
+        badge={tr.isDefault && <span className="style-guide-default-badge">Default</span>}
         chips={
           <>
-            {tr.isDefault && <span className="style-guide-default-badge">Default</span>}
-            <span className="sg-meta-chip">{transitionKind(tr, guide)} · {tr.duration.toFixed(2)}s</span>
+            <span className="sg-meta-chip tnum">{transitionKind(tr, guide)} · {tr.duration.toFixed(2)}s</span>
             {paired ? (
               <span className="sg-meta-chip">
                 <Icon name="audio" size={10} /> {paired}
@@ -631,7 +636,7 @@ export function StyleStage({
   })();
 
   return (
-    <div ref={shellRef} className="sg-stage-shell">
+    <div ref={shellRef} className={`sg-stage-shell ${holds > 0 ? "has-list" : ""}`}>
       <div className="style-guide-preview-stage">
         {playback.transition
           ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
@@ -640,6 +645,7 @@ export function StyleStage({
             : showingLook
               ? <ColorLookPreview look={look} backdropUrl={backdropPosterUrl} />
               : graphics}
+        {guide?.description && <p className="style-guide-preview-caption">{guide.description}</p>}
         {guide && (
           <PreviewBackdropBar
             guide={guide}
@@ -647,7 +653,6 @@ export function StyleStage({
             onBackdropChanged={handleBackdropChanged}
           />
         )}
-        {guide?.description && <p className="style-guide-preview-caption">{guide.description}</p>}
       </div>
 
       <InlineError>{err}</InlineError>
@@ -669,42 +674,48 @@ export function StyleStage({
         />
       )}
 
-      {/* The picture stays where it is and only the list scrolls, so a row far down a long list still plays in view. */}
-      {holds > SEARCH_FROM && (
-        <div className="sg-stage-search">
-          <Icon name="search" size={12} />
-          <input
-            className="field"
-            type="search"
-            placeholder="Search this style…"
-            aria-label="Search this style"
-            value={query}
-            spellCheck={false}
-            onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === "Escape" && query) {
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-          />
+      {/* The picture stays where it is and only the list scrolls, so a row far down a long list still plays in view.
+          In a wide pane the list stands beside the picture; in a narrow one, under it. */}
+      <div className="sg-stage-side">
+        {holds > SEARCH_FROM && (
+          <div className="sg-stage-search">
+            <Icon name="search" size={12} />
+            <input
+              className="field"
+              type="search"
+              placeholder="Search this style…"
+              aria-label="Search this style"
+              value={query}
+              spellCheck={false}
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === "Escape" && query) {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+            />
+          </div>
+        )}
+
+        <div className="sg-stage-list">
+          {searching && groups.length === 0 && <p className="sg-stage-empty">Nothing in this style matches “{query.trim()}”.</p>}
+          {groups.map(group => (
+            <section key={group.name} className="sg-item-group" aria-label={group.name}>
+              <div className="sg-item-group-head">
+                <h3 className="sg-item-group-name">{group.name}</h3>
+                <span className="sg-item-group-count tnum" aria-hidden="true">{group.rows.length}</span>
+              </div>
+              <ul className="sg-item-list">{group.rows}</ul>
+            </section>
+          ))}
+
+          <p className="sg-stage-hint">
+            {holds > 0
+              ? "To add or change anything, ask Scarlet in the chat or drop a file."
+              : "Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
+          </p>
         </div>
-      )}
-
-      <div className="sg-stage-list">
-        {searching && groups.length === 0 && <p className="sg-stage-empty">Nothing in this style matches “{query.trim()}”.</p>}
-        {groups.map(group => (
-          <section key={group.name} className="sg-item-group" aria-label={group.name}>
-            <h3 className="sg-item-group-name">{group.name}</h3>
-            <ul className="sg-item-list">{group.rows}</ul>
-          </section>
-        ))}
-
-        <p className="sg-stage-hint">
-          {holds > 0
-            ? "To add or change anything, ask Scarlet in the chat or drop a file."
-            : "Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
-        </p>
       </div>
     </div>
   );

@@ -88,6 +88,15 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
   expect(list.contains(picture())).toBe(false);
   // Each kind sits under its own quiet heading, which says the kind so the rows don't.
   expect(groups()).toEqual([["Transitions", "Section push", "Soft fade"], ["Sounds", "Subtle pop", "Big hit"], ["Color look", "Warm studio"]]);
+  // The list stands beside (or under) the picture in its own column, and each heading says how many its kind holds.
+  const side = container.querySelector(".sg-stage-side")!;
+  expect(side.contains(list)).toBe(true);
+  expect(side.contains(picture())).toBe(false);
+  expect(container.querySelector(".sg-stage-shell")!.classList.contains("has-list")).toBe(true);
+  expect([...container.querySelectorAll(".sg-item-group-count")].map(c => c.textContent)).toEqual(["2", "2", "1"]);
+  // A row's name sits on its own line, with Default beside it, and its facts on the quiet line under it.
+  expect(row("Section push").querySelector(".sg-item-title-line .style-guide-default-badge")?.textContent).toBe("Default");
+  expect([...row("Section push").querySelectorAll(".sg-item-meta .sg-meta-chip")].map(c => c.textContent?.trim())).toEqual(["Push left · 0.40s", "Subtle pop"]);
   expect(chips("Section push")).toEqual(["Default", "Push left · 0.40s", "Subtle pop"]);
   expect(rules("Section push")).toEqual(["Between chapters"]);
   expect(chips("Soft fade")).toEqual(["Dissolve · 0.50s", "Airy slide"]);
@@ -108,6 +117,7 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
 it("says where a style's transitions, sounds and color look come from when it has none", async () => {
   await show({ guide: empty });
   expect(container.querySelector(".sg-item-list")).toBeNull();
+  expect(container.querySelector(".sg-stage-shell")!.classList.contains("has-list")).toBe(false);
   expect(container.querySelector(".style-guide-preview-caption")).toBeNull();
   expect(hint()).toBe("Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file.");
   await show({ guide: null });

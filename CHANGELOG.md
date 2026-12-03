@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- A style's page is redesigned: in a wide window its preview is larger, with everything the style holds listed beside it; each kind sits in one tidy panel with how many it has, every row leads with a same-size picture, and its details read as one quiet line instead of a row of boxes.
 - Clicking anywhere outside the message box takes the cursor out of it, so Space plays and pauses the video again.
 - You can approve a learning in a project that’s on another of your computers. Before, it said the rule belonged to that computer’s settings.
 - When Scarlet finishes, it sums up what it did in one short, plain sentence instead of a paragraph.
