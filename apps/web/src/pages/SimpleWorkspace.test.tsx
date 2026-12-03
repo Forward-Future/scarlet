@@ -5564,6 +5564,17 @@ it("says Saving while Scarlet works an approved rule into its skill, why one was
   expect(saving!.querySelector<HTMLButtonElement>('[role="combobox"]')!.disabled).toBe(true);
   expect(back!.querySelector(".learn-problem")?.textContent).toBe("Not saved. It already says that.");
   expect(buttonIn(back!, "Approve")).toBeDefined();
+  // A long reason reads as one quiet line, the whole of it folded under See why.
+  const why = "The skill's browser-bar example sits inside this full bullet: “Illustrated visual props and metaphors drawn via graphic_render”. Approve changing that full bullet so I can remove it.";
+  data = { ...data, learnings: [learning("lrn_b", { rule: "Keep a laugh in.", error: why })] };
+  await act(async () => useProjectStore.setState({ current: data }));
+  const long = container.querySelector<HTMLElement>(".learn-item")!;
+  expect(long.querySelector(".learn-problem")?.textContent).toBe("Not saved. See why");
+  expect(long.textContent).not.toContain("browser-bar");
+  await click(buttonIn(long, "See why")!);
+  expect(long.querySelector(".learn-details")?.textContent).toBe(why);
+  await click(buttonIn(long, "See why")!);
+  expect(long.textContent).not.toContain("browser-bar");
   // With nothing waiting the menu is unmarked, and the list says so.
   data = { ...data, learnings: [] };
   await act(async () => useProjectStore.setState({ current: data }));
