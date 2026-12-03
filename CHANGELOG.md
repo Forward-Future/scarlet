@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- A style you delete stays deleted on all your linked computers; before, it could come back when another style became the default.
 - The Classic workspace layout switch is gone from Settings › General: Scarlet now always shows the chat, your edits and the player side by side.
 - Expanded transitions & packs are now on for everyone — no Alpha switch needed: open Transitions from the ⋯ menu to preview built-in styles (including zoom, blur, light leak, film burn, wipe, and spin) on your footage, import custom video transition packs, and use them in chat.
 - Zooming the timeline in and out is smooth: its pictures and sound move with the zoom instead of flashing dark while new ones load.
