@@ -272,7 +272,7 @@ describe("an editing prompt", () => {
     const prompt = buildSystemPrompt({ ...base, task: task({}) });
     expect(prompt).toContain("Always save why you made each edit, even when the editor asked for the exact change.");
     expect(prompt).toContain("Scarlet shows the short summary of what changed in the chat and the reason on the card above the timeline.");
-    expect(prompt).toContain("Keep your closing summary to at most four lines in the chat (about 200 characters; going one line longer is fine if needed) — Scarlet shows the whole reply without collapsing it.");
+    expect(prompt).toContain("Keep it to about 100 characters however much you did: name only the one or two things that matter most, since every edit is already listed beside the chat.");
   });
 
   it("points a revision at the staged cut or the edit the editor chose", () => {
