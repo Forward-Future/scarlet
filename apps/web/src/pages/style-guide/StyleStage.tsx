@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
@@ -21,14 +21,41 @@ function matches(query: string, words: (string | undefined)[]): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => said.includes(word));
 }
 
+/** Targets that keep the active stage item selected when clicked (rows, stage previews, search, dialogs, menus). */
+const KEEP_SELECTION_SELECTOR = [
+  ".sg-item-row",
+  ".sg-color-stage",
+  ".sg-graphic-stage",
+  ".sg-ab-stage",
+  ".sg-stage-search",
+  "dialog",
+  '[role="menu"]',
+  '[role="listbox"]',
+].join(", ");
+
+function targetElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  if (target instanceof Node) return target.parentElement;
+  return null;
+}
+
+function isScrollbarClick(e: MouseEvent): boolean {
+  const el = e.target;
+  if (!(el instanceof HTMLElement)) return false;
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return false;
+  const rightEdge = rect.left + el.clientLeft + el.clientWidth;
+  const bottomEdge = rect.top + el.clientTop + el.clientHeight;
+  return (el.scrollHeight > el.clientHeight && e.clientX > rightEdge)
+    || (el.scrollWidth > el.clientWidth && e.clientY > bottomEdge);
+}
+
 function GraphicThumb({
   guide,
   graphic,
-  active,
 }: {
   guide: StyleGuideRecord;
   graphic: StyleGuideGraphic;
-  active: boolean;
 }) {
   const [broken, setBroken] = useState(false);
   const src = api.styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
@@ -44,7 +71,7 @@ function GraphicThumb({
         </span>
       )}
       <span className="sg-item-thumb-badge">
-        <Icon name={active ? "stop" : "play"} size={7} />
+        <Icon name="play" size={7} />
       </span>
     </span>
   );
@@ -137,8 +164,11 @@ export function StyleStage({
   const graphicItems = guide?.graphics ?? [];
   const sounds = guide?.sounds ?? [];
   const look = guide?.colorLook;
+  const shellRef = useRef<HTMLDivElement>(null);
+  const pressedInsideRef = useRef(false);
   const playback = useTransitionPlayback(player.play);
   const [shownGraphicId, setShownGraphicId] = useState<string | null>(null);
+  const [graphicPlayNonce, setGraphicPlayNonce] = useState(0);
   const [lookShown, setLookShown] = useState(false);
   /** The sound row that started the sound playing, so a transition's own sound doesn't light a row. */
   const [soundRow, setSoundRow] = useState<string | null>(null);
@@ -184,30 +214,33 @@ export function StyleStage({
     playback.play(tr);
   };
 
-  const toggleGraphic = (item: StyleGuideGraphic) => {
+  const selectGraphic = (item: StyleGuideGraphic) => {
     playback.stop();
     setSoundRow(null);
     player.stop();
     setLookShown(false);
-    setShownGraphicId(cur => (cur === item.id ? null : item.id));
-  };
-
-  const toggleSound = (sound: StyleGuideSound) => {
-    playback.stop();
-    setShownGraphicId(null);
-    if (soundRow === sound.id && player.playingId === sound.id) {
-      player.stop();
-      setSoundRow(null);
+    if (shownGraphicId === item.id) {
+      if (isVideoGraphic(guide, item)) setGraphicPlayNonce(n => n + 1);
       return;
     }
+    setGraphicPlayNonce(0);
+    setShownGraphicId(item.id);
+  };
+
+  const playSound = (sound: StyleGuideSound) => {
+    playback.stop();
+    setShownGraphicId(null);
+    setLookShown(false);
     setSoundRow(sound.id);
     player.play(sound.id);
   };
 
-  const toggleLook = () => {
+  const selectLook = () => {
     playback.stop();
+    setSoundRow(null);
+    player.stop();
     setShownGraphicId(null);
-    setLookShown(shown => !shown);
+    setLookShown(true);
   };
 
   const removeTransition = (tr: StyleGuideTransition) => save(async () => {
@@ -284,7 +317,55 @@ export function StyleStage({
     ? graphicItems.find(g => g.id === shownGraphicId) ?? null
     : null;
   const showingLook = lookShown && !!look && !playback.transition && !shownGraphic;
+  const playingSound = Boolean(soundRow && player.playingId === soundRow);
+  const hasSelection = Boolean(playback.transition || shownGraphic || showingLook || playingSound);
   const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
+
+  const clearSelectionRef = useRef<() => void>(() => {});
+  clearSelectionRef.current = () => {
+    const stopAudio = Boolean(playback.transition || playingSound);
+    playback.stop();
+    setShownGraphicId(null);
+    setLookShown(false);
+    setSoundRow(null);
+    if (stopAudio) player.stop();
+  };
+
+  // Clicking an active item again keeps it selected (or replays it); clicking outside any item in the preview pane deselects it.
+  useEffect(() => {
+    if (!hasSelection) {
+      pressedInsideRef.current = false;
+      return;
+    }
+    const isProtected = (target: EventTarget | null) => {
+      const el = targetElement(target);
+      if (!el) return true;
+      if (el.closest(KEEP_SELECTION_SELECTOR)) return true;
+      const pane = shellRef.current?.closest(".style-guide-preview-pane");
+      if (pane) return !pane.contains(el);
+      return Boolean(el.closest(".skill-chat, .skill-editor-toolbar"));
+    };
+    const onPointerDown = (e: Event) => {
+      pressedInsideRef.current = isProtected(e.target);
+    };
+    const onPointerCancel = () => {
+      pressedInsideRef.current = false;
+    };
+    const onClick = (e: MouseEvent) => {
+      const wasProtected = pressedInsideRef.current;
+      pressedInsideRef.current = false;
+      if (wasProtected || isProtected(e.target) || isScrollbarClick(e)) return;
+      clearSelectionRef.current();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointercancel", onPointerCancel, true);
+    document.addEventListener("click", onClick);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointercancel", onPointerCancel, true);
+      document.removeEventListener("click", onClick);
+    };
+  }, [hasSelection]);
 
   // One group for each kind the style holds, under a quiet heading; a kind it has none of has no heading.
   const searching = holds > SEARCH_FROM && query.trim() !== "";
@@ -345,8 +426,8 @@ export function StyleStage({
         key={item.id}
         name={item.name}
         active={active}
-        leading={guide ? <GraphicThumb guide={guide} graphic={item} active={active} /> : undefined}
-        hint={active ? (isVideo ? "Stop" : "Back to the graphics") : (isVideo ? "Play this graphic" : "Preview this graphic")}
+        leading={guide ? <GraphicThumb guide={guide} graphic={item} /> : undefined}
+        hint={isVideo ? "Play this graphic" : "Preview this graphic"}
         pressed={active}
         chips={
           <>
@@ -361,7 +442,7 @@ export function StyleStage({
         }
         rule={item.usageRule}
         locked={locked}
-        onPress={() => toggleGraphic(item)}
+        onPress={() => selectGraphic(item)}
         onRemove={() => setRemoval({ kind: "graphic", item })}
       />
     );
@@ -373,8 +454,8 @@ export function StyleStage({
         key={sound.id}
         name={sound.name}
         active={playing}
-        icon={playing ? "stop" : "play"}
-        hint={playing ? "Stop" : "Play this sound"}
+        icon="play"
+        hint="Play this sound"
         chips={
           <span className="sg-meta-chip tnum">
             {sound.duration !== undefined ? `${sound.duration.toFixed(2)}s · ` : ""}{level(sound.volumeDb)}
@@ -382,7 +463,7 @@ export function StyleStage({
         }
         rule={sound.usageRule}
         locked={locked}
-        onPress={() => toggleSound(sound)}
+        onPress={() => playSound(sound)}
         onRemove={() => (sound.source === "asset" ? setRemoval({ kind: "sound", item: sound }) : void removeSound(sound))}
       />
     );
@@ -392,8 +473,8 @@ export function StyleStage({
       key="look"
       name={look.name || "Camera look"}
       active={showingLook}
-      icon={showingLook ? "stop" : "play"}
-      hint={showingLook ? "Back to the graphics" : "Show before and after"}
+      icon="play"
+      hint="Show before and after"
       pressed={showingLook}
       chips={look.lutName && (
         <span className="sg-meta-chip">
@@ -403,7 +484,7 @@ export function StyleStage({
       rule={look.notes}
       detail={showingLook ? colorLookReadouts(look).map(r => `${r.label} ${r.value}`).join(" · ") : undefined}
       locked={locked}
-      onPress={toggleLook}
+      onPress={selectLook}
       onRemove={() => void removeLook()}
     />
   );
@@ -430,12 +511,12 @@ export function StyleStage({
   })();
 
   return (
-    <div className="sg-stage-shell">
+    <div ref={shellRef} className="sg-stage-shell">
       <div className="style-guide-preview-stage">
         {playback.transition
           ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
           : shownGraphic && guide
-            ? <GraphicPreview guide={guide} graphic={shownGraphic} onEnded={() => setShownGraphicId(null)} />
+            ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
             : showingLook
               ? <ColorLookPreview look={look} />
               : graphics}
