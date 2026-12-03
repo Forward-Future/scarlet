@@ -1,14 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
-import { basename, isAbsolute } from "node:path";
-import { Readable } from "node:stream";
 import type { HandoffResponse } from "@scarlet/shared";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { devices, jsonRequest } from "../devices/links.js";
+import { fileUpload } from "../devices/sends.js";
 import { DeviceId } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
 import { badRequest } from "../errors.js";
@@ -48,6 +44,14 @@ export function deviceRoutes(ctx:Ctx) {
     const links=devices(ctx), source=c.req.param("source");
     return source===links.id ? c.json({moves:links.moves.list()}) : links.request(DeviceId.parse(source),"/move/status");
   });
+  // Files chosen on this computer for a project on another one: sent from here, with a pause and a cancel.
+  r.get("/sends", c => c.json({ sends: devices(ctx).sends.list() }));
+  r.post("/sends", async c => {
+    const { destination, projectId, sources } = await jsonBody(c, z.object({ destination: DeviceId, projectId: Id, sources: z.array(z.string().min(1)).min(1).max(10_000) }));
+    return c.json(await devices(ctx).sends.start(destination, projectId, sources), 202);
+  });
+  r.put("/sends/:id", async c => c.json(devices(ctx).sends.pause(c.req.param("id"), (await jsonBody(c, z.object({ paused: z.boolean() }))).paused)));
+  r.delete("/sends/:id", c => c.json(devices(ctx).sends.cancel(c.req.param("id"))));
   r.delete("/moves/:source/:id", async c => {
     const links=devices(ctx), id=z.string().uuid().parse(c.req.param("id")), source=c.req.param("source");
     return source===links.id ? c.json(links.moves.cancel(id)) : links.request(DeviceId.parse(source),"/move/cancel/" + id,{method:"POST"});
@@ -63,29 +67,18 @@ export function deviceRoutes(ctx:Ctx) {
       const input = await jsonBody(c,z.object({path:z.string().optional(),name:z.string().optional(),importId:z.string().uuid().optional(),
         deferFormat:z.boolean().optional()}).passthrough());
       if (!input.path) return devices(ctx).request(peer,route,jsonRequest(input));
-      if (!isAbsolute(input.path)) throw badRequest("file_path","Choose a file on this device.");
-      const file=input.path, size=(await stat(file));
-      if (!size.isFile()) throw badRequest("file_path","Choose a regular file.");
-      const boundary = "Scarlet-" + randomUUID();
-      const name=(input.name || basename(file)).replace(/["\r\n]/g,"_");
-      const start = Buffer.from("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\""+name+"\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-      const end=Buffer.from("\r\n--"+boundary+"--\r\n");
-      let uploaded=0;
-      const body=Readable.toWeb(Readable.from((async function*(){
-        yield start;
-        for await (const chunk of createReadStream(file,{signal:c.req.raw.signal})) {
-          uploaded+=chunk.length; if(input.importId) progress.set(input.importId,uploaded/Math.max(1,size.size)); yield chunk;
-        }
-        yield end;
-      })())) as ReadableStream<Uint8Array>;
+      const { importId } = input;
+      let uploaded = 0;
+      const upload = await fileUpload(input.path, { name: input.name || undefined, signal: c.req.raw.signal, onChunk: (bytes, size) => {
+        uploaded += bytes;
+        if (importId) progress.set(importId, uploaded / Math.max(1, size));
+      } });
       const query = new URLSearchParams();
       if (input.deferFormat) query.set("deferFormat","true");
-      if (input.importId) query.set("importId",input.importId);
+      if (importId) query.set("importId",importId);
       try {
-        return await devices(ctx).request(peer,(media ? route.slice(0,-7) : route)+"?"+query,{
-          method:"POST",body,signal:c.req.raw.signal,headers:{"content-type":"multipart/form-data; boundary="+boundary,
-            "content-length":String(start.length+end.length+size.size)}});
-      } finally { if(input.importId) progress.delete(input.importId); }
+        return await devices(ctx).request(peer,(media ? route.slice(0,-7) : route)+"?"+query,upload);
+      } finally { if(importId) progress.delete(importId); }
     }
     const links=devices(ctx);
     const response=await links.request(peer, route+url.search,{method:c.req.method,headers:c.req.raw.headers,body:c.req.raw.body,signal:c.req.raw.signal});

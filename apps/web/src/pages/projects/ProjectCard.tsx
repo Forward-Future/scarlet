@@ -5,12 +5,13 @@ import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProject
 import type { ImportSource } from "../../components/media/importQueue";
 import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
-import type { DeviceIdentity, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
+import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
 import { absTime, clock, plural, relTime } from "../../lib/format";
 import { useHoverFrames } from "../../lib/hoverFrames";
 import { useProjectStore } from "../../stores/project";
 import { interactiveFrameUrl } from "../../components/review/thumbs";
+import { SendProgress } from "../../components/media/SendProgress";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { ReconnectButton } from "../../components/shell/ReconnectButton";
@@ -143,7 +144,8 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
   </>;
 }
 
-export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, here, refresh, move, onMove }: DeviceActions & {
+export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, here, refresh, move, onMove, sends }: DeviceActions & {
+  sends?: FileSend[];
   move?: ProjectMove & {source:string};
   p: LibraryProject; notice: string; selected: boolean; selecting: boolean; onSelect: (range: boolean) => void;
 }) {
@@ -223,6 +225,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       {moving && move && <div className="project-move" role="status">Moving to {homes?.find(d=>d.id===move.destination)?.name ?? "device"} · {move.state==="finishing"?"Finishing…":move.total?Math.floor(100*move.copied/move.total)+"%":"Preparing…"}
         {move.state==="copying" && <button className="btn-quiet" onClick={()=>void deviceCall("/moves/"+move.source+"/"+move.id,"DELETE").then(()=>onMove?.()).catch(e=>setDrop(errorMessage(e)))}>Cancel</button>}</div>}
       {move?.state==="failed" && <InlineError>{move.error}</InlineError>}
+      {sends?.map(send => <SendProgress key={send.id} send={send} />)}
       {pending > 0 && <small role="status">Adding {plural(pending, "file")}…</small>}
       <UploadList items={items} onDismiss={dismiss} />
     </Dropzone>

@@ -1,11 +1,11 @@
-import { useDeviceList, useProjectMoves } from "../lib/linkedDevices";
+import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { libraryKey, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import type { DeviceIdentity, ProjectMove } from "@scarlet/shared";
+import type { DeviceIdentity, FileSend, ProjectMove } from "@scarlet/shared";
 import { clientForDevice, errorMessage, IS_MOCK } from "../lib/client";
 import { isDesktop } from "../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../lib/expandMediaPaths";
@@ -27,8 +27,8 @@ import { FirstSignIn, providerList, SIGN_IN_ORDER } from "./projects/FirstSignIn
 import { isConfiguredAgent, useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 
-function ProjectCollection({ projects, view, archived, notice, selectionSlot, selectAllSlot, homes, here, moves, refresh, reloadMoves }: {
-  projects: LibraryProject[]; homes: DeviceIdentity[]; here?: DeviceIdentity; moves: (ProjectMove & {source:string})[]; refresh:()=>void; reloadMoves:()=>void; view: "list" | "grid"; archived: boolean; notice: string;
+function ProjectCollection({ projects, view, archived, notice, selectionSlot, selectAllSlot, homes, here, moves, sends, refresh, reloadMoves }: {
+  projects: LibraryProject[]; sends: FileSend[]; homes: DeviceIdentity[]; here?: DeviceIdentity; moves: (ProjectMove & {source:string})[]; refresh:()=>void; reloadMoves:()=>void; view: "list" | "grid"; archived: boolean; notice: string;
   selectionSlot: HTMLElement | null; selectAllSlot: HTMLElement | null;
 }) {
   const update = useProjectStore(s => s.updateProject);
@@ -145,7 +145,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
           {selection}
         </div>}
         {projects.map(p => <ProjectCard key={libraryKey(p)} p={p} here={here} homes={homes} refresh={refresh}
-          move={moves.find(m=>m.projectId===p.id && m.source===(p.device?.id??here?.id))} onMove={reloadMoves} notice={notice} selected={selected.has(libraryKey(p))}
+          move={moves.find(m=>m.projectId===p.id && m.source===(p.device?.id??here?.id))} onMove={reloadMoves} sends={sends.filter(s => s.projectId === p.id && s.destination === p.device?.id)} notice={notice} selected={selected.has(libraryKey(p))}
           selecting={count > 0 || busy} onSelect={range => select(libraryKey(p), range)} />)}
       </div>
     </fieldset>
@@ -188,6 +188,7 @@ export function ProjectsPage() {
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
   const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peers.filter(p=>p.online && p.id !== devices.device.id)] : [];
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
+  const sends = useFileSends(hasMultipleDevices, refresh);
   const status = useProjectStore((s) => s.listStatus);
   const error = useProjectStore((s) => s.listError);
   const loadList = useProjectStore((s) => s.loadList);
@@ -361,7 +362,7 @@ export function ProjectsPage() {
                 {sampleError && <InlineError>{sampleError}</InlineError>}
               </section>
             ) : (
-              <ProjectCollection homes={homes} here={hasMultipleDevices ? devices?.device : undefined} moves={moves} reloadMoves={reloadMoves} refresh={refresh} key={String(archived)+activeFilter} projects={projects} view={view} archived={archived} notice={notice}
+              <ProjectCollection homes={homes} here={hasMultipleDevices ? devices?.device : undefined} moves={moves} sends={sends} reloadMoves={reloadMoves} refresh={refresh} key={String(archived)+activeFilter} projects={projects} view={view} archived={archived} notice={notice}
                 selectionSlot={selectionSlot} selectAllSlot={selectAllSlot} />
             )}
           </main>
