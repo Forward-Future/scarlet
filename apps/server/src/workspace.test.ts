@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } fro
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
-import { buildThreads, CHECK_IN_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -4261,18 +4261,24 @@ it("hands a request held by a dialogue pass to a waiting host as soon as the edi
   expect((answer as { task: Task | null }).task?.id).toBe(zoom.id);
 });
 
-it("tells a dialogue pass which kinds of its cuts the editor's setting asks them to check", async () => {
+it("tells a dialogue pass which kinds of its cuts and kept repeats the editor's setting asks them to check, never a quota", async () => {
   const { ctx } = workspace;
   const pass = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction: "/dialogue-pass" })).json()).task as Task;
-  const asked = async () => ((await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).systemPrompt as string)
+  const prompt = async () => (await (await api("GET", `/tasks/${pass.id}/prompt`)).json()).systemPrompt as string;
+  const asked = async () => (await prompt())
     .match(/the kinds of cut the editor asked to check, and no others: (.*?)\. They asked for kinds of cut, not a number of them/)?.[1];
-  // Balanced until the editor says otherwise in Settings. The setting is the same for every project (#903: kinds, not a share).
+  const repeats = async () => (await prompt())
+    .match(/For repeats dialogue_check_repeats lists that you would keep, stage only (.*?)\. Never stage a quota or share of repeats/)?.[1];
+  // Balanced until the editor says otherwise in Settings. The setting is the same for every project (kinds, never a quota or share).
   expect(ctx.settings().checkIn).toBe("balanced");
   expect(await asked()).toBe(CHECK_IN_REASONS.balanced);
+  expect(await repeats()).toBe(CHECK_IN_REPEAT_REASONS.balanced);
   expect((await api("PATCH", "/settings", { checkIn: "more" })).status).toBe(200);
   expect(await asked()).toBe(CHECK_IN_REASONS.more);
+  expect(await repeats()).toBe(CHECK_IN_REPEAT_REASONS.more);
   expect((await api("PATCH", "/settings", { checkIn: "less" })).status).toBe(200);
   expect(await asked()).toBe(CHECK_IN_REASONS.less);
+  expect(await repeats()).toBe(CHECK_IN_REPEAT_REASONS.less);
   ctx.repos.settings.update({ checkIn: "balanced" });
 });
 

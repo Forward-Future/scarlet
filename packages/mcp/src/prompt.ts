@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_SHARE, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -724,11 +724,10 @@ export function buildSystemPrompt(ctx: PromptContext): string {
         : caps.audio || (caps.audioFiles && caps.files) ? "hear the finished opening"
         : "have a model that can watch or hear check the finished opening";
       ctxLines.push(`- Before finishing, ${back} (the first 20–30 s of the edit) with an open question, and fix anything that plays wrong: a transcript hides stumbles, clipped syllables and false starts, and the opening is what every viewer hears.`);
-      // A repeat kept with dialogue_check_repeats plays on and is never shown to the editor. Across his ten edits of
-      // 2026-11-20, 9 of 10 passes kept 7-30 listed repeats each, plain restarts among them ("Gemini four and | Gemini
-      // four just came out", kept as "the first use names the model family"), while 1 of 166 phrases playing twice was
-      // never listed. Each run orders only the repeats it keeps itself, so a later run doesn't stage a second share.
-      ctxLines.push(`- Order the repeats dialogue_check_repeats lists that you would keep, from the most likely to be a restart or a retake the editor would take out to the least. Stage ${CHECK_IN_SHARE[ctx.checkIn ?? "balanced"]} of them from the top, so the editor decides them, and keep the rest with your reason.`);
+      // A kept repeat plays on and is never shown to the editor unless staged, so the setting names which kinds of kept
+      // repeat to bring them — never a share or quota (before 2026-12-02 a share forced passes to stage lines said twice
+      // on purpose for emphasis just to fill the quota).
+      ctxLines.push(`- For repeats dialogue_check_repeats lists that you would keep, stage only ${CHECK_IN_REPEAT_REASONS[ctx.checkIn ?? "balanced"]}. Never stage a quota or share of repeats, and never stage deliberate emphasis, rhetorical questions, callbacks, parallel phrasing or ordinary grammar: when none matches, stage none and keep them all with your reason.`);
     }
     if (c.version) ctxLines.push(`- Timeline version the editor was looking at: ${c.version}`);
     if (t.cutConflict) {
