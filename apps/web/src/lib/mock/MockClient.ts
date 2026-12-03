@@ -9,6 +9,11 @@ import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
   AgentHost,
+  ImportKitRequest,
+  ImportKitResult,
+  KitChoices,
+  KitPlan,
+  KitPreference,
   CreateNoteRequest,
   UpdateNoteRequest,
   ReviseRequest,
@@ -854,6 +859,36 @@ export class MockClient implements ScarletApi {
   async skills(): Promise<{ skills: Skill[] }> {
     this.requireAuth();
     return this.latency({ skills: this.store.db.skills }, 150);
+  }
+  async kitChoices(): Promise<KitChoices> {
+    const { styleGuides } = await this.styleGuides();
+    return {
+      items: [
+        ...this.store.db.skills.map(s => ({ id: s.id, kind: "skill" as const, name: s.name, description: s.description, selected: s.source !== "bundled", uses: [] })),
+        ...styleGuides.map(s => ({ id: s.id, kind: "style" as const, name: s.name, description: s.description, selected: true, uses: [] })),
+      ],
+      preferences: [{ key: "talkingToYou", selected: true }, { key: "checkIn", selected: false }],
+    };
+  }
+  kitUrl(kit: { name: string; items: string[]; preferences: KitPreference[] }): string {
+    return `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(kit))}`;
+  }
+  /** Any file opens as the same sample kit: one of every case, over the demo's own skills. */
+  async inspectKit(): Promise<KitPlan> {
+    const [first, second] = this.store.db.skills;
+    return this.latency({
+      name: "Sample kit", digest: "demo", missingFonts: [],
+      items: [
+        ...(first ? [{ id: "kit_1", kind: "skill" as const, name: first.name, status: "conflict" as const, mine: first.content, theirs: `${first.content}\nLeave half a second after a joke.` }] : []),
+        ...(second ? [{ id: "kit_2", kind: "skill" as const, name: second.name, status: "update" as const, mine: second.content, theirs: `${second.content}\nKeep it tight.` }] : []),
+        { id: "kit_3", kind: "style", name: "paper", description: "Black type on warm paper.", status: "new" },
+      ],
+      preferences: [{ key: "checkIn", mine: "Balanced", theirs: "More", selected: true }],
+    });
+  }
+  async importKit(body: ImportKitRequest): Promise<ImportKitResult> {
+    const actions = Object.values(body.choices ?? {});
+    return this.latency({ added: actions.filter(a => a === "add").length, updated: actions.filter(a => a === "replace").length });
   }
   async transitions(): Promise<{ packs: import("@scarlet/shared").TransitionPack[] }> {
     this.requireAuth();

@@ -39,6 +39,7 @@ const router = createBrowserRouter(createRoutesFromElements(
       <Route path="/settings" lazy={async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage })}>
         <Route path="skills" lazy={async () => ({ Component: (await import("./pages/SkillsPage")).SkillsPage })} />
         <Route path="styles" lazy={async () => ({ Component: (await import("./pages/StyleGuidesPage")).StyleGuidesPage })} />
+        <Route path="kits" lazy={async () => ({ Component: (await import("./pages/KitsPage")).KitsPage })} />
         <Route path="style-guides" element={<LegacyStyleRedirect to="/settings/styles" />} />
       </Route>
       <Route path="/settings/skills/new" lazy={loadSkillEditor} />

@@ -135,6 +135,7 @@ const FEATURES = [
   ["PATCH", "/projects/:id/learnings/:learningId", "learning.revise"],
   ["POST", "/projects/:id/learnings/:learningId/decline", "learning.decline"],
 
+  ["POST", "/kits/import", "kit.import"],
   ["POST", "/style-guides", "style_guide.create"],
   ["POST", "/style-guides/from-graphic", "style_guide.from_graphic"],
   ["POST", "/style-guides/import-file", "style_guide.import_file"],

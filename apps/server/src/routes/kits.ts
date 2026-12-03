@@ -1,0 +1,33 @@
+import { Readable } from "node:stream";
+import { Hono } from "hono";
+import { z } from "zod/v3";
+import { ImportKitRequest, KIT_EXTENSION, KitPreference } from "@scarlet/shared";
+import type { AppEnv } from "../auth.js";
+import type { Ctx } from "../context.js";
+import { safeFileName } from "../services/fileName.js";
+import { importKit, inspectKit, kitChoices, makeKit } from "../services/kits.js";
+import { writeZip } from "../zip.js";
+import { jsonBody } from "./util.js";
+
+const list = z.string().default("").transform(text => text.split(",").filter(Boolean));
+const ExportQuery = z.object({ name: z.string().trim().min(1).max(60), items: list, preferences: list.pipe(z.array(KitPreference)) });
+
+/** Editing kits: what can go in one, one saved as a file, and one reviewed and brought in. */
+export function kitRoutes(ctx: Ctx) {
+  const r = new Hono<AppEnv>();
+
+  r.get("/kits/library", (c) => c.json(kitChoices(ctx)));
+
+  // A file the desktop app saves where the editor picked, as it does an exported video.
+  r.get("/kits/export", async (c) => {
+    const opts = ExportQuery.parse(c.req.query());
+    const body = Readable.toWeb(Readable.from(writeZip(await makeKit(ctx, opts)))) as ReadableStream<Uint8Array>;
+    return new Response(body, { headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName(opts.name) + KIT_EXTENSION)}` } });
+  });
+
+  r.post("/kits/inspect", async (c) => c.json(await inspectKit(ctx, (await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }))).path)));
+
+  r.post("/kits/import", async (c) => c.json(await importKit(ctx, c.var.user, await jsonBody(c, ImportKitRequest), AbortSignal.any([ctx.shutdown, c.req.raw.signal]))));
+
+  return r;
+}
