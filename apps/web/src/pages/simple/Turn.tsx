@@ -442,7 +442,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       runEvents.length, lastEv ? `${lastEv.id}:${lastEv.type}` : "",
       runFinal ? `${runFinal.id}:${runFinal.state}` : "",
       failed?.run === about.root ? failed.text : "",
-      editingPaused ? "1" : "0", actions.nextQueuedId === about.task.id ? "1" : "0",
+      editingPaused ? "1" : "0", actions.nextQueuedId === about.task.id ? "1" : "0", about.task.state === "queued" ? actions.queuedWord?.(about.task.id) ?? "" : "",
       actions.answering === about.task.id ? "1" : "0", leadQuestionId === about.task.id ? "1" : "0", runHeld,
       showTokens ? JSON.stringify(usage?.[about.task.id] ?? null) : "",
     ].join("|");

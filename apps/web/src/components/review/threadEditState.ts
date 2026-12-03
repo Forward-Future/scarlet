@@ -179,13 +179,15 @@ export const asksEditor = (run: { state: Task["state"] } | undefined) => run?.st
 
 /**
  * The word on a row whose edit or cut has a request with Scarlet: "Revising…", "Rejecting…" or, for a to-do Scarlet
- * was asked to add, "Adding…" once Scarlet has started on it ("Rechecking…" when Scarlet sent an approved cut back to itself), "Up next" while it is next in line in the queue, and "Queued" while it waits behind other work
+ * was asked to add, "Adding…" once Scarlet has started on it ("Rechecking…" when Scarlet sent an approved cut back to itself), and
+ * while it is in line what the queue says of it (`queuedWord`: "After 2:44", "Starting…"), else "Up next" while it is next
+ * in line in the queue, and "Queued" while it waits behind other work
  * or while editing is paused. While that request waits on the editor's answer it is "Needs your answer": the row isn't
  * busy, it is their turn (2026-11-23), and it reads Revising… again once they answer.
  */
-export function revisionWord(run: { id: string; state: Task["state"] } | undefined, { rejecting = false, adding = false, recheck = false, nextQueuedId }: { rejecting?: boolean; adding?: boolean; recheck?: boolean; nextQueuedId?: string } = {}) {
+export function revisionWord(run: { id: string; state: Task["state"] } | undefined, { rejecting = false, adding = false, recheck = false, nextQueuedId, queuedWord }: { rejecting?: boolean; adding?: boolean; recheck?: boolean; nextQueuedId?: string; queuedWord?: (taskId: string) => string | undefined } = {}) {
   if (!run) return undefined;
-  if (run.state === "queued") return nextQueuedId && run.id === nextQueuedId ? "Up next" : "Queued";
+  if (run.state === "queued") return queuedWord?.(run.id) ?? (nextQueuedId && run.id === nextQueuedId ? "Up next" : "Queued");
   if (asksEditor(run)) return NEEDS_ANSWER;
   return rejecting ? "Rejecting…" : adding ? "Adding…" : recheck ? "Rechecking…" : "Revising…";
 }

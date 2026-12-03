@@ -334,6 +334,20 @@ it("keeps a run folded once the editor folds it, also when its first request was
   expect(container.querySelectorAll(".queue-bubble").length).toBe(1);
 });
 
+it("says what each request starts after, and why, in place of Up next", async () => {
+  // 2026-12-03: a fix at 3:04 read "Up next" with nothing saying what it waited for.
+  await show({ items: [
+    { id: "q1", text: "Fix the typo at 3:04", status: "Starts after 2:44, which is working on the whole video" },
+    { id: "q2", text: "Add captions", status: "Starting…" },
+    { id: "q3", text: "Check the levels" },
+  ] });
+  expect(markers()).toEqual(["Starts after 2:44, which is working on the whole video", "Starting…", "Queued"]);
+  expect(container.querySelectorAll(".queue-next.is-held")).toHaveLength(2);
+  // What waits on the editor still wins for the first.
+  await show({ items: [{ id: "q1", text: "Fix the typo", status: "Starting…" }], waits: "Waits for your calls" });
+  expect(markers()).toEqual(["Waits for your calls"]);
+});
+
 it("says a run is up next when it comes first", async () => {
   await show({ items: adds });
   expect(container.querySelectorAll(".queue-bubble").length).toBe(1);

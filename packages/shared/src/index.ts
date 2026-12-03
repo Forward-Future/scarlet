@@ -61,6 +61,7 @@ export {
   queueOrder,
   queueWait,
   queueWaits,
+  queueHolds,
   requestTargetKey,
   sameRun,
   steerTargets,
@@ -70,6 +71,8 @@ export {
   type QueueChange,
   type QueueTask,
   type QueueWait,
+  type QueueHold,
+  type TurnReason,
   type SpotRangeMapper,
 } from "./taskQueue.js";
 export { callNumbers, cutInPass, passRunOver, waitingCalls } from "./passCalls.js";

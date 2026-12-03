@@ -104,6 +104,8 @@ export interface ChatActions {
   atOnce?: number;
   /** The queued request Scarlet will take up next, the one marked Up next. */
   nextQueuedId?: string;
+  /** Where a queued request stands, for a row's word in place of Up next / Queued ("After 2:44", "Starting…"). */
+  queuedWord?(taskId: string): string | undefined;
   /**
    * What a request in line waits for when that is the editor, as the queue says it ("Waits for your calls"), with the
    * way to start it before the calls when they are what holds it.

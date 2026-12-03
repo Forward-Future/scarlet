@@ -204,7 +204,7 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
       const decision = decided ? (e.marker ? "Done" : "Kept") : undefined;
       // Where it stands while Scarlet is actively working on it (Revising…, Up next, Queued, Needs your answer).
       // Once revised, v2 sits beside the title and the row keeps its type tag on the right.
-      const word = sent ? revisionWord(sent, { rejecting: rejecting(e), adding: adding(e), nextQueuedId: actions.nextQueuedId }) : undefined;
+      const word = sent ? revisionWord(sent, { rejecting: rejecting(e), adding: adding(e), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord }) : undefined;
       const at = (e as ThreadEdit).at ?? e.range.start;
       const displayAt = (!seen && !sent ? e.reviewRange?.start : undefined) ?? at;
       const unkeepable = decided && !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(key));
@@ -244,7 +244,7 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
     }),
     // A call goes by its time, as on its card and in the box's tag.
     ...(pass?.calls ?? []).map((c): PassRow => {
-      const callWord = c.state === "revising" ? (revisionWord(c.run, { recheck: !!c.run && isRecheck(c.run), nextQueuedId: actions.nextQueuedId }) ?? "Revising…") : undefined;
+      const callWord = c.state === "revising" ? (revisionWord(c.run, { recheck: !!c.run && isRecheck(c.run), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord }) ?? "Revising…") : undefined;
       const callBusy = c.state === "revising" && isWorking(c.run?.state);
       const callWorkingStatus = callBusy ? (handedOffAt(c.run) ?? callWord) : callWord;
       const callLiveStep = callBusy ? liveStepOf(c.run?.id) : undefined;

@@ -1340,7 +1340,8 @@ describe("the workspace and its column of edits", () => {
       expect(runningLi.querySelector(".simple-edit-check")?.textContent).toBe("Revising…");
       expect([queuedLi.dataset.lingering, queuedLi.dataset.working, queuedLi.hasAttribute("data-paused")]).toEqual(["working", "pending", false]);
       expect(queuedLi.querySelector(".simple-pass-spin")).not.toBeNull();
-      expect(queuedLi.querySelector(".simple-edit-check")?.textContent).toBe("Up next");
+      // Nothing in the queue holds it (another edit), so long after it was asked it waits for an agent to be free.
+      expect(queuedLi.querySelector(".simple-edit-check")?.textContent).toBe("Waiting for an agent");
       // Neither working row is duplicated in Working yet.
       expect(footHead("Working").textContent).toBe("Working0");
 
@@ -2604,7 +2605,7 @@ describe("the workspace and its column of edits", () => {
       ])).toEqual([
         [add0.id, "0:01", "Online payment checkout", "Adding…", true],
         [add1.id, "0:06", "A plain message and its scrambled text", "Opus 5.5", true],
-        [add2.id, "0:11", "Public key exchange diagram", "Up next", false],
+        [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false],
       ]);
       expect(workingRows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
 
@@ -2963,6 +2964,65 @@ describe("the workspace and its column of edits", () => {
       await act(async () => {});
       expect(workingBody.hidden).toBe(true);
       expect(container.querySelector(".simple-timeline-band")).toBeNull();
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
+
+  it("says what a queued request starts after and why, in the chat and in Working, instead of a bare Up next", async () => {
+    // 2026-12-03: a fix at 3:04 read "Up next" in the chat and in Working beside two running edits, with nothing saying why.
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const human = { type: "human" as const, name: "Editor" };
+    const base = { projectId: PRJ, agent: "claude" as const, model: "opus", createdBy: human, changeIds: [] };
+    const wipes = Task.parse({ ...base, id: "task_wipes", kind: "edit", instruction: "Remove the wipe transitions everywhere but sponsor returns",
+      state: "running", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z" });
+    const highlight = Task.parse({ ...base, id: "task_highlight", kind: "note", instruction: "0:07 highlight the words",
+      state: "running", context: { branch: "main", time: 7, version: project.head! }, createdAt: "2026-12-01T10:01:00.000Z", startedAt: "2026-12-01T10:01:01.000Z" });
+    const near = Task.parse({ ...base, id: "task_near", kind: "note", instruction: "0:09 make that bigger",
+      state: "queued", context: { branch: "main", time: 9, version: project.head! }, createdAt: "2026-12-01T10:02:00.000Z" });
+    const captions = Task.parse({ ...base, id: "task_captions", kind: "edit", instruction: "Add captions",
+      state: "queued", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:03:00.000Z" });
+    const typo = Task.parse({ ...base, id: "task_typo", kind: "note", instruction: "0:17 the graphic says parallel computering",
+      state: "queued", context: { branch: "main", time: 17, version: project.head! }, createdAt: new Date().toISOString() });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running" && t.state !== "queued"), wipes, highlight, near, captions, typo],
+      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    useUiStore.setState(oldUi, true);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+      // Under each bubble: what it starts after and why, or that it is starting.
+      const lines = Object.fromEntries([...container.querySelectorAll<HTMLElement>(".queue-chat .queue-row")]
+        .map(row => [row.querySelector(".queue-text")?.textContent, row.querySelector(".queue-next")?.textContent]));
+      expect(lines).toEqual({
+        "0:09 make that bigger": "Starts after 0:07, which is working close by",
+        "Add captions": "Starts after “Remove the wipe transitions…”, which is working on the whole video",
+        "0:17 the graphic says parallel computering": "Starting…",
+      });
+      // In Working, a row names the time it starts after, and its tip says why.
+      const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+      const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".simple-edit-check")?.textContent;
+      expect(word("Make that bigger")).toBe("After 0:07");
+      expect(word("The graphic says")).toBe("Starting…");
+      expect(rows.find(li => li.textContent?.includes("Make that bigger"))?.querySelector("button.simple-edit")?.getAttribute("data-row-detail"))
+        .toBe("Starts after 0:07, which is working close by");
     } finally {
       useHostsStore.setState(prevHosts, true);
     }
