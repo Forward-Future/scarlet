@@ -26,7 +26,7 @@ import {
   hasChrome,
   inBrowser,
   openPage,
-  withBrowser,
+  withGraphicBrowsers,
   within,
   type Browser,
   type CdpPage,
@@ -227,6 +227,27 @@ const GRAPHIC_CLOCK_GUARD = String.raw`(() => {
       inSeek = false;
       cancelRafs();
     },
+    waitPaint() {
+      if (document.visibilityState !== "visible") return Promise.resolve();
+      return new Promise((resolve) => {
+        let done = false;
+        let raf1 = 0, raf2 = 0;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          origClearTimeout(timer);
+          if (raf1) origCaf(raf1);
+          if (raf2) origCaf(raf2);
+          resolve();
+        };
+        // Safety cap in case a headless display environment ever stalls vsync (generous so busy CI never fires early).
+        const timer = origSetTimeout(finish, 2_000);
+        raf1 = origRaf(() => {
+          raf1 = 0;
+          raf2 = origRaf(() => { raf2 = 0; finish(); });
+        });
+      });
+    },
   };
 })();`;
 
@@ -257,7 +278,7 @@ const PREPARE = String.raw`(async () => {
   await document.fonts.ready;
   await Promise.all([...document.images].map(img => img.decode().catch(() => undefined)));
   settleAnimations(freezeIfSeek());
-  window.__scarletFrame = async (ms) => {
+  window.__scarletFrame = async (ms, waitPaint = true) => {
     const hasSeek = freezeIfSeek();
     if (hasSeek) {
       window.__scarletClock?.beginSeek(ms);
@@ -270,6 +291,10 @@ const PREPARE = String.raw`(async () => {
     }
     for (const svg of document.querySelectorAll("svg")) if (typeof svg.setCurrentTime === "function") svg.setCurrentTime(ms / 1000);
     document.body && document.body.getBoundingClientRect();
+    // Wait for Chrome to commit and rasterize the sought frame before Page.captureScreenshot reads the surface:
+    // under multi-tab 4K rendering in chrome-headless-shell, capturing right after layout can grab frames before
+    // newly transformed layers finish painting, making scrolling background text rows flicker out (2026-12-02).
+    if (waitPaint && window.__scarletClock?.waitPaint) await window.__scarletClock.waitPaint();
   };
   const generic = new Set(["serif","sans-serif","monospace","cursive","fantasy","system-ui","ui-serif","ui-sans-serif","ui-monospace","ui-rounded","emoji","math","fangsong","-apple-system","blinkmacsystemfont","inherit","initial","unset"]);
   const asked = new Map();
@@ -359,6 +384,9 @@ function openGraphicPage(browser: Browser, url: string, size: { width: number; h
   const allowedOrigin = new URL(url).origin;
   return openPage(browser, url, size, signal, {
     beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
+    // Keep each worker tab in its own headless window so full Chrome (--headless=new) never marks sibling tabs
+    // hidden and stalls requestAnimationFrame inside waitPaint().
+    newWindow: true,
     allowRequest: reqUrl => {
       if (reqUrl === "about:blank" || reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) return true;
       try { return new URL(reqUrl).origin === allowedOrigin; } catch { return false; }
@@ -398,7 +426,7 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
    */
   autoFormat?: boolean;
   ffmpegPath?: string;
-  /** Pages drawing at once; default from the CPU count, at most 4. */
+  /** Isolated single-tab browsers drawing runs in parallel; default from the CPU count, at most 2. */
   pages?: number;
   /**
    * Picture pixels per page pixel. The page is laid out at `width` × `height` and drawn at that size times `scale`,
@@ -561,6 +589,12 @@ async function joinParts(parts: Array<{ file: string; seconds: number }>, output
   }
 }
 
+/** Extra Chrome flags for deterministic multi-layer graphic capture: finish every compositor/raster stage before draw. */
+const GRAPHIC_RENDER_CHROME_ARGS = [
+  "--run-all-compositor-stages-before-draw",
+  "--disable-new-content-rendering-timeout",
+] as const;
+
 /**
  * Draw the page at every frame of `duration`. Writes ProRes 4444 with alpha by default, or with `autoFormat` picks
  * lossless PNG for static pages, visually lossless BT.709 H.264 MP4 (`-crf 10`) for full-screen opaque animations,
@@ -569,13 +603,18 @@ async function joinParts(parts: Array<{ file: string; seconds: number }>, output
 export async function renderGraphic(opts: GraphicRenderOptions): Promise<GraphicRenderResult> {
   const started = performance.now();
   const total = Math.max(1, Math.round(opts.duration * opts.fps));
-  const workers = Math.max(1, Math.min(opts.pages ?? Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))), total));
+  // Each worker runs in its own single-tab Chrome process rather than sharing tabs inside one browser: sharing one
+  // chrome-headless-shell across 4 tabs caused bottom scrolling layers to drop out under load (2026-12-02). Two
+  // isolated single-tab browsers are both faster and lighter on memory than four tabs in one browser.
+  const workers = Math.max(1, Math.min(opts.pages ?? Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))), total));
   const scale = opts.scale && opts.scale > 0 ? opts.scale : 1;
   const pixels = { width: Math.round(opts.width * scale), height: Math.round(opts.height * scale) };
-  return withBrowser(opts, async (browser, url) => {
+  return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS }, async (firstBrowser, url, openBrowser) => {
     const size = { width: opts.width, height: opts.height, scale };
-    const pages = [await openGraphicPage(browser, url, size, opts.signal)];
-    const { missing: missingFonts, installed: installedFonts } = await prepare(browser, pages[0]!);
+    const slots: Array<{ browser: Browser; page: CdpPage }> = [
+      { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
+    ];
+    const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
     const probeProblems: string[] = [];
     let page0Dirty = false;
     // A page with nothing that moves is one picture held for its length: a photo or a title card. Drawing each of its
@@ -585,15 +624,15 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     let drawn = 0;
     const prefetched = new Map<number, Buffer>();
     const maybeStill = (total > 2 || (opts.autoFormat && total >= 1)) &&
-      await evaluate<boolean>(browser, pages[0]!, STILL).catch(() => false);
+      await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(() => false);
     if (maybeStill) {
-      const first = await frameAt(browser, pages[0]!, 0);
+      const first = await frameAt(firstBrowser, slots[0]!.page, 0);
       drawn = 1;
       page0Dirty = true;
       if (total === 1) {
         held = first;
       } else {
-        const last = await frameAt(browser, pages[0]!, ((total - 1) / opts.fps) * 1000);
+        const last = await frameAt(firstBrowser, slots[0]!.page, ((total - 1) / opts.fps) * 1000);
         drawn = 2;
         if (first.equals(last)) held = first;
         else {
@@ -607,7 +646,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       const pngOutput = replaceExt(opts.output, ".png");
       await writeFile(pngOutput, held, { signal: opts.signal });
       opts.onProgress?.(1);
-      const problems = [...new Set(pages.flatMap(p => p.problems))].slice(0, 10);
+      const problems = [...new Set(slots.flatMap(s => s.page.problems))].slice(0, 10);
       logRender(() => `[graphics] drew ${opts.width}x${opts.height} still PNG in ${logElapsed(performance.now() - started)} (${(held!.length / 1024).toFixed(0)} KB)` +
         `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
       return {
@@ -623,10 +662,10 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       // Probe strictly forward (frame 0 -> 25% -> 50% -> 75% -> last frame) so frame 0 is captured before seeking
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
-      let rootOpaque = await evaluate<boolean>(browser, pages[0]!, `(async () => { await window.__scarletFrame(0); return ${OPAQUE_ROOT}; })()`).catch(() => false);
+      let rootOpaque = await evaluate<boolean>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(0); return ${OPAQUE_ROOT}; })()`).catch(() => false);
       page0Dirty = true;
       if (rootOpaque && !prefetched.has(0)) {
-        prefetched.set(0, await captureFrame(browser, pages[0]!));
+        prefetched.set(0, await captureFrame(firstBrowser, slots[0]!.page));
         drawn++;
       }
       if (rootOpaque && !pngIsFullyOpaque(prefetched.get(0)!)) {
@@ -635,11 +674,11 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       if (rootOpaque && lastIdx > 0) {
         for (const frac of [0.25, 0.5, 0.75, 1]) {
           const ms = (lastIdx * frac / opts.fps) * 1000;
-          const ok = await evaluate<boolean>(browser, pages[0]!, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}); return ${OPAQUE_ROOT}; })()`).catch(() => false);
+          const ok = await evaluate<boolean>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}, ${frac === 1}); return ${OPAQUE_ROOT}; })()`).catch(() => false);
           if (!ok) { rootOpaque = false; break; }
         }
         if (rootOpaque && !prefetched.has(lastIdx)) {
-          prefetched.set(lastIdx, await captureFrame(browser, pages[0]!));
+          prefetched.set(lastIdx, await captureFrame(firstBrowser, slots[0]!.page));
           drawn++;
         }
         if (rootOpaque && !pngIsFullyOpaque(prefetched.get(lastIdx)!)) {
@@ -659,37 +698,41 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     const remaining = held ? 0 : total - prefetched.size;
     if (!held && remaining > 0) {
       const needed = Math.min(workers, remaining);
+      const openWorkerSlot = async (existingBrowser?: Browser) => {
+        const b = existingBrowser ?? await openBrowser();
+        const page = await openGraphicPage(b, url, size, opts.signal);
+        await prepare(b, page);
+        return { browser: b, page };
+      };
       if (page0Dirty) {
-        // The probe tab already sought across the timeline; close it and open clean worker tabs so every worker
-        // starts in the same fresh state and no end-of-graphic state bleeds into early frames.
-        probeProblems.push(...pages[0]!.problems);
-        await closePage(browser, pages[0]!);
-        pages.length = 0;
-        const fresh = await Promise.all(Array.from({ length: needed }, () => openGraphicPage(browser, url, size, opts.signal)));
-        await Promise.all(fresh.map(page => prepare(browser, page)));
-        pages.push(...fresh);
+        // The probe tab already sought across the timeline; close it and give every worker a fresh single-tab browser
+        // (reusing the already-warm first browser for worker 0) so no end-of-graphic state leaks into early frames.
+        probeProblems.push(...slots[0]!.page.problems);
+        await closePage(firstBrowser, slots[0]!.page);
+        slots.length = 0;
+        const fresh = await Promise.all(Array.from({ length: needed }, (_, k) => openWorkerSlot(k === 0 ? firstBrowser : undefined)));
+        slots.push(...fresh);
       } else if (needed > 1) {
-        const more = await Promise.all(Array.from({ length: needed - 1 }, () => openGraphicPage(browser, url, size, opts.signal)));
-        await Promise.all(more.map(page => prepare(browser, page)));
-        pages.push(...more);
+        const more = await Promise.all(Array.from({ length: needed - 1 }, () => openWorkerSlot()));
+        slots.push(...more);
       }
     }
 
-    // Each tab draws one unbroken run of frames into a part of its own, and the parts are joined in order. Chrome draws
-    // a frame from the state its tab was left in, so tabs taking turns frame by frame drew neighbouring frames from
-    // different histories: text and boxes shook by up to a pixel every few frames (2026-12-01). In a run every frame
-    // follows the one before it, as in a single tab.
+    // Each isolated single-tab browser draws one unbroken run of frames into a part of its own, and the parts are
+    // joined in order. Chrome draws a frame from the state its tab was left in, so tabs taking turns frame by frame
+    // drew neighbouring frames from different histories (2026-12-01), and sharing one browser across multiple tabs
+    // dropped scrolling compositor layers under load (2026-12-02).
     if (held) {
       const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
       await pipe.run(() => pipe.writeSequential(held));
     } else {
-      const runs = frameRuns(total, pages.length);
+      const runs = frameRuns(total, slots.length);
       const parts = runs.length === 1 ? [targetOutput] : runs.map((_, k) => replaceExt(targetOutput, `.part${k}${path.extname(targetOutput)}`));
       const stop = new AbortController();
       const stopAll = () => stop.abort(opts.signal?.reason);
       opts.signal?.addEventListener("abort", stopAll, { once: true });
       const done = runs.map(() => 0);
-      const drawRun = async (page: CdpPage, run: FrameRun, part: string, k: number) => {
+      const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, part: string, k: number) => {
         const pipe = new OrderedFramePipe(run.end - run.start, 3, {
           ...opts, output: part, signal: stop.signal,
           onProgress: f => { done[k] = f * (run.end - run.start); opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total); },
@@ -701,12 +744,12 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
             const cached = prefetched.get(i);
             if (cached) prefetched.delete(i);
             else drawn++;
-            pipe.enqueue(i - run.start, cached ?? await frameAt(browser, page, (i / opts.fps) * 1000));
+            pipe.enqueue(i - run.start, cached ?? await frameAt(slot.browser, slot.page, (i / opts.fps) * 1000));
           }
         });
       };
       try {
-        await Promise.all(runs.map((run, k) => drawRun(pages[k]!, run, parts[k]!, k).catch((error: unknown) => { stop.abort(error); throw error; })));
+        await Promise.all(runs.map((run, k) => drawRun(slots[k]!, run, parts[k]!, k).catch((error: unknown) => { stop.abort(error); throw error; })));
         if (parts.length > 1) {
           await joinParts(parts.map((file, k) => ({ file, seconds: (runs[k]!.end - runs[k]!.start) / opts.fps })), targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
         }
@@ -715,9 +758,9 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         if (parts.length > 1) await Promise.all(parts.map(part => rm(part, { force: true })));
       }
     }
-    const problems = [...new Set([...probeProblems, ...pages.flatMap(p => p.problems)])].slice(0, 10);
+    const problems = [...new Set([...probeProblems, ...slots.flatMap(s => s.page.problems)])].slice(0, 10);
     logRender(() => `[graphics] drew ${opts.width}x${opts.height}${scale !== 1 ? ` at ${pixels.width}x${pixels.height}` : ""} at ${fnum(opts.fps, 3)} fps (${format}): ${total} frames in ${logElapsed(performance.now() - started)}, ` +
-      `${held ? "one still picture held" : `${drawn} drawn on ${pages.length} page${pages.length === 1 ? "" : "s"}`}` +
+      `${held ? "one still picture held" : `${drawn} drawn on ${slots.length} page${slots.length === 1 ? "" : "s"}`}` +
       `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
     return {
       output: targetOutput, format, frames: total, missingFonts, installedFonts,
@@ -729,7 +772,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
 
 /** Draw one moment of the page as a transparent PNG, scaled to `outputWidth`. */
 export async function renderGraphicStill(opts: GraphicPageOptions & { time: number; outputWidth?: number }): Promise<{ png: Buffer; missingFonts: MissingFont[]; installedFonts: string[]; problems: string[] }> {
-  return withBrowser(opts, async (browser, url) => {
+  return withGraphicBrowsers({ ...opts, extraArgs: GRAPHIC_RENDER_CHROME_ARGS }, async (browser, url) => {
     const scale = opts.outputWidth ? opts.outputWidth / opts.width : 1;
     const page = await openGraphicPage(browser, url, { width: opts.width, height: opts.height, scale }, opts.signal);
     const { missing: missingFonts, installed: installedFonts } = await prepare(browser, page);

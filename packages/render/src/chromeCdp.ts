@@ -262,9 +262,12 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean> },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean },
 ): Promise<CdpPage> {
-  const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" }) as { targetId: string };
+  const { targetId } = await browser.send("Target.createTarget", {
+    url: "about:blank",
+    ...(opts?.newWindow && { newWindow: true }),
+  }) as { targetId: string };
   const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
   const problems: string[] = [];
   const note = (line: string) => { if (problems.length < 10 && !problems.includes(line)) problems.push(line.slice(0, 300)); };
@@ -490,6 +493,46 @@ export async function withBrowser<T>(opts: GraphicPageOptions, run: (browser: Br
       return run(browser, server.urlFor(basename(opts.htmlFile)));
     });
   } finally {
+    await server.close();
+  }
+}
+
+/**
+ * Serves the graphic's folder over one ephemeral loopback asset server and lets the caller open one or more
+ * isolated single-tab headless Chrome instances against it, closing every browser and the server on exit or abort.
+ */
+export async function withGraphicBrowsers<T>(
+  opts: GraphicPageOptions & { extraArgs?: readonly string[] },
+  run: (browser: Browser, url: string, openBrowser: () => Promise<Browser>) => Promise<T>,
+): Promise<T> {
+  if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
+  const server = await startGraphicAssetServer(dirname(opts.htmlFile));
+  const chrome = findChrome(opts.chromePath);
+  const extraArgs = [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>", ...(opts.extraArgs ?? [])];
+  const browsers = new Set<Browser>();
+  const abort = () => { for (const b of browsers) void b.close(); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
+  const openBrowser = async (): Promise<Browser> => {
+    opts.signal?.throwIfAborted();
+    const b = await Browser.launch(chrome, opts.signal, CHROME_START_MS, extraArgs);
+    if (opts.signal?.aborted) {
+      await b.close();
+      throw new AbortError();
+    }
+    browsers.add(b);
+    return b;
+  };
+  try {
+    const first = await openBrowser();
+    const result = await run(first, server.urlFor(basename(opts.htmlFile)), openBrowser);
+    opts.signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (opts.signal?.aborted) throw new AbortError();
+    throw error;
+  } finally {
+    opts.signal?.removeEventListener("abort", abort);
+    await Promise.all([...browsers].map(b => b.close()));
     await server.close();
   }
 }
