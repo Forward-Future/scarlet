@@ -209,7 +209,11 @@ it("inlines referenced style-guide assets as data URIs without leaking authentic
   });
 
   await renderPreview({ ...htmlGraphic, html: htmlWithAssets });
-  await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+  // Inlining reads each file before the frame is drawn, which a slow Windows runner takes more than a moment over.
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(container.querySelector("iframe.sg-graphic-frame")?.getAttribute("srcdoc") ?? "").toContain("data:font/woff2;base64,");
+  }, { timeout: 5000 });
 
   expect(fetchSpy).toHaveBeenCalledTimes(2);
   const srcDoc = container.querySelector<HTMLIFrameElement>("iframe.sg-graphic-frame")!.getAttribute("srcdoc") ?? "";

@@ -21,6 +21,9 @@ export function deviceRoutes(ctx:Ctx) {
   // Signing in opens Tailscale's page in the browser; the same account on each computer links them.
   r.post("/sign-in", async c => c.json(await devices(ctx).signIn()));
   r.post("/sign-out", async c => c.json(await devices(ctx).signOut()));
+  // Stay awake while linked (Settings): the editor's choice, and what the desktop app polls to hold off idle sleep.
+  r.put("/stay-awake", async c => c.json(await devices(ctx).setStayAwake((await jsonBody(c, z.object({ on: z.boolean() }))).on)));
+  r.get("/keep-awake", c => c.json({ awake: devices(ctx).keepAwake() }));
   r.delete("/peers/:id", async c => c.json(await devices(ctx).remove(DeviceId.parse(c.req.param("id")))));
   // Reconnect on an offline computer (or one of its projects): try it now. With no id, every computer this one knows.
   r.post("/reconnect", async c => {

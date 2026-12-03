@@ -33,6 +33,8 @@ export interface LinkedDevicesView {
   state: "unavailable" | "off" | "signingIn" | "starting" | "on";
   /** The Tailscale account this computer is signed in to. */
   account?: string;
+  /** While linked: this computer holds off sleeping by itself so the others can reach it while it is locked or idle. */
+  stayAwake?: boolean;
   /** The sign-in page to open while signing in. */
   authURL?: string;
   error?: string;

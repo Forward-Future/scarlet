@@ -217,6 +217,7 @@ it("says when this build can't link computers",async()=>{
   const links=new DeviceLinks(ctx,1,{name:"Mac Studio",net:null});
   expect(await links.view()).toMatchObject({state:"unavailable"});
   await expect(links.signIn()).rejects.toThrow();
+  expect(links.keepAwake()).toBe(false);
 });
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
@@ -441,7 +442,8 @@ it("reuses persistent keep-alive connections, retries stale sockets, resists tra
   await remote.projects();
   await remote.projects();
   await remote.projects();
-  expect(dialSpy).toHaveBeenCalledTimes(1);
+  // At most one: pairing's own first look may already have opened the pooled socket these reuse.
+  expect(dialSpy.mock.calls.length).toBeLessThanOrEqual(1);
 
   // 2. When the remote closes an idle pooled socket, the next request transparently retries on a fresh socket
   //    without throwing or flipping the peer offline.
@@ -531,3 +533,30 @@ it("reuses persistent keep-alive connections, retries stale sockets, resists tra
   localWs.close();
 }, 60000);
 
+it("stays awake while linked to another computer, unless the editor turns it off, and only they can",async()=>{
+  const account=new Account(); account.approve=true;
+  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account);
+  const awake=async(m:typeof studio)=>(await (await fetch(m.baseUrl+"/api/devices/keep-awake",{headers:{authorization:"Bearer "+m.token}})).json()) as {awake:boolean};
+  // Not signed in, or signed in with no other computer yet: nothing to stay awake for.
+  expect(await awake(studio)).toEqual({awake:false});
+  await studio.links.signIn();
+  expect(studio.links.keepAwake()).toBe(false);
+  await laptop.links.signIn();
+  await linked(studio.links,laptop.links);
+  // On by default once there is another computer to be reached from.
+  expect(await studio.links.view()).toMatchObject({state:"on",stayAwake:true});
+  expect(await awake(studio)).toEqual({awake:true});
+  // The editor's choice, kept across a restart of the engine.
+  const off=await fetch(studio.baseUrl+"/api/devices/stay-awake",{method:"PUT",headers:{authorization:"Bearer "+studio.token,"content-type":"application/json"},body:JSON.stringify({on:false})});
+  expect(await off.json()).toMatchObject({state:"on",stayAwake:false});
+  expect(await awake(studio)).toEqual({awake:false});
+  expect(studio.ctx.db.prepare("SELECT stay_awake FROM device_link").get()).toEqual({stay_awake:0});
+  await studio.links.setStayAwake(true);
+  // The other computer can't change it.
+  const remote=await fetch(laptop.baseUrl+"/api/devices/to/"+studio.links.id+"/api/devices/stay-awake",{method:"PUT",headers:{authorization:"Bearer "+laptop.token,"content-type":"application/json"},body:JSON.stringify({on:false})});
+  expect(remote.ok).toBe(false);
+  expect(studio.links.stayAwake()).toBe(true);
+  // Signing out lets the computer sleep again.
+  await studio.links.signOut();
+  expect(await awake(studio)).toEqual({awake:false});
+},60000);
