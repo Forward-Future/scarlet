@@ -492,3 +492,76 @@ it("adjusts and rejects an applied cut under a colour backdrop a later edit laid
     [{ ...target, at: 9, before: { version: first.version, removed: { start: 9, end: 12 } } }], longer.head!, branch);
   expect(backdrop(back.head!)).toMatchObject({ timelineIn: 4, timelineOut: 22 });
 });
+
+it("collapses whole-video SFX removal sweeps into one edit on save and reverts legacy multi-entry sweeps in one reject", async () => {
+  const { proposeChange } = await import("./changes.js");
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov", duration: 60 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "sfx_pf", name: "paper-flip.wav", kind: "audio", path: "pf.wav", duration: 0.24 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "sfx_wipe", name: "wipe.wav", kind: "audio", path: "wipe.wav", duration: 0.4 }, "ready");
+  const base = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]);
+  base.tracks.push({
+    id: "a_sfx", kind: "audio", name: "SFX", muted: false, hidden: false,
+    clips: [
+      { id: "sfx_1", kind: "media", mediaId: "sfx_pf", timelineIn: 1, sourceIn: 0, sourceOut: 0.24, speed: 1, opacity: 1, volume: 0.5, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true },
+      { id: "sfx_2", kind: "media", mediaId: "sfx_pf", timelineIn: 8, sourceIn: 0, sourceOut: 0.24, speed: 1, opacity: 1, volume: 0.5, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true },
+      { id: "sfx_3", kind: "media", mediaId: "sfx_pf", timelineIn: 20, sourceIn: 0, sourceOut: 0.24, speed: 1, opacity: 1, volume: 0.5, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true },
+      { id: "sfx_wipe", kind: "media", mediaId: "sfx_wipe", timelineIn: 30, sourceIn: 0, sourceOut: 0.4, speed: 1, opacity: 1, volume: 0.5, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true },
+    ],
+  });
+  const first = storeVersion(ctx, project.id, base, { parent: null });
+  ctx.repos.projects.update(project.id, { head: first.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+
+  // 1. A single spanning timelineEdits entry for a bulk SFX removal sweep is accepted (not rejected by spanning_edit_range).
+  const singleSaved = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version,
+    description: "Removed 3 paper-flip sound effects",
+    autoApprove: true,
+    ops: [{ op: "removeClip", clipId: "sfx_1" }, { op: "removeClip", clipId: "sfx_2" }, { op: "removeClip", clipId: "sfx_3" }],
+    timelineEdits: [{ label: "Removed 3 sound effects", range: { start: 1, end: 20.24 }, reason: "Removed paper-flip SFX while keeping wipes." }],
+  });
+  expect(singleSaved.change.timelineEdits).toEqual([
+    { label: "Removed 3 sound effects", range: { start: 1, end: 20.24 }, reason: "Removed paper-flip SFX while keeping wipes." },
+  ]);
+
+  // 2. Submitting 3 separate per-clip timelineEdits for a pure bulk sweep collapses automatically to 1 edit.
+  const multiSaved = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version,
+    description: "Removed all 3 paper-flip sound effects, keeping only the wipe swoosh",
+    autoApprove: false,
+    ops: [{ op: "removeClip", clipId: "sfx_1" }, { op: "removeClip", clipId: "sfx_2" }, { op: "removeClip", clipId: "sfx_3" }],
+    timelineEdits: [
+      { label: "Removed paper-flip 1", range: { start: 1, end: 1.24 }, reason: "You asked to remove SFX." },
+      { label: "Removed paper-flip 2", range: { start: 8, end: 8.24 }, reason: "You asked to remove SFX." },
+      { label: "Removed paper-flip 3", range: { start: 20, end: 20.24 }, reason: "You asked to remove SFX." },
+    ],
+  });
+  expect(multiSaved.change.timelineEdits).toEqual([
+    { label: "Removed all 3 paper-flip sound effects, keeping only the wipe swoosh", range: { start: 1, end: 20.24 }, reason: "You asked to remove SFX." },
+  ]);
+
+  // 3. Rejecting spot 0 on an existing legacy change that stored 3 timelineEdits reverts all 3 clips via planRevert.
+  const legacyRemoved = storeVersion(ctx, project.id, {
+    ...base,
+    tracks: base.tracks.map(t => t.id === "a_sfx" ? { ...t, clips: t.clips.filter(c => c.id === "sfx_wipe") } : t),
+  }, { parent: first.version, changeId: "chg_legacy_sfx" });
+  ctx.repos.changes.put({
+    id: "chg_legacy_sfx", projectId: project.id, description: "Removed 3 SFX", author: { type: "agent", id: "gemini", name: "Gemini" },
+    state: "approved", threadId: "thr_sfx", fromVersion: first.version, toVersion: legacyRemoved.version,
+    appliedOnto: first.version, appliedVersion: legacyRemoved.version,
+    ops: [{ op: "removeClip", clipId: "sfx_1" }, { op: "removeClip", clipId: "sfx_2" }, { op: "removeClip", clipId: "sfx_3" }],
+    timelineEdits: [
+      { label: "Removed 1", range: { start: 1, end: 1.24 } },
+      { label: "Removed 2", range: { start: 8, end: 8.24 } },
+      { label: "Removed 3", range: { start: 20, end: 20.24 } },
+    ],
+    noteIds: [], renders: [], ranges: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  ctx.repos.projects.update(project.id, { head: legacyRemoved.version });
+  const { project: restored } = rejectEdits(ctx, user, project.id, "thr_sfx",
+    [{ changeId: "chg_legacy_sfx", spot: 0, label: "Removed 3 SFX", range: { start: 1, end: 20.24 } }], legacyRemoved.version, branch);
+  const sfxAfter = ctx.repos.versions.get(project.id, restored.head!)!.timeline.tracks.find(t => t.id === "a_sfx")!.clips.map(c => c.id);
+  expect(sfxAfter).toEqual(["sfx_1", "sfx_2", "sfx_3", "sfx_wipe"]);
+});

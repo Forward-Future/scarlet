@@ -3,6 +3,7 @@ import { boundedRippleOps, cutAnchorOn, cutScope, reviewItemPath, rippleDrift, s
 import {
   applyOps,
   assignSpots,
+  bulkSweepOnly,
   clipById,
   clipRange,
   cutSliverLimit,
@@ -366,6 +367,31 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     body = { ...body, timelineEdits: [{ label: rowWords(body.description), range: { start: inTime.start, end: Math.min(inTime.end, ends) },
       ...(reason && { reason }), ...(check && { check }), ...(replaces && { replaces }) }] };
   }
+  // A uniform whole-video sweep (such as removing 30 sound effects or adjusting levels/effects/styles across 3+ clips)
+  // is one edit rather than dozens of repetitive rows, unless the model explicitly flagged or replaced individual spots.
+  const sweep = !inTime ? bulkSweepOnly(base, stored) : undefined;
+  const namedForSweep = body.timelineEdits ?? [];
+  const hasPerSpotWork = namedForSweep.length > 1 && namedForSweep.some(edit => !!edit.check || !!edit.replaces);
+  const collapseSweep = !!sweep && !hasPerSpotWork;
+  if (collapseSweep) {
+    const singleNamed = namedForSweep.length === 1 ? namedForSweep[0] : undefined;
+    const label = singleNamed?.label?.trim() || sweepTitle(body.description) || namedForSweep[0]?.label || "Bulk edit";
+    const reason = singleNamed?.reason ?? body.reason ?? namedForSweep.find(edit => edit.reason)?.reason;
+    const summary = singleNamed?.summary;
+    const check = singleNamed?.check;
+    const replaces = singleNamed?.replaces;
+    body = {
+      ...body,
+      timelineEdits: [{
+        label,
+        range: { start: sweep.start, end: Math.min(sweep.end, ends) },
+        ...(summary && { summary }),
+        ...(reason && { reason }),
+        ...(check && { check }),
+        ...(replaces && { replaces }),
+      }],
+    };
+  }
   if (body.timelineEdits?.some(({ range }) => range.end > ends + 1e-6 && range.start < ends)) {
     body = { ...body, timelineEdits: body.timelineEdits.map(e => e.range.end > ends && e.range.start < ends ? { ...e, range: { ...e.range, end: ends } } : e) };
   }
@@ -374,7 +400,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     throw badRequest("invalid_edit_range", `Edit ranges must lie on the resulting timeline, which is ${ends.toFixed(3)} s long. ` +
       `"${off.label}" is ${off.range.start}-${off.range.end} s.`);
   }
-  if (body.timelineEdits?.length && !inTime) {
+  if (body.timelineEdits?.length && !inTime && !collapseSweep) {
     const spanning = spanningTimelineEdits(body.timelineEdits, touchedRanges(base, stored, body.ops, diff.ranges), !!body.ops?.length);
     if (spanning.length) {
       throw badRequest("spanning_edit_range", `${spanning.slice(0, 4).join("; ")}${spanning.length > 4 ? `; and ${spanning.length - 4} more` : ""}. ` +
@@ -499,6 +525,11 @@ function rowWords(text: string, max = 72): string {
   if (words.length <= max) return words;
   const cut = words.slice(0, max - 1);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max >> 1)).replace(/[\s,;:.]+$/, "")}\u2026`;
+}
+
+/** Normalized full description for a collapsed whole-video sweep row (fits schema max, shown in full on hover). */
+function sweepTitle(text: string): string {
+  return text.trim().replace(/\s+/g, " ").slice(0, 180);
 }
 
 /** Untouched gaps shorter than this merge into one changed stretch, matching `changedSpots`'s default gap. */
