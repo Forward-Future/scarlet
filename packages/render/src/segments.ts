@@ -14,7 +14,7 @@ import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
-import { masterSoundEffects } from "./masterSound.js";
+import { hasScopedLoudness, masterSoundEffects } from "./masterSound.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
@@ -503,8 +503,8 @@ export async function renderFullCached(
     opts.onRemainingSeconds?.(undefined);
   };
   let sound: string | undefined;
-  // So is a preview with sound effects on the whole mix: its loudness is the whole video's (`resolveLoudness`).
-  const mixProgramAudio = pictureOnly || segments.length > 1 || masterSoundEffects(timeline).length > 0;
+  // So is a preview with sound effects on the whole mix or track/clip loudness (`resolveLoudness`).
+  const mixProgramAudio = pictureOnly || segments.length > 1 || masterSoundEffects(timeline).length > 0 || hasScopedLoudness(timeline, media);
   // FFmpeg normally runs its video and audio encoders together. Keep one independent
   // sound worker alongside picture, draining both before a cancellation returns.
   // Multi-segment previews also mix one continuous AAC program so per-section AAC

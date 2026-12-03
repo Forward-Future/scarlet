@@ -79,6 +79,8 @@ export interface RenderOptions {
   signal?: AbortSignal;
   /** Cache segments a full render encodes at once (default 1). */
   concurrency?: number;
+  /** Cache directory for measured loudness files when rendering a standalone range. */
+  loudnessCacheDir?: string;
   /**
    * For a preview: where a recording's pictures are read from instead of its original. Default: its preview copy, when
    * its clock matches the original's frame for frame.
