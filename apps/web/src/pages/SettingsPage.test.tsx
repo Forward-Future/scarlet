@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { openOptions, selectOption } from "../../test/selectOption";
-import type { ServerSettings } from "@scarlet/shared";
+import type { LinkedDevicesView, ServerSettings } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, createRoutesFromElements, Route, RouterProvider } from "react-router-dom";
@@ -11,6 +11,13 @@ import { buildDb } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
 import { useUiStore } from "../stores/ui";
 import { SettingsPage } from "./SettingsPage";
+
+const linked = vi.hoisted(() => ({ available: false, view: null as LinkedDevicesView | null }));
+vi.mock("../lib/linkedDevices", async original => ({
+  ...await original<typeof import("../lib/linkedDevices")>(),
+  get devicesAvailable() { return linked.available; },
+  useDeviceList: () => ({ view: linked.view, peers: [], refresh: () => {}, error: "" }),
+}));
 
 const defaults = buildDb().settings;
 const freshLocalSettings: ServerSettings = { ...defaults, transcription: { provider: "whispercpp", openaiModel: "whisper-1" } };
@@ -31,6 +38,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
   useUiStore.setState(useUiStore.getInitialState());
+  linked.available = false; linked.view = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -687,4 +695,29 @@ it("lists the sections down the left in groups, with the open one named over its
   await press("Accounts");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Accounts");
   expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Accounts");
+});
+
+it("gives the editor's other computers a section of their own, Connections, listed only where computers can be linked", async () => {
+  const sections = () => [...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent);
+  linked.available = true;
+  linked.view = { state: "off", device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" }, peers: [] } as unknown as LinkedDevicesView;
+  await open("/settings#accounts");
+  expect(sections().slice(0, 4)).toEqual(["General", "Accounts", "Connections", "Models"]);
+  expect(el.querySelector("#linked-settings")).toBeNull();
+  await press("Connections");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");
+  expect(el.querySelector("#linked-settings")).not.toBeNull();
+  expect(el.querySelector("#hosts")).toBeNull();
+  // A link to the card opens the section it's in.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  await open("/settings#linked-settings");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Connections");
+  // Where they can't be linked there is no empty section to open.
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  linked.view = { ...linked.view, state: "unavailable" };
+  await open("/settings#connections");
+  expect(sections()).not.toContain("Connections");
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
 });

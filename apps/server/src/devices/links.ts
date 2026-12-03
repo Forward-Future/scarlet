@@ -723,8 +723,10 @@ export class DeviceLinks {
     const existing = this.probing.get(node);
     if (existing) return existing;
     const job = (async () => {
+      // First, since the database may already be closed by then.
+      if (this.ctx.shutdown.aborted) return false;
       const row = this.row(peerId);
-      if (!row || row.removed || !this.signedIn() || !this.net || this.ctx.shutdown.aborted) return false;
+      if (!row || row.removed || !this.signedIn() || !this.net) return false;
       const h = this.healthFor(node);
       if (showReconnecting && !this.unreachable.has(node)) {
         h.reconnecting = true;
