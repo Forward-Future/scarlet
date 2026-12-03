@@ -56,5 +56,7 @@ webkit2gtk = { version = "2", features = ["v2_40"] }
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# No `panic = "abort"`: wry catches the Objective-C exception WebKit throws when the page cancels a request
+# (a reload, leaving a page, a seek) just as Scarlet answers it, and that catch only works while Rust unwinds.
+# Aborting turned every such race into a crash ("panic in a function that cannot unwind").
 strip = true
