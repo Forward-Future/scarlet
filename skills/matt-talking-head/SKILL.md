@@ -1,6 +1,6 @@
 ---
 name: matt-talking-head
-description: "End-to-end edit for talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, dialogue sound optimization, framed screen demos, active-style B-roll and motion graphics, camera punch-ins, and stepped wipe transitions."
+description: "End-to-end edit for talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, automatic sponsor segue placement, dialogue sound optimization, framed screen demos, active-style B-roll and motion graphics, camera punch-ins, and stepped wipe transitions."
 category: Examples
 ---
 
@@ -8,11 +8,12 @@ category: Examples
 
 A bare `/matt-talking-head` edits the entire video end to end in the active style, chaining each pass in this order:
 1. /dialogue-pass (settle takes, repeats, silences, and notes to the editor first).
-2. Dialogue sound (/clean-up-audio, then /even-levels, plus /music-under-speech if a music bed is present).
-3. Synchronized screen demos (/frame-screen).
-4. B-roll, editorial cards, and motion graphics (/b-roll, /motion-graphics, and /split-edits in the active style).
-5. Camera punch-ins (/punch-in) on the remaining uninterrupted full-screen camera stretches.
-6. Transitions and polish (/transitions with a stepped wipe and swoosh on sponsor returns and major section breaks, plus /color-match when the active style has a saved color look or multiple cameras need matching).
+2. Sponsor segue placement (/sponsor-segue — if a sponsor segue was recorded, move it from the end or pick-up into the most organic spot in the first ~50% of the video leading into the integration).
+3. Dialogue sound (/clean-up-audio, then /even-levels, plus /music-under-speech if a music bed is present).
+4. Synchronized screen demos (/frame-screen).
+5. B-roll, editorial cards, and motion graphics (/b-roll, /motion-graphics, and /split-edits in the active style).
+6. Camera punch-ins (/punch-in) on the remaining uninterrupted full-screen camera stretches.
+7. Transitions and polish (/transitions with a stepped wipe and swoosh on sponsor returns and major section breaks, plus /color-match when the active style has a saved color look or multiple cameras need matching).
 
 Each section below calls the skill it builds on and states what changes; where they differ, this style wins. If I name a single pass, source, selection, or cut (for example, “just dialogue” or “only B-roll”), work only on that. Keep an existing edit’s composition and sync. For separate camera, screen, and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice, and screen action stay lined up.
 
@@ -51,6 +52,10 @@ The two spacings above hold at every cut, one you place by its seconds included,
 A silence of two seconds or more that you would keep in full goes to me for review: stage its cut, saying what the viewer sees or hears during it.
 
 Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Bring my voice in the moment the picture cuts: about two frames from the cut to my voice, whether the line starts a sentence, carries one on or opens a new topic, and right on the first sound of a word that starts softly. Where the screen plays across the cut and shows a result that needs a longer look, hold it before my voice; on camera, keep only a breath that is part of how I say the line. Keep my timing where my voice already enters naturally. Protect the first consonant and the release of the outgoing word through the crossfade.
+
+## Sponsor segue
+
+/sponsor-segue right after the dialogue pass and before audio cleanup, screen framing, B-roll, and punch-ins. If I recorded a sponsor segue (usually at the end of the recording after the outro, after brainstorming the tie-in), move the clean take into the most organic, seamless spot within the first ~50% of the video — as close to 50% as possible — leading straight into the sponsor integration clip (or leaving a To do right after the segue if the integration clip isn’t in Media yet). If the video has no sponsor segue, skip this step cleanly.
 
 ## Dialogue sound
 
