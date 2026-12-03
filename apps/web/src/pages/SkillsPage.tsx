@@ -51,7 +51,6 @@ export function SkillsPage() {
       }>
         Skills
       </SectionTitle>
-      <p className="mb-3 text-muted">Type / in an edit message to choose one.</p>
       <div className="skill-search relative">
         <span className="absolute left-2 top-1/2 -translate-y-1/2 text-dim">
           <Icon name="search" size={12} />
