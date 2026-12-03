@@ -44,7 +44,9 @@ describe("resolveProviders", () => {
     expect(normalizeHost("ftp://x", 11434)).toBeUndefined();
     expect(normalizeHost(undefined, 11434)).toBeUndefined();
     // A custom endpoint has no port of its own, and its address goes on Claude Code's command line: no password.
-    expect(normalizeHost("gateway.example", 0)).toBe("http://gateway.example");
+    expect(normalizeHost("gateway.example", 0)).toBe("https://gateway.example");
+    expect(normalizeHost("http://gateway.example", 0)).toBe("http://gateway.example");
+    for (const own of ["localhost:4000", "gpu-box:4000", "gpu-box.local:4000", "10.0.0.5:4000"]) expect(normalizeHost(own, 0)).toBe(`http://${own}`);
     expect(normalizeHost("https://ana:s3cret@gateway.example/anthropic/v1?x=1", 0)).toBe("https://gateway.example/anthropic");
   });
 
@@ -70,6 +72,10 @@ describe("resolveProviders", () => {
     expect(resolveProviders(undefined, customEnv).custom).toEqual({ url: CUSTOM, apiKey: "sk-gw-env", disabled: false });
     expect(resolveProviders({ custom: { url: "https://gw.example", apiKey: "sk-gw-file", disabled: true } }, customEnv).custom)
       .toEqual({ url: "https://gw.example", apiKey: "sk-gw-file", disabled: true });
+    // The environment's key stays with the environment's server.
+    expect(resolveProviders({ custom: { url: "https://gw.example" } }, customEnv).custom).toEqual({ url: "https://gw.example", disabled: false });
+    expect(resolveProviders({ custom: { url: `${CUSTOM}/v2` } }, customEnv).custom).toEqual({ url: `${CUSTOM}/v2`, apiKey: "sk-gw-env", disabled: false });
+    expect(resolveProviders({ custom: { url: "gw.example" } }, {}).custom).toEqual({ url: "https://gw.example", disabled: false });
     expect(resolveProviders({ custom: { url: "ftp://nope" } }, {}).custom).toEqual({ disabled: false });
   });
 });

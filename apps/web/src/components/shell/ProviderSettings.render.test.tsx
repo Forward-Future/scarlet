@@ -198,8 +198,11 @@ it("sets up a custom endpoint with an address and an optional key, keeping a sav
   expect(field("Custom endpoint address").value).toBe("http://127.0.0.1:10100");
   expect(field("Custom endpoint key").value).toBe("");
   expect(field("Custom endpoint key").placeholder).toBe("Key saved · type to replace");
-  // A new address alone leaves the key as it was.
+  // The saved key belongs to its server: another path there keeps it, and another server needs its own.
+  await typeInto(field("Custom endpoint address"), "http://127.0.0.1:10100/v2");
+  expect(field("Custom endpoint key").placeholder).toBe("Key saved · type to replace");
   await typeInto(field("Custom endpoint address"), "https://gw.example");
+  expect(field("Custom endpoint key").placeholder).toBe("Key (optional)");
   await submit(field("Custom endpoint address"));
   expect(save).toHaveBeenLastCalledWith({ provider: "custom", url: "https://gw.example" });
   // Remove key asks first.

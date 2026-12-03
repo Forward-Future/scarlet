@@ -180,6 +180,8 @@ export const Task = z.object({
       asked: z.string().optional(),
       /** The parent request that created this version and started this run on it. Prevents recursive version spawning. */
       spawnedFromTaskId: Id.optional(),
+      /** Sent, answered or reworded on another of the editor's computers. Its run can't do what only this computer's editor may. */
+      fromLinkedComputer: z.boolean().optional(),
     })
     .default({}),
   state: TaskState,

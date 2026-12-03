@@ -26,6 +26,7 @@ import {
 } from "@scarlet/shared";
 import { describeDialogueRemovals, dialogueReceipt, dialogueRemovals, newId, type Author, type Change } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { fromLinkedComputer } from "../devices/origin.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -198,7 +199,8 @@ export function createTask(
     expectedSeconds: recentDuration(ctx, input.kind, input.agent, input.model, input.context?.skillIds),
     context: { ...input.context, ...(input.context?.time !== undefined && (!input.context.version || input.context.version === "head") &&
       { version: ctx.repos.projects.header(input.projectId)?.head ?? undefined }), ...(editsDialogue(input.kind) && { dialogueOperation: input.context?.dialogueOperation ??
-      requestedDialogue(ctx, input.context?.message ?? input.instruction) ?? "none" }), branch: input.context?.branch ?? ctx.repos.projects.header(input.projectId)?.branch, threadId: input.context?.threadId ?? id },
+      requestedDialogue(ctx, input.context?.message ?? input.instruction) ?? "none" }), branch: input.context?.branch ?? ctx.repos.projects.header(input.projectId)?.branch, threadId: input.context?.threadId ?? id,
+      ...(fromLinkedComputer() && { fromLinkedComputer: true }) },
     state: input.state ?? "queued",
     createdBy: input.createdBy,
     hostId: null,
@@ -677,10 +679,12 @@ export function takeSteers(ctx: Ctx, run: Task): { taskId: string; text: string;
   const mergedMediaIds = steeredMediaIds.length
     ? [...new Set([...(run.context.mediaIds ?? []), ...steeredMediaIds])].slice(0, 20)
     : undefined;
+  // The run now does what those words ask, with no more say over this computer than where they were written had.
+  const linked = waiting.some(task => task.context.fromLinkedComputer);
   for (const task of waiting) cancelTask(ctx, task, { steered: true });
   saveTask(ctx, {
     ...run,
-    ...(mergedMediaIds && { context: { ...run.context, mediaIds: mergedMediaIds } }),
+    context: { ...run.context, ...(mergedMediaIds && { mediaIds: mergedMediaIds }), ...(linked && { fromLinkedComputer: true }) },
     steers: [...run.steers ?? [], ...heard.map(({ taskId, text, at }) => ({ taskId, text, at }))],
   });
   ctx.log(`[task] ${run.id} heard ${heard.length} steer${heard.length === 1 ? "" : "s"}: ${waiting.map(task => task.id).join(", ")}`);
@@ -704,6 +708,7 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   const skills = skillIds?.length ? [...new Set(skillIds)] : undefined;
   const styleGuides = styleGuideIds?.length ? [...new Set(styleGuideIds)] : undefined;
   const saved = saveTask(ctx, { ...task, instruction, context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+    ...(fromLinkedComputer() && { fromLinkedComputer: true }),
     ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined }) }, rewordingUntil: undefined });
   // The prompt quotes a request's notes beside its instruction, so a note left with the old words would ask them still.
   for (const id of task.kind === "revise" || task.kind === "note" ? task.context.noteIds ?? [] : []) {

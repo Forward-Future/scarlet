@@ -2,8 +2,9 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MiddlewareHandler } from "hono";
-import type { User } from "@scarlet/shared";
+import { TASK_HEADER, type User } from "@scarlet/shared";
 import type { Ctx } from "./context.js";
+import { askedFrom, PEER_HEADER } from "./devices/origin.js";
 import { unauthorized } from "./errors.js";
 import { restrictWindowsAccess } from "./privateStorage.js";
 
@@ -128,6 +129,10 @@ export function authMiddleware(ctx: Ctx): MiddlewareHandler<AppEnv> {
     const user = resolveToken(ctx, token);
     if (!user) throw unauthorized("invalid token");
     c.set("user", user);
-    await next();
+    // A run's tools name its request, so what they ask for comes from where the request did.
+    const taskId = c.req.header(TASK_HEADER);
+    const linked = c.req.header(PEER_HEADER) === "1" || !!taskId && !!ctx.db.prepare(
+      "SELECT 1 FROM tasks WHERE id = ? AND json_extract(json, '$.context.fromLinkedComputer')").get(taskId);
+    await askedFrom(linked, next);
   };
 }

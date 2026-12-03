@@ -36,7 +36,8 @@ const text = (value: unknown) => (typeof value === "string" && value.trim() ? va
 
 /**
  * A local server's address as Ollama reads OLLAMA_HOST: `host:port`, a bare host, `0.0.0.0` or a full URL. With no
- * scheme it is http on the default port (none for 0); `0.0.0.0` (listen everywhere) is reached on 127.0.0.1. A user
+ * scheme it is http on the default port. A custom endpoint (0) has no port of its own and may be sent a key, so a name
+ * on the internet is https there. `0.0.0.0` (listen everywhere) is reached on 127.0.0.1. A user
  * name, password, query and trailing `/v1` are dropped: the address goes on Claude Code's command line, which other
  * programs can read, and Claude Code adds `/v1` itself. Undefined when it isn't an address at all.
  */
@@ -52,12 +53,17 @@ export function normalizeHost(value: string | undefined, defaultPort: number): s
     return undefined;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  if (!hasScheme && !defaultPort && onTheInternet(url.hostname)) url.protocol = "https:";
   if (url.hostname === "0.0.0.0" || url.hostname === "[::]") url.hostname = "127.0.0.1";
   // With a scheme the scheme's own port applies, as in Ollama; without one, the provider's.
   if (!hasScheme && !url.port && defaultPort) url.port = String(defaultPort);
   const path = url.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "");
   return `${url.origin}${path}`;
 }
+
+/** A name other people's computers can look up, unlike an IP address, `localhost` or a name on the editor's own network. */
+const onTheInternet = (name: string) => name.includes(".") && !/^[\d.]+$/.test(name) && !name.startsWith("[")
+  && !/\.(localhost|local|lan|internal|home\.arpa|ts\.net)$/.test(name);
 
 /** Each provider's address, key and switch: agent.json first, then the environment, then the default. */
 export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJS.ProcessEnv = process.env): ResolvedProviders {
@@ -69,8 +75,11 @@ export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJ
     };
   };
   const apiKey = text(config?.openrouter?.apiKey) ?? text(env.OPENROUTER_API_KEY);
-  const customUrl = normalizeHost(config?.custom?.url, 0) ?? normalizeHost(env.SCARLET_CUSTOM_URL, 0);
-  const customKey = text(config?.custom?.apiKey) ?? text(env.SCARLET_CUSTOM_API_KEY);
+  const envUrl = normalizeHost(env.SCARLET_CUSTOM_URL, 0);
+  const customUrl = normalizeHost(config?.custom?.url, 0) ?? envUrl;
+  // The environment's key came with the environment's address: agent.json's other server doesn't get it.
+  const envKeyFits = !envUrl || !customUrl || new URL(envUrl).origin === new URL(customUrl).origin;
+  const customKey = text(config?.custom?.apiKey) ?? (envKeyFits ? text(env.SCARLET_CUSTOM_API_KEY) : undefined);
   return {
     ollama: local("ollama", "OLLAMA_HOST"),
     lmstudio: local("lmstudio", "LMSTUDIO_HOST"),

@@ -10,15 +10,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadVerifiedFile, hostTriple, option, unzip } from "./targets.mjs";
 
-// Stable 157.0.8103.78 from Chrome for Testing's last-known-good-versions-with-downloads.json.
-// The sums are of the archives as downloaded from that listing on 2026-11-14.
-export const CHROME_VERSION = "157.0.8103.78";
+// Stable 158.0.8127.107 from Chrome for Testing's last-known-good-versions-with-downloads.json.
+// The sums are of the archives as downloaded from that listing on 2026-12-03.
+export const CHROME_VERSION = "158.0.8127.107";
 const CFT = `https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}`;
 export const BUILDS = {
-  "aarch64-apple-darwin": { platform: "mac-arm64", sha256: "17bf66d53c1b1104dcb641c5b331cd4ac5d200c778f5feed0934a0b92deaf8d6" },
-  "x86_64-apple-darwin": { platform: "mac-x64", sha256: "f1a6a9561eaf1f409849538de663695d36d72fbf1ebca4d42e47c7b5f2a157f3" },
-  "x86_64-pc-windows-msvc": { platform: "win64", sha256: "2138c1583d25d6f3abec5269943b2f430207d87a539895aa9e90cc4697ec0e1f" },
-  "x86_64-unknown-linux-gnu": { platform: "linux64", sha256: "f90329720fb61e5a76da9b6b509b6ad12a484c9c5df0359403e935177c6d153a" },
+  "aarch64-apple-darwin": { platform: "mac-arm64", sha256: "9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7" },
+  "x86_64-apple-darwin": { platform: "mac-x64", sha256: "342b6f94805bc36cfd19118e34991d8416956d79189cf027c6c1fd74d75b91b7" },
+  "x86_64-pc-windows-msvc": { platform: "win64", sha256: "8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8" },
+  "x86_64-unknown-linux-gnu": { platform: "linux64", sha256: "a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af" },
 };
 export const chromeExecutable = target => target.includes("windows") ? "chrome-headless-shell.exe" : "chrome-headless-shell";
 

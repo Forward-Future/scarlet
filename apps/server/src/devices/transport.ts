@@ -122,37 +122,38 @@ export async function sendOverAgent(agent: HttpAgent, path: string, init: Reques
   return toWebResponse(first.response, init.method);
 }
 
-export async function readBoundedText(req: Request, maxBytes: number): Promise<string> {
-  const reader = req.body?.getReader();
+/** Text another computer sent, as a request or a reply: it stops reading once there is more than `maxBytes`. */
+export async function readBoundedText(message: Pick<Request, "body">, maxBytes: number): Promise<string> {
+  const reader = message.body?.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
-  if (!reader) throw new HttpError(400, "device_request", "Missing request.");
+  if (!reader) throw new HttpError(400, "device_request", "Missing message.");
   for (;;) {
     const part = await reader.read();
     if (part.done) break;
     bytes += part.value.length;
     if (bytes > maxBytes) {
       await reader.cancel();
-      throw new HttpError(413, "device_request", "Request is too large.");
+      throw new HttpError(413, "device_request", "Message is too large.");
     }
     chunks.push(part.value);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export async function readBoundedJson(req: Request, maxBytes: number): Promise<unknown> {
+export async function readBoundedJson(message: Pick<Request, "body">, maxBytes: number): Promise<unknown> {
   try {
-    return JSON.parse(await readBoundedText(req, maxBytes));
+    return JSON.parse(await readBoundedText(message, maxBytes));
   } catch (err) {
     if (err instanceof HttpError) throw err;
-    throw new HttpError(400, "device_request", "Invalid request body.");
+    throw new HttpError(400, "device_request", "Invalid message.");
   }
 }
 
-export async function readReply<T>(response: Response): Promise<T> {
+export async function readReply<T>(response: Response, maxBytes = 8 * 1024 * 1024): Promise<T> {
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+    const body = await readBoundedJson(response, 64 * 1024).catch(() => null) as { error?: { message?: string } } | null;
     throw new HttpError(response.status, "linked_device", body?.error?.message ?? "The other device couldn’t finish the request.");
   }
-  return await response.json() as T;
+  return await readBoundedJson(response, maxBytes) as T;
 }

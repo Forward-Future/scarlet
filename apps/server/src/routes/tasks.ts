@@ -6,6 +6,7 @@ import { Id } from "@scarlet/timeline";
 import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
@@ -300,6 +301,7 @@ export function taskRoutes(ctx: Ctx) {
         serviceTier: body.serviceTier,
         ...(switched && { session: undefined, sessionRevokedFor: task.startedAt }),
       } : { ...task };
+      if (fromLinkedComputer()) prepared.context = { ...prepared.context, fromLinkedComputer: true };
       if (body.skillIds?.length) prepared.context = { ...prepared.context, skillIds: [...new Set([...(prepared.context.skillIds ?? []), ...body.skillIds])] };
       if (attached) {
         const kept = prepared.context.attachments ?? [];

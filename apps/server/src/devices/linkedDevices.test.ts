@@ -13,7 +13,7 @@ import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { DeviceLinks } from "./links.js";
 import { chassisKind } from "./computerKind.js";
-import { Hello } from "./transport.js";
+import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
@@ -391,10 +391,68 @@ it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hija
   p0.settings = JSON.stringify({ ...JSON.parse(String(p0.settings ?? "{}")), leaked: join(badPathSnap.sourceRoot, "access-token") });
   expect(() => laptop.ctx.db.transaction(() => installRows(laptop.ctx, badPathSnap, {}))()).toThrow(/outside its own folder/i);
 
+  // Files on disk are named by these ids, so a moved project can't bring one that is a path, or two for one recording.
+  const footage = (id: string, jsonId: string) => {
+    const moved = structuredClone(snap.manifest);
+    const cols = (laptop.ctx.db.prepare("PRAGMA table_info(media)").all() as { name: string }[]).map(c => c.name);
+    moved.rows.media = [{ ...Object.fromEntries(cols.map(c => [c, null])), id, project_id: project.id, status: "ready", created_at: new Date().toISOString(),
+      json: JSON.stringify({ id: jsonId, name: "a.mp4", kind: "video", path: "a.mp4" }) }];
+    moved.files.push({ name: "media/a.mp4", size: 1 });
+    return () => laptop.ctx.db.transaction(() => installRows(laptop.ctx, moved, {}))();
+  };
+  expect(footage("../../../other", "../../../other")).toThrow();
+  expect(footage("med_1", "../../../other")).toThrow(/two different ids/);
+
   // H1: Signing out rotates device ID.
   const oldId = studio.links.id;
   await studio.links.signOut();
   expect(studio.links.id).not.toBe(oldId);
+}, 60000);
+
+it("keeps a request sent from another computer off the YouTube channel connected here, however it is picked up", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Channel" });
+  const away = laptop.remote(studio.links);
+  const ask = { kind: "edit" as const, agent: "claude" as const, instruction: "Publish it" };
+  // What the run's publishing tool asks of the engine.
+  const publish = async (taskId: string) => {
+    const res = await fetch(`${studio.baseUrl}/api/projects/${project.id}/youtube/publish`, { method: "POST",
+      headers: { authorization: "Bearer " + studio.token, "content-type": "application/json", "x-scarlet-task": taskId }, body: JSON.stringify({ title: "Cut" }) });
+    return { status: res.status, text: await res.text() };
+  };
+  const { task: sent } = await away.createTask(project.id, ask);
+  expect(await publish(sent.id)).toMatchObject({ status: 403, text: expect.stringContaining("came from another computer") });
+  // Picked up again here, it is still that computer's request.
+  studio.ctx.repos.tasks.put({ ...studio.ctx.repos.tasks.get(sent.id)!, state: "failed" });
+  const { task: retried } = await studio.client.retryTask(sent.id);
+  expect((await publish(retried.id)).status).toBe(403);
+
+  const { task: own } = await studio.client.createTask(project.id, ask);
+  expect((await publish(own.id)).status).not.toBe(403);
+  // Words added to it from the other computer count as that computer's.
+  studio.ctx.repos.tasks.put({ ...studio.ctx.repos.tasks.get(own.id)!, state: "waiting_for_user", question: "Public?" });
+  await away.answerTask(own.id, "Yes, public");
+  expect((await publish(own.id)).status).toBe(403);
+}, 60000);
+
+it("survives a malformed link token and a reply with no end", async () => {
+  const { studio, laptop, account } = await paired();
+  const net = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+  // As many characters as the real token, and more bytes.
+  const token = "é".repeat(net.options.token.length);
+  const [host, port] = net.options.forward.split(":") as [string, string];
+  const socket = connect(+port, host);
+  socket.on("error", () => {});
+  await once(socket, "connect");
+  socket.write(Buffer.from(`GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nx-scarlet-computer: node\r\nx-scarlet-net: ${token}\r\n\r\n`, "latin1"));
+  await once(socket, "close");
+  expect((await studio.client.createProject({ name: "Still here" })).project.name).toBe("Still here");
+
+  let sent = 0;
+  const endless = () => new Response(new ReadableStream({ pull(c) { sent += 1 << 20; c.enqueue(new Uint8Array(1 << 20).fill(32)); } }));
+  await expect(readReply(endless())).rejects.toThrow("too large");
+  expect(sent).toBeLessThan(16 << 20);
+  expect(laptop.links.peers()).toHaveLength(1);
 }, 60000);
 
 it("clears previously linked computers on sign-out so signing back in on one computer does not resurface them", async () => {

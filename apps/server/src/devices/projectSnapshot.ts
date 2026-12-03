@@ -144,15 +144,22 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
       if (Object.keys(row).length !== cols.length || !cols.every(c => Object.hasOwn(row,c))) throw new Error("The devices use different project formats. Update Scarlet on both.");
       if ("project_id" in row && row.project_id !== m.project || "task_id" in row && !tasks.has(row.task_id) ||
         "media_id" in row && !media.has(row.media_id)) throw new Error("This record belongs to a different project.");
+      // Files and folders on disk are named by these ids.
+      if (typeof row.id === "string") Id.parse(row.id);
       if (table === "tasks") {
         if (typeof row.state !== "string" || !IDLE_TASK_STATES.has(row.state)) {
           throw new Error("Cannot move a project with active or queued tasks.");
         }
         if (typeof row.json === "string") {
-          let parsed: { state?: unknown };
-          try { parsed = JSON.parse(row.json) as { state?: unknown }; } catch { throw new Error("Invalid task record."); }
+          let parsed: { state?: unknown; context?: { attachments?: { id: string; name: string }[] } };
+          try { parsed = JSON.parse(row.json) as typeof parsed; } catch { throw new Error("Invalid task record."); }
           if (typeof parsed?.state === "string" && !IDLE_TASK_STATES.has(parsed.state)) {
             throw new Error("Cannot move a project with active or queued tasks.");
+          }
+          // A request picked up again is given its files by these names.
+          for (const a of parsed?.context?.attachments ?? []) {
+            Id.parse(a.id);
+            if (basename(relativeFile(a.name)) !== a.name) throw new Error("Invalid attachment in a transferred request.");
           }
         }
       }
@@ -169,8 +176,9 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
       }));
     }
   }
-  for (const row of ctx.db.prepare("SELECT json FROM media WHERE project_id=?").all(id) as {json:string}[]) {
+  for (const row of ctx.db.prepare("SELECT id, json FROM media WHERE project_id=?").all(id) as {id:string; json:string}[]) {
     const asset = JSON.parse(row.json);
+    if (asset.id !== row.id) throw new Error("A transferred media record has two different ids.");
     if (asset.storage === "linked" || !m.files.some(f => mapped(f.name) === "media/" + relativeFile(asset.path)))
       throw new Error("The transferred project is missing a media file.");
   }

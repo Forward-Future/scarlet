@@ -152,7 +152,8 @@ jobs:
 
       # Scarlet installs a downloaded release with apt, as root (`apt_install` in release_updates.rs), so a release that
       # needs a system package this one doesn't still installs; dpkg alone would leave it broken. Repack this package as
-      # a newer version with one more dependency and install it over the installed one with the same command.
+      # a newer version with one more dependency and install it over the installed one with the same script, which turns
+      # away a package that isn't the one Scarlet checked.
       - name: Update the installed package the way Scarlet does
         env:
           DEB: ${{ steps.package.outputs.deb }}
@@ -168,7 +169,10 @@ jobs:
           sed -i -e "s/^Version: .*/Version: $version/" -e 's/^Depends: \(.*\)$/Depends: \1, hello/' "$work/root/DEBIAN/control"
           if dpkg -s hello > /dev/null 2>&1; then sudo apt-get remove -y hello; fi
           dpkg-deb --root-owner-group -Zgzip -z1 -b "$work/root" "$work/scarlet-update.deb"
-          sudo apt-get install -y -- "$work/scarlet-update.deb"
+          script=$(cat apps/desktop/src-tauri/linux/install-update.sh)
+          sha256=$(sha256sum "$work/scarlet-update.deb" | cut -d ' ' -f 1)
+          if sudo /bin/sh -c "$script" scarlet-update "$sha256" < "$DEB"; then exit 1; fi
+          sudo /bin/sh -c "$script" scarlet-update "$sha256" < "$work/scarlet-update.deb"
           [[ $(dpkg-query -W -f='${Version}' "$package") == "$version" ]]
           dpkg -s hello > /dev/null
           test -x /usr/bin/scarlet-desktop
