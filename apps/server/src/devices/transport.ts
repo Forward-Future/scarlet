@@ -1,6 +1,7 @@
 import { Agent as HttpAgent, request as httpRequest, type ClientRequestArgs, type IncomingMessage } from "node:http";
 import { Readable, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { computerKinds } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { HttpError } from "../errors.js";
 
@@ -8,7 +9,8 @@ import { HttpError } from "../errors.js";
 export const LINK_PORT = 43872;
 export const DeviceId = z.string().uuid();
 /** What two Scarlets tell each other when they first meet in the account. */
-export const Hello = z.object({ id: DeviceId, name: z.string().trim().min(1).max(100) });
+export const Hello = z.object({ id: DeviceId, name: z.string().trim().min(1).max(100),
+  kind: z.enum(computerKinds).optional().catch(undefined) });
 export type Hello = z.infer<typeof Hello>;
 
 export const forwardHeaders = (src: Headers) => {

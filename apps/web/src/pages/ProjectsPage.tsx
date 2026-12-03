@@ -1,6 +1,7 @@
 import { useDeviceList, useProjectMoves } from "../lib/linkedDevices";
 import { libraryKey, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { computerChoice } from "../components/ui/ComputerIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
@@ -180,7 +181,8 @@ export function ProjectsPage() {
     };
     return [...localList,...peers.filter(d=>d.id!==devices?.device.id).flatMap(d=>{
       const status = statusOf(d);
-      return d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:status==="offline",reconnecting:status==="reconnecting"}));
+      const device: DeviceIdentity = { id: d.id, name: d.name, kind: d.kind };
+      return d.projects.map(p=>({...p,device,offline:status==="offline",reconnecting:status==="reconnecting"}));
     })].sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
   },[localList,peers,hasMultipleDevices,peerDevices,devices?.device.id,devices?.state,devices?.error]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
@@ -328,9 +330,9 @@ export function ProjectsPage() {
               {!signIn && !empty && newProject}
               <WindowActions />
             </header>
-            {hasMultipleDevices && !signIn && list.length > 0 && <div className="device-filter">
+            {devices && hasMultipleDevices && !signIn && list.length > 0 && <div className="device-filter">
               <PreferenceSelect compact label="Show projects from" value={activeFilter} onChange={setFilter}
-                options={[{value:"all",label:"All devices"},{value:"local",label:"This device"},...peerDevices.map(d=>({value:d.id,label:d.name}))]} />
+                options={[{value:"all",label:"All devices"}, computerChoice("local", devices.device, "This device"), ...peerDevices.map(d => computerChoice(d.id, d))]} />
             </div>}
             <FfmpegSetupBanner />
             <InlineError>{dropError}</InlineError>

@@ -1,5 +1,6 @@
 import { activeDevice } from "../../lib/client";
-import { deviceName } from "../../lib/deviceScope";
+import { cachedComputer } from "../../lib/linkedDevices";
+import { computerChoice } from "../ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia } from "@scarlet/timeline";
@@ -327,7 +328,9 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
         <div role="tabpanel" id="export-panel" aria-labelledby={`export-tab-${tab}`}>
           {activeDevice && tab==="video" && <div className="export-row">
             <label className="export-row-label" htmlFor="export-device">Save on</label>
-            <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn} options={[{value:"here",label:"This device"},{value:"host",label:deviceName(activeDevice),detail:"Movies or Videos / Scarlet Exports"}]} />
+            <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn} options={[
+              computerChoice("here", cachedComputer(), "This device"),
+              {...computerChoice("host", cachedComputer(activeDevice)), detail:"Movies or Videos / Scarlet Exports"}]} />
           </div>}
           {exported && (
             <div className="export-result" role="status">

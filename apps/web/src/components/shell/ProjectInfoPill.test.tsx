@@ -187,6 +187,7 @@ it("shows the computer badge on the trigger and status dot for linked computers 
   // Local project when another computer is linked
   await act(async () => { root.render(<ProjectInfoPill />); });
   expect(el.querySelector(".project-info-device-name")?.textContent).toBe("MacBook Pro");
+  expect(el.querySelector(".project-info-device-name .computer-icon")?.getAttribute("title")).toBe("Laptop");
   expect(el.querySelector(".project-info-trigger .project-info-dot.is-ok")).not.toBeNull();
   await click(el.querySelector(".project-info-trigger")!);
   expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On MacBook Pro · This computer");
@@ -208,26 +209,26 @@ it("shows the computer badge on the trigger and status dot for linked computers 
   await act(async () => { root.render(<ProjectInfoPill />); });
   expect(el.querySelector(".project-info-trigger .project-info-dot.is-bad")).not.toBeNull();
   expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On Mac Studio · Offline");
+  expect(el.querySelector(".project-info-menu-device .computer-icon")?.getAttribute("title")).toBe("Mac Studio");
 });
 
 it("resolves computer display cleanly across edge states", () => {
   expect(describeProjectComputer({ activeDevice: "", devices: null, wsStatus: "open" })).toEqual({
-    menu: { text: "On this computer", tone: "dim" },
+    showBadge: false, tone: "dim",
   });
   expect(describeProjectComputer({
     activeDevice: "",
     devices: { state: "off", device: { id: "a", name: "Studio Mac" }, peers: [] },
     wsStatus: "open",
   })).toEqual({
-    menu: { text: "On Studio Mac", tone: "dim" },
+    device: { id: "a", name: "Studio Mac" }, showBadge: false, tone: "dim",
   });
   expect(describeProjectComputer({
     activeDevice: "99999999-9999-4999-8999-999999999999",
     devices: null,
     wsStatus: "closed",
   })).toEqual({
-    pill: { name: "Linked device", tone: "bad" },
-    menu: { text: "On Linked device · Offline", tone: "bad" },
+    device: { id: "99999999-9999-4999-8999-999999999999", name: "Linked device" }, showBadge: true, tone: "bad", detail: "Offline",
   });
 });
 

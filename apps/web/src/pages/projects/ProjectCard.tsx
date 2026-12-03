@@ -14,6 +14,7 @@ import { interactiveFrameUrl } from "../../components/review/thumbs";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { ReconnectButton } from "../../components/shell/ReconnectButton";
+import { ComputerIcon } from "../../components/ui/ComputerIcon";
 import { ConfirmDialog, Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
 
 /**
@@ -116,7 +117,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
           {homes?.filter(d=>d.id!==(project.device?.id??here?.id)).map(d=><MenuItem key={d.id} onClick={()=>{
             close();setError("");void deviceCall("/moves","POST",{projectId:project.id,source:project.device?.id,destination:d.id})
               .then(()=>onMove?.()).catch(e=>setError(errorMessage(e)));
-          }}>Move to {d.name}…</MenuItem>)}
+          }}><span>Move to <ComputerIcon device={d} />{d.name}…</span></MenuItem>)}
           <MenuItem danger onClick={() => { close(); setError(""); setDialog("trash"); }}>Move to Trash</MenuItem>
         </>}
       </Dropdown>
@@ -172,9 +173,8 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     }
     if (p.device) seedRemoteProjectHint(p.device.id, p.device.name, p);
   }
-  const deviceName = here ? p.device?.name ?? here.name : "";
+  const device = here && (p.device ?? here);
   const deviceStatus = p.reconnecting ? " · Reconnecting…" : p.offline ? " · Offline" : "";
-  const deviceLabel = here ? `${deviceName}${deviceStatus}` : "";
   const contents = <>
     <div className="project-still">
       {showsPoster ? <>
@@ -188,8 +188,9 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     <div className="project-caption">
       <h2 title={p.name}>{p.name}</h2>
       <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
-      {here && <span className="device-pill" title={deviceLabel}>
-        <span className="device-pill-name">{deviceName}</span>
+      {device && <span className="device-pill" title={device.name + deviceStatus}>
+        <ComputerIcon device={device} size={12} />
+        <span className="device-pill-name">{device.name}</span>
         {deviceStatus && <span className="device-pill-status">{deviceStatus}</span>}
       </span>}
       <ProjectActivityLine p={p} />

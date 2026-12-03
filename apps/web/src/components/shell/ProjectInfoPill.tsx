@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { LinkedDevicesView } from "@scarlet/shared";
+import type { DeviceIdentity, LinkedDevicesView } from "@scarlet/shared";
 import type { MediaAsset, ProjectSettings } from "@scarlet/timeline";
 import { activeDevice } from "../../lib/client";
-import { deviceName } from "../../lib/deviceScope";
+import { rememberedDevice } from "../../lib/deviceScope";
 import { fmtBytes, plural } from "../../lib/format";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { lastStorageScan } from "../../lib/storage";
@@ -10,15 +10,16 @@ import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../ui/primitives";
+import { ComputerIcon } from "../ui/ComputerIcon";
 
 type DotTone = "ok" | "bad" | "dim";
 type WsStatus = "connecting" | "open" | "closed";
 
 export interface ComputerDisplay {
-  /** Shown beside the project name on the top-bar button when linked computers are in use. */
-  pill?: { name: string; tone: DotTone };
-  /** Always shown inside the dropdown so the editor can verify where the project lives. */
-  menu: { text: string; tone: DotTone };
+  device?: DeviceIdentity;
+  showBadge: boolean;
+  tone: DotTone;
+  detail?: "This computer" | "Offline";
 }
 
 /**
@@ -34,25 +35,16 @@ export function describeProjectComputer(args: {
   const { activeDevice: remoteId, devices, wsStatus } = args;
   if (remoteId) {
     const peer = devices?.peers.find(p => p.id === remoteId);
-    const name = peer?.name || deviceName(remoteId);
     const online = peer ? peer.online : wsStatus !== "closed";
-    const tone: DotTone = online ? "ok" : "bad";
     return {
-      pill: { name, tone },
-      menu: { text: online ? `On ${name}` : `On ${name} · Offline`, tone },
+      device: peer ?? rememberedDevice(remoteId), showBadge: true,
+      tone: online ? "ok" : "bad", detail: online ? undefined : "Offline",
     };
   }
-  const localName = devices?.device.name;
   const hasPeers = (devices?.peers.length ?? 0) > 0;
-  if (hasPeers && localName) {
-    const tone: DotTone = devices?.state === "on" ? "ok" : "dim";
-    return {
-      pill: { name: localName, tone },
-      menu: { text: `On ${localName} · This computer`, tone },
-    };
-  }
   return {
-    menu: { text: localName ? `On ${localName}` : "On this computer", tone: "dim" },
+    device: devices?.device, showBadge: hasPeers,
+    tone: hasPeers && devices?.state === "on" ? "ok" : "dim", detail: hasPeers ? "This computer" : undefined,
   };
 }
 
@@ -118,13 +110,14 @@ export function ProjectInfoPill() {
   if (!project) return null;
 
   const computer = describeProjectComputer({ activeDevice, devices, wsStatus });
+  const badge = computer.showBadge && computer.device;
 
   const format = formatSummary(project.settings);
   const mediaText = mediaSummary(project.id, media ?? [], !!activeDevice);
   const defaultStyle = styleGuides.find(g => g.isDefault);
   const styleLabel = project.styleGuide?.name ?? (defaultStyle ? `@${defaultStyle.name}` : undefined);
-  const triggerLabel = computer.pill
-    ? `Project: ${project.name}, on ${computer.pill.name}`
+  const triggerLabel = badge
+    ? `Project: ${project.name}, on ${badge.name}`
     : `Project: ${project.name}`;
 
   return (
@@ -140,12 +133,12 @@ export function ProjectInfoPill() {
         onClick={() => setOpen(v => !v)}
       >
         <span className="project-info-name">{project.name}</span>
-        {computer.pill && (
+        {badge && (
           <>
             <span className="project-info-sep" aria-hidden>·</span>
             <span className="project-info-device">
-              <span className={`project-info-dot is-${computer.pill.tone}`} aria-hidden />
-              <span className="project-info-device-name">{computer.pill.name}</span>
+              <span className={`project-info-dot is-${computer.tone}`} aria-hidden />
+              <span className="project-info-device-name"><ComputerIcon device={badge} size={12} />{badge.name}</span>
             </span>
           </>
         )}
@@ -159,8 +152,8 @@ export function ProjectInfoPill() {
           <div className="project-info-menu-head">
             <div className="project-info-menu-title" title={project.name}>{project.name}</div>
             <div className="project-info-menu-device">
-              <span className={`project-info-dot is-${computer.menu.tone}`} aria-hidden />
-              <span>{computer.menu.text}</span>
+              <span className={`project-info-dot is-${computer.tone}`} aria-hidden />
+              <span>On {computer.device && <ComputerIcon device={computer.device} />}{computer.device?.name ?? "this computer"}{computer.detail && ` · ${computer.detail}`}</span>
             </div>
           </div>
 

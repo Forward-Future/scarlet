@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import type { DeviceProjects, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
+import type { DeviceIdentity, DeviceProjects, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localApi, loggedFetch } from "./client";
-import { rememberDevice } from "./deviceScope";
+import { rememberDevice, rememberedDevice } from "./deviceScope";
 
 const CACHE_KEY = "scarlet.devices.cache.v1";
 const CACHE_TTL_MS = 5 * 60_000;
@@ -33,6 +33,13 @@ function readCache(): CachedDevices {
     }
   } catch { /* sessionStorage is optional. */ }
   return { view: null, peers: [], at: 0 };
+}
+
+/** Device labels for menus in an open project use the list already fetched by the workspace. */
+export function cachedComputer(id?: string): Pick<DeviceIdentity, "name" | "kind"> {
+  const view = readCache().view;
+  if (id) return view?.peers.find(peer => peer.id === id) ?? rememberedDevice(id);
+  return view?.device ?? { name: "This device" };
 }
 
 function writeCache(patch: { view?: LinkedDevicesView | null; peers?: DeviceProjects[] }) {

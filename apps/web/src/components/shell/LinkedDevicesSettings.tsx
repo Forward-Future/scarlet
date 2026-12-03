@@ -5,6 +5,7 @@ import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
 import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
 import { ConfirmDialog, InlineError, Toggle } from "../ui/primitives";
+import { ComputerIcon } from "../ui/ComputerIcon";
 import { openExternal, ReconnectButton } from "./ReconnectButton";
 
 function ComputersMark() {
@@ -28,7 +29,7 @@ function computerLine(peer: LinkedComputer) {
 }
 
 /**
- * Settings → General → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
+ * Settings → Accounts → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
  * else). Sign in opens Tailscale's page in the browser; every computer signed in to the same account shows up here by
  * itself, and its projects in the Projects list. Built like the YouTube card beside it. A computer that goes offline
  * stays listed, with Reconnect, until it is removed or this one signs out, even while this computer's own link is down.
@@ -84,7 +85,7 @@ export function LinkedDevicesSettings() {
       <div className="linked-setting-row">
         <div className="flex items-center gap-3 min-w-0">
           <span className={`size-2 rounded-full shrink-0 ${view.state === "on" ? "bg-ok" : "bg-dim"}`} aria-hidden />
-          <span className="min-w-0"><strong>{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
+          <span className="min-w-0"><strong><ComputerIcon device={view.device} size={16} />{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
         </div>
       </div>
       {view.peers.map(peer => {
@@ -93,7 +94,7 @@ export function LinkedDevicesSettings() {
         return <div key={peer.id} className={`linked-setting-row${peerState === "offline" ? " is-offline" : ""}`}>
           <div className="flex items-center gap-3 min-w-0">
             <span className={`size-2 rounded-full shrink-0 ${peerDot}`} aria-hidden />
-            <span className="min-w-0"><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
+            <span className="min-w-0"><strong><ComputerIcon device={peer} size={16} />{peer.name}</strong><small>{computerLine(peer)}</small></span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}

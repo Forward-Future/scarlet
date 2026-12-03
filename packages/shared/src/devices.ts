@@ -1,8 +1,23 @@
 import type { ProjectSummary } from "./api.js";
 
+export const computerKinds = ["laptop", "desktop", "all-in-one", "mac-mini", "mac-studio", "mac-pro", "server"] as const;
+export type ComputerKind = typeof computerKinds[number];
+
+/** Apple product names also identify many computers linked before Scarlet shared their hardware type. */
+export function computerKindFromName(name: string): ComputerKind | undefined {
+  if (/\bmac[\s_-]*studio/i.test(name)) return "mac-studio";
+  if (/\bmac[\s_-]*mini/i.test(name)) return "mac-mini";
+  if (/\b(mac[\s_-]*book|laptop\b|notebook\b)/i.test(name)) return "laptop";
+  if (/\bimac/i.test(name)) return "all-in-one";
+  if (/\bmac[\s_-]*pro/i.test(name)) return "mac-pro";
+  return undefined;
+}
+
 export interface DeviceIdentity {
   id: string;
   name: string;
+  /** Absent on older peers and when the hardware doesn't identify itself. */
+  kind?: ComputerKind;
 }
 
 /** Live reachability of a linked computer: online, actively reconnecting, or confirmed offline. */
