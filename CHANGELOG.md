@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 2, 2026
 
+- Added the `/sponsor-segue` skill (and wired it into `/matt-talking-head`) to find sponsor segues recorded out of order — such as at the end of a shoot after the outro — and automatically move them into the most organic, seamless spot within the first ~50% of the video leading into the sponsor integration.
 - Scrolling background text in rendered motion graphics no longer flickers out on random frames.
 - Saved HTML graphics in a Style (such as tweet and article cards) now fill in your new text directly from the template instead of being redrawn from scratch each time, preserving exact brand geometry like stepped corners and reusing identical renders without re-drawing them.
 - Settings lists its sections down the left, with new Accounts and Media sections for sign-ins and footage, so General keeps only how Scarlet works with you.
