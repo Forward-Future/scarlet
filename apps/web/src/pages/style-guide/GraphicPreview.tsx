@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { dbToLinearGain, type StyleGuideGraphic, type StyleGuideGraphicKind, type StyleGuideRecord } from "@scarlet/shared";
+import { Icon } from "../../components/ui/primitives";
 import { computerApi } from "../../lib/computerApi";
 import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
 import { PreviewBackdropMedia } from "./PreviewBackdropMedia";
@@ -74,6 +75,9 @@ export function GraphicPreview({
   const [thumbFailed, setThumbFailed] = useState(false);
   const [progress, setProgress] = useState(0);
   const [htmlProgress, setHtmlProgress] = useState<number | null>(null);
+  const [htmlMoves, setHtmlMoves] = useState(false);
+  /** Paused by the editor: the graphic and the footage behind it hold their frame until played again. */
+  const [paused, setPaused] = useState(false);
 
   useEffect(() => {
     setVideoFailed(false);
@@ -81,7 +85,14 @@ export function GraphicPreview({
     setThumbFailed(false);
     setProgress(0);
     setHtmlProgress(null);
+    setHtmlMoves(false);
+    setPaused(false);
   }, [guide.id, graphic.id, graphic.assetId, graphic.html]);
+
+  // A second press on the graphic's row plays it again from the start, so it plays even if it was paused.
+  useEffect(() => {
+    if (playNonce > 0) setPaused(false);
+  }, [playNonce]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -116,17 +127,34 @@ export function GraphicPreview({
     };
   }, [isVideo, videoFailed, graphic.hasAudio, graphic.volumeDb, graphic.duration, mediaUrl, playNonce]);
 
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !isVideo || videoFailed) return;
+    if (paused) {
+      el.pause?.();
+    } else if (el.paused && !el.ended) {
+      const p = el.play?.();
+      if (p && typeof p.catch === "function") p.catch(() => undefined);
+    }
+  }, [paused, isVideo, videoFailed]);
+
   const opaqueBackdrop = graphic.hasAlpha === false || graphic.kind === "intro" || graphic.kind === "outro";
   const corner = cornerClass(graphic);
   const speakerAlign = opaqueBackdrop ? "" : speakerAlignClass(graphic);
+  const backdropMoves = !opaqueBackdrop && guide.previewBackdrop?.kind === "video";
+  const canPause = (isVideo && !videoFailed) || (isHtml && !htmlFailed && htmlMoves) || backdropMoves;
+  const togglePause = () => {
+    if (canPause) setPaused(p => !p);
+  };
 
   return (
     <div
-      className={`sg-graphic-stage ${opaqueBackdrop ? "is-opaque" : ""} ${speakerAlign}`.trim()}
-      role="img"
+      className={`sg-graphic-stage ${opaqueBackdrop ? "is-opaque" : ""} ${speakerAlign} ${canPause ? "can-pause" : ""} ${paused ? "is-paused" : ""}`.replace(/\s+/g, " ").trim()}
+      role="group"
       aria-label={`${graphic.name} preview`}
+      onClick={togglePause}
     >
-      {!opaqueBackdrop && <PreviewBackdropMedia guide={guide} />}
+      {!opaqueBackdrop && <PreviewBackdropMedia guide={guide} paused={paused} />}
       {isVideo && mediaUrl && !videoFailed ? (
         <video
           ref={videoRef}
@@ -143,6 +171,8 @@ export function GraphicPreview({
           guide={guide}
           graphic={graphic}
           mode="loop"
+          paused={paused}
+          onReady={setHtmlMoves}
           onProgress={setHtmlProgress}
           onError={() => setHtmlFailed(true)}
         />
@@ -172,6 +202,21 @@ export function GraphicPreview({
             style={{ width: `${Math.round((isVideo && !videoFailed ? progress : (htmlProgress ?? 0)) * 100)}%` }}
           />
         </div>
+      )}
+      {canPause && (
+        <button
+          type="button"
+          className="sg-preview-pause"
+          aria-label={paused ? "Play preview" : "Pause preview"}
+          title={paused ? "Play" : "Pause"}
+          onClick={(e: MouseEvent) => {
+            // The picture under it toggles too; one press is one toggle.
+            e.stopPropagation();
+            togglePause();
+          }}
+        >
+          <Icon name={paused ? "play" : "pause"} size={12} />
+        </button>
       )}
     </div>
   );

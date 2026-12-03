@@ -2356,6 +2356,41 @@
   background: var(--color-fg);
   opacity: 0.75;
 }
+/* A graphic's preview pauses on a press on the picture or its small button, shown on hover and while paused. */
+.sg-graphic-stage.can-pause {
+  cursor: pointer;
+}
+.sg-preview-pause {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(10, 10, 10, 0.72);
+  color: var(--color-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.sg-graphic-stage:hover .sg-preview-pause,
+.sg-graphic-stage.is-paused .sg-preview-pause,
+.sg-preview-pause:focus-visible {
+  opacity: 1;
+}
+.sg-preview-pause:hover {
+  background: rgba(30, 30, 30, 0.9);
+}
+@media (hover: none) {
+  .sg-preview-pause { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sg-preview-pause { transition: none; }
+}
 .sg-item-list {
   list-style: none;
   margin: 0;

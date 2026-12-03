@@ -265,6 +265,10 @@ function buildDriverScript(opts: {
   let playAnchor = null;
   let lastProgressSent = -1;
   let lastProgressAt = 0;
+  /** Paused by the editor: the graphic holds its frame. */
+  let paused = false;
+  /** How the graphic moves once started: Scarlet's own loop, or its own endless animations. */
+  let motion = "none";
 
   const stopLoop = () => {
     if (rafId !== null) {
@@ -306,6 +310,37 @@ function buildDriverScript(opts: {
     rafId = clock.origRaf(tick);
   };
 
+  const setNativePaused = (pause) => {
+    for (const a of getAnimationsSafe()) {
+      try { if (pause) a.pause(); else a.play(); } catch {}
+    }
+    for (const svg of document.querySelectorAll("svg")) {
+      try {
+        if (pause && typeof svg.pauseAnimations === "function") svg.pauseAnimations();
+        if (!pause && typeof svg.unpauseAnimations === "function") svg.unpauseAnimations();
+      } catch {}
+    }
+    for (const media of document.querySelectorAll("video, audio")) {
+      try { if (pause) media.pause(); else { const p = media.play(); if (p && p.catch) p.catch(() => {}); } } catch {}
+    }
+  };
+
+  if (CFG.mode === "loop") {
+    window.addEventListener("message", (event) => {
+      const data = event && event.data;
+      if (!data || data.type !== "scarlet-preview-pause" || data.token !== CFG.token) return;
+      const next = Boolean(data.paused);
+      if (next === paused) return;
+      paused = next;
+      if (motion === "loop") {
+        if (paused) stopLoop();
+        else startLoop();
+      } else if (motion === "native") {
+        setNativePaused(paused);
+      }
+    });
+  }
+
   if (CFG.mode === "external") {
     window.addEventListener("message", (event) => {
       const data = event && event.data;
@@ -332,13 +367,16 @@ function buildDriverScript(opts: {
     }
     if (!state.hasSeek && !(cycleDuration > 0)) {
       // Infinite CSS/SVG or autonomous canvas animations with no fixed cycle duration run natively.
+      motion = "native";
+      if (paused) setNativePaused(true);
       return;
     }
+    motion = "loop";
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) stopLoop();
-      else startLoop();
+      else if (!paused) startLoop();
     });
-    startLoop();
+    if (!paused) startLoop();
   };
 
   if (document.readyState === "loading") {
@@ -538,6 +576,8 @@ export function HtmlGraphicPreview({
   graphic,
   mode = "loop",
   externalTime = 0,
+  paused = false,
+  onReady,
   onProgress,
   onError,
 }: {
@@ -545,6 +585,10 @@ export function HtmlGraphicPreview({
   graphic: StyleGuideGraphic;
   mode?: "loop" | "external";
   externalTime?: number;
+  /** In loop mode, holds the graphic on its current frame. */
+  paused?: boolean;
+  /** Says once the graphic has loaded whether it moves on its own in loop mode. */
+  onReady?: (moves: boolean) => void;
   onProgress?: (progress: number | null) => void;
   onError?: () => void;
 }) {
@@ -557,6 +601,8 @@ export function HtmlGraphicPreview({
   onProgressRef.current = onProgress;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
 
   const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
@@ -667,6 +713,7 @@ export function HtmlGraphicPreview({
       if (!data || data.type !== "scarlet-preview" || data.token !== token) return;
       if (data.kind === "ready") {
         setIframeReady(true);
+        onReadyRef.current?.(mode === "loop" && Boolean(data.hasMotion) && !reducedMotion);
         if (mode === "loop" && data.hasMotion && data.hasDuration && !reducedMotion) {
           onProgressRef.current?.(0);
         } else {
@@ -692,6 +739,17 @@ export function HtmlGraphicPreview({
       // Ignore cross-frame messaging errors during unmount.
     }
   }, [mode, iframeReady, token, externalTime]);
+
+  useEffect(() => {
+    if (mode !== "loop" || !iframeReady) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage({ type: "scarlet-preview-pause", token, paused }, "*");
+    } catch {
+      // Ignore cross-frame messaging errors during unmount.
+    }
+  }, [mode, iframeReady, token, paused]);
 
   const scale = stageSize ? Math.min(stageSize.w / designW, stageSize.h / designH) : 1 / 3;
 
