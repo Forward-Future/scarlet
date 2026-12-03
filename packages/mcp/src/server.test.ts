@@ -803,6 +803,28 @@ describe("timeline_propose", () => {
     expect(JSON.parse(textOf(r))).toMatchObject({ onWholeFrames: [{ asked: [0.987, 1.513], removed: [1, 1.5] }] });
   });
 
+  it("saves a compressor with its release written in seconds and says the times are milliseconds", async () => {
+    const old = mock.state.timeline;
+    mock.state.timeline = { ...emptyTimeline(mock.state.project.id), version: "v_release" };
+    const c = await connect();
+    await c.callTool({ name: "timeline_get", arguments: {} });
+    const propose = async (release: number) => textOf(await c.callTool({ name: "timeline_propose", arguments: { intent: "requested",
+      description: "Even out the voice", reason: "The editor asked for steady levels.",
+      ops: [{ op: "updateTrack", trackId: "a1", patch: { effects: [{ type: "compressor", params: { release } }] } }] } }) as CallToolResult);
+    try {
+      const said = await propose(0.15);
+      expect(said).toContain("fastRelease");
+      expect(said).toContain("milliseconds");
+      expect(said).toContain(JSON.stringify([{ type: "compressor", release: 0.15 }]));
+      const sent = mock.requests.filter(q => q.method === "POST" && q.path === "/projects/prj_test/changes").at(-1)!.body as { ops: Array<{ patch: { effects: Array<{ params: object }> } }> };
+      expect(sent.ops[0]!.patch.effects[0]!.params).toEqual({ release: 0.15 });
+      expect(await propose(150)).not.toContain("fastRelease");
+    } finally {
+      mock.state.timeline = old;
+      await c.close();
+    }
+  });
+
   it("refuses an edit that plays the same moment of a recording on two audible clips, before it can apply, unless the model means it layered", async () => {
     const old = { timeline: mock.state.timeline, waveform: mock.state.waveform };
     mock.state.waveform = (id, from, to, points) => spokenWaveform(id, from, to, points, transcript.segments.flatMap(s => s.words));

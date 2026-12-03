@@ -7,6 +7,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## December 3, 2026
 
 - In Settings › Shortcuts, presets now sit right above the list of keys, and the note describing each preset’s keys is gone.
+- Evening out a voice no longer makes it harsh and crackly: Scarlet now knows which unit the sound cleanup’s timings are in, and is told when one is fast enough to distort the voice.
 - Each of your styles in Settings › Styles has a ⋯ menu at its top right to edit or delete it.
 - The update button in Settings › About now always matches the one at the top right: both show how far along an update is, and either one restarts into it when it’s ready.
 - The Classic workspace layout switch is gone from Settings › General: Scarlet now always shows the chat, your edits and the player side by side.
