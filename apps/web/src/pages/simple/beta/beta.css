@@ -23,7 +23,17 @@
 [data-new-layout] .composer-aim-wrap:has(.composer-aim-row .edit-row-time) .composer-aim-row-time,
 [data-new-layout] .composer-aim-wrap:has(.composer-aim-row .simple-pass-time) .composer-aim-row-time { display: none; }
 [data-new-layout] .composer-aim-row-time { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; color: var(--color-dim); font-variant-numeric: tabular-nums; }
-[data-new-layout] .composer-aim-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg); }
+/* The open row's words keep to one line; longer ones open in full on a click and fold on the next. */
+[data-new-layout] .composer-aim-words { display: block; min-width: 0; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; line-height: 18px; text-align: left;
+  white-space: normal; overflow-wrap: anywhere; color: var(--color-fg); opacity: 1; cursor: default; }
+[data-new-layout] .composer-aim-words:enabled { cursor: pointer; }
+[data-new-layout] .composer-aim-words > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; word-break: break-all; }
+[data-new-layout] .composer-aim-words[aria-expanded="true"] > span { display: block; word-break: normal; }
+/* Opened, what stands beside the words stays on their first line. */
+[data-new-layout] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) { align-items: flex-start; padding-block: 5px; }
+[data-new-layout] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) :is(.composer-aim-wrap, .composer-aim-row, .composer-aim-rowcopy) { align-items: flex-start; }
+[data-new-layout] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) .composer-aim-badge { line-height: 18px; }
+[data-new-layout] .composer-aim:has(.composer-aim-words[aria-expanded="true"]) > .composer-aim-clear { margin-block: -2px; }
 
 [data-new-layout] .composer-ask { min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 10px 12px 11px;
   border: 1px solid color-mix(in srgb, var(--color-warn) 25%, var(--color-panel)); border-bottom: 0;

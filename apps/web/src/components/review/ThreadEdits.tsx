@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { historyLineage } from "@scarlet/timeline";
-import { AimRow } from "./AimRow";
+import { AimRow, AimWords } from "./AimRow";
 import { continuousBrollSections, editVersion, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { useShownCut } from "../../stores/shownCut";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
@@ -350,7 +350,7 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
       <span className="simple-edit-title"><RejectedMark /><span className="simple-edit-words">{e.label}</span></span>
       <span className="simple-edit-value">Rejected</span>
     </button>
-      <AimRow on={on}>{lead}<span className="composer-aim-words">{e.label}</span></AimRow></li>;
+      <AimRow on={on}>{lead}<AimWords text={e.label} /></AimRow></li>;
   });
   return <ol ref={list} className="simple-edits" aria-label={label ?? (only ? "Edits that need you" : "Edits in this thread")}>
     {goneAfter(-1, firstOf(0))}
@@ -421,7 +421,7 @@ export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, show
               recordUndo({ kind: "unkeep", word: "Unkeep", projectId, threadId: thread.id, refs: unkeepRefs, name: title });
             }}>Unkeep</button>
         </span>}
-        <AimRow on={on}>{lead}<span className="composer-aim-words">{title}</span>{version > 0 && places === 1 && <EditVersion n={version} />}</AimRow>{nested}</li>{goneAfter(firstOf(at), firstOf(at + 1))}</Fragment>;
+        <AimRow on={on}>{lead}<AimWords text={title} />{version > 0 && places === 1 && <EditVersion n={version} />}</AimRow>{nested}</li>{goneAfter(firstOf(at), firstOf(at + 1))}</Fragment>;
     })}
   </ol>;
 }
