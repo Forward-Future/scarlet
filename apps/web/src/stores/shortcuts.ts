@@ -150,13 +150,11 @@ export type BindingMap = Record<ShortcutActionId, string | null>;
 export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
   label: string;
   detail: string;
-  summary: string;
   bindings: BindingMap;
 }> = {
   default: {
     label: "Scarlet default",
     detail: "Keep on K · Playback speed on L / Shift L",
-    summary: "Scarlet’s built-in keys: Space plays, ← and → step by 1 second, K keeps an edit, and L steps playback speed. While typing in chat, use ⌘J / ⌘K / ⌘L (Ctrl on Windows and Linux) to move the playhead without leaving the message box.",
     bindings: {
       playPause: "Space",
       shuttleBack: null,
@@ -192,7 +190,6 @@ export const SHORTCUT_PRESETS: Record<ShortcutPresetId, {
   jkl: {
     label: "Video editor (J/K/L)",
     detail: "J/K/L shuttle · Keep moves to A · Speed to [ / ]",
-    summary: "J rewinds (−1×, −2×, −4×), K stops and resets speed, and L plays faster (1×, 2×, 4×). Keep moves to A so review keys sit together on the left hand (A, R, X), and playback speed moves to [ and ].",
     bindings: {
       playPause: "Space",
       shuttleBack: "J",
