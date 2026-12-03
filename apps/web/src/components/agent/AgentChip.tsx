@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isComposing } from "../../lib/hotkeys";
 import { Link, useMatch } from "react-router-dom";
 import type { RunChoice, Task } from "@scarlet/shared";
-import { api } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { isDesktop, type HostStatus } from "../../lib/desktop";
 import { AGENT_LABEL, isConfiguredAgent, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, OPT_IN_PROVIDERS, selectVisibleModel, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
@@ -143,7 +143,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void api.settings?.().then(r => {
+    void computerApi().settings?.().then(r => {
       if (active && r?.settings) setHelperSettings({ listening: r.settings.listening, watching: r.settings.watching });
     }).catch(() => {});
     return () => { active = false; };

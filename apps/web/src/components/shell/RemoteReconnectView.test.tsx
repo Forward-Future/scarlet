@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteProjectSnapshot } from "../../lib/remoteSnapshot";
 import { useUiStore } from "../../stores/ui";
 import { RemoteReconnectView } from "./RemoteReconnectView";
@@ -60,6 +60,8 @@ const fullSnapshot: RemoteProjectSnapshot = {
 
 it("shows the last remembered workspace greyed out and inert behind Reconnecting and Go to Projects", async () => {
   const goToProjects = vi.fn();
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   await act(async () => root.render(
     <MemoryRouter>
       <RemoteReconnectView
@@ -83,6 +85,9 @@ it("shows the last remembered workspace greyed out and inert behind Reconnecting
   expect(backdrop.textContent).toContain("Safe edits (1)");
   expect(backdrop.querySelector<HTMLImageElement>("img.rr-poster")?.src).toBe("data:image/jpeg;base64,/9j/4AAQ");
 
+  // The card waits a moment: a project that opens in its own time never shows it.
+  expect(host.querySelector(".remote-reconnect-card")).toBeNull();
+  await act(async () => { vi.advanceTimersByTime(2500); });
   const card = host.querySelector(".remote-reconnect-card")!;
   expect(card.querySelector("h1")?.textContent).toBe("Reconnecting to Mac Studio…");
   expect(card.textContent).toContain("Founder Interview — Episode 14");

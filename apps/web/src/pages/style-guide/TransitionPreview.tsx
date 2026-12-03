@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { BUILT_IN_STYLE_SOUNDS, dbToLinearGain, type StyleGuideRecord, type StyleGuideTransition, type StyleGuideTransitionType } from "@scarlet/shared";
-import { api } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { isHtmlGraphic, isVideoGraphic } from "./GraphicPreview";
 import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
 import { PreviewBackdropMedia } from "./PreviewBackdropMedia";
@@ -218,7 +218,7 @@ export function TransitionPreview({ transition, phase, guide }: { transition: St
             <video
               ref={stingVideoRef}
               className="sg-graphic-media"
-              src={api.styleGuideAssetUrl(guide.id, sting.assetId)}
+              src={computerApi().styleGuideAssetUrl(guide.id, sting.assetId)}
               playsInline
               autoPlay
               muted={Boolean(transition.soundId) || !sting.hasAudio}
@@ -236,7 +236,7 @@ export function TransitionPreview({ transition, phase, guide }: { transition: St
             <img
               className="sg-graphic-media"
               style={{ opacity: stingEnvelope }}
-              src={api.styleGuideGraphicThumbnailUrl(guide.id, sting.id, guide.updatedAt)}
+              src={computerApi().styleGuideGraphicThumbnailUrl(guide.id, sting.id, guide.updatedAt)}
               alt=""
             />
           )}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { StyleGuideRecord } from "@scarlet/shared";
-import { api } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 
 /** Format seconds cleanly as `m:ss` (or `h:mm:ss` for hour-long clips). */
 export function formatPreviewTime(seconds: number): string {
@@ -32,10 +32,10 @@ export function PreviewBackdropMedia({
 
   const stamp = backdrop?.updatedAt;
   const posterUrl = guide && backdrop
-    ? api.styleGuidePreviewBackdropUrl(guide.id, "poster", stamp)
+    ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "poster", stamp)
     : undefined;
   const videoUrl = guide && backdrop?.kind === "video"
-    ? api.styleGuidePreviewBackdropUrl(guide.id, "video", stamp)
+    ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "video", stamp)
     : undefined;
 
   useEffect(() => {

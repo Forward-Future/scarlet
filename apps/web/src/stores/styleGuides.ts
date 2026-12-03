@@ -7,7 +7,8 @@ import {
   type StyleGuideRecord,
   type UpdateStyleGuideRequest,
 } from "@scarlet/shared";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi, sameComputer } from "../lib/computerApi";
 import { changedDuringLoad } from "./changedDuringLoad";
 
 interface StyleGuidesState {
@@ -45,7 +46,7 @@ export async function commandStyleGuideIds(draft: string): Promise<string[] | un
   return ids.length ? [...new Set(ids)] : undefined;
 }
 
-let loading: Promise<void> | undefined;
+let loading: { job: Promise<void>; current(): boolean } | undefined;
 const changes = changedDuringLoad<StyleGuideRecord>();
 
 export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
@@ -53,14 +54,16 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
   status: "idle",
   error: null,
   load() {
-    if (loading) return loading;
+    if (loading?.current()) return loading.job;
     set({ status: "loading", error: null });
     const read = changes.begin();
-    loading = api.styleGuides()
-      .then(({ styleGuides }) => set({ styleGuides: sortGuides(read.merge(styleGuides)), status: "ready", error: null }))
-      .catch(err => set({ status: "error", error: errorMessage(err) }))
-      .finally(() => { loading = undefined; read.end(); });
-    return loading;
+    const current = sameComputer();
+    const job = computerApi().styleGuides()
+      .then(({ styleGuides }) => { if (current()) set({ styleGuides: sortGuides(read.merge(styleGuides)), status: "ready", error: null }); })
+      .catch(err => { if (current()) set({ status: "error", error: errorMessage(err) }); })
+      .finally(() => { if (loading?.job === job) loading = undefined; read.end(); });
+    loading = { job, current };
+    return job;
   },
   apply(guide) {
     changes.set(guide.id, guide);
@@ -74,12 +77,12 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
     set({ styleGuides: get().styleGuides.filter(g => g.id !== id) });
   },
   async create(body) {
-    const { styleGuide } = await api.createStyleGuide(body);
+    const { styleGuide } = await computerApi().createStyleGuide(body);
     get().apply(styleGuide);
     return styleGuide;
   },
   async createFromGraphic(body) {
-    const { styleGuide } = await api.createStyleGuideFromGraphic(body);
+    const { styleGuide } = await computerApi().createStyleGuideFromGraphic(body);
     get().apply(styleGuide);
     return styleGuide;
   },
@@ -100,7 +103,7 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
       get().apply(next);
     }
     try {
-      const { styleGuide } = await api.updateStyleGuide(id, body);
+      const { styleGuide } = await computerApi().updateStyleGuide(id, body);
       get().apply(styleGuide);
       return styleGuide;
     } catch (err) {
@@ -109,7 +112,7 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
     }
   },
   async remove(id) {
-    await api.deleteStyleGuide(id);
+    await computerApi().deleteStyleGuide(id);
     get().removeLocal(id);
   },
 }));

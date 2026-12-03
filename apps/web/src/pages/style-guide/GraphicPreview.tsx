@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { dbToLinearGain, type StyleGuideGraphic, type StyleGuideGraphicKind, type StyleGuideRecord } from "@scarlet/shared";
-import { api } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
 import { PreviewBackdropMedia } from "./PreviewBackdropMedia";
 
@@ -66,8 +66,8 @@ export function GraphicPreview({
 }) {
   const isVideo = isVideoGraphic(guide, graphic);
   const isHtml = !isVideo && isHtmlGraphic(graphic);
-  const mediaUrl = graphic.assetId ? api.styleGuideAssetUrl(guide.id, graphic.assetId) : undefined;
-  const thumbUrl = api.styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
+  const mediaUrl = graphic.assetId ? computerApi().styleGuideAssetUrl(guide.id, graphic.assetId) : undefined;
+  const thumbUrl = computerApi().styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoFailed, setVideoFailed] = useState(false);
   const [htmlFailed, setHtmlFailed] = useState(false);

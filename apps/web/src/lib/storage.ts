@@ -1,5 +1,7 @@
 import type { StorageDisk, StorageProject } from "@scarlet/shared";
-import { api, IS_DESKTOP } from "./client";
+import type { ScarletApi } from "./api";
+import { IS_DESKTOP } from "./client";
+import { computerApi } from "./computerApi";
 import { desktop, type StorageSize } from "./desktop";
 import { fmtBytes } from "./format";
 
@@ -7,7 +9,7 @@ export type MeasuredProject = Omit<StorageProject, "segments" | "renders" | "pro
 export interface StorageScan { projects: MeasuredProject[]; disk?: StorageDisk; at: number }
 let current: StorageScan | undefined;
 let pending: Promise<StorageScan> | undefined;
-let owner: typeof api | undefined;
+let owner: ScarletApi | undefined;
 
 /** What a permanent delete gives back, for its confirmation. Empty when nothing was measured. */
 export function freedSpace(sizes: Pick<StorageSize, "bytes" | "estimated">[]): string {
@@ -15,7 +17,7 @@ export function freedSpace(sizes: Pick<StorageSize, "bytes" | "estimated">[]): s
   return bytes ? (sizes.some(s => s.estimated) ? "about " : "") + fmtBytes(bytes) : "";
 }
 
-export function lastStorageScan() { return owner === api ? current : undefined; }
+export function lastStorageScan() { return owner === computerApi() ? current : undefined; }
 
 export function invalidateStorageScan() {
   pending = undefined;
@@ -23,12 +25,12 @@ export function invalidateStorageScan() {
 }
 
 export function scanStorage(catalog?: StorageProject[], diskOverride?: StorageDisk): Promise<StorageScan> {
-  if (owner !== api) {
-    owner = api;
+  if (owner !== computerApi()) {
+    owner = computerApi();
     invalidateStorageScan();
   }
   if (pending) return pending;
-  const client = api;
+  const client = computerApi();
   const job = (async () => {
     const response = catalog ? { projects: catalog, disk: diskOverride } : await client.storage();
     const { projects, disk } = response;
@@ -45,7 +47,7 @@ export function scanStorage(catalog?: StorageProject[], diskOverride?: StorageDi
   void job.then(scan => {
     if (pending !== job) return;
     pending = undefined;
-    if (client === api) current = scan;
+    if (client === computerApi()) current = scan;
   }, () => {
     if (pending === job) pending = undefined;
   });
@@ -59,10 +61,10 @@ export function scheduleStorageScan() {
   const schedule = () => {
     if (document.hidden) return;
     const scan = () => {
-      const client = api;
+      const client = computerApi();
       if (pending || document.hidden) return;
       void client.storage().then(({ projects, disk }) => {
-        if (client === api && !projects.some(p => p.busy)) return scanStorage(projects, disk);
+        if (client === computerApi() && !projects.some(p => p.busy)) return scanStorage(projects, disk);
       }).catch(() => {});
     };
     if (window.requestIdleCallback) idle = window.requestIdleCallback(scan);

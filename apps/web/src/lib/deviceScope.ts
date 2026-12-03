@@ -7,6 +7,17 @@ export function projectDevice(path = window.location.pathname, search = window.l
   if (valid(chosen)) return chosen!;
   return "";
 }
+/** Where the window is, or is going. */
+type Place = { pathname: string; search: string };
+/**
+ * Whether a page belongs to another computer than `device`, the one the window is on, which takes loading the window
+ * again. Settings doesn't: it opens over the project, whose computer stays connected (lib/computerApi.ts).
+ */
+export function changesComputer(from: Place, to: Place, device: string) {
+  if (to.pathname.startsWith("/settings")) return false;
+  const next = projectDevice(to.pathname, to.search);
+  return next !== device && (!!next || !to.pathname.startsWith("/p/") || to.pathname !== from.pathname);
+}
 export function projectAddress(id:string, device?:string, media = false) {
   const params = new URLSearchParams();
   if (device) params.set("device",device);

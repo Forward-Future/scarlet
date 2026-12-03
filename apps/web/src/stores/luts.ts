@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { SavedLut } from "@scarlet/shared";
-import { api } from "../lib/client";
+import { computerApi, sameComputer } from "../lib/computerApi";
 
 interface LutsState {
   /** LUTs the editor saved for every project, newest first. */
@@ -18,19 +18,21 @@ export const useLutsStore = create<LutsState>((set, get) => ({
   load: async () => {
     if (get().status === "loading") return;
     set({ status: "loading" });
+    const current = sameComputer();
     try {
-      set({ luts: (await api.luts()).luts, status: "ready" });
+      const { luts } = await computerApi().luts();
+      if (current()) set({ luts, status: "ready" });
     } catch {
-      set({ status: "error" });
+      if (current()) set({ status: "error" });
     }
   },
   add: async file => {
-    const { lut } = await api.importLut(file);
+    const { lut } = await computerApi().importLut(file);
     set(state => ({ luts: [lut, ...state.luts.filter(l => l.id !== lut.id)] }));
     return lut;
   },
   remove: async id => {
-    await api.deleteLut(id);
+    await computerApi().deleteLut(id);
     set(state => ({ luts: state.luts.filter(l => l.id !== id) }));
   },
 }));

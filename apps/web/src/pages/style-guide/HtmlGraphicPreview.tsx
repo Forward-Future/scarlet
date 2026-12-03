@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { StyleGuideAsset, StyleGuideGraphic, StyleGuideRecord } from "@scarlet/shared";
-import { api } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 
 const DEFAULT_WIDTH = 1920;
 const DEFAULT_HEIGHT = 1080;
@@ -580,7 +580,7 @@ export function HtmlGraphicPreview({
       const map = new Map<string, string>();
       await Promise.all(referencedAssets.map(async ({ rawLink, asset }) => {
         try {
-          const res = await fetch(api.styleGuideAssetUrl(guide.id, asset.id), { signal: controller.signal });
+          const res = await fetch(computerApi().styleGuideAssetUrl(guide.id, asset.id), { signal: controller.signal });
           if (!res.ok) return;
           const blob = await res.blob();
           if (blob.size > MAX_INLINE_ASSET_BYTES) return;

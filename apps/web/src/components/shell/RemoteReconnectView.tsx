@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { clock as clockLabel, relTime } from "../../lib/format";
 import type { RemoteProjectSnapshot } from "../../lib/remoteSnapshot";
@@ -28,6 +28,11 @@ export interface RemoteReconnectViewProps {
   onSignIn?: () => void;
   onGoToProjects?: () => void;
 }
+
+/** A project that is only being read shows no card for this long: its computer is there, and nothing was lost. */
+const CARD_AFTER_MS = 2500;
+/** When the wait on screen began. The window's own wait for the engine and the project's are one wait. */
+let waitingSince: number | undefined;
 
 const WAVE_BARS = 54;
 const GENERIC_DEVICE = "Linked device";
@@ -280,6 +285,16 @@ export function RemoteReconnectView({
   onGoToProjects,
 }: RemoteReconnectViewProps) {
   const beta = useUiStore(s => s.newLayout);
+  const [since] = useState(() => waitingSince ?? Date.now());
+  const [slow, setSlow] = useState(() => Date.now() - since >= CARD_AFTER_MS);
+  useEffect(() => {
+    waitingSince = since;
+    const timer = window.setTimeout(() => setSlow(true), Math.max(0, since + CARD_AFTER_MS - Date.now()));
+    return () => {
+      waitingSince = undefined;
+      window.clearTimeout(timer);
+    };
+  }, [since]);
   const host = hostLabel(deviceName, snapshot);
   const hasRemembered = !!snapshot?.full;
   const activeSpin = status === "connecting" || status === "reconnecting" || retrying;
@@ -294,46 +309,48 @@ export function RemoteReconnectView({
       {/* On macOS the window has no title bar of its own: keep the top 54px draggable. */}
       <div className="remote-reconnect-drag" data-tauri-drag-region="deep" aria-hidden="true" />
       <RememberedWorkspace snapshot={snapshot} beta={beta} />
-      <div className="remote-reconnect-scrim" aria-hidden="true" />
-      <div className="remote-reconnect-center">
-        <section className="remote-reconnect-card" role="status" aria-live="polite" aria-label={title}>
-          <div className="remote-reconnect-title-row">
-            {activeSpin ? (
-              <span className="remote-reconnect-spin" aria-hidden="true" />
-            ) : (
-              <span className={`remote-reconnect-dot${status === "offline" || status === "signingIn" ? " is-warn" : ""}`} aria-hidden="true" />
-            )}
-            <h1 className="remote-reconnect-title">{title}</h1>
-          </div>
-          {snapshot?.projectName && (
-            <div className="remote-reconnect-project" title={snapshot.projectName}>
-              <span>{snapshot.projectName}</span>
+      {(status !== "connecting" || slow) && <>
+        <div className="remote-reconnect-scrim" aria-hidden="true" />
+        <div className="remote-reconnect-center">
+          <section className="remote-reconnect-card" role="status" aria-live="polite" aria-label={title}>
+            <div className="remote-reconnect-title-row">
+              {activeSpin ? (
+                <span className="remote-reconnect-spin" aria-hidden="true" />
+              ) : (
+                <span className={`remote-reconnect-dot${status === "offline" || status === "signingIn" ? " is-warn" : ""}`} aria-hidden="true" />
+              )}
+              <h1 className="remote-reconnect-title">{title}</h1>
             </div>
-          )}
-          {body && <p className="remote-reconnect-detail">{body}</p>}
-          <div className="remote-reconnect-actions">
-            {showSignIn && (
-              <button type="button" className="btn-primary" disabled={retrying} onClick={onSignIn}>
-                {retrying ? "Opening…" : "Sign in"}
-              </button>
+            {snapshot?.projectName && (
+              <div className="remote-reconnect-project" title={snapshot.projectName}>
+                <span>{snapshot.projectName}</span>
+              </div>
             )}
-            {showTryNow && (
-              <button type="button" className="btn-ghost" disabled={retrying} onClick={onTryNow}>
-                {retrying ? "Reconnecting…" : "Try now"}
-              </button>
-            )}
-            <Link to="/" className={showSignIn ? "btn-ghost" : "btn-primary"} onClick={onGoToProjects}>
-              Go to Projects
-            </Link>
-            {showSettings && (
-              <Link to="/settings" className="btn-ghost" onClick={onGoToProjects}>
-                Settings
+            {body && <p className="remote-reconnect-detail">{body}</p>}
+            <div className="remote-reconnect-actions">
+              {showSignIn && (
+                <button type="button" className="btn-primary" disabled={retrying} onClick={onSignIn}>
+                  {retrying ? "Opening…" : "Sign in"}
+                </button>
+              )}
+              {showTryNow && (
+                <button type="button" className="btn-ghost" disabled={retrying} onClick={onTryNow}>
+                  {retrying ? "Reconnecting…" : "Try now"}
+                </button>
+              )}
+              <Link to="/" className={showSignIn ? "btn-ghost" : "btn-primary"} onClick={onGoToProjects}>
+                Go to Projects
               </Link>
-            )}
-          </div>
-          {feedback && <p className="remote-reconnect-feedback">{feedback}</p>}
-        </section>
-      </div>
+              {showSettings && (
+                <Link to="/settings" className="btn-ghost" onClick={onGoToProjects}>
+                  Settings
+                </Link>
+              )}
+            </div>
+            {feedback && <p className="remote-reconnect-feedback">{feedback}</p>}
+          </section>
+        </div>
+      </>}
     </main>
   );
 }

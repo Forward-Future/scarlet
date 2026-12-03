@@ -15,7 +15,8 @@ import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi } from "../lib/computerApi";
 import { chatFailure } from "./skills/chatFailure";
 import { pastedWordsWithPicture } from "../lib/dropTargets";
 import { builtinStyleGuideByName } from "../lib/builtinStyleGuides";
@@ -153,7 +154,7 @@ export function StyleGuideEditorPage() {
       setImportNote(null);
     }
     let stale = false;
-    api.styleGuide(styleGuideId)
+    computerApi().styleGuide(styleGuideId)
       .then(res => {
         if (stale) return;
         setLoaded(res.styleGuide);
@@ -177,14 +178,14 @@ export function StyleGuideEditorPage() {
     if (!working || !editId || !styleGuideId) return;
     let gone = false;
     const timer = window.setInterval(() => {
-      void api.task(editId, "all").then(async ({ task, events }) => {
+      void computerApi().task(editId, "all").then(async ({ task, events }) => {
         if (gone) return;
         setActiveEvents(events);
         if (isActiveTask(task.state)) {
           setEdit(task);
           return;
         }
-        const refreshed = await api.styleGuide(styleGuideId).catch(() => null);
+        const refreshed = await computerApi().styleGuide(styleGuideId).catch(() => null);
         if (gone) return;
         if (refreshed) {
           setLoaded(refreshed.styleGuide);
@@ -244,7 +245,7 @@ export function StyleGuideEditorPage() {
         setImportingFile(true);
         try {
           const targetId = latestImported?.id ?? guide?.id;
-          const res = await api.importStyleGuideFile(item, { ...(targetId && { styleGuideId: targetId }), name: fileName });
+          const res = await computerApi().importStyleGuideFile(item, { ...(targetId && { styleGuideId: targetId }), name: fileName });
           if (res.imported) {
             latestImported = res.styleGuide;
             latestImportedName = fileName;
@@ -298,7 +299,7 @@ export function StyleGuideEditorPage() {
     let definition: Record<string, unknown>;
     if (guide.preview || guide.assets.length > 0) {
       try {
-        const res = await api.exportStyleGuide(guide.id);
+        const res = await computerApi().exportStyleGuide(guide.id);
         definition = res.definition;
       } catch (e) {
         setAskErr(errorMessage(e));
@@ -422,7 +423,7 @@ export function StyleGuideEditorPage() {
           uploaded.push(item.uploaded);
           continue;
         }
-        const res = await api.uploadStyleGuideAsset(targetGuide.id, item.source, item.name);
+        const res = await computerApi().uploadStyleGuideAsset(targetGuide.id, item.source, item.name);
         item.uploaded = res.asset;
         setStagedFiles(prev => prev.map(f => (f.key === item.key ? { ...f, uploaded: res.asset } : f)));
         uploaded.push(res.asset);
@@ -436,7 +437,7 @@ export function StyleGuideEditorPage() {
         : undefined;
 
       if (question && edit) {
-        const answered = await api.answerTask(
+        const answered = await computerApi().answerTask(
           edit.id,
           text,
           undefined,
@@ -445,7 +446,7 @@ export function StyleGuideEditorPage() {
         );
         setEdit(answered.task);
       } else {
-        const started = await api.editStyleGuide(targetGuide.id, {
+        const started = await computerApi().editStyleGuide(targetGuide.id, {
           prompt: text,
           ...(attachments && { attachments }),
           ...effective!,
@@ -496,7 +497,7 @@ export function StyleGuideEditorPage() {
     );
   }
 
-  const previewUrl = guide?.preview ? api.styleGuidePreviewUrl(guide.id, guide.preview.updatedAt) : undefined;
+  const previewUrl = guide?.preview ? computerApi().styleGuidePreviewUrl(guide.id, guide.preview.updatedAt) : undefined;
   const fallbackPreset = !previewUrl && guide ? builtinStyleGuideByName(guide.name) : undefined;
   const hasVisualRules = Boolean(
     guide && (guide.instructions.trim() || (guide.captionStyle && Object.keys(guide.captionStyle).length > 0)),
@@ -611,7 +612,7 @@ export function StyleGuideEditorPage() {
                       <button
                         type="button"
                         className="simple-link unit-stop"
-                        onClick={() => void api.cancelTask(e.id).then(({ task }) => setEdit(task)).catch(err => setAskErr(errorMessage(err)))}
+                        onClick={() => void computerApi().cancelTask(e.id).then(({ task }) => setEdit(task)).catch(err => setAskErr(errorMessage(err)))}
                       >
                         Stop
                       </button>

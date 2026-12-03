@@ -133,7 +133,8 @@ export function connectDesktopEngine(url: string, token: string) {
   serverUrl = url;
   api = new ScarletClient({ baseUrl: url, token, previewFrames: true, ...clientTransport });
   localClient = api;
-  activeDevice = projectDevice();
+  // Settings names no computer in its address. Opened over a project, it leaves the window on that project's.
+  if (!window.location.pathname.startsWith("/settings")) activeDevice = projectDevice();
   peerClients.clear();
   if (activeDevice) api = clientForDevice(activeDevice);
   markDesktop(url);

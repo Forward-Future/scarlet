@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { buildDb, PRJ } from "./mock/fixtures";
 import { api } from "./client";
 import { useHostsStore } from "../stores/hosts";
@@ -7,7 +7,8 @@ import { useProjectStore } from "../stores/project";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { startAppLog, stopAppLog } from "./appLog";
-import { dispatchWsEvent, leaveProject, reconnectRealtime, startRealtime, subscribeProject } from "./realtime";
+import { showThisComputer } from "../stores/computerScope";
+import { dispatchWsEvent, followThisComputer, leaveProject, reconnectRealtime, startRealtime, subscribeProject } from "./realtime";
 import { importLocalFile } from "./upload";
 
 /** A socket the test opens and drops by hand. */
@@ -384,4 +385,36 @@ it("imports a link as a download, without the progress a local copy reports", as
   const sent = vi.spyOn(api, "importMedia").mockResolvedValue({ media: { id: "med_link" } as never });
   await importLocalFile(PRJ, "HTTPS://example.com/clip.mp4", () => {});
   expect(sent).toHaveBeenCalledExactlyOnceWith(PRJ, { url: "HTTPS://example.com/clip.mp4", importId: expect.any(String) });
+});
+
+it("keeps the project's connection open through Settings, which hears this computer's own news over a second one", () => {
+  stop = startRealtime();
+  const project = latest();
+  project.open();
+  subscribeProject(PRJ);
+  showThisComputer(true);
+  const leave = followThisComputer();
+  onTestFinished(() => { leave(); showThisComputer(false); });
+  const here = latest();
+  expect(here).not.toBe(project);
+  here.open();
+  expect(project.readyState).toBe(1);
+  expect(status()).toBe("open");
+
+  const skill = { ...buildDb().skills[0]!, id: "skl_there" };
+  const named = (id: string) => useSkillsStore.getState().skills.some(s => s.id === id);
+  // The lists on screen are this computer's: the other one's news about itself isn't theirs.
+  project.hear({ type: "skill.updated", skill });
+  expect(named("skl_there")).toBe(false);
+  here.hear({ type: "skill.updated", skill: { ...skill, id: "skl_here" } });
+  expect(named("skl_here")).toBe(true);
+
+  // Lost, this computer's connection is made again, and the project's never notices.
+  here.drop();
+  vi.advanceTimersByTime(5_000);
+  expect(latest()).not.toBe(here);
+  expect(status()).toBe("open");
+  leave();
+  expect(latest().readyState).toBe(3);
+  expect(project.readyState).toBe(1);
 });

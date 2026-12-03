@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { AGENT_LABEL, agentCapabilities, CUSTOM_MODEL_HARNESS, isExtraProvider, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type SubscriptionQuota } from "@scarlet/shared";
-import { api, errorMessage, IS_MOCK } from "../lib/client";
+import { errorMessage, IS_MOCK } from "../lib/client";
+import { computerApi, sameComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
 
@@ -49,15 +50,16 @@ export const useHostsStore = create<HostsState>((set, get) => ({
     if (get().status !== "ready") set({ status: "loading" });
     const read = reports.begin();
     const seq = ++started;
+    const current = sameComputer();
     try {
-      const { hosts } = await api.hosts();
-      if (seq < shown) return;
+      const { hosts } = await computerApi().hosts();
+      if (seq < shown || !current()) return;
       shown = seq;
       retries = 0;
       set({ hosts: read.merge(hosts), status: "ready", error: null });
     } catch (err) {
       // Only the latest read's failure is the list's: an older one's is stale, and a newer one is still on its way.
-      if (seq !== started) return;
+      if (seq !== started || !current()) return;
       set({ status: "error", error: errorMessage(err) });
       const wait = RETRY_MS[retries++];
       if (wait !== undefined) retryTimer = setTimeout(() => { retryTimer = undefined; if (get().status === "error") void get().load(); }, wait);
@@ -118,7 +120,7 @@ export const useHostsStore = create<HostsState>((set, get) => ({
             }
           }
         } else {
-          await api.refreshHostQuota(force);
+          await computerApi().refreshHostQuota(force);
         }
       } catch {
         // Quota refresh is strictly best-effort and never blocks or errors the picker.

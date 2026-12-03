@@ -13,7 +13,8 @@ import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { useEffect, useRef, useState } from "react";
 import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
@@ -80,7 +81,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
   const load = () => {
     // A retry starts clean, so the failure leaves the page once the settings arrive.
     setError(null);
-    return api
+    return computerApi()
       .settings()
       .then((r) => show(r.settings))
       .catch((e) => setError(errorMessage(e)));
@@ -132,7 +133,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setSaveError("");
     setBusy(true);
     try {
-      const r = await api.updateSettings({
+      const r = await computerApi().updateSettings({
         transcription: {
           ...tr,
           localModel: "custom",
@@ -157,7 +158,7 @@ function ServerSettingsForm({ section }: { section: "general" | "advanced" }) {
     setBusy(true);
     setSavingImmediate(true);
     try {
-      const r = await api.updateSettings(wire);
+      const r = await computerApi().updateSettings(wire);
       show(r.settings);
     } catch (e2) {
       setSettings(previous);

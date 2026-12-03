@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { BUILT_IN_COMMANDS, commandGuides, dialogueShortcut, skillCommands, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi, sameComputer } from "../lib/computerApi";
 import { changedDuringLoad } from "./changedDuringLoad";
 
 interface SkillsState {
@@ -52,7 +53,7 @@ export async function commandSkillIds(draft: string): Promise<string[] | undefin
   return ids.size ? [...ids] : undefined;
 }
 
-let loading: Promise<void> | undefined;
+let loading: { job: Promise<void>; current(): boolean } | undefined;
 /** Skills saved, reported or removed while a read of the library was on its way: newer than that read. */
 const changes = changedDuringLoad<Skill>();
 
@@ -61,14 +62,16 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
   status: "idle",
   error: null,
   load() {
-    if (loading) return loading;
+    if (loading?.current()) return loading.job;
     set({ status: "loading", error: null });
     const read = changes.begin();
-    loading = api.skills()
-      .then(({ skills }) => set({ skills: read.merge(skills).sort((a, b) => a.name.localeCompare(b.name)), status: "ready", error: null }))
-      .catch(err => set({ status: "error", error: errorMessage(err) }))
-      .finally(() => { loading = undefined; read.end(); });
-    return loading;
+    const current = sameComputer();
+    const job = computerApi().skills()
+      .then(({ skills }) => { if (current()) set({ skills: read.merge(skills).sort((a, b) => a.name.localeCompare(b.name)), status: "ready", error: null }); })
+      .catch(err => { if (current()) set({ status: "error", error: errorMessage(err) }); })
+      .finally(() => { if (loading?.job === job) loading = undefined; read.end(); });
+    loading = { job, current };
+    return job;
   },
   apply(skill) {
     changes.set(skill.id, skill);
@@ -76,7 +79,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     set({ skills: [...rest, skill].sort((a, b) => a.name.localeCompare(b.name)) });
   },
   async create(body) {
-    const { skill } = await api.createSkill(body);
+    const { skill } = await computerApi().createSkill(body);
     get().apply(skill);
     return skill;
   },
@@ -88,7 +91,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
       get().apply(optimistic);
     }
     try {
-      const { skill } = await api.updateSkill(id, body);
+      const { skill } = await computerApi().updateSkill(id, body);
       get().apply(skill);
       return skill;
     } catch (err) {
@@ -97,7 +100,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     }
   },
   async remove(id) {
-    await api.deleteSkill(id);
+    await computerApi().deleteSkill(id);
     changes.set(id, null);
     set({ skills: get().skills.filter((s) => s.id !== id) });
   },

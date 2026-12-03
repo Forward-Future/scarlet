@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { dbToLinearGain, findBuiltInStyleSound, synthesizeBuiltInSfxWav, type StyleGuideRecord } from "@scarlet/shared";
 import { appLog, errorName } from "../../lib/appLog";
-import { api, IS_MOCK } from "../../lib/client";
+import { IS_MOCK } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 
 export interface StyleSoundPlayer {
   playingId: string | null;
@@ -42,7 +43,7 @@ export function previewVolumeGain(volumeDb: number, overrideVolumeDb?: number): 
 function resolveBuiltInUrl(slug: string): string | undefined {
   const meta = findBuiltInStyleSound(slug);
   if (!meta) return undefined;
-  if (!IS_MOCK) return api.builtInStyleSoundUrl(meta.id);
+  if (!IS_MOCK) return computerApi().builtInStyleSoundUrl(meta.id);
   let url = mockBlobUrls.get(meta.id);
   if (!url && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
     const wav = synthesizeBuiltInSfxWav(meta.id);
@@ -81,7 +82,7 @@ function resolveStyleSound(
         : undefined;
     }
     if (saved.source === "asset" && saved.assetId && guide) {
-      return { url: api.styleGuideAssetUrl(guide.id, saved.assetId), volumeDb: saved.volumeDb, duration: saved.duration };
+      return { url: computerApi().styleGuideAssetUrl(guide.id, saved.assetId), volumeDb: saved.volumeDb, duration: saved.duration };
     }
   }
   const directBuiltIn = findBuiltInStyleSound(soundKey);

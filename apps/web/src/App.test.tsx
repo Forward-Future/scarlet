@@ -32,3 +32,55 @@ it("opens the project from an older link to a page inside it, and the library fr
   expect(await land("/projects/prj_1/tasks/task_1")).toBe("/");
   expect(await land("/skills/wrap")).toBe("/");
 });
+
+it("opens Settings over a project on another computer, and goes back to it, without loading the window again", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.resetModules();
+  vi.stubGlobal("WebSocket", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  vi.doMock("./pages/SimpleWorkspace", () => ({ SimpleWorkspace: () => <p>The project</p> }));
+  vi.doMock("./pages/SettingsPage", async () => {
+    const { Link } = await import("react-router-dom");
+    const { useUiStore } = await import("./stores/ui");
+    return { SettingsPage: () => <Link to={useUiStore(s => s.settingsReturnTo) ?? "/"}>Back to project</Link> };
+  });
+  const { buildDb, PRJ } = await import("./lib/mock/fixtures");
+  const address = `/p/${PRJ}?device=11111111-1111-4111-8111-111111111111`;
+  window.history.replaceState(null, "", address);
+  const loadedAgain = vi.spyOn(window.location, "replace").mockImplementation(() => {});
+  const { desktop } = await import("./lib/desktop");
+  vi.spyOn(desktop, "onEngineStatus").mockResolvedValue(() => {});
+  vi.spyOn(desktop, "log").mockResolvedValue(undefined);
+  const client = await import("./lib/client");
+  client.connectDesktopEngine("http://127.0.0.1:5999", "token");
+  const { useAuthStore } = await import("./stores/auth");
+  useAuthStore.setState({ status: "ready", bootstrap: async () => {} });
+  const { useProjectStore } = await import("./stores/project");
+  const db = buildDb(), project = db.projects.find(p => p.id === PRJ)!;
+  useProjectStore.setState({ load: async () => {}, status: "ready", current: { id: PRJ, project, timeline: db.timelines[project.head!]!,
+    media: project.media, changes: [], notes: [], renders: [], tasks: [], taskEvents: {} } });
+
+  const { App } = await import("./App");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => root.render(<App platform="macos" />));
+  try {
+    await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("The project"); }, 20_000);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, cancelable: true })); });
+    await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("Back to project"); }, 20_000);
+    await act(async () => container.querySelector("a")!.click());
+    await vi.waitFor(async () => { await act(async () => {}); expect(container.textContent).toBe("The project"); });
+    expect(window.location.pathname + window.location.search).toBe(address);
+    expect(loadedAgain).not.toHaveBeenCalled();
+    // The projects list is another matter: it is this computer's, and the window loads again for it.
+    await act(async () => { window.history.pushState(null, "", "/"); window.dispatchEvent(new PopStateEvent("popstate")); });
+    await vi.waitFor(() => expect(loadedAgain).toHaveBeenCalledWith("/"));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.doUnmock("./pages/SimpleWorkspace");
+    vi.doUnmock("./pages/SettingsPage");
+    window.history.replaceState(null, "", "/");
+  }
+}, 40_000);
