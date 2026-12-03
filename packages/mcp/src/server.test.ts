@@ -2339,7 +2339,14 @@ describe("skills_list and misc", () => {
     } finally { await editing.close(); }
     const session = await connect(task.id, undefined, task);
     const endpoint = `/projects/prj_test/tasks/${task.id}/skill-edit`;
+    const house = { id: "skl_house", name: "house-style", description: "House rules", scope: "team", enabled: true,
+      content: "---\nname: house-style\ndescription: House rules\n---\n\n# House style\n\nCut every laugh.\n\nKeep the intro short.\n\nNo music under speech.\n" };
     mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/skills") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ skills: [house] }));
+        return true;
+      }
       if (req.path !== endpoint) return false;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ skill: { id: "skl_house", name: "house-style", version: 3 } }));
@@ -2348,11 +2355,28 @@ describe("skills_list and misc", () => {
     try {
       const tools = (await session.listTools()).tools;
       expect(tools.map(tool => tool.name).sort()).toEqual(["skill_save_edit", "skills_list", "task_log", "task_question"]);
-      expect(Object.keys(tools.find(t => t.name === "skill_save_edit")!.inputSchema.properties ?? {}).sort()).toEqual(["description", "instructions"]);
+      expect(Object.keys(tools.find(t => t.name === "skill_save_edit")!.inputSchema.properties ?? {}).sort()).toEqual(["description", "edits", "instructions"]);
       const draft = { description: "House rules", instructions: "Never cut laughter." };
       const result = await session.callTool({ name: "skill_save_edit", arguments: draft });
       expect(result.isError).toBeFalsy();
       expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: { ...draft, hostId: "host_a", skillId: "skl_house" } });
+      // A change to part of a long skill names only what changes: the rest is saved as the skill has it, with its description.
+      const edited = await session.callTool({ name: "skill_save_edit", arguments: { edits: [
+        { find: "Cut every laugh.", replace: "Never cut laughter." },
+        { find: "Keep the intro short.", replace: "" },
+      ] } });
+      expect(edited.isError).toBeFalsy();
+      expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: { description: "House rules", hostId: "host_a", skillId: "skl_house",
+        instructions: "# House style\n\nNever cut laughter.\n\nNo music under speech." } });
+      // A passage that isn't there, or is there twice, saves nothing and says why.
+      const posts = mock.requests.filter(q => q.path === endpoint).length;
+      for (const find of ["Cut every laughs.", "\n\n"]) {
+        const refused = await session.callTool({ name: "skill_save_edit", arguments: { edits: [{ find, replace: "x" }] } }) as CallToolResult;
+        expect(refused.isError).toBe(true);
+        expect(textOf(refused)).toContain("Nothing was saved");
+      }
+      expect((await session.callTool({ name: "skill_save_edit", arguments: { ...draft, edits: [{ find: "Cut every laugh.", replace: "" }] } })).isError).toBe(true);
+      expect(mock.requests.filter(q => q.path === endpoint)).toHaveLength(posts);
     } finally {
       mock.state.extra = undefined;
       await session.close();

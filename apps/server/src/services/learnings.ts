@@ -416,7 +416,7 @@ export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft,
   if (rule.length && matches(tokens(skill.description), tokens(draft.description), false)
       && matches(tokens(stripFrontmatter(skill.content)), tokens(draft.instructions), true)) return;
   throw conflict("unapproved_skill_rewrite",
-    "Save the rule in the editor’s approved wording, keeping the rest of the skill except for approved quotations (which may be removed or trimmed). If another passage must change, quote it in your closing message for the editor to approve. If the rule needs different wording, ask the editor to reword it in Learnings.");
+    "Save the rule in the editor’s approved wording, keeping the rest of the skill except for approved quotations (which may be removed or trimmed). Save it with edits, so everything you don’t name stays word for word as it is. If another passage must change, quote it in your closing message for the editor to approve. If the rule needs different wording, ask the editor to reword it in Learnings.");
 }
 
 /** A rule normalized for duplicate checks: ignores case, quote styles, whitespace and trailing punctuation. */
