@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import { replayJoinFades } from "./joinCrossfade.js";
 import { applyOps } from "./ops.js";
-import { adjustCut, cutAdjustBounds, putBackCut, putBackLooks, putBackMarkers, straightenJoinFades } from "./putBack.js";
+import { adjustCut, cutAdjustBounds, cutAdjustLock, putBackCut, putBackLooks, putBackMarkers, straightenJoinFades } from "./putBack.js";
 import type { Timeline } from "./timelineSchema.js";
 import { clipEnd, timelineDuration } from "./time.js";
 
@@ -152,6 +152,26 @@ it("adjusts an applied cut's left and right edges locally, preserves crossfades,
   music.clips = [makeMediaClip("song", 0, 40, 0)];
   expect(cutAdjustBounds({ ...faded, tracks: [...faded.tracks, music] }, 10, 2, FPS)).toBeUndefined();
   expect(adjustCut({ ...faded, tracks: [...faded.tracks, music] }, 10, 2, 0.5, 0, FPS)).toBeUndefined();
+});
+
+it("says why an applied cut's edges can't move on the spot", () => {
+  const { faded } = cutTwice();
+  // A clean join moves, so there is nothing to say.
+  expect(cutAdjustLock(faded, 10, 2, FPS)).toBeUndefined();
+  // A clip laid across the join is named, the first one found.
+  const music = makeTrack("audio", "Music", "a2");
+  music.clips = [makeMediaClip("song", 0, 40, 0, { id: "song", label: "Theme" })];
+  const across = cutAdjustLock({ ...faded, tracks: [...faded.tracks, music] }, 10, 2, FPS);
+  expect(across?.why === "across" && [across.clip.id, across.track.id]).toEqual(["song", "a2"]);
+  // Not that much footage missing at the join any more.
+  expect(cutAdjustLock(faded, 10, 5, FPS)).toEqual({ why: "footage" });
+  // Another recording after the join, or the same one at another speed.
+  const swapped = structuredClone(faded);
+  swapped.tracks[0]!.clips[1] = { ...swapped.tracks[0]!.clips[1]!, mediaId: "other" } as typeof swapped.tracks[0]["clips"][1];
+  expect(cutAdjustLock(swapped, 10, 2, FPS)).toEqual({ why: "recordings" });
+  const faster = structuredClone(faded);
+  faster.tracks[0]!.clips[1] = { ...faster.tracks[0]!.clips[1]!, speed: 2 } as typeof faster.tracks[0]["clips"][1];
+  expect(cutAdjustLock(faster, 10, 2, FPS)).toEqual({ why: "speed" });
 });
 
 it("adjusts an opening cut and a closing cut cleanly", () => {

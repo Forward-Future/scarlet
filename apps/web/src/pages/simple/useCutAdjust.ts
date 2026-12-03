@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
-import { clipEnd, cutAdjustBounds, editAdjustBounds, timelineDuration, withHandles, type Change, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, cutAdjustBounds, cutAdjustLock, editAdjustBounds, timelineDuration, withHandles, type Change, type CutLock, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions, CutEdgeReadout, CutStop } from "../../components/review/TimelineCutTrim";
 import { useTranscriptWindow } from "../../components/transcript/useTranscriptWindow";
@@ -93,6 +93,31 @@ export function meetingCuts(own: TimeRange, others: readonly TimeRange[], fps: n
   for (let edge = own.start, next; (next = others.find(r => Math.abs(r.end - edge) <= near && r.end - r.start > near)); edge = next.start) lead += next.end - next.start;
   for (let edge = own.end, next; (next = others.find(r => Math.abs(r.start - edge) <= near && r.end - r.start > near)); edge = next.end) trail += next.end - next.start;
   return { lead, trail };
+}
+
+const LOCK_LABEL_MAX = 40;
+
+/** What a cut's dimmed handles say when its edges can't move on the spot, and what to do instead. */
+export function cutLockText(lock: CutLock): string {
+  const why = (() => {
+    switch (lock.why) {
+      case "across": {
+        const { clip, track } = lock;
+        const label = clip.label?.trim();
+        const named = label && `“${label.length > LOCK_LABEL_MAX ? `${label.slice(0, LOCK_LABEL_MAX - 1).trimEnd()}…` : label}”`;
+        const thing = clip.kind === "caption" ? named ? `the caption ${named}` : "a caption"
+          : clip.kind === "color" ? "a background"
+          : named ?? (track.kind === "audio" ? "a sound" : "another clip");
+        return `${thing} runs across it`;
+      }
+      case "recordings": return "a different recording plays on one side of it";
+      case "speed": return "the footage plays at a different speed on each side of it";
+      case "transition": return "a transition sits on it";
+      case "room": return "neither edge has anywhere to go";
+      default: return "a later edit changed the footage around it";
+    }
+  })();
+  return `Can’t drag this cut: ${why}. Revise (R) to change it.`;
 }
 
 /**
@@ -246,6 +271,20 @@ export function useCutAdjust({
     };
     return { bounds: { minStart, maxStart, minEnd, maxEnd }, meets, stops };
   }, [activeMode, timeline, reviewingEdit, appliedCut, beforeTimeline, otherCuts, stagedAround, fps, media]);
+
+  // An open cut whose edges can't move on the spot still shows them, dimmed, saying why, so the editor knows to ask
+  // Scarlet instead of hunting for a grip that isn't there.
+  const appliedLock = useMemo(() => {
+    if (activeMode !== "applied" || appliedBounds || !timeline || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut) return;
+    const removed = reviewingEdit.beforeCut.removed;
+    const ownLen = removed.end - removed.start;
+    if (ownLen <= 0.5 / fps || (reviewingEdit.at <= 0.5 / fps && removed.start > 1 / fps)) return cutLockText({ why: "footage" });
+    const plain = cutAdjustLock(timeline, reviewingEdit.at, ownLen, fps, media);
+    const met = meetingCuts(appliedCut, otherCuts, fps);
+    const meeting = plain && (met.lead > 0 || met.trail > 0) ? cutAdjustLock(timeline, reviewingEdit.at, ownLen, fps, media, met) : plain;
+    // The engine could move an edge, but none has anywhere to go past the cuts beside it.
+    return cutLockText(plain && meeting ? meeting : { why: "room" });
+  }, [activeMode, appliedBounds, timeline, reviewingEdit, appliedCut, otherCuts, fps, media]);
 
   const describeCutEdge = useCallback((edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout => {
     if (nextRange.end - nextRange.start <= 0.5 / fps) {
@@ -523,6 +562,15 @@ export function useCutAdjust({
         onCommit: next => { void commitApplied(next); },
       };
     }
+    if (activeMode === "applied" && appliedLock && appliedCut) {
+      const { start, end } = appliedCut;
+      return {
+        bounds: { minStart: start, maxStart: start, minEnd: end, maxEnd: end },
+        tone: "cut",
+        locked: appliedLock,
+        onCommit: () => {},
+      };
+    }
     if (activeMode === "edit" && editBounds && reviewingEdit) {
       return {
         bounds: editBounds,
@@ -547,7 +595,7 @@ export function useCutAdjust({
       };
     }
     return undefined;
-  }, [activeMode, appliedBounds, editBounds, callBounds, reviewingEdit, describeCutEdge, describeEditEdge, saving, commitApplied, commitEdit, commitCall]);
+  }, [activeMode, appliedBounds, appliedLock, appliedCut, editBounds, callBounds, reviewingEdit, describeCutEdge, describeEditEdge, saving, commitApplied, commitEdit, commitCall]);
 }
 
 export type { CutChoice };
