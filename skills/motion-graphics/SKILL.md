@@ -37,11 +37,11 @@ A graphic is there to clarify or illustrate what's being said, then get out of t
   - **2/3 – 1/3 split screen (`background: transparent` 2/3 speaker camera + 1/3 slow-scrolling graphic column):** Keep the speaker large in **2/3 of the frame** (`[0, 0, 66.7, 100]` or flipped via `faces` + `timeline_framing` `region`) beside a clean **1/3 editorial card column** (`[66.7, 0, 100, 100]`) with slowly scrolling subtle background text and a tailored card inset cleanly inside its third.
   - **Picture-in-Picture (PiP):** Either float a compact, crisp editorial card directly over uninterrupted camera footage (no rail) for fast proof hits, or offset a full-screen editorial stage cleanly around a compact rounded/circular speaker PiP inset in an open corner.
 
-## Visual craft & tactile detail
+## Visual craft
 
 - Use the full browser rendering stack cleanly where it elevates clarity without clutter:
   - **Web/post captures with depth:** place a `web_capture` inside an HTML stage with subtle 3D CSS perspective (`perspective` + gentle `rotateY`/`rotateX`), smooth scroll, **spotlight dimming** over surrounding text, and an animated highlighter sweep or hand-drawn SVG underline/circle (`stroke-dashoffset`) synced to the spoken phrase.
-  - **Restrained tactile SFX:** pair key graphic moments sparingly with quiet audio cues via `style_guide_sound_import` (preferring the active style's sounds or built-ins like `subtle-pop` on card entrances, `airy-slide`/`soft-whoosh` on panel slides, `paper-flip` on stacked cards, `marker-swipe` on text highlights, `soft-click`/`crisp-tick` on UI steps, and `subtle-riser` / `soft-thud` / `clean-chime` on big stats or chart payoffs), kept cleanly under the voice.
+  - Keep motion graphics silent — do not add sound effects unless the editor or active style specifically asks for them.
 
 ## Legibility on the actual picture
 
@@ -68,4 +68,4 @@ One graphic at a time, and only where it helps the viewer: who is speaking, wher
 
 Once a graphic is in the edit, look at it across multiple beats (`timeline_frame` near the opening, right on beat transitions, and closing hold) and watch the full stretch play with the words: verify at normal viewing size (including a small player window or phone) that every frame reads in under a second with minimal text, minimal elements, and generous breathing room — if there are extra cards, badges, tabs, sentences, or competing details, strip them out and scale the main visual up before keeping it — that beat transitions switch cleanly with zero overlapping/ghosted text or sudden flashes, that something stays smoothly in motion throughout with zero static screens or frozen holds, progresses in sync with the speech without cutting off mid-explanation, and works cleanly with the cuts, captions and other pictures round it.
 
-`graphic_render`, `graphic_get`, `faces`, `timeline_framing`, `style_guide_get`, `style_guide_sound_import`, `timeline_propose` and `timeline_frame` cover what this needs.
+`graphic_render`, `graphic_get`, `faces`, `timeline_framing`, `style_guide_get`, `timeline_propose` and `timeline_frame` cover what this needs.
