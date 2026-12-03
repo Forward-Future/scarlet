@@ -19,8 +19,11 @@ export function formatPreviewTime(seconds: number): string {
 export function PreviewBackdropMedia({
   guide,
   interactive = false,
+  paused = false,
 }: {
   guide: StyleGuideRecord | null | undefined;
+  /** Holds the footage on its frame while the preview it sits behind is paused. */
+  paused?: boolean;
   /** When true (e.g., standalone backdrop view), still muted and looping without blocking pointer events. */
   interactive?: boolean;
 }) {
@@ -49,9 +52,13 @@ export function PreviewBackdropMedia({
     const el = videoRef.current;
     if (!el || !showVideo) return;
     el.muted = true;
+    if (paused) {
+      el.pause?.();
+      return;
+    }
     const p = el.play?.();
     if (p && typeof p.catch === "function") p.catch(() => undefined);
-  }, [showVideo, videoUrl]);
+  }, [showVideo, videoUrl, paused]);
 
   if (showVideo && videoUrl) {
     return (
@@ -60,7 +67,7 @@ export function PreviewBackdropMedia({
         className={`sg-backdrop-media ${interactive ? "is-standalone" : ""}`}
         src={videoUrl}
         poster={posterUrl}
-        autoPlay
+        autoPlay={!paused}
         loop
         muted
         playsInline

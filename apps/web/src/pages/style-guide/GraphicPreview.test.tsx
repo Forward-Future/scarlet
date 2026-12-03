@@ -251,3 +251,56 @@ it("puts the network policy before everything in the page, in the document's hea
   expect(doc.indexOf('"token":"sp_csp"')).toBeGreaterThan(doc.indexOf("<!-- </body> -->") + "<!-- </body> -->".length);
   expect(doc.indexOf('"token":"sp_csp"')).toBeLessThan(realBodyClose);
 });
+
+it("pauses a moving HTML graphic and the footage behind it from the picture or its button, and plays on again", async () => {
+  const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+  const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  const guide: StyleGuideRecord = {
+    ...baseGuide,
+    previewBackdrop: { kind: "video", name: "loop.mp4", width: 1920, height: 1080, duration: 500, updatedAt: now },
+  };
+  await renderPreview(htmlGraphic, guide);
+  const iframe = container.querySelector<HTMLIFrameElement>("iframe.sg-graphic-frame")!;
+  const token = extractToken(iframe.getAttribute("srcdoc") ?? "");
+  const posted: unknown[] = [];
+  const fakeWin = { postMessage: (data: unknown) => posted.push(data) } as unknown as MessageEventSource;
+  Object.defineProperty(iframe, "contentWindow", { value: fakeWin, configurable: true });
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      source: fakeWin,
+      data: { type: "scarlet-preview", token, kind: "ready", hasMotion: true, hasDuration: true },
+    }));
+  });
+
+  const stage = container.querySelector<HTMLElement>(".sg-graphic-stage")!;
+  const button = () => container.querySelector<HTMLButtonElement>(".sg-preview-pause")!;
+  expect(button().getAttribute("aria-label")).toBe("Pause preview");
+  expect(posted.at(-1)).toEqual({ type: "scarlet-preview-pause", token, paused: false });
+
+  await act(async () => button().click());
+  expect(button().getAttribute("aria-label")).toBe("Play preview");
+  expect(stage.classList.contains("is-paused")).toBe(true);
+  expect(posted.at(-1)).toEqual({ type: "scarlet-preview-pause", token, paused: true });
+  expect(pauseSpy).toHaveBeenCalled();
+
+  const playsBefore = playSpy.mock.calls.length;
+  await act(async () => stage.click());
+  expect(button().getAttribute("aria-label")).toBe("Pause preview");
+  expect(posted.at(-1)).toEqual({ type: "scarlet-preview-pause", token, paused: false });
+  expect(playSpy.mock.calls.length).toBeGreaterThan(playsBefore);
+});
+
+it("offers no pause for a still graphic over still footage", async () => {
+  await renderPreview(pngGraphic);
+  expect(container.querySelector(".sg-preview-pause")).toBeNull();
+  expect(container.querySelector(".sg-graphic-stage")!.classList.contains("can-pause")).toBe(false);
+});
+
+it("pauses and plays a video graphic", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+  const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  await renderPreview(videoGraphic);
+  await act(async () => container.querySelector<HTMLButtonElement>(".sg-preview-pause")!.click());
+  expect(pauseSpy).toHaveBeenCalled();
+  expect(container.querySelector(".sg-preview-pause")!.getAttribute("aria-label")).toBe("Play preview");
+});
