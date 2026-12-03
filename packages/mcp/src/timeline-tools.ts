@@ -3,7 +3,6 @@ import {
   boundedRippleOps,
   cutScope,
   DEFAULT_RESULT_CHARS,
-  PUBLIC_TRANSITION_TYPES,
   rippleDrift,
   selectedRange,
   type AgentCapabilities,
@@ -424,18 +423,6 @@ ${OPS_DOC}`,
         let resolvedPackName = packName;
         let resolvedPackMode = packMode;
         let resolvedDuration = duration;
-        const isAlphaStyle = resolvedType === "pack"
-          || !!resolvedPackId
-          || !!resolvedPackName
-          || (resolvedType !== undefined && !PUBLIC_TRANSITION_TYPES.has(resolvedType));
-        if (isAlphaStyle) {
-          const alphaOn = await client.settings().then(r => !!r.settings.alphaFeatures?.transitions, () => false);
-          if (!alphaOn) {
-            throw new Error(
-              "That transition style is an alpha feature and is currently off (enable it in Settings → Advanced → Alpha features). Use dissolve, dip, push, slide, or whip instead.",
-            );
-          }
-        }
         if (resolvedType === "pack" || resolvedPackId || resolvedPackName) {
           resolvedType = "pack";
           const { packs } = await client.transitions();

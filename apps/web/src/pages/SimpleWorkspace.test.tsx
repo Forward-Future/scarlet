@@ -7656,9 +7656,12 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(container.querySelector('[role="menu"] .simple-menu-project')?.textContent).toBe(data.project.name);
-  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Project settings", "App settings"]);
+  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", "App settings"]);
   expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
-  await openMenu();
+  await click(menuItem("Transitions"));
+  expect(container.querySelector('[role="dialog"][aria-label="Transitions"]')).not.toBeNull();
+  await click(container.querySelector('button[aria-label="Close transitions"]')!);
+  expect(container.querySelector('[role="dialog"][aria-label="Transitions"]')).toBeNull();
   for (const [open, field] of [[openMedia, "#media-file-types"], [openExport, "#export-range"]] as const) {
     await open();
     await act(async () => { await vi.dynamicImportSettled(); });

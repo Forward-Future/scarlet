@@ -80,7 +80,7 @@ export interface PromptContext {
   /** Compact workspace status summary (Needs review / Safe edits / Working / Done, mixes, tasks, pauses, pending learnings, exports, media processing). */
   workspace?: WorkspaceStateSummary;
   skills: Skill[];
-  /** Imported custom video transition packs available when the Transitions alpha feature is on. */
+  /** Imported custom video transition packs saved for every project. */
   transitionPacks?: Array<{ id: string; name: string; mode: string; duration: number }>;
   /** LUTs the editor saved for every project, by the name they go by and the file a `lut` effect names. */
   savedLuts?: Array<{ name: string; file: string }>;

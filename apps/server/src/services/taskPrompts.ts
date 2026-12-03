@@ -179,7 +179,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     capabilities: { ...(aside && !listens ? agentCapabilities(task.agent) : workspaceCapabilities(agentCapabilities(task.agent, undefined, task.model))), plan: plans,
       ...(opts.shell === false && { shell: false }) },
     ...graphicsContext(ctx, project, task, activeSkills),
-    ...(!aside && ctx.settings().alphaFeatures.transitions && (() => {
+    ...(!aside && (() => {
       const packs = listTransitionPacks(ctx);
       return packs.length ? { transitionPacks: packs.map(p => ({ id: p.id, name: p.name, mode: p.mode, duration: p.duration })) } : {};
     })()),

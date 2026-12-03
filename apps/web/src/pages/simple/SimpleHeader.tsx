@@ -33,7 +33,7 @@ interface SimpleHeaderProps {
 
 /**
  * The chat's header: the way back to every project, the model selector, a compact Media icon button, and the ⋯ menu
- * (which holds the project name, Export, Learnings, Transcript and settings). Keeping Media to a single icon gives the
+ * (which holds the project name, Export, Learnings, Transcript, Transitions and settings). Keeping Media to a single icon gives the
  * model name room even at the chat's narrowest width beside macOS's overlay window buttons.
  */
 export function SimpleHeader(props: SimpleHeaderProps) {
@@ -56,7 +56,6 @@ export function SimpleHeader(props: SimpleHeaderProps) {
  * button, or video player.
  */
 function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, setPanel, openLearnings, exportReady }: SimpleHeaderProps) {
-  const alphaTransitions = useUiStore(s => s.alphaFeatures.transitions);
   const exportStatus = useExportStatus();
   const exportWarning = useExportWarning();
 
@@ -86,7 +85,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       <MenuItem onClick={() => { close(); openLearnings(); }} title={toLearn ? `${plural(toLearn, "rule")} to review` : undefined}>
         <Icon name="bulb" />Learnings{toLearn > 0 && <span className="menu-dot" role="img" aria-label={`${plural(toLearn, "rule")} to review`} />}</MenuItem>
       <MenuItem onClick={() => { close(); setTranscript(v => !v); }}><Icon name="diff" />{transcript ? "Hide transcript" : "Transcript"}</MenuItem>
-      {alphaTransitions && <MenuItem onClick={() => { close(); setPanel("transitions"); }}><Icon name="transitions" />Transitions</MenuItem>}
+      <MenuItem onClick={() => { close(); setPanel("transitions"); }}><Icon name="transitions" />Transitions</MenuItem>
       <div role="separator" className="my-1 border-t border-line" />
       <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
       <MenuItem to="/settings" onClick={close}><Icon name="settings" />App settings</MenuItem>
