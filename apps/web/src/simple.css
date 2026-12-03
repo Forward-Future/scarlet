@@ -564,6 +564,8 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .learn-replaces { margin: 0; font-size: 12px; line-height: 1.48; color: var(--color-dim); overflow-wrap: anywhere; }
 .learn-replaces-label { color: var(--color-muted); font-weight: 500; }
 .learn-problem { margin: 5px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--color-warn); overflow-wrap: anywhere; }
+.learn-problem .learn-why { margin-left: 2px; font-size: 12px; color: var(--color-muted); }
+.learn-problem + .learn-details { margin-top: 6px; }
 .learn-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-height: 30px; margin-top: 7px; }
 .learn-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto; }
 .learn-sep { color: var(--color-dim); opacity: .5; user-select: none; font-size: 12px; }

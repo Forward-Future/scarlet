@@ -96,6 +96,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   const skills = useSkillsStore(s => s.skills);
   const [skillId, setSkillId] = useState(learning.skillId);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [whyOpen, setWhyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const saving = learning.state === "saving";
@@ -184,6 +185,8 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     finally { setBusy(false); }
   }
   const problem = error || learning.error;
+  // A short reason stays on its line; a long one folds behind See why.
+  const longWhy = !!problem && problem.length > 90;
   const from = learning.learnedFrom?.decisions.length ? learning.learnedFrom : undefined;
   // What it replaces was quoted from the skill it was offered for. Sent to another skill, it replaces none of that.
   const replacesList = chosen === learning.skillId && learning.replaces?.length ? learning.replaces : [];
@@ -214,7 +217,18 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
           onKeyDown={canEdit ? e => {
             if ((e.key === "Enter" || e.key === " ") && !isComposing(e)) { e.preventDefault(); startRewording(); }
           } : undefined}>{rewritten ?? learning.rule}</p>}
-    {problem && !saving && <p className="learn-problem" role={error ? "alert" : undefined}>{error ? problem : `Not saved. ${problem}`}</p>}
+    {problem && !saving && (error || !longWhy
+      ? <p className="learn-problem" role={error ? "alert" : undefined}>{error ? problem : `Not saved. ${problem}`}</p>
+      // A save that changed nothing explains itself at length, in the words of the run that tried. It reads as one
+      // quiet line, with the whole explanation folded under it until the editor asks for it.
+      : <p className="learn-problem">Not saved.{" "}
+        <button type="button" className="learn-from learn-why" aria-expanded={whyOpen} onClick={() => setWhyOpen(o => !o)}>
+          See why<Icon name="chevron" size={10} />
+        </button>
+      </p>)}
+    {problem && !saving && !error && longWhy && whyOpen && <div className="learn-details">
+      <p className="learn-said">{problem}</p>
+    </div>}
     <div className="learn-actions">
       <div className="learn-meta">
         {/* A narrow panel cuts the skill's name short, so the whole name is on hover. */}
