@@ -227,6 +227,27 @@ const GRAPHIC_CLOCK_GUARD = String.raw`(() => {
       inSeek = false;
       cancelRafs();
     },
+    waitPaint() {
+      if (document.visibilityState !== "visible") return Promise.resolve();
+      return new Promise((resolve) => {
+        let done = false;
+        let raf1 = 0, raf2 = 0;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          origClearTimeout(timer);
+          if (raf1) origCaf(raf1);
+          if (raf2) origCaf(raf2);
+          resolve();
+        };
+        // Safety cap in case a headless display environment ever stalls vsync.
+        const timer = origSetTimeout(finish, 250);
+        raf1 = origRaf(() => {
+          raf1 = 0;
+          raf2 = origRaf(() => { raf2 = 0; finish(); });
+        });
+      });
+    },
   };
 })();`;
 
@@ -257,7 +278,7 @@ const PREPARE = String.raw`(async () => {
   await document.fonts.ready;
   await Promise.all([...document.images].map(img => img.decode().catch(() => undefined)));
   settleAnimations(freezeIfSeek());
-  window.__scarletFrame = async (ms) => {
+  window.__scarletFrame = async (ms, waitPaint = true) => {
     const hasSeek = freezeIfSeek();
     if (hasSeek) {
       window.__scarletClock?.beginSeek(ms);
@@ -270,6 +291,10 @@ const PREPARE = String.raw`(async () => {
     }
     for (const svg of document.querySelectorAll("svg")) if (typeof svg.setCurrentTime === "function") svg.setCurrentTime(ms / 1000);
     document.body && document.body.getBoundingClientRect();
+    // Wait for Chrome to commit and rasterize the sought frame before Page.captureScreenshot reads the surface:
+    // under multi-tab 4K rendering in chrome-headless-shell, capturing right after layout can grab frames before
+    // newly transformed layers finish painting, making scrolling background text rows flicker out (2026-12-02).
+    if (waitPaint && window.__scarletClock?.waitPaint) await window.__scarletClock.waitPaint();
   };
   const generic = new Set(["serif","sans-serif","monospace","cursive","fantasy","system-ui","ui-serif","ui-sans-serif","ui-monospace","ui-rounded","emoji","math","fangsong","-apple-system","blinkmacsystemfont","inherit","initial","unset"]);
   const asked = new Map();
@@ -359,6 +384,9 @@ function openGraphicPage(browser: Browser, url: string, size: { width: number; h
   const allowedOrigin = new URL(url).origin;
   return openPage(browser, url, size, signal, {
     beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
+    // Keep each worker tab in its own headless window so full Chrome (--headless=new) never marks sibling tabs
+    // hidden and stalls requestAnimationFrame inside waitPaint().
+    newWindow: true,
     allowRequest: reqUrl => {
       if (reqUrl === "about:blank" || reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) return true;
       try { return new URL(reqUrl).origin === allowedOrigin; } catch { return false; }
@@ -635,7 +663,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       if (rootOpaque && lastIdx > 0) {
         for (const frac of [0.25, 0.5, 0.75, 1]) {
           const ms = (lastIdx * frac / opts.fps) * 1000;
-          const ok = await evaluate<boolean>(browser, pages[0]!, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}); return ${OPAQUE_ROOT}; })()`).catch(() => false);
+          const ok = await evaluate<boolean>(browser, pages[0]!, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}, ${frac === 1}); return ${OPAQUE_ROOT}; })()`).catch(() => false);
           if (!ok) { rootOpaque = false; break; }
         }
         if (rootOpaque && !prefetched.has(lastIdx)) {

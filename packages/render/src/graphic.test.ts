@@ -450,4 +450,64 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(m5g).toBeGreaterThan(220);
     expect(m5b).toBeLessThan(35);
   });
+
+  it("keeps scrolling background text rows painted on every frame across parallel 4K tabs", async () => {
+    // Multi-row translate3d scrolling text inside an opacity layer rendered at 4K across 4 tabs used to drop the
+    // bottom rows on random frames in chrome-headless-shell when screenshots ran before paint committed (2026-12-02).
+    const html = path.join(dir, "scroll-rows.html");
+    await fs.writeFile(html, `<!doctype html><html><head><style>
+      *{box-sizing:border-box;margin:0;padding:0}
+      html,body{width:1920px;height:1080px;overflow:hidden;background:#101010;font-family:sans-serif}
+      .grid{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-around;padding:24px 0;opacity:0.14;overflow:hidden}
+      .row{white-space:nowrap;font-family:monospace;font-size:30px;font-weight:700;letter-spacing:0.18em;color:#FAF8F7}
+      .card{position:absolute;left:50%;top:50%;width:1200px;height:520px;background:#FAF8F7;box-shadow:0 36px 90px rgba(0,0,0,0.6)}
+    </style></head><body><div class="grid" id="grid"></div><div class="card" id="card"></div><script>
+      const grid = document.getElementById("grid"), card = document.getElementById("card"), rows = [];
+      for (let i = 0; i < 10; i++) {
+        const d = document.createElement("div");
+        d.className = "row";
+        d.textContent = "SCARLET // CONTINUOUS SCROLLING BACKDROP // ".repeat(10);
+        grid.appendChild(d);
+        rows.push({ el: d, dir: i % 2 === 0 ? -1 : 1, spd: 20 + (i % 3) * 6 });
+      }
+      window.scarletSeek = (t) => {
+        card.style.transform = "translate3d(-50%,-50%,0) scale(" + (1 + t * 0.005).toFixed(4) + ")";
+        for (const r of rows) {
+          const x = ((r.dir * t * r.spd) % 640) - 640;
+          r.el.style.transform = "translate3d(" + x.toFixed(1) + "px,0,0)";
+        }
+      };
+      window.scarletSeek(0);
+    </script></body></html>`);
+    const res = await renderGraphic({
+      htmlFile: html, width: 1920, height: 1080, scale: 2, fps: 30, duration: 2,
+      output: path.join(dir, "scroll-rows.mov"), autoFormat: true, pages: 4,
+    });
+    expect(res.format).toBe("mp4");
+    expect(res.frames).toBe(60);
+    const bandMax = async (y: number) => {
+      const w = 256, h = 216;
+      const { stdout } = await runCapture(resolveFfmpeg(), [
+        "-v", "error", "-i", res.output,
+        "-vf", `crop=${w}:${h}:0:${y},scale=in_color_matrix=bt709:in_range=tv,format=gray`,
+        "-f", "rawvideo", "pipe:1",
+      ]);
+      const frameBytes = w * h;
+      expect(stdout.length).toBe(res.frames * frameBytes);
+      return Array.from({ length: res.frames }, (_, f) => {
+        let peak = 0;
+        const base = f * frameBytes;
+        for (let i = 0; i < frameBytes; i++) {
+          const v = stdout[base + i]!;
+          if (v > peak) peak = v;
+        }
+        return peak;
+      });
+    };
+    const [topPeaks, bottomPeaks] = await Promise.all([bandMax(0), bandMax(1944)]);
+    for (let f = 0; f < res.frames; f++) {
+      expect(topPeaks[f], `frame ${f} top scrolling row missing`).toBeGreaterThan(38);
+      expect(bottomPeaks[f], `frame ${f} bottom scrolling row missing`).toBeGreaterThan(38);
+    }
+  }, 60_000);
 });

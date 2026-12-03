@@ -262,9 +262,12 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean> },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean },
 ): Promise<CdpPage> {
-  const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" }) as { targetId: string };
+  const { targetId } = await browser.send("Target.createTarget", {
+    url: "about:blank",
+    ...(opts?.newWindow && { newWindow: true }),
+  }) as { targetId: string };
   const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
   const problems: string[] = [];
   const note = (line: string) => { if (problems.length < 10 && !problems.includes(line)) problems.push(line.slice(0, 300)); };
