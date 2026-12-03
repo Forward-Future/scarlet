@@ -164,10 +164,16 @@ export function ProjectsPage() {
   const localList = useProjectStore(s => s.list);
   const {view:devices,peers,refresh:refreshDevices} = useDeviceList(true);
   const [filter,setFilter]=useState("all");
-  const list = useMemo<LibraryProject[]>(()=>peers.length ? [...localList,...peers.flatMap(d=>d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:!d.online})))]
-    .sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? "")) : localList,[localList,peers]);
+  // Only show multi-device controls and labels when at least one other device is set up.
+  const peerDevices = useMemo(() => (devices?.peers ?? []).filter(d => d.id !== devices?.device.id), [devices]);
+  const hasMultipleDevices = peerDevices.length > 0;
+  const activeFilter = hasMultipleDevices && (filter === "local" || peerDevices.some(d => d.id === filter)) ? filter : "all";
+  const list = useMemo<LibraryProject[]>(()=>hasMultipleDevices && peers.length
+    ? [...localList,...peers.filter(d=>d.id!==devices?.device.id).flatMap(d=>d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:!d.online})))]
+      .sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""))
+    : localList,[localList,peers,hasMultipleDevices,devices?.device.id]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
-  const homes=devices?.state === "on" && devices.peers.length ? [devices.device,...peers.filter(p=>p.online)] : [];
+  const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peers.filter(p=>p.online && p.id !== devices.device.id)] : [];
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const status = useProjectStore((s) => s.listStatus);
   const error = useProjectStore((s) => s.listError);
@@ -195,7 +201,7 @@ export function ProjectsPage() {
     return () => window.clearInterval(timer);
   }, []);
   const [archived, setArchived] = useState(false);
-  const projects = useMemo(() => list.filter(p => Boolean(p.archived) === archived && (filter === "all" || (p.device?.id ?? "local") === filter)), [list, archived, filter]);
+  const projects = useMemo(() => list.filter(p => Boolean(p.archived) === archived && (activeFilter === "all" || (p.device?.id ?? "local") === activeFilter)), [list, archived, activeFilter]);
   const [view, setView] = useState<"list" | "grid">(() => {
     try { return localStorage.getItem("scarlet.projectView") === "grid" ? "grid" : "list"; }
     catch { return "list"; }
@@ -311,9 +317,9 @@ export function ProjectsPage() {
               {!signIn && !empty && newProject}
               <WindowActions />
             </header>
-            {!!devices?.peers.length && <div className="device-filter">
-              <PreferenceSelect compact label="Show projects from" value={filter} onChange={setFilter}
-                options={[{value:"all",label:"All devices"},{value:"local",label:"This device"},...devices.peers.map(d=>({value:d.id,label:d.name}))]} />
+            {hasMultipleDevices && !signIn && list.length > 0 && <div className="device-filter">
+              <PreferenceSelect compact label="Show projects from" value={activeFilter} onChange={setFilter}
+                options={[{value:"all",label:"All devices"},{value:"local",label:"This device"},...peerDevices.map(d=>({value:d.id,label:d.name}))]} />
             </div>}
             <FfmpegSetupBanner />
             <InlineError>{dropError}</InlineError>
@@ -325,7 +331,7 @@ export function ProjectsPage() {
               <Loading />
             ) : status === "error" && !list.length ? (
               <ErrorState body={error ?? undefined} onRetry={() => void loadList(true)} />
-            ) : filter !== "all" && !projects.length ? (
+            ) : activeFilter !== "all" && !projects.length ? (
               <EmptyState title="No projects on this device" action={<button className="btn-ghost" onClick={()=>setFilter("all")}>Show all devices</button>} />
             ) : archived && !projects.length ? (
               <EmptyState title="No archived projects" action={<button className="btn-ghost" onClick={() => setArchived(false)}>View active projects</button>} />
@@ -342,7 +348,7 @@ export function ProjectsPage() {
                 {sampleError && <InlineError>{sampleError}</InlineError>}
               </section>
             ) : (
-              <ProjectCollection homes={homes} here={devices?.peers.length ? devices.device : undefined} moves={moves} reloadMoves={reloadMoves} refresh={refresh} key={String(archived)+filter} projects={projects} view={view} archived={archived} notice={notice}
+              <ProjectCollection homes={homes} here={hasMultipleDevices ? devices?.device : undefined} moves={moves} reloadMoves={reloadMoves} refresh={refresh} key={String(archived)+activeFilter} projects={projects} view={view} archived={archived} notice={notice}
                 selectionSlot={selectionSlot} selectAllSlot={selectAllSlot} />
             )}
           </main>

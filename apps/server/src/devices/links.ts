@@ -155,6 +155,7 @@ export class DeviceLinks {
    * projects stay in the list with Reconnect. Only Remove or signing out takes a computer away.
    */
   peers() {
+    if (!this.signedIn()) return [];
     const present = this.present();
     return this.rows().map(r => ({ id: r.id, name: r.name, online: !!present.get(r.node)?.online }));
   }
@@ -250,7 +251,11 @@ export class DeviceLinks {
   async signOut() {
     try { await this.net?.logout(); } catch (e) { this.ctx.log("[devices] sign-out: " + (e as Error).message); }
     const nextId = randomUUID();
-    this.ctx.db.prepare("UPDATE device_link SET signed_in=0, id=?").run(nextId);
+    this.ctx.db.transaction(() => {
+      this.ctx.db.prepare("UPDATE device_link SET signed_in=0, id=?").run(nextId);
+      // Signing out clears previously linked computers so signing back in on one device doesn't resurface them.
+      this.ctx.db.prepare("DELETE FROM device_peers WHERE removed=0").run();
+    })();
     this.deviceId = nextId;
     this.stop();
     return this.view();
