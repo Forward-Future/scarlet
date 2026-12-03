@@ -74,7 +74,9 @@ function plainPath(path: string) {
 function workspaceRoute(path: string, method: string) {
   if (!plainPath(path)) return false;
   if (/\/(?:expand-paths|relink|import-file|import-frame|eval-export|youtube)(?:\/|$)/.test(path)) return false;
-  if (/^\/api\/projects\/[^/]+\/(?:learnings\/[^/]+\/approve|tasks\/[^/]+\/(?:skill|skill-edit|style-guide-edit|style-guide-preview-backdrop))(?:\/|$)/.test(path)) return false;
+  // A run on this computer saves skills and styles through these, never the editor. Approving a learning is the
+  // editor's own call, from whichever of their computers they are on; the skill it changes reaches the others by sync.
+  if (/^\/api\/projects\/[^/]+\/tasks\/[^/]+\/(?:skill|skill-edit|style-guide-edit|style-guide-preview-backdrop)(?:\/|$)/.test(path)) return false;
   if (/^\/api\/(?:projects|media|tasks|changes|notes|renders|threads|speech|transcripts)(?:\/|$)/.test(path)) return true;
   return method === "GET" && /^\/api\/(?:auth\/me|hosts|settings|storage|skills|style-guides|transitions|luts|exports|activity|usage)(?:\/|$)/.test(path);
 }
@@ -971,7 +973,7 @@ export class DeviceLinks {
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
-    if (!workspaceRoute(url.pathname, req.method)) throw forbidden("This belongs to the other computer’s own settings.");
+    if (!workspaceRoute(url.pathname, req.method)) throw forbidden(`Do this on ${this.name}.`);
     if (/\/attachments$/.test(url.pathname) && req.method === "POST" && !req.headers.get("content-type")?.startsWith("multipart/form-data")) throw forbidden();
     url.searchParams.delete("token");
     let body: RequestInit["body"] = req.body;
