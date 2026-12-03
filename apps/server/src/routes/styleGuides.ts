@@ -22,7 +22,7 @@ import { resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { serveOriginal } from "../files.js";
+import { contentTypeFor, serveOriginal } from "../files.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
 import {
@@ -429,7 +429,9 @@ export function styleGuideRoutes(ctx: Ctx) {
     requireStyleGuide(id);
     const found = await findStyleGuideAsset(ctx, id, c.req.param("assetId"));
     if (!found) throw notFound("style guide asset");
-    const contentType = found.asset.mime ?? "application/octet-stream";
+    const contentType = found.asset.mime && found.asset.mime !== "application/octet-stream"
+      ? found.asset.mime
+      : contentTypeFor(found.path);
     const active = /^image\/svg\+xml|^text\/html/i.test(contentType);
     return serveOriginal(c.req.raw, found.path, {
       contentType,

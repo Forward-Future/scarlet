@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 import { GRAPHIC_KIND_LABEL, GraphicPreview, isVideoGraphic } from "./GraphicPreview";
 import { PreviewBackdropBar } from "./PreviewBackdropBar";
+import { SOUND_WAVEFORM_BARS, useStyleSoundWaveforms } from "./soundWaveform";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { soundLabelFor, TransitionPreview, transitionKind, useTransitionPlayback } from "./TransitionPreview";
 
@@ -79,11 +80,105 @@ function GraphicThumb({
   );
 }
 
+const WAVE_BAR_WIDTH = 2;
+const WAVE_BAR_STEP = 4;
+const WAVE_WIDTH = SOUND_WAVEFORM_BARS * WAVE_BAR_STEP - (WAVE_BAR_STEP - WAVE_BAR_WIDTH);
+const WAVE_HEIGHT = 28;
+const WAVE_MID_Y = WAVE_HEIGHT / 2;
+const WAVE_MAX_BAR_HEIGHT = 24;
+
+function SoundWaveform({
+  bars,
+  playing,
+  progress,
+}: {
+  bars?: readonly number[];
+  playing: boolean;
+  progress: number;
+}) {
+  const clipId = useId();
+  const count = bars?.length ?? SOUND_WAVEFORM_BARS;
+  const clamped = Math.min(1, Math.max(0, progress));
+  const playheadX = clamped * WAVE_WIDTH;
+  const rects = Array.from({ length: count }, (_, i) => {
+    const amp = bars ? Math.min(1, Math.max(0, bars[i] ?? 0)) : 0;
+    const quiet = !bars || amp < 0.025;
+    const h = !bars
+      ? 2
+      : quiet
+        ? 1.5
+        : Math.max(2.5, Math.min(WAVE_MAX_BAR_HEIGHT, amp * WAVE_MAX_BAR_HEIGHT));
+    return {
+      x: i * WAVE_BAR_STEP,
+      y: WAVE_MID_Y - h / 2,
+      h,
+      quiet,
+    };
+  });
+
+  return (
+    <span
+      className="sg-sound-wave"
+      aria-hidden="true"
+      data-loaded={bars ? "true" : "false"}
+      data-playing={playing ? "true" : "false"}
+    >
+      <svg className="sg-sound-wave-svg" viewBox={`0 0 ${WAVE_WIDTH} ${WAVE_HEIGHT}`} preserveAspectRatio="none">
+        {playing && (
+          <defs>
+            <clipPath id={clipId}>
+              <rect x={0} y={0} width={playheadX} height={WAVE_HEIGHT} />
+            </clipPath>
+          </defs>
+        )}
+        <line className="sg-sound-wave-axis" x1={0} y1={WAVE_MID_Y} x2={WAVE_WIDTH} y2={WAVE_MID_Y} />
+        {rects.map((bar, i) => (
+          <rect
+            key={i}
+            x={bar.x}
+            y={bar.y}
+            width={WAVE_BAR_WIDTH}
+            height={bar.h}
+            rx={1}
+            className={bar.quiet ? "sg-sound-wave-bar is-quiet" : "sg-sound-wave-bar"}
+          />
+        ))}
+        {playing && (
+          <>
+            <g clipPath={`url(#${clipId})`}>
+              {rects.map((bar, i) => (
+                <rect
+                  key={i}
+                  x={bar.x}
+                  y={bar.y}
+                  width={WAVE_BAR_WIDTH}
+                  height={bar.h}
+                  rx={1}
+                  className={bar.quiet ? "sg-sound-wave-bar is-played is-quiet" : "sg-sound-wave-bar is-played"}
+                />
+              ))}
+            </g>
+            <rect
+              className="sg-sound-wave-playhead"
+              x={Math.max(0, Math.min(WAVE_WIDTH - 1.5, playheadX - 0.75))}
+              y={1}
+              width={1.5}
+              height={WAVE_HEIGHT - 2}
+              rx={0.75}
+            />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+}
+
 function Row({
   name,
   active,
   icon = "play",
   leading,
+  trailing,
   hint,
   pressed,
   chips,
@@ -97,6 +192,7 @@ function Row({
   active: boolean;
   icon?: IconName;
   leading?: ReactNode;
+  trailing?: ReactNode;
   /** What a press does, said on hover. */
   hint: string;
   pressed?: boolean;
@@ -123,6 +219,7 @@ function Row({
           {rule && <div className="sg-item-rule">{rule}</div>}
           {detail && <div className="sg-item-rule tnum">{detail}</div>}
         </div>
+        {trailing}
       </button>
       <div className="sg-item-actions">
         <button type="button" className="btn-icon hover:text-bad" aria-label={`Remove ${name}`} title="Remove" disabled={locked} onClick={onRemove}>
@@ -165,6 +262,7 @@ export function StyleStage({
   const transitions = guide?.transitions ?? [];
   const graphicItems = guide?.graphics ?? [];
   const sounds = guide?.sounds ?? [];
+  const soundWaveforms = useStyleSoundWaveforms(guide);
   const look = guide?.colorLook;
   const shellRef = useRef<HTMLDivElement>(null);
   const pressedInsideRef = useRef(false);
@@ -482,6 +580,7 @@ export function StyleStage({
           </span>
         }
         rule={sound.usageRule}
+        trailing={<SoundWaveform bars={soundWaveforms[sound.id]} playing={playing} progress={playing ? player.progress : 0} />}
         locked={locked}
         onPress={() => playSound(sound)}
         onRemove={() => (sound.source === "asset" ? setRemoval({ kind: "sound", item: sound }) : void removeSound(sound))}

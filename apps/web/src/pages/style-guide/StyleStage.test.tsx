@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StyleGuideColorAdjustments, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition } from "@scarlet/shared";
 import { api } from "../../lib/client";
+import { clearStyleSoundWaveformCache, SOUND_WAVEFORM_BARS } from "./soundWaveform";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { StyleStage } from "./StyleStage";
 
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  clearStyleSoundWaveformCache();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -471,4 +473,38 @@ it("aligns the preview speaker opposite right-rail, right-split, and left-split 
   expect(fullStage.classList.contains("is-opaque")).toBe(true);
   expect(fullStage.classList.contains("is-speaker-left")).toBe(false);
   expect(fullStage.classList.contains("is-speaker-right")).toBe(false);
+});
+
+it("shows a waveform on every sound row and sweeps a playhead across it while playing", async () => {
+  const { synthesizeBuiltInSfxWav } = await import("@scarlet/shared");
+  const wav = synthesizeBuiltInSfxWav("soft-whoosh")!;
+  const wavCopy = new Uint8Array(wav.byteLength);
+  wavCopy.set(wav);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+    ok: true,
+    arrayBuffer: async () => wavCopy.buffer,
+  }));
+
+  await show();
+  // Non-sound rows do not show waveforms.
+  expect(row("Section push").querySelector(".sg-sound-wave")).toBeNull();
+  expect(row("Warm studio").querySelector(".sg-sound-wave")).toBeNull();
+
+  // Both built-in and uploaded sound rows show real waveforms with full bar resolution.
+  const builtInWave = row("Subtle pop").querySelector(".sg-sound-wave")!;
+  const assetWave = row("Big hit").querySelector(".sg-sound-wave")!;
+  expect(builtInWave.getAttribute("data-loaded")).toBe("true");
+  expect(assetWave.getAttribute("data-loaded")).toBe("true");
+  expect(builtInWave.querySelectorAll("rect.sg-sound-wave-bar")).toHaveLength(SOUND_WAVEFORM_BARS);
+  expect(assetWave.querySelectorAll("rect.sg-sound-wave-bar")).toHaveLength(SOUND_WAVEFORM_BARS);
+  expect(builtInWave.querySelector(".sg-sound-wave-playhead")).toBeNull();
+
+  // Playing a sound row shows the swept played bars and playhead tracking player.progress.
+  await press("Subtle pop");
+  await show({ player: { ...player, playingId: "sfx_pop", progress: 0.5 } });
+  expect(builtInWave.getAttribute("data-playing")).toBe("true");
+  expect(builtInWave.querySelectorAll("rect.sg-sound-wave-bar.is-played")).toHaveLength(SOUND_WAVEFORM_BARS);
+  const playhead = builtInWave.querySelector(".sg-sound-wave-playhead");
+  expect(playhead).not.toBeNull();
+  expect(Number(playhead!.getAttribute("x"))).toBeGreaterThan(70);
 });
