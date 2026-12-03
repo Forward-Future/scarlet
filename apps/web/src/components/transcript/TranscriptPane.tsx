@@ -2,7 +2,7 @@ import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { TranscriptionStatus } from "../media/TranscriptionAction";
 import { formatDisplayRange, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { clock, clockRange } from "../../lib/format";
-import { isComposing, mediaPlaying } from "../../lib/hotkeys";
+import { isComposing, mediaPlaying, releaseTextField } from "../../lib/hotkeys";
 import { player } from "../../lib/player";
 import { cutText } from "@scarlet/shared";
 import type { MediaAsset, Timeline } from "@scarlet/timeline";
@@ -372,6 +372,8 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
           const word = wordAt(e.target);
           if (!word) return;
           e.preventDefault();
+          // Prevented so the press picks words instead of text, it still takes the caret out of a field: Space plays from here.
+          releaseTextField(e.target);
           onWordDown(word.index, e.shiftKey);
         }}
         onMouseOver={e => { const w = wordAt(e.target); if (w && dragging.current) onWordEnter(w.index); }}

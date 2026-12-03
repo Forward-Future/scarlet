@@ -17,6 +17,27 @@ export function isInEditableElement(t: EventTarget | null): t is HTMLElement {
   return t instanceof HTMLElement && (isEditableTarget(t) || !!t.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])"));
 }
 
+const TEXTLESS_INPUTS = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
+
+/** True for a field that takes typed text, where Space types a space instead of playing. */
+export function isTextEntry(t: EventTarget | null): t is HTMLElement {
+  if (t instanceof HTMLTextAreaElement) return true;
+  if (t instanceof HTMLInputElement) return !TEXTLESS_INPUTS.has(t.type);
+  return t instanceof HTMLElement && t.isContentEditable;
+}
+
+/**
+ * Lets go of the text field that has the caret, unless the press landed in it or in the message box's own controls,
+ * so Space plays again. WebKit keeps the caret in a field when a press lands on a control or on text that can't be
+ * selected, as most of the workspace is.
+ */
+export function releaseTextField(target: EventTarget | null) {
+  const field = document.activeElement;
+  if (!isTextEntry(field) || !(target instanceof Node) || field.contains(target)) return;
+  if (field.closest(".composer-dock")?.contains(target)) return;
+  field.blur();
+}
+
 /** Release focus after a pointer click so Space returns to playback; keyboard activation keeps focus. */
 export function blurOnPointerClick(e: { detail: number; currentTarget: HTMLElement }) {
   if (e.detail) e.currentTarget.blur();
