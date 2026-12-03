@@ -590,12 +590,28 @@ export function roomBeforeBreath(page: NonNullable<JoinPage["edges"]>, kept: Wor
   const levels = page.levels;
   if (!levels || run.start <= kept.end) return;
   const dipBar = levelBars(levels).dip;
+  const loudest = extremeLevel(page, kept.start, kept.end, "highest");
+  const breathMax = loudest ? loudest.db - BREATH_UNDER_WORD_DB : levelBars(levels).speech;
   const index = (t: number) => Math.floor((t - levels.from) / levels.step + 1e-6);
-  let first = -1, last = -1;
-  for (let i = Math.max(0, index(kept.end - keptSlack)); i < Math.min(levels.db.length, index(run.start)); i++) {
-    if (levels.db[i]! <= dipBar) { if (first < 0) first = i; last = i; } else if (first >= 0) break;
+  const minBuckets = Math.ceil((2 * quietMargin - 1e-6) / levels.step);
+  const endIdx = Math.min(levels.db.length, index(run.start));
+  let first = -1, last = -1, sawDip = false;
+  for (let i = Math.max(0, index(kept.end - keptSlack)); i < endIdx; i++) {
+    const db = levels.db[i]!;
+    if (db <= dipBar) {
+      if (first < 0) first = i;
+      last = i;
+      sawDip = true;
+    } else if (first >= 0) {
+      if (last - first + 1 >= minBuckets) break;
+      first = -1;
+      last = -1;
+      if (db > breathMax) break;
+    } else if (sawDip && db > breathMax) {
+      break;
+    }
   }
-  if (first < 0) return;
+  if (first < 0 || last - first + 1 < minBuckets) return;
   const quiet = { start: levels.from + first * levels.step, end: levels.from + (last + 1) * levels.step };
   if (quiet.end - quiet.start < 2 * quietMargin - 1e-6 || quiet.end >= run.start - 1e-6 || keptSoundsPast(page, quiet, kept, "start")) return;
   const found = breathBetween(page, kept, quiet, run);
@@ -610,14 +626,29 @@ export function roomAfterBreath(page: NonNullable<JoinPage["edges"]>, kept: Word
   const levels = page.levels;
   if (!levels || run.end >= kept.start) return;
   const dipBar = levelBars(levels).dip;
+  const loudest = extremeLevel(page, kept.start, kept.end, "highest");
+  const breathMax = loudest ? loudest.db - BREATH_UNDER_WORD_DB : levelBars(levels).speech;
   const index = (t: number) => Math.floor((t - levels.from) / levels.step + 1e-6);
-  let first = -1, last = -1;
+  const minBuckets = Math.ceil((2 * quietMargin - 1e-6) / levels.step);
+  let first = -1, last = -1, sawDip = false;
   const from = Math.max(0, index(run.end));
   const to = Math.min(levels.db.length - 1, index(kept.start + keptSlack));
   for (let i = to; i >= from; i--) {
-    if (levels.db[i]! <= dipBar) { if (last < 0) last = i; first = i; } else if (last >= 0) break;
+    const db = levels.db[i]!;
+    if (db <= dipBar) {
+      if (last < 0) last = i;
+      first = i;
+      sawDip = true;
+    } else if (last >= 0) {
+      if (last - first + 1 >= minBuckets) break;
+      first = -1;
+      last = -1;
+      if (db > breathMax) break;
+    } else if (sawDip && db > breathMax) {
+      break;
+    }
   }
-  if (last < 0) return;
+  if (last < 0 || last - first + 1 < minBuckets) return;
   const quiet = { start: levels.from + first * levels.step, end: levels.from + (last + 1) * levels.step };
   if (quiet.end - quiet.start < 2 * quietMargin - 1e-6 || quiet.start <= run.end + 1e-6 || keptSoundsPast(page, quiet, kept, "end")) return;
   const found = breathBetween(page, kept, run, quiet);

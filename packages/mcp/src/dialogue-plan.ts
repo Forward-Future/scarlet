@@ -172,7 +172,8 @@ async function resolveAndValidatePlanCuts(req: DialoguePlanRequest, sources: Dia
     return { ...rest, start: resolved.start, end: resolved.end, input: i, ...("air" in resolved && resolved.air && { air: resolved.air }),
       ...(clean.length && { cleanAlternatives: clean.map(a => ({ fromWord: a.fromWord, toWord: a.toWord })) }),
       ...("wordRef" in resolved && { words: resolved.words, wordEdgeProblems: resolved.problems,
-        ...("spoken" in resolved && { spoken: resolved.spoken, wordEdgeDips: resolved.dips, ...(resolved.breath && { wordEdgeBreath: resolved.breath }) }),
+        ...("spoken" in resolved && { spoken: resolved.spoken, wordEdgeDips: resolved.dips }),
+        ...("breath" in resolved && resolved.breath && { wordEdgeBreath: resolved.breath }),
         ...("notes" in resolved && { notes: resolved.notes }) }) };
   }))).filter(c => c !== undefined);
   // Named before anything else is checked, so the caller can set these aside and plan the rest.

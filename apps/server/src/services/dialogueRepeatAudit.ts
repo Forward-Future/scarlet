@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { heardAudio, resolveMediaFile } from "@scarlet/render";
 import { carriesAudio, clipEnd, mergeRanges, sourceToTimeline, timelineToSource, type MediaClip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
-import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken,
+import { adjacentRepeatCandidates, closesSentence, cutAnchorOn, findRestarts, flattenWords, isJoinWordOverlap, isVocalFiller, joinFragment, joinsPlacedByCuts, movedJoinFragment, normalizeTranscriptToken,
   QUIET_PHRASE_DROP_DB, sameJoin, SHORT_PIECE_SECONDS, SILENCE_LEFT_SECONDS, versionJoins, type JoinEdges, type JoinFragment, type JoinHearing,
   type QuietDialogue, type SaidWord, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -237,6 +237,30 @@ function restarts(spoken: Heard[]) {
       precedingEnd: before.length ? round3(before.at(-1)!.end) : undefined, followingStart: after.length ? round3(after[0]!.start) : undefined,
       atJoin: attempt.at(-1)!.clip !== b[0]!.clip, restart: true as const, ...(between && { between }) });
   }
+  // Across a cut join inside a sentence, stem/prefix collisions ("flying cars, || car flying") are splice mistakes.
+  for (let i = 0; i + 1 < spoken.length; i++) {
+    const a = spoken[i]!, b = spoken[i + 1]!;
+    if (a.clip === b.clip || b.start < a.end - .001 || b.start - a.end > 3) continue;
+    if (closesSentence(a.said) || !isJoinWordOverlap(a.text, b.text)) continue;
+    if (found.some(f => Math.abs(f.first.start - a.start) < .3 && Math.abs(f.second.start - b.start) < .3)) continue;
+    const before = spoken.slice(Math.max(0, i - 5), i), after = spoken.slice(i + 2, i + 9);
+    const anchor = [a, b].map(w => [w.track, w.mediaId, round3(w.source), w.text]);
+    const id = createHash("sha256").update(JSON.stringify(["join-overlap", anchor])).digest("hex").slice(0, 20);
+    found.push({
+      id,
+      phrase: a.said,
+      secondPhrase: b.said,
+      first: span([a]),
+      second: span([b]),
+      occurrences: { first: occurrence([a], spoken[i - 1], b), second: occurrence([b], a, spoken[i + 2]) },
+      before: before.map(w => w.said).join(" "),
+      after: after.map(w => w.said).join(" "),
+      precedingEnd: before.length ? round3(before.at(-1)!.end) : undefined,
+      followingStart: after.length ? round3(after[0]!.start) : undefined,
+      atJoin: true,
+      restart: true as const,
+    });
+  }
   return found;
 }
 
@@ -288,15 +312,45 @@ export function silencesLeft(spoken: readonly Heard[], from: number, acoustic?: 
   return found;
 }
 
+function summarizeRemovedWords(words: readonly string[]): string | undefined {
+  if (!words.length) return undefined;
+  if (words.length <= 12) return words.join(" ");
+  return `${words.slice(0, 6).join(" ")} … ${words.slice(-6).join(" ")}`;
+}
+
 /**
  * Stretches of one recording the edit plays for under `under` seconds between two cuts in it: on one track, the
  * footage before and after it is the same recording, with some of it taken out at each end. Two cuts made apart, a
  * trimmed wait and a retake, leave one, and nothing a pass reads shows it: it reads the recording, not the edit.
  * `scope` holds the clips the check reads.
  */
-export function piecesLeft(current: readonly Placement[], scope: ReadonlySet<string>, spoken: readonly Heard[], under: number): ShortPiece[] {
+export function piecesLeft(
+  current: readonly Placement[],
+  scope: ReadonlySet<string>,
+  spoken: readonly Heard[],
+  under: number,
+  recordingWords?: ReadonlyMap<string, readonly Word[]>,
+): ShortPiece[] {
   const found: ShortPiece[] = [];
   const said = (clips: readonly MediaClip[]) => spoken.filter(w => clips.some(c => c.id === w.clip)).sort((a, b) => a.start - b.start).map(w => w.said);
+  const cutDetails = (mediaId: string, start: number, end: number, side: "before" | "after", speed: number) => {
+    const words = recordingWords?.get(mediaId);
+    if (!words?.length || end <= start) return {};
+    const hit: Word[] = [];
+    for (const w of words) {
+      if (w.end <= w.start || names(w.text) || !w.text.trim()) continue;
+      const mid = (w.start + w.end) / 2;
+      if (mid >= start && mid < end) hit.push(w);
+    }
+    const removed = summarizeRemovedWords(hit.map(w => w.text.trim()));
+    const silentSrc = !hit.length
+      ? end - start
+      : side === "before"
+        ? Math.max(0, end - Math.max(...hit.map(w => w.end)))
+        : Math.max(0, Math.min(...hit.map(w => w.start)) - start);
+    const silence = silentSrc / speed >= 0.1 - 1e-6 ? round3(silentSrc / speed) : undefined;
+    return { removed, silence };
+  };
   for (const track of new Set(current.map(p => p.track))) {
     const clips = current.filter(p => p.track === track).map(p => p.clip).sort((a, b) => a.timelineIn - b.timelineIn);
     // Runs of clips that play one stretch of a recording on: split clips with nothing taken out between them are one piece.
@@ -315,10 +369,15 @@ export function piecesLeft(current: readonly Placement[], scope: ReadonlySet<str
       const from = run[0]!.timelineIn, to = clipEnd(run.at(-1)!);
       if (to - from >= under - 1e-6 || !run.some(c => scope.has(c.id)) || !cutBetween(before, run) || !cutBetween(run, after)) return;
       const mediaId = run[0]!.mediaId, source = { start: round3(run[0]!.sourceIn), end: round3(run.at(-1)!.sourceOut) };
+      const speed = run[0]!.speed || 1;
       const id = createHash("sha256").update(JSON.stringify(["piece", mediaId, source.start, source.end])).digest("hex").slice(0, 20);
+      const beforeCut = cutDetails(mediaId, before!.at(-1)!.sourceOut, run[0]!.sourceIn, "before", speed);
+      const afterCut = cutDetails(mediaId, run.at(-1)!.sourceOut, after![0]!.sourceIn, "after", speed);
       found.push({ id, from: round3(from), to: round3(to), seconds: round3(to - from), mediaId, source, plays: said(run).join(" "),
         before: said(before!).slice(-6).join(" "), after: said(after!).slice(0, 6).join(" "),
-        cutBefore: round3(run[0]!.sourceIn - before!.at(-1)!.sourceOut), cutAfter: round3(after![0]!.sourceIn - run.at(-1)!.sourceOut) });
+        cutBefore: round3(run[0]!.sourceIn - before!.at(-1)!.sourceOut), cutAfter: round3(after![0]!.sourceIn - run.at(-1)!.sourceOut),
+        ...(beforeCut.removed && { removedBefore: beforeCut.removed }), ...(afterCut.removed && { removedAfter: afterCut.removed }),
+        ...(beforeCut.silence !== undefined && { silenceBefore: beforeCut.silence }), ...(afterCut.silence !== undefined && { silenceAfter: afterCut.silence }) });
     });
   }
   return found.sort((a, b) => a.from - b.from);
@@ -721,6 +780,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   const unavailable: Array<{ mediaId: string; reason: string }> = [];
   const sides: JoinSide[] = [];
   const scans = new Map<string, ScannedWords>();
+  const recordingWords = new Map<string, Word[]>();
   for (const mediaId of new Set(parts.map(p => p.clip.mediaId))) {
     signal.throwIfAborted();
     const media = project.media.find(m => m.id === mediaId)!;
@@ -762,7 +822,11 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
             }
           }
         }
-        if (pages.size) scans.set(mediaId, wordsFromPages([...pages.entries()].map(([start, p]) => ({ start, end: p.end, words: p.words }))));
+        if (pages.size) {
+          const scannedNonEn = wordsFromPages([...pages.entries()].map(([start, p]) => ({ start, end: p.end, words: p.words })));
+          scans.set(mediaId, scannedNonEn);
+          recordingWords.set(mediaId, [...scannedNonEn.words].sort((a, b) => a.start - b.start));
+        }
         // Its joins still play. They go back unheard rather than as clean.
         const unheard = `Its speech (${lang}) can't be read letter by letter, so these joins weren't heard.`;
         for (const part of selected) sides.push({ ...side(part), heard: [], said: [], unheard });
@@ -790,7 +854,8 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
         });
         if (scanned) scans.set(mediaId, scanned);
         const inScan = (t: number) => !!scanned?.covered.some(r => t >= r.start && t < r.end);
-        const playedWords = [...(scanned?.words ?? []), ...said.filter(w => !inScan((w.start + w.end) / 2))];
+        const playedWords = [...(scanned?.words ?? []), ...said.filter(w => !inScan((w.start + w.end) / 2))].sort((a, b) => a.start - b.start);
+        recordingWords.set(mediaId, playedWords);
         const mediaSides: JoinSide[] = [];
         for (const part of selected) {
           const [lo, hi] = store.frameRange(part.source.start, part.source.end);
@@ -863,7 +928,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
   repeats.sort((a, b) => a.first.start - b.first.start);
   const silences = silencesLeft(spokenLanes.flat().sort(byTime), silencesFrom, acousticWords);
   const scopeClipIds = new Set(parts.map(p => p.clip.id));
-  const shortPieces = piecesLeft(current, scopeClipIds, spokenLanes.flat(), piecesUnder);
+  const shortPieces = piecesLeft(current, scopeClipIds, spokenLanes.flat(), piecesUnder, recordingWords);
   const waveforms = new Map<string, WaveformLevelSource>();
   const activeTracks = new Set(spokenTracks.keys());
   const waveformJobs = new Map<string, { mediaId: string; audioTrack: MediaClip["audioTrack"] }>();

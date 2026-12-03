@@ -138,6 +138,103 @@ function unwrittenFiller(page: JoinPage["edges"] | undefined, kept: Word, remove
   return candidate;
 }
 
+/** The kept word beside an edge, where the recording says it is. */
+function heardKeptWord(
+  kept: Word | undefined,
+  neighbour: Word | undefined,
+  side: "start" | "end",
+  removed: Word,
+  pageAt: (t: number) => JoinPage["edges"] | undefined,
+  retimed: string[],
+): Word | undefined {
+  if (!kept) return kept;
+  // The page that measures the edge can read the kept word as sounding on where the cut's words have it over.
+  const page = pageAt(side === "end" ? kept.start : kept.end);
+  const read = keptAsPageReads(page, kept, removed, side);
+  if (read) {
+    retimed.push(`The words the edge is measured with have the kept “${plain(read)}” at ${round3(read.start)}–${round3(read.end)} s, sounding ${side === "start" ? "on past" : "from before"} where “${
+      plain(kept)}” ${side === "start" ? "ends" : "starts"} (${round3(side === "start" ? kept.end : kept.start)} s), and the ${side} is placed beside it.`);
+    return read;
+  }
+  const moved = onSound(kept, page);
+  if (moved) {
+    retimed.push(movedNote(kept, moved, "kept"));
+    return moved;
+  }
+  const found = soundingWord(page, kept, neighbour, side);
+  if (!found) return kept;
+  retimed.push(`The recording is quiet where the transcript times the kept “${plain(kept)}” (${round3(kept.start)}–${round3(kept.end)} s); its sound ${
+    side === "end" ? "starts" : "ends"} at ${round3(side === "end" ? found.start : found.end)} s, and the ${side} is placed beside that.`);
+  return found;
+}
+
+/**
+ * Resolve a quiet run beside a kept word with breath and unexplained-sound handling:
+ * checks for a breath outside the quiet run (`roomBeforeBreath`/`roomAfterBreath`), held inside it (`breathInRun`),
+ * or a stray non-word sound before an incoming word (`soundBeforeWord`).
+ */
+function resolveBreathInRun(
+  runPage: JoinPage["edges"] | undefined,
+  kept: Word,
+  run: TimeRange,
+  side: "start" | "end",
+  breath: Breath,
+) {
+  const outside = runPage && (side === "start" ? roomBeforeBreath(runPage, kept, run) : roomAfterBreath(runPage, kept, run));
+  const inside = runPage && !outside ? breathInRun(runPage, kept, run, side) : undefined;
+  const keptSide = inside && (side === "start" ? { start: inside.breath.end, end: run.end } : { start: run.start, end: inside.breath.start });
+  const roomKeep = keptSide && keptSide.end - keptSide.start >= 2 * quietMargin - 1e-6 ? keptSide : undefined;
+  // A sound in no word between the quiet and the word after the cut, apart from the word: not the word's voice, so
+  // the voice the pace counts from starts after it. One far enough under the word is a breath, the model's to keep.
+  const stray = runPage && !outside && !inside && side === "end" ? soundBeforeWord(runPage, kept, run) : undefined;
+  const strayBreath = !!stray && (stray.underWord ?? 0) >= BREATH_UNDER_WORD_DB;
+  const strayGoes = stray && (!strayBreath || breath === "cut") ? stray : undefined;
+  const quiet = outside && breath === "cut" ? outside.room : strayGoes ? strayGoes.room : roomKeep && breath === "keep" ? roomKeep : run;
+  const found = outside ?? inside ?? (strayBreath ? stray : undefined);
+  const note = (at: number) => {
+    if (found) {
+      return breathNote(kept, found, at, breath, inside && breath === "keep" && !roomKeep
+        ? `since the quiet ${side === "start" ? "after" : "before"} it is too short to ${side === "start" ? "start" : "end"} a cut in` : undefined, side);
+    }
+    return stray && !strayBreath
+      ? `Sound no word explains comes before “${plain(kept)}”: ${(stray.breath.end - stray.breath.start).toFixed(2)} s at up to ${
+        Math.round(stray.db)} dBFS${stray.underWord === undefined ? "" : ` (${Math.round(stray.underWord)} dB under the word)`}, at ${round3(stray.breath.start)}–${round3(stray.breath.end)} s, with the level low between it and the word; the cut ends ${
+        at >= stray.breath.end - 1e-6 ? "after it" : "before it, so it plays"}.`
+      : undefined;
+  };
+  return { quiet, note };
+}
+
+/**
+ * Clamp a placed instant inside quiet run `q` so it stays strictly inside `bounds` (never crossing the removed word's
+ * midpoint `named` or the kept word's peak).
+ */
+function clampEdgeToBounds(t: number, q: TimeRange, bounds: TimeRange, side: "start" | "end"): number {
+  const loQ = q.start + quietMargin, hiQ = q.end - quietMargin;
+  const clamped = side === "start" ? Math.min(t, bounds.end - 1e-4) : Math.max(t, bounds.start + 1e-4);
+  return Math.min(Math.max(clamped, loQ), hiQ);
+}
+
+/**
+ * Clamp `room` to `bounds` so frame rounding (`edgeOnFrame`) stays on the side of the removed word's midpoint that
+ * actually removes that word. When clamping squeezes `room` narrower than ~1 frame (40 ms), allow the room to reach the
+ * quiet run's own edge on the kept side (still inside measured silence) so a frame inside the silence is chosen instead
+ * of letting downstream inward frame rounding cross the removed word's midpoint.
+ */
+function boundRoom(raw: TimeRange, quiet: TimeRange, bounds: TimeRange | undefined, side: "start" | "end"): TimeRange {
+  if (!bounds) return raw;
+  if (side === "start") {
+    const end = Math.min(raw.end, bounds.end - 1e-4);
+    if (end >= raw.end - 1e-6) return raw;
+    const start = end - raw.start < 0.04 ? Math.max(quiet.start, Math.min(raw.start, end - 0.04)) : raw.start;
+    return { start: Math.min(start, end), end: Math.max(start, end) };
+  }
+  const start = Math.max(raw.start, bounds.start + 1e-4);
+  if (start <= raw.start + 1e-6) return raw;
+  const end = raw.end - start < 0.04 ? Math.min(quiet.end, Math.max(raw.end, start + 0.04)) : raw.end;
+  return { start: Math.min(start, end), end: Math.max(start, end) };
+}
+
 /**
  * The source range that removes words[from..to] (indices into one transcript, sorted by start).
  * Each edge goes in the measured silence between a removed word and its kept neighbor, padded by
@@ -150,28 +247,8 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
   const air = leave === undefined ? { after: pace.after, before: voiceIn ?? pace.before } : splitLeave(leave, pace, voiceIn);
   const problems: string[] = [], dips: string[] = [], retimed: string[] = [];
   const breathNotes: { start?: string; end?: string } = {};
-  // The kept word beside each edge, where the recording says it is.
-  const heard = (kept: Word | undefined, neighbour: Word | undefined, side: "start" | "end", removed: Word) => {
-    if (!kept) return kept;
-    // The page that measures the edge can read the kept word as sounding on where the cut's words have it over.
-    const read = keptAsPageReads(pageAt(side === "end" ? kept.start : kept.end), kept, removed, side);
-    if (read) {
-      retimed.push(`The words the edge is measured with have the kept “${plain(read)}” at ${round3(read.start)}–${round3(read.end)} s, sounding ${side === "start" ? "on past" : "from before"} where “${
-        plain(kept)}” ${side === "start" ? "ends" : "starts"} (${round3(side === "start" ? kept.end : kept.start)} s), and the ${side} is placed beside it.`);
-      return read;
-    }
-    const moved = onSound(kept, pageAt(side === "end" ? kept.start : kept.end));
-    if (moved) {
-      retimed.push(movedNote(kept, moved, "kept"));
-      return moved;
-    }
-    const found = soundingWord(pageAt(side === "end" ? kept.start : kept.end), kept, neighbour, side);
-    if (!found) return kept;
-    retimed.push(`The recording is quiet where the transcript times the kept “${plain(kept)}” (${round3(kept.start)}–${round3(kept.end)} s); its sound ${
-      side === "end" ? "starts" : "ends"} at ${round3(side === "end" ? found.start : found.end)} s, and the ${side} is placed beside that.`);
-    return found;
-  };
-  const before = heard(words[from - 1], words[from - 2], "start", first), after = heard(words[to + 1], words[to + 2], "end", last);
+  const before = heardKeptWord(words[from - 1], words[from - 2], "start", first, pageAt, retimed);
+  const after = heardKeptWord(words[to + 1], words[to + 2], "end", last, pageAt, retimed);
   const used: { start?: TimeRange; end?: TimeRange } = {}, room: WordCut["room"] = {};
   const edge = (kept: Word | undefined, removed: Word, side: "start" | "end", timed = false) => {
     room[side] = undefined;
@@ -187,7 +264,7 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
       return gaps(page).filter(q => {
         if (q.end - q.start < 2 * quietMargin - 1e-6) return false;
         const fits = side === "start" ? q.end > lo - keptSlack && q.start < hi + removedSlack : q.start < hi + keptSlack && q.end > lo - removedSlack;
-        const at = padEdge(q, side, air);
+        const at = clampEdgeToBounds(padEdge(q, side, air), q, bounds, side);
         return fits && bounds.start < at && at < bounds.end;
       });
     };
@@ -208,33 +285,21 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
       // Until 2026-11-21 the start edge always cut it; now the model decides (`breath`), the default is the skill's
       // ("cut"), and both outgoing and incoming breaths are measured and reported the same way.
       const runPage = page ? pageAt(side === "start" ? run.start : run.end) ?? page : undefined;
-      const outside = runPage && (side === "start" ? roomBeforeBreath(runPage, kept, run) : roomAfterBreath(runPage, kept, run));
-      const inside = runPage && !outside ? breathInRun(runPage, kept, run, side) : undefined;
-      const keptSide = inside && (side === "start" ? { start: inside.breath.end, end: run.end } : { start: run.start, end: inside.breath.start });
-      const roomKeep = keptSide && keptSide.end - keptSide.start >= 2 * quietMargin - 1e-6 ? keptSide : undefined;
-      // A sound in no word between the quiet and the word after the cut, apart from the word: not the word's voice, so
-      // the voice the pace counts from starts after it. One far enough under the word is a breath, the model's to keep.
-      const stray = runPage && !outside && !inside && side === "end" ? soundBeforeWord(runPage, kept, run) : undefined;
-      const strayBreath = !!stray && (stray.underWord ?? 0) >= BREATH_UNDER_WORD_DB;
-      const strayGoes = stray && (!strayBreath || breath === "cut") ? stray : undefined;
-      const quiet = outside && breath === "cut" ? outside.room : strayGoes ? strayGoes.room : roomKeep && breath === "keep" ? roomKeep : run;
-      const found = outside ?? inside ?? (strayBreath ? stray : undefined);
-      const strayNote = (at: number) => stray && !strayBreath ? `Sound no word explains comes before “${plain(kept)}”: ${(stray.breath.end - stray.breath.start).toFixed(2)} s at up to ${
-        Math.round(stray.db)} dBFS${stray.underWord === undefined ? "" : ` (${Math.round(stray.underWord)} dB under the word)`}, at ${round3(stray.breath.start)}–${round3(stray.breath.end)} s, with the level low between it and the word; the cut ends ${
-        at >= stray.breath.end - 1e-6 ? "after it" : "before it, so it plays"}.` : undefined;
+      const { quiet, note } = resolveBreathInRun(runPage, kept, run, side, breath);
+      const edgeBounds = runPage ? betweenWords(runPage, kept, target, side) : undefined;
       // Asked for less than the margin before the voice, the edge goes to the end of the quiet, where the word starts.
       if (side === "end" && air && air.before < quietMargin) {
-        room[side] = { start: quiet.start + quietMargin, end: onsetLimit(pageAt(quiet.end) ?? page, quiet.end) };
-        const at = Math.max(quiet.start + quietMargin, quiet.end - air.before);
-        if (found) breathNotes[side] = breathNote(kept, found, at, breath, inside && breath === "keep" && !roomKeep ? "since the quiet before it is too short to end a cut in" : undefined, side);
-        else breathNotes[side] = strayNote(at);
+        const rawRoom = { start: quiet.start + quietMargin, end: onsetLimit(pageAt(quiet.end) ?? page, quiet.end) };
+        room[side] = boundRoom(rawRoom, quiet, edgeBounds, side);
+        const rawAt = Math.max(quiet.start + quietMargin, quiet.end - air.before);
+        const at = edgeBounds ? Math.max(rawAt, Math.min(rawRoom.end, edgeBounds.start + 1e-4)) : rawAt;
+        breathNotes[side] = note(at);
         return at;
       }
-      room[side] = { start: quiet.start + quietMargin, end: quiet.end - quietMargin };
-      const at = padEdge(quiet, side, air);
-      if (found) breathNotes[side] = breathNote(kept, found, at, breath, inside && breath === "keep" && !roomKeep
-        ? `since the quiet ${side === "start" ? "after" : "before"} it is too short to ${side === "start" ? "start" : "end"} a cut in` : undefined, side);
-      else breathNotes[side] = strayNote(at);
+      const rawRoom = { start: quiet.start + quietMargin, end: quiet.end - quietMargin };
+      room[side] = boundRoom(rawRoom, quiet, edgeBounds, side);
+      const at = edgeBounds ? clampEdgeToBounds(padEdge(quiet, side, air), quiet, edgeBounds, side) : padEdge(quiet, side, air);
+      breathNotes[side] = note(at);
       return at;
     }
     // No run of silence: the two words run together. The lowest level between them, reaching a little way into each
@@ -253,8 +318,12 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
       // as it does in any stretch at room tone (2026-11-21).
       const next = side === "start" && page && bounds && low.room && low.db <= levelBars(page.levels).dip ? roomToneAfter(page, low.room.end, bounds.end) : undefined;
       const found = next && breathBetween(page!, kept, low.room!, next);
-      const at = found && breath === "keep" ? (next.start + next.end) / 2 : low.at;
-      room[side] = found && breath === "keep" ? next : low.room;
+      const rawAt = found && breath === "keep" ? (next.start + next.end) / 2 : low.at;
+      const rawRoom = found && breath === "keep" ? next : low.room;
+      room[side] = rawRoom && bounds ? boundRoom(rawRoom, rawRoom, bounds, side) : rawRoom;
+      const at = bounds
+        ? (side === "start" ? Math.min(rawAt, bounds.end - 1e-4) : Math.max(rawAt, bounds.start + 1e-4))
+        : rawAt;
       if (found) breathNotes[side] = breathNote(kept, found, at, breath, undefined, side);
       return at;
     }
@@ -307,9 +376,20 @@ export function wordCutRange(words: Word[], from: number, to: number, pageAt: (t
  * inside the measured quiet beside its word: where a word's sound runs past its timing, the pause plays that much
  * longer rather than clip it. Sound in the middle of the pause, such as typing or a breath, goes with it.
  */
-export function pauseCutRange(before: Word, after: Word, pageAt: (t: number) => JoinPage["edges"] | undefined, leave = PAUSE_BEAT, pace: JoinPace = DEFAULT_PACE, voiceIn?: number): TimeRange & { problems: string[]; plays: number; room: WordCut["room"] } {
+export function pauseCutRange(
+  rawBefore: Word,
+  rawAfter: Word,
+  pageAt: (t: number) => JoinPage["edges"] | undefined,
+  leave = PAUSE_BEAT,
+  pace: JoinPace = DEFAULT_PACE,
+  voiceIn?: number,
+  options?: { prevBefore?: Word; nextAfter?: Word; breath?: Breath },
+): TimeRange & { problems: string[]; plays: number; room: WordCut["room"]; retimed?: string[]; breath?: string } {
   const air = splitLeave(leave, pace, voiceIn);
-  const problems: string[] = [];
+  const breath = options?.breath ?? "cut";
+  const problems: string[] = [], retimed: string[] = [];
+  const before = heardKeptWord(rawBefore, options?.prevBefore, "start", rawAfter, pageAt, retimed) ?? rawBefore;
+  const after = heardKeptWord(rawAfter, options?.nextAfter, "end", rawBefore, pageAt, retimed) ?? rawAfter;
   const long = (q: TimeRange) => q.end - q.start >= 2 * quietMargin - 1e-6;
   const inside = (run: TimeRange, t: number) => Math.min(Math.max(t, run.start + quietMargin), run.end - quietMargin);
   // The edge a run gives must fall between the two words' loudest points, as a word range's must (betweenWords): a word
@@ -321,20 +401,38 @@ export function pauseCutRange(before: Word, after: Word, pageAt: (t: number) => 
     return wordPeakAt(page!, before, before.start) < at && at < wordPeakAt(page!, after, after.end);
   });
   // A long pause can run across two scan pages. Each edge reads the page that covers it.
-  const first = besideWord(between(pageAt(Math.min(before.end + .1, (before.end + after.start) / 2)), "start"), "start");
-  const last = besideWord(between(pageAt(Math.max(after.start - .1, (before.end + after.start) / 2)), "end"), "end");
+  const firstPage = pageAt(Math.min(before.end + .1, (before.end + after.start) / 2));
+  const lastPage = pageAt(Math.max(after.start - .1, (before.end + after.start) / 2));
+  const first = besideWord(between(firstPage, "start"), "start");
+  const last = besideWord(between(lastPage, "end"), "end");
   let start = before.end + air.after, end = after.start - air.before;
   // Asked to play its whole length or more, the pause has nothing to trim. With a breath or a click in the middle the
   // quiet runs either side would each pull an edge in, and the pause lost the sound between them.
-  if (start >= end - 1e-6) return { start, end: start, problems, plays: Math.max(0, after.start - before.end), room: {} };
-  if (first) start = inside(first, start);
-  else problems.push(`No measured silence after “${plain(before)}”. The pause's start uses the word timing.`);
+  if (start >= end - 1e-6) return { start, end: start, problems, plays: Math.max(0, after.start - before.end), room: {}, ...(retimed.length && { retimed }) };
+  const breathNotes: { start?: string; end?: string } = {};
+  let quietStart = first;
+  if (first) {
+    const startPage = pageAt(first.start) ?? firstPage;
+    const resolvedStart = resolveBreathInRun(startPage, before, first, "start", breath);
+    quietStart = resolvedStart.quiet;
+    start = inside(quietStart, start);
+    breathNotes.start = resolvedStart.note(start);
+  } else problems.push(`No measured silence after “${plain(before)}”. The pause's start uses the word timing.`);
   // Asked for less than the margin before the voice, the end goes to the end of the quiet, where the word starts.
-  const onWord = !!last && air.before < quietMargin;
-  if (onWord) end = Math.max(last.start + quietMargin, last.end - air.before);
-  else if (last) end = inside(last, end);
-  else problems.push(`No measured silence before “${plain(after)}”. The pause's end uses the word timing.`);
+  let quietEnd = last;
+  let onWord = false;
+  if (last) {
+    const endPage = pageAt(last.end) ?? lastPage;
+    const resolvedEnd = resolveBreathInRun(endPage, after, last, "end", breath);
+    quietEnd = resolvedEnd.quiet;
+    onWord = air.before < quietMargin;
+    end = onWord ? Math.max(quietEnd.start + quietMargin, quietEnd.end - air.before) : inside(quietEnd, end);
+    breathNotes.end = resolvedEnd.note(end);
+  } else problems.push(`No measured silence before “${plain(after)}”. The pause's end uses the word timing.`);
   const within = (run: TimeRange | undefined) => run && { start: run.start + quietMargin, end: run.end - quietMargin };
+  const breathFound = [breathNotes.start, breathNotes.end].filter(Boolean).join(" ") || undefined;
   return { start, end, problems, plays: Math.max(0, after.start - before.end),
-    room: { start: within(first), end: onWord ? { start: last.start + quietMargin, end: onsetLimit(pageAt(last.end), last.end) } : within(last) } };
+    room: { start: within(quietStart), end: onWord && quietEnd ? { start: quietEnd.start + quietMargin, end: onsetLimit(pageAt(quietEnd.end) ?? lastPage, quietEnd.end) } : within(quietEnd) },
+    ...(retimed.length && { retimed }),
+    ...(breathFound && { breath: breathFound }) };
 }

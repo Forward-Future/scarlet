@@ -16,11 +16,14 @@ import {
   audioCrossfadeOps,
   carriesAudio,
   clipsAt,
+  clock,
   defaultTransitionDuration,
   emptyTimeline,
+  expandCutEdits,
   introducedDoubledSound,
   pictureSyncOps,
   expandSplitJoins,
+  type CutEditPlaced,
   type SplitJoinPlaced,
   type ProposedOp,
   timelineDuration,
@@ -213,6 +216,7 @@ ${OPS_DOC}`,
       const body: ProposeChangeRequest = { description, reason, noteIds, intent, autoApprove: !taskId && autoApprove === true ? true : undefined, timelineEdits, skipRender,
         ...(withdraws?.length && { withdraws }) };
       const frameChanges: FrameAdjustment[] = [];
+      let cutEdits: CutEditPlaced[] = [];
       let splitJoins: SplitJoinPlaced[] = [];
       const inset = typeof pictureLayout === "object" ? pictureLayout : undefined;
       let insetNote: string | undefined;
@@ -251,6 +255,19 @@ ${OPS_DOC}`,
           }
           v.ops = aligned;
         } else v.ops = await ripplesOnFrames(v.ops as TimelineOp[], before, frameChanges);
+        // Expand restoreCut / adjustCut ops into synced multi-track TimelineOps before splitJoin expansion.
+        if (v.ops.some(o => o.op === "restoreCut" || o.op === "adjustCut")) {
+          if (!before) throw new Error("restoreCut and adjustCut need a timeline with the cut on it.");
+          const { project } = await getProject();
+          ({ ops: v.ops, edits: cutEdits } = expandCutEdits(before, project.media, project.settings.fps, v.ops));
+          if (!timelineEdits?.length && cutEdits.length === ops.length) {
+            body.timelineEdits = cutEdits.map(e => ({
+              label: e.restored ? `Restored cut at ${clock(e.at)}` : `Adjusted cut at ${clock(e.at)}`,
+              range: { start: round3(e.range.start), end: round3(e.range.end) },
+              ...(reason && { reason }),
+            }));
+          }
+        }
         // A splitJoin step becomes the clip ops that move the sound, worked out where it falls among the others.
         if (v.ops.some(o => o.op === "splitJoin")) {
           if (!before) throw new Error("A splitJoin needs a timeline with the join on it.");
@@ -321,6 +338,7 @@ ${OPS_DOC}`,
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
       const notes = [insetNote, dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
+        cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
         layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.
       if (splitJoins.length && !result.isError) {

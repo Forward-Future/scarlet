@@ -4024,7 +4024,8 @@ it("lists a piece under a second left between two cuts until the pass changes it
   const check = async (body: Record<string, unknown>) => (await api("POST", projectsPath() + `/tasks/${pass.id}/repeat-audit`, { version, ...body })).json();
   const found = await check({});
   expect(found.shortPieces).toEqual([{ id: expect.any(String), from: 5, to: 5.6, seconds: .6, mediaId: "mic", source: { start: 6, end: 6.6 }, plays: "Wow.",
-    before: "runs right inside the browser today.", after: "Next we add sound effects and", cutBefore: 1, cutAfter: 1.4 }]);
+    before: "runs right inside the browser today.", after: "Next we add sound effects and", cutBefore: 1, cutAfter: 1.4,
+    removedBefore: "Um.", removedAfter: "Okay.", silenceBefore: .5, silenceAfter: .3 }]);
   // How short a piece plays as a stutter is the skill's pace: asked from half a second, it isn't counted.
   const shorter = await check({ piecesUnder: .5 });
   expect(shorter.shortPieces).toBeUndefined();
