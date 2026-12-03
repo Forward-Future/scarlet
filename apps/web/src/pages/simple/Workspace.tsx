@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueOrder, queueWaits, locatedSpot, requestText, steerTargets, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
+import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, steerTargets, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
 import { recordEditReview, recordEditReviews } from "../../lib/editReviews";
@@ -106,6 +106,23 @@ function pendingSpotLabel(task: Task): string {
   const stripped = raw.replace(/^\d+:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*[–-]\s*\d+:\d{2}(?::\d{2})?(?:\.\d+)?)?\s+/, "").trim();
   if (!stripped) return raw || "New edit";
   return `${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}`;
+}
+/** How long a request nothing holds back reads "Starting…" before it says it waits for an agent to be free. */
+export const STARTING_MS = 15_000;
+/** Why a request waits for the one it starts after, said after its name ("Starts after 2:44, which …"). */
+function holdReason(hold: QueueHold, wholeAhead: boolean): string {
+  switch (hold.why) {
+    case "same-edit": return ", which is about the same edit";
+    case "same-thread": return ", which it follows on from";
+    case "nearby": return hold.running ? ", which is working close by" : ", which is close by";
+    case "whole-video": return !wholeAhead ? ", since this one is about the whole video"
+      : hold.running ? ", which is working on the whole video" : ", which is about the whole video";
+  }
+}
+/** A request's words cut to a short name, for "Starts after “Tighten the pacing…”". */
+function shortName(text: string, max = 28): string {
+  const words = text.trim().replace(/\s+/g, " ");
+  return `“${words.length > max ? `${words.slice(0, max - 1).trimEnd()}…` : words}”`;
 }
 /** The narrowest the chat stays usable at. */
 const SIMPLE_RAIL_MIN = 320;
@@ -2949,6 +2966,57 @@ export function Workspace() {
   }), [queued, tasks, changes, threadEdits, threadTimeline.rejected, threads, pass, passThread, allCalls, passEditNo, callNo, footage, focusThread?.id, rail, railVersion, media, listening, reviewingEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   const queueWaitsOn = !editingPaused && queued[0] ? waitsOnEditor(queued[0]) : undefined;
   const nextQueuedId = !editingPaused && queued[0] && !queueWaitsOn ? queued[0].id : undefined;
+  /**
+   * Where a queued request stands, said in place of a bare "Up next" (the editor asked on 2026-12-03: a fix at 3:04 read
+   * "Up next" in the chat and in Working with nothing saying why it hadn't started). Held behind another request, it
+   * names that one and why they take turns: `word` for the row in Working ("After 2:44"), `line` for under its bubble
+   * ("Starts after 2:44, which is working on the whole video"). With nothing holding it, it is "Starting…", and once
+   * that has lasted, "Waiting for an agent": every agent that could run it is busy. What waits on the editor is said
+   * as before.
+   */
+  const holdOf = useMemo(() => queueHolds(tasks, changes, queueMapSpot), [tasks, changes, queueMapSpot]);
+  const [queueNow, setQueueNow] = useState(() => Date.now());
+  const startingUntil = (task: Task) => Date.parse(task.createdAt ?? "") + STARTING_MS;
+  const placeOf = (task: Task): { time?: string; name: string } => {
+    const spot = pendingSpotTasks.find(p => p.task.id === task.id);
+    const at = spot ? (spot.range ?? spot.original).start : locatedSpot(task)?.start;
+    if (at !== undefined) return { time: clockLabel(at), name: clockLabel(at) };
+    const named = cutName(task.context);
+    return { name: named ?? shortName(pendingSpotLabel(task)) };
+  };
+  const queueStatus = (task: Task): { word: string; line: string } | undefined => {
+    if (editingPaused || task.state !== "queued") return undefined;
+    const hold = holdOf(task);
+    if (hold) {
+      const place = placeOf(hold.task);
+      const wholeAhead = !locatedSpot(hold.task) && hold.task.context.editIndex === undefined && hold.task.context.cutIndex === undefined;
+      const line = `Starts after ${place.name}${holdReason(hold, wholeAhead)}`;
+      // A row names the time it starts after. Following on in its own conversation, or behind a request with no one
+      // place, it keeps the queue's words: the line under its bubble and the row's tip say the rest.
+      const next = nextQueuedId === task.id ? "Up next" : "Queued";
+      return { word: place.time && hold.why !== "same-thread" ? `After ${place.time}` : next, line };
+    }
+    // Waiting on the editor, or held while its words are in the message box to change: said as before.
+    if (waitFor(task) || (task.rewordingUntil && Date.parse(task.rewordingUntil) > queueNow)) return undefined;
+    return queueNow < startingUntil(task) ? { word: "Starting…", line: "Starting…" }
+      : { word: "Waiting for an agent", line: "Waiting for an agent to be free" };
+  };
+  // "Starting…" turns to "Waiting for an agent" when its time is up, with nothing else changing to redraw it.
+  const nextStartingEnd = queued.reduce<number | undefined>((soonest, task) => {
+    if (editingPaused || holdOf(task) || waitFor(task)) return soonest;
+    const end = startingUntil(task);
+    return end > queueNow && (soonest === undefined || end < soonest) ? end : soonest;
+  }, undefined);
+  useEffect(() => {
+    if (nextStartingEnd === undefined) return;
+    const timer = window.setTimeout(() => setQueueNow(Date.now()), Math.max(0, nextStartingEnd - Date.now()) + 50);
+    return () => window.clearTimeout(timer);
+  }, [nextStartingEnd]);
+  const queuedWord = (taskId: string) => {
+    const task = queued.find(t => t.id === taskId);
+    return task && queueStatus(task)?.word;
+  };
+  const queueStatusKey = queued.map(t => `${t.id}:${queueStatus(t)?.line ?? ""}`).join("|");
   // Newly submitted localized spot/range requests appear in Working in the Edits column while queued or running,
   // so the editor sees and can highlight or stop them without leaving an older edit selected.
   const taskEvents = useProjectStore(s => s.current?.taskEvents);
@@ -2969,9 +3037,10 @@ export function Workspace() {
     const rows: RailRow[] = pendingSpotTasks.map(({ task, original, range }) => {
       const display = range ?? original;
       const busy = isWorking(task.state);
+      const held = busy ? undefined : queueStatus(task);
       const status = busy
         ? (handedOffAt(task) ?? "Working…")
-        : editingPaused ? undefined : nextQueuedId === task.id ? "Up next" : "Queued";
+        : editingPaused ? undefined : held?.word ?? (nextQueuedId === task.id ? "Up next" : "Queued");
       const fullText = requestText(task).trim();
       const label = pendingSpotLabel(task);
       const events = busy ? taskEvents?.[task.id] : undefined;
@@ -3008,7 +3077,7 @@ export function Workspace() {
         version: 0,
         tipText: fullText || label,
         tipMeta: display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start),
-        tipDetail: liveStep,
+        tipDetail: liveStep ?? (held && held.line !== held.word ? held.line : undefined),
         logControl: "open-edit",
         logLabel: "Working edit",
         open: range ? () => openPendingSpotRef.current(task.id, range) : undefined,
@@ -3023,7 +3092,7 @@ export function Workspace() {
       rows,
       listLoaded: true,
     });
-  }, [rail, pendingSpotTasks, editingPaused, nextQueuedId, handedOffAt, taskEvents, ordered.length, rootOf, activePendingSpot?.task.id]);
+  }, [rail, pendingSpotTasks, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, taskEvents, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => rail.report("__pending_spots__"), [rail]);
   // Exporting is the next step once the video has edits and nothing waits: no question, no pass, no flagged edit the
   // editor hasn't decided, and no request Scarlet is on or has waiting its turn. The header's Export is white until
@@ -3089,7 +3158,7 @@ export function Workspace() {
   // has one.
   const answering = activeAskedTask && (!agentContext || agentContext === "whole") ? activeAskedTask.id : undefined;
   const firstQuestionId = (thread: Thread) => questions.find(q => thread.tasks.some(x => x.id === q.id))?.id ?? thread.question?.id;
-  const chatActionsNow: ChatActions = { ...actions, answering, firstQuestionId, waitsOn, ...(nextQueuedId && { nextQueuedId }),
+  const chatActionsNow: ChatActions = { ...actions, answering, firstQuestionId, waitsOn, queuedWord, ...(nextQueuedId && { nextQueuedId }),
     spotlightReplyId: spotlight?.replyId, openReplyEdits };
   // The turns are drawn again only when what they draw from the actions changes: a value, the pass, or what `waitsOn`
   // (for a request in line) and `cutName` (for a request about one cut or edit) answer for the requests there are.
@@ -3101,6 +3170,7 @@ export function Workspace() {
     }).join("|"),
     requestTasks.filter(t => !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined))
       .map(t => cutName(t.context) ?? "").join("|"),
+    queueStatusKey,
   ]);
   // The queued request whose words are in the message box to change, and the words as they stand there. Scarlet
   // doesn't start it meanwhile. A message being written waits, and is in the box again once these words are done.
@@ -3442,10 +3512,11 @@ export function Workspace() {
   // Steer: a request that waits behind the one Scarlet is on can send its words into that run now. Until the run hears
   // them, its line says so.
   const steerInto = editingPaused || !queued.length ? undefined : steerTargets(tasks, changes, id => changes.find(change => change.id === id), queueMapSpot);
-  const steerItems = !steerInto ? queuedItems : queuedItems.map(item => {
+  const steerItems = queuedItems.map(item => {
     const task = queued.find(t => t.id === item.id);
-    const run = task && steerInto(task);
-    return run ? { ...item, steer: task.steeringInto === run.id ? "steering" as const : "ready" as const } : item;
+    const run = task && steerInto?.(task);
+    const status = task && queueStatus(task)?.line;
+    return { ...item, ...(status && { status }), ...(run && { steer: task.steeringInto === run.id ? "steering" as const : "ready" as const }) };
   });
   const steer = (id: string) => void queueAction(steerTask(id)).catch(() => {});
   const stopWorking = (taskIds: readonly string[], queuedOnly = false) => {

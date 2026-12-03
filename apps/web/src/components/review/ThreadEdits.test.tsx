@@ -190,6 +190,11 @@ it("labels queued revisions Up next when next in line, Queued otherwise, and Rev
   expect(revisionWord({ id: "t1", state: "running" }, { rejecting: true })).toBe("Rejecting…");
   expect(revisionWord({ id: "t1", state: "running" }, { adding: true })).toBe("Adding…");
   expect(revisionWord({ id: "t1", state: "queued" }, { adding: true })).toBe("Queued");
+  // What the queue says of it wins while it waits: what it starts after, or that it is starting.
+  const queuedWord = (id: string) => id === "t1" ? "After 2:44" : undefined;
+  expect(revisionWord({ id: "t1", state: "queued" }, { nextQueuedId: "t1", queuedWord })).toBe("After 2:44");
+  expect(revisionWord({ id: "t2", state: "queued" }, { nextQueuedId: "t2", queuedWord })).toBe("Up next");
+  expect(revisionWord({ id: "t1", state: "running" }, { queuedWord })).toBe("Revising…");
 });
 
 it("says Needs your answer, not Revising…, while the request about a cut or edit waits on the editor's answer", () => {

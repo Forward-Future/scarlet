@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
-import { mapSpotAcrossTimelines, queueOrder, queueWait, queueWaits, requestTargetKey, steerTargets, taskSpotRange } from "./taskQueue.js";
+import { mapSpotAcrossTimelines, queueHolds, queueOrder, queueWait, queueWaits, requestTargetKey, steerTargets, taskSpotRange } from "./taskQueue.js";
 import type { Task } from "./tasks.js";
 
 const task = (id: string, state: Task["state"], minute: number, context: Partial<Task["context"]> = {}): Task => ({
@@ -392,4 +392,34 @@ it("maps spots across saved versions so non-overlapping work stays parallel whil
   const farFootage = { ...task("far", "queued", 2, { time: 300, end: 302, version: "v3" }), kind: "note" as const };
   expect(queueWait(sameFootage, [first, sameFootage], [], mapSpot)).toEqual({ kind: "run", task: first });
   expect(queueWait(farFootage, [first, farFootage], [], mapSpot)).toBeUndefined();
+});
+
+it("names the request a queued one is held behind, and why they take turns", () => {
+  // 2026-12-03: three spot requests, the second turned into a check of the whole video; the third read only "Up next".
+  const wipes = task("wipes", "running", 0);
+  const highlight = task("highlight", "running", 1, { time: 155 });
+  const typo = task("typo", "queued", 2, { time: 184 });
+  const captions = task("captions", "queued", 3);
+  const all = [wipes, highlight, typo, captions];
+  const holds = queueHolds(all, []);
+  // A spot request runs beside a whole-video run that hasn't touched it, and beside a spot 30 s away.
+  expect(holds(typo)).toBeUndefined();
+  // Two requests about the whole video take turns.
+  expect(holds(captions)).toEqual({ task: wipes, why: "whole-video", running: true });
+  // A spot close by waits for the one Scarlet is on.
+  const near = task("near", "queued", 4, { time: 158 });
+  expect(queueHolds([highlight, near], [])(near)).toEqual({ task: highlight, why: "nearby", running: true });
+  // A reply in a thread follows on from the run in it.
+  const reply = task("reply", "queued", 5, { threadId: "highlight", time: 400 });
+  expect(queueHolds([highlight, reply], [])(reply)).toEqual({ task: highlight, why: "same-thread", running: true });
+  // Two requests about one applied edit keep their order.
+  const first = task("first", "running", 0, { changeId: "A", editIndex: 0 });
+  const second = task("second", "queued", 1, { threadId: "u", changeId: "A", editIndex: 0 });
+  expect(queueHolds([first, second], [])(second)).toEqual({ task: first, why: "same-edit", running: true });
+  // Behind earlier requests in line, it names the last one it takes turns with.
+  const one = task("one", "queued", 1), two = task("two", "queued", 2), three = task("three", "queued", 3);
+  expect(queueHolds([one, two, three], [])(three)).toEqual({ task: two, why: "whole-video", running: false });
+  expect(queueHolds([one, two, three], [])(one)).toBeUndefined();
+  // Started or finished requests are held by nothing.
+  expect(holds(wipes)).toBeUndefined();
 });

@@ -409,7 +409,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const revisingNow = revising(shown) ?? rowEdits.map(revising).find(r => !!r && isWorking(r.state)) ?? rowEdits.map(revising).find(Boolean);
       const isRevising = !!revisingNow;
       const busy = !!revisingNow && isWorking(revisingNow.state);
-      const word = revisionWord(revisingNow, { rejecting: rowEdits.some(rejecting), adding: rowEdits.some(adding), nextQueuedId: actions.nextQueuedId });
+      const word = revisionWord(revisingNow, { rejecting: rowEdits.some(rejecting), adding: rowEdits.some(adding), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord });
       const workingStatus = busy ? (handedOffAt(revisingNow) ?? word) : word;
       const revisingTaskIds = [...new Set(rowEdits.flatMap(e => {
         const r = revising(e);

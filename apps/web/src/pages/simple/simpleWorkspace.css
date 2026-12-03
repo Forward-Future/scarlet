@@ -192,6 +192,8 @@
 [data-workspace] .queue-foot { display: flex; align-items: center; gap: 2px; min-height: 20px; }
 /* The foot keeps a steady height for the queue controls and status label. */
 [data-workspace] .queue-next { width: auto; margin-left: 4px; color: var(--color-dim); white-space: nowrap; }
+/* What a request starts after, and why, can run longer than its foot: it wraps under itself, right-aligned. */
+[data-workspace] .queue-next.is-held { flex: 0 1 auto; min-width: 0; white-space: normal; text-align: right; line-height: 1.35; }
 [data-workspace] .queue-next.is-waiting,
 [data-workspace] .queue-paused { color: var(--color-warn); }
 [data-workspace] .queue-waits-go { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }

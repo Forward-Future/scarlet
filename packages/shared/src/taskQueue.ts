@@ -34,6 +34,19 @@ export type QueueWait =
   | { kind: "ahead"; count: number }
   | { kind: "review"; change: Change };
 
+/**
+ * Why two requests take turns: they're about the same cut or edit, one follows on from the other in the same
+ * conversation, they're about spots close together on the timeline, or one of them is about the whole video.
+ */
+export type TurnReason = "same-edit" | "same-thread" | "nearby" | "whole-video";
+
+/**
+ * The request a queued one is held behind, and why: the run Scarlet is on that it takes turns with (`running`), else
+ * the earlier request in line it takes turns with. Undefined when no other request holds it, waiting on the editor
+ * included; `queueWaits` says that.
+ */
+export type QueueHold = { task: Task; why: TurnReason; running: boolean };
+
 /** A run that was interrupted carries on under a new task. Both are the same run. */
 export function sameRun(a: Pick<QueueTask, "id" | "resumeRootId">, b: Pick<QueueTask, "id" | "resumeRootId"> | undefined): boolean {
   return !!b && (a.resumeRootId ?? a.id) === (b.resumeRootId ?? b.id);
@@ -252,7 +265,7 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
  * A call's revision saves into its pass, so it takes turns with any request in the pass's thread (the run still
  * making the pass, or a reply to it) and works beside a request about the whole video in another thread. Two requests
  * about the whole video, and two about the same cut or edit, keep the order they were asked in. What counts as the
- * same cut or edit comes from requestTargetKey.
+ * same cut or edit comes from requestTargetKey. Says why they take turns (`TurnReason`), or undefined when they don't.
  */
 function takeTurns<T extends QueueTask, C extends QueueChange>(
   a: T, aKey: string | undefined, aSpot: TimedSpot | undefined,
@@ -261,31 +274,28 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   changes: readonly C[],
   changeById: (id: string) => EditLineage | undefined,
   mapSpot?: SpotRangeMapper,
-): boolean {
-  if (aKey !== undefined && bKey !== undefined) return aKey === bKey;
+): TurnReason | undefined {
+  const sameThread = threadOfRequest(a) === threadOfRequest(b);
+  if (aKey !== undefined && bKey !== undefined) return aKey === bKey ? "same-edit" : undefined;
   if (aSpot !== undefined && bSpot !== undefined) {
-    return threadOfRequest(a) === threadOfRequest(b) || rangesConflict(aSpot, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot);
+    return sameThread ? "same-thread" : rangesConflict(aSpot, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot) ? "nearby" : undefined;
   }
-  if (aKey === undefined && bKey === undefined && aSpot === undefined && bSpot === undefined) return true;
-  if (aKey !== undefined && bSpot !== undefined) {
-    if (threadOfRequest(a) === threadOfRequest(b)) return true;
-    const range = taskTimelineRange(a, changeById);
-    return !!range && rangesConflict(range, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot);
-  }
-  if (bKey !== undefined && aSpot !== undefined) {
-    if (threadOfRequest(a) === threadOfRequest(b)) return true;
-    const range = taskTimelineRange(b, changeById);
-    return !!range && rangesConflict(range, aSpot, SPOT_CONFLICT_MARGIN_S, mapSpot);
+  if (aKey === undefined && bKey === undefined && aSpot === undefined && bSpot === undefined) return "whole-video";
+  if ((aKey !== undefined && bSpot !== undefined) || (bKey !== undefined && aSpot !== undefined)) {
+    if (sameThread) return "same-thread";
+    const [edit, spot] = aKey !== undefined ? [a, bSpot!] : [b, aSpot!];
+    const range = taskTimelineRange(edit, changeById);
+    return range && rangesConflict(range, spot, SPOT_CONFLICT_MARGIN_S, mapSpot) ? "nearby" : undefined;
   }
   if (aKey !== undefined || bKey !== undefined) {
-    const [one, key, whole] = aKey !== undefined ? [a, aKey, b] : [b, bKey!, a];
+    const key = aKey ?? bKey!;
     const [kind] = JSON.parse(key) as ["call" | "edit", ...unknown[]];
-    return kind === "call" && threadOfRequest(one) === threadOfRequest(whole);
+    return kind === "call" && sameThread ? "same-thread" : undefined;
   }
   const [spotTask, spotRange, whole] = aSpot !== undefined ? [a, aSpot, b] : [b, bSpot!, a];
-  if (threadOfRequest(spotTask) === threadOfRequest(whole)) return true;
-  if (spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user") return true;
-  return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot);
+  if (sameThread) return "same-thread";
+  if (spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user") return "whole-video";
+  return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot) ? "whole-video" : undefined;
 }
 
 /** The thread a request belongs to; a resumed run keeps its first run's thread. */
@@ -345,7 +355,9 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
   };
   const others = (task: T, other: T) => task.id !== other.id && task.projectId === other.projectId
     && (task.context.branch ?? "main") === (other.context.branch ?? "main")
-    && takeTurns(task, keyOf(task), spotOf(task), other, keyOf(other), spotOf(other), tasksById, changes, lookup, mapSpot);
+    && !!turnReason(task, other);
+  const turnReason = (task: T, other: T) =>
+    takeTurns(task, keyOf(task), spotOf(task), other, keyOf(other), spotOf(other), tasksById, changes, lookup, mapSpot);
   // A pass's calls hold back requests built on the video before they're decided. An applied edit's revision isn't one:
   // the pass's cuts are anchored in the footage and carry onto the video it leaves, one at a time, as the editor's own
   // put-backs do, and a cut whose footage it changed goes back to Scarlet for a new look.
@@ -363,7 +375,7 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
     return prior ? { reason: "earlier_request", id: prior.id } as const : undefined;
   };
 
-  return { active, queued, holding, ahead, running, blocker,
+  return { active, queued, holding, ahead, running, blocker, turnReason,
     canClaim: (task: T, remaining?: readonly T[]) => blocker(task, remaining) === undefined };
 }
 
@@ -411,6 +423,22 @@ export function queueWaits(tasks: readonly Task[], changes: readonly Change[], m
   return task => {
     if (!answers.has(task)) answers.set(task, wait(task));
     return answers.get(task);
+  };
+}
+
+/**
+ * The request each queued request is held behind, for one snapshot, with why they take turns. It says which request
+ * the editor's waits for, as "Starts after 2:44, which is working on the whole video", instead of a bare "Up next".
+ */
+export function queueHolds(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): (task: Task) => QueueHold | undefined {
+  const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
+  return task => {
+    if (task.state !== "queued" || !editsVideo(task)) return undefined;
+    const run = policy.running(task);
+    if (run) return { task: run, why: policy.turnReason(task, run) ?? "whole-video", running: true };
+    // The last of those ahead of it it takes turns with: it starts once that one has.
+    const prior = [...policy.queued].reverse().find(other => policy.ahead(task, other));
+    return prior ? { task: prior, why: policy.turnReason(task, prior) ?? "whole-video", running: false } : undefined;
   };
 }
 
