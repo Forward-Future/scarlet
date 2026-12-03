@@ -1071,11 +1071,17 @@ describe("render", () => {
     const high = await renderFullCached(project, timeline, cache, path.join(dir, "high.mp4"),
       { mediaRoot: dir, quality: "delivery", hwaccel: "none" });
     expect(high.reused).toBe(0);
-    expect(await audioRate(path.join(dir, "high.mp4"))).toBeLessThan(220_000);
+    const highRate = await audioRate(path.join(dir, "high.mp4"));
+    expect(highRate).toBeGreaterThan(190_000);
     // A compressed export takes 128 kb/s sound, so each level's file differs from the next.
     await renderFullCached(project, timeline, cache, path.join(dir, "compressed.mp4"),
       { mediaRoot: dir, quality: "preview", exportHeight: 72, hwaccel: "none" });
     expect(await audioRate(path.join(dir, "compressed.mp4"))).toBeLessThan(150_000);
+    // The player's preview is what the editor judges the sound by, so it sounds as the High export does.
+    await renderFullCached(project, timeline, cache, path.join(dir, "preview.mp4"), { mediaRoot: dir, quality: "preview", hwaccel: "none" });
+    expect(await audioRate(path.join(dir, "preview.mp4"))).toBeGreaterThan(highRate * 0.95);
+    await renderRange(project, timeline, { start: 0, end: 1.6 }, path.join(dir, "window.mp4"), { mediaRoot: dir, quality: "preview", hwaccel: "none" });
+    expect(await audioRate(path.join(dir, "window.mp4"))).toBeGreaterThan(highRate * 0.9);
   });
 
   it("shows a delayed camera only during its picture stream and preserves the earlier sound", async () => {

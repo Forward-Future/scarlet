@@ -197,7 +197,7 @@ export async function renderRange(
     "-pix_fmt", pixelFormat,
     "-r", fnum(settings.fps),
     ...(opts.pictureOnly ? [] : [
-      "-c:a", "aac", "-b:a", quality === "delivery" ? PROGRAM_AUDIO_BITRATE : COMPRESSED_AUDIO_BITRATE,
+      "-c:a", "aac", "-b:a", quality === "preview" && opts.exportHeight !== undefined ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE,
       "-ar", String(settings.sampleRate), "-ac", String(settings.audioChannels),
     ]),
     ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),

@@ -114,7 +114,7 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
   // The whole video's loudness, in a part of it too, so the part sounds as the player plays it.
   timeline = await resolveLoudness(project, timeline, cacheDir, opts);
   const audible = audibleTimeline(timeline, media);
-  const bitrate = opts.best ? BEST_AUDIO_BITRATE : opts.quality === "preview" ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE;
+  const bitrate = opts.best ? BEST_AUDIO_BITRATE : opts.quality === "preview" && opts.exportHeight !== undefined ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE;
   const { sampleRate, audioChannels } = project.settings;
   const masterEffects = masterSoundEffects(timeline);
   // A part of the video is mixed from a little before it, so the effects on the whole mix start it as the whole video has them.
