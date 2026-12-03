@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
-import { execFile } from "node:child_process";
 import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture } from "./index.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { frameRuns } from "./graphic.js";
@@ -231,16 +230,21 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
   });
 
   it("draws a PDF's pages for a model that can't open the file, and leaves out pages past its end", async () => {
-    const html = path.join(dir, "guide.html");
-    await fs.writeFile(html, `<h1 style="color:#d00">Brand guide</h1><div style="page-break-after:always"></div><h1>Lower thirds</h1>`);
+    // Two pages, the first with a red heading.
+    const page = (text: string, color: string) => `BT /F1 32 Tf ${color} rg 72 700 Td (${text}) Tj ET`;
+    const stream = (body: string) => `<< /Length ${body.length} >>\nstream\n${body}\nendstream`;
+    const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+      ...[6, 7].map(contents => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents ${contents} 0 R >>`),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>", stream(page("Brand guide", "0.87 0 0")), stream(page("Lower thirds", "0 0 0"))];
+    let body = "%PDF-1.4\n";
+    const offsets = objects.map((object, i) => {
+      const at = body.length;
+      body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+      return at;
+    });
+    const xref = offsets.map(at => `${String(at).padStart(10, "0")} 00000 n \n`).join("");
     const pdf = path.join(dir, "guide.pdf");
-    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-print-"));
-    try {
-      // As Scarlet starts it: otherwise Chrome on a Mac waits on the keychain and its own background services.
-      const quiet = ["--no-first-run", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--password-store=basic", "--use-mock-keychain"];
-      await new Promise<void>((resolve, reject) => execFile(findChrome(), ["--headless=new", ...quiet, "--no-pdf-header-footer", `--user-data-dir=${profile}`, `--print-to-pdf=${pdf}`, html], error => error ? reject(error) : resolve()));
-    // On Windows Chrome's helpers can hold its log a moment after it exits.
-    } finally { await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined); }
+    await fs.writeFile(pdf, `${body}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`);
     expect(pdfPageCount(await fs.readFile(pdf))).toBe(2);
     const { pageCount, pages } = await renderPdfDocument(pdf, [3, 2, 1, 1], { width: 400 });
     expect(pageCount).toBe(2);
