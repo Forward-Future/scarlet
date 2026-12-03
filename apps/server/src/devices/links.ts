@@ -8,8 +8,8 @@ import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedD
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { DeviceId, Hello, forwardHeaders, readReply, send } from "./transport.js";
+import { conflict, forbidden, HttpError, notFound } from "../errors.js";
+import { DeviceId, Hello, forwardHeaders, readBoundedJson, readReply, send } from "./transport.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
 import { DeviceHandoffs } from "./handoff.js";
@@ -29,20 +29,7 @@ const errorResponse = (err: unknown) => Response.json({ error: {
   message: err instanceof Error ? err.message : "The computer couldn’t complete the request.",
 } }, { status: err instanceof HttpError ? err.status : 400 });
 
-async function smallJson(req: Request) {
-  const reader = req.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  if (!reader) throw badRequest("device_request", "Missing request.");
-  for (;;) {
-    const part = await reader.read();
-    if (part.done) break;
-    bytes += part.value.length;
-    if (bytes > 8192) { await reader.cancel(); throw badRequest("device_request", "Request is too large."); }
-    chunks.push(part.value);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString());
-}
+const smallJson = (req: Request) => readBoundedJson(req, 8192);
 
 export function jsonRequest(value: unknown): RequestInit {
   return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
@@ -53,11 +40,12 @@ function plainPath(path: string) {
     !path.split("?")[0]!.split("/").some(s => s === "." || s === "..");
 }
 
-// Only workspace operations cross a link. Signing in, credentials, host registration, filesystem paths and the other
-// computer's own links are owned by its local desktop session.
+// Only workspace operations cross a link. Signing in, credentials, host registration, filesystem paths, YouTube
+// publishing, global skill/style mutations, and the other computer's own links are owned by its local desktop session.
 function workspaceRoute(path: string, method: string) {
   if (!plainPath(path)) return false;
-  if (/\/(?:expand-paths|relink|import-file|import-frame|eval-export)(?:\/|$)/.test(path)) return false;
+  if (/\/(?:expand-paths|relink|import-file|import-frame|eval-export|youtube)(?:\/|$)/.test(path)) return false;
+  if (/^\/api\/projects\/[^/]+\/(?:learnings\/[^/]+\/approve|tasks\/[^/]+\/(?:skill|skill-edit|style-guide-edit|style-guide-preview-backdrop))(?:\/|$)/.test(path)) return false;
   if (/^\/api\/(?:projects|media|tasks|changes|notes|renders|threads|speech|transcripts)(?:\/|$)/.test(path)) return true;
   return method === "GET" && /^\/api\/(?:auth\/me|hosts|settings|storage|skills|style-guides|transitions|luts|exports|activity|usage)(?:\/|$)/.test(path);
 }
@@ -102,7 +90,8 @@ export interface LinkOptions {
  * projects, open them live, move them and share the library. Nothing is reachable while this computer is signed out.
  */
 export class DeviceLinks {
-  readonly id: string;
+  private deviceId: string;
+  get id(): string { return this.deviceId; }
   readonly name: string;
   readonly moves: ProjectMoves;
   readonly library: SharedLibrary;
@@ -128,7 +117,7 @@ export class DeviceLinks {
       CREATE TABLE IF NOT EXISTS device_peers (id TEXT PRIMARY KEY, node TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         removed INTEGER NOT NULL DEFAULT 0, projects TEXT, seen INTEGER NOT NULL DEFAULT 0)`);
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
-    this.id = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
+    this.deviceId = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
     this.name = options.name ?? computerName();
     if (options.net !== undefined) this.factory = options.net ?? undefined;
     else {
@@ -226,7 +215,9 @@ export class DeviceLinks {
 
   async signOut() {
     try { await this.net?.logout(); } catch (e) { this.ctx.log("[devices] sign-out: " + (e as Error).message); }
-    this.ctx.db.prepare("UPDATE device_link SET signed_in=0").run();
+    const nextId = randomUUID();
+    this.ctx.db.prepare("UPDATE device_link SET signed_in=0, id=?").run(nextId);
+    this.deviceId = nextId;
     this.stop();
     return this.view();
   }
@@ -283,9 +274,12 @@ export class DeviceLinks {
     db.transaction(() => {
       // A computer removed here stays out until it signs in again, which gives it a new place in the account.
       if (this.rowByNode(node)?.removed) throw forbidden();
+      // Never let a different Tailscale node claim an existing or previously removed peer's device ID.
+      const existingById = this.row(hello.id);
+      if (existingById && (existingById.node !== node || existingById.removed)) throw forbidden();
       db.prepare("DELETE FROM device_peers WHERE node=? AND id<>?").run(node, hello.id);
       db.prepare(`INSERT INTO device_peers(id,node,name,seen) VALUES(?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET node=excluded.node, name=excluded.name, seen=excluded.seen, removed=0`).run(hello.id, node, hello.name, Date.now());
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name, seen=excluded.seen WHERE node=excluded.node AND removed=0`).run(hello.id, node, hello.name, Date.now());
     })();
   }
 
@@ -382,7 +376,7 @@ export class DeviceLinks {
       this.sockets.set(socket, node!);
       socket.once("close", () => this.sockets.delete(socket));
       bridge(socket, head, httpRequest({ host: "127.0.0.1", port: this.localPort, path: "/ws",
-        headers: { ...upgradeHeaders(req), authorization: "Bearer " + accessToken(this.ctx) } }));
+        headers: { ...upgradeHeaders(req), authorization: "Bearer " + accessToken(this.ctx), "x-scarlet-peer": "1" } }));
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -409,10 +403,15 @@ export class DeviceLinks {
     }
     if (url.pathname === "/move/start" && req.method === "POST") {
       const body = z.object({ projectId: z.string(), destination: DeviceId }).parse(await smallJson(req));
+      if (body.destination !== peerId) throw forbidden("Projects can only be moved to the computer requesting the move.");
       return Response.json(this.moves.start(body.projectId, body.destination), { status: 202 });
     }
-    if (url.pathname === "/move/status" && req.method === "GET") return Response.json({ moves: this.moves.list() });
-    if (url.pathname.startsWith("/move/cancel/") && req.method === "POST") return Response.json(this.moves.cancel(DeviceId.parse(url.pathname.split("/").pop())));
+    if (url.pathname === "/move/status" && req.method === "GET") {
+      return Response.json({ moves: this.moves.list().filter(m => m.destination === peerId) });
+    }
+    if (url.pathname.startsWith("/move/cancel/") && req.method === "POST") {
+      return Response.json(this.moves.cancel(DeviceId.parse(url.pathname.split("/").pop()), peerId));
+    }
     if (url.pathname.startsWith("/move/")) return this.moves.receive(peerId, url.pathname, req);
     if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
@@ -420,14 +419,20 @@ export class DeviceLinks {
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
     if (!workspaceRoute(url.pathname, req.method)) throw forbidden("This belongs to the other computer’s own settings.");
     if (/\/attachments$/.test(url.pathname) && req.method === "POST" && !req.headers.get("content-type")?.startsWith("multipart/form-data")) throw forbidden();
-    if (/\/media\/import$/.test(url.pathname) && req.method === "POST" && (await req.clone().json() as { path?: string }).path !== undefined)
-      throw forbidden("Choose footage on the computer that holds it.");
     url.searchParams.delete("token");
     let body: RequestInit["body"] = req.body;
     const headers = forwardHeaders(req.headers);
+    if (/\/media\/import$/.test(url.pathname) && req.method === "POST") {
+      const input = await readBoundedJson(req, 64 * 1024) as { path?: unknown };
+      if (input && typeof input === "object" && input.path !== undefined) {
+        throw forbidden("Choose footage on the computer that holds it.");
+      }
+      body = JSON.stringify(input);
+      delete headers["content-length"];
+    }
     if (/^\/api\/projects\/[\w-]+\/renders$/.test(url.pathname) && req.method === "POST") {
-      const input = await req.json() as { export?: { deviceId: string } };
-      if (input.export) input.export.deviceId = peerId;
+      const input = await readBoundedJson(req, 256 * 1024) as { export?: { deviceId: string } };
+      if (input && typeof input === "object" && input.export && typeof input.export === "object") input.export.deviceId = peerId;
       body = JSON.stringify(input);
       delete headers["content-length"];
     }

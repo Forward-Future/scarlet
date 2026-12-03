@@ -29,6 +29,7 @@ if (args.includes("-J")) {
   if (url.includes("pyi-full")) { console.error("[PYI-22852:ERROR] Failed to extract entry: Cryptodome\\\\Cipher\\\\_raw_aes.pyd"); process.exit(1); }
   if (url.includes("enospc")) { console.error("ERROR: unable to write data: [Errno 28] No space left on device"); process.exit(1); }
   if (url.includes("list")) { console.log(JSON.stringify({ _type: "playlist", entries: [] })); process.exit(0); }
+  if (url.includes("inside-sub")) { console.log(JSON.stringify({ title: "Inside sub", webpage_url: url, formats: [{ url: "https://example.com/video.mp4" }], subtitles: { en: [{ url: "http://127.0.0.1:4317/sub.vtt" }] } })); process.exit(0); }
   if (url.includes("inside")) { console.log(JSON.stringify({ title: "Inside", webpage_url: url, formats: [{ url: "http://192.168.1.20/video.mp4" }] })); process.exit(0); }
   console.log(JSON.stringify({ title: "Agents at work", channel: "The Ledger", duration: url.includes("long") ? 7200 : 90, upload_date: "20261102", license: "Creative Commons Attribution license (reuse allowed)",
     webpage_url: url.includes("slow") ? url : "https://example.com/watch?v=agents", width: 1920, height: 1080, language: "en", is_live: url.includes("live"),
@@ -81,6 +82,7 @@ describe("captions", () => {
     expect(captionTrack({ subtitles: { ja: [] }, automatic_captions: { fr: [], en: [] } })).toEqual({ language: "en", automatic: true });
     expect(captionTrack({ subtitles: { ja: [] }, automatic_captions: { fr: [] } })).toEqual({ language: "ja", automatic: false });
     expect(captionTrack({ subtitles: { live_chat: [] }, automatic_captions: { fr: [] } })).toBeUndefined();
+    expect(captionTrack({ subtitles: { "--exec": [], "-en": [], "../escape": [], "en.*": [] }, automatic_captions: {} })).toBeUndefined();
   });
 });
 
@@ -116,7 +118,7 @@ describe("videos from the web", () => {
     const more = await (await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=agents", captionsFrom: captions.next })).json() as { captions: { text: string; next?: number } };
     expect(more.captions.text.startsWith(`${captions.next} running a task, line ${captions.next! - 5}`)).toBe(true);
     expect(calls().map(args => args.includes("-J") ? "read" : args.includes("--skip-download") ? "captions" : "part")).toEqual(["read", "captions"]);
-    expect(calls()[0]).toEqual(expect.arrayContaining(["--ignore-config", "--no-playlist", "--", "https://example.com/watch?v=agents"]));
+    expect(calls()[0]).toEqual(expect.arrayContaining(["--ignore-config", "--no-playlist", "--proxy", expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/), "--", "https://example.com/watch?v=agents"]));
 
     const silent = await (await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=silent" })).json() as { video: { title: string }; captions?: unknown };
     expect([silent.video.title, silent.captions]).toEqual(["Agents at work", undefined]);
@@ -152,6 +154,7 @@ describe("videos from the web", () => {
     expect(await said({ url: "https://example.com/list" })).toEqual([400, "bad_url", "That address is a list of videos. Give the address of one video."]);
     expect(await said({ url: "https://example.com/live" })).toEqual([400, "bad_url", "That video is live. Only a finished video can be used."]);
     expect((await said({ url: "https://example.com/inside" })).slice(0, 2)).toEqual([400, "bad_url"]);
+    expect((await said({ url: "https://example.com/inside-sub" })).slice(0, 2)).toEqual([400, "bad_url"]);
     expect(await said({ url: "https://example.com/watch?v=agents", from: 100, to: 120 })).toEqual([400, "bad_range", "That part is past the video's end: it is 90 seconds long."]);
     expect(await said({ url: "https://example.com/watch?v=agents", from: 10 })).toEqual([400, "bad_range", "Give both `from` and `to`, in seconds of the video."]);
     expect(await said({ url: "https://example.com/watch?v=long", from: 0, to: 700 })).toEqual([400, "bad_range", "One call saves up to 10 minutes. Ask for a shorter part, or for the parts one at a time."]);

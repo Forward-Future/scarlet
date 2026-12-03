@@ -9,6 +9,7 @@ import { rename, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
+import { fileInDirectory } from "@scarlet/render";
 import { TransitionPack } from "@scarlet/shared";
 import { newId, type TransitionPackMode } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -18,6 +19,19 @@ import { badRequest, HttpError, notFound } from "../errors.js";
 export const MAX_TRANSITION_PACK_BYTES = 200 * 1024 * 1024;
 const ALLOWED_EXT = new Set([".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi"]);
 const PACK_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+/** Check that a pack's id and filename stay a regular video file and can never collide with index.json or escape the folder. */
+export function isValidTransitionFilename(id: string, filename: string): boolean {
+  if (!PACK_ID_RE.test(id) || id.toLowerCase() === "index") return false;
+  if (basename(filename) !== filename) return false;
+  const ext = extname(filename);
+  return ALLOWED_EXT.has(ext.toLowerCase()) && filename === `${id}${ext}`;
+}
+
+function transitionPackFile(ctx: Pick<Ctx, "paths">, pack: Pick<TransitionPack, "id" | "path">): string | undefined {
+  if (!isValidTransitionFilename(pack.id, pack.path)) return undefined;
+  return fileInDirectory(ctx.paths.transitions, pack.path);
+}
 
 function manifestPath(ctx: Pick<Ctx, "paths">) {
   return join(ctx.paths.transitions, "index.json");
@@ -32,7 +46,7 @@ function readManifest(ctx: Pick<Ctx, "paths">): TransitionPack[] {
     const out: TransitionPack[] = [];
     for (const item of raw) {
       const parsed = TransitionPack.safeParse(item);
-      if (parsed.success && existsSync(join(ctx.paths.transitions, parsed.data.path))) {
+      if (parsed.success && transitionPackFile(ctx, parsed.data)) {
         out.push(parsed.data);
       }
     }
@@ -97,11 +111,11 @@ export function listTransitionPacks(ctx: Pick<Ctx, "paths">): TransitionPack[] {
 }
 
 export function getTransitionPack(ctx: Pick<Ctx, "paths">, packId: string): { pack: TransitionPack; file: string } | undefined {
-  if (!PACK_ID_RE.test(packId)) return undefined;
+  if (!PACK_ID_RE.test(packId) || packId.toLowerCase() === "index") return undefined;
   const pack = readManifest(ctx).find(p => p.id === packId);
   if (!pack) return undefined;
-  const file = join(ctx.paths.transitions, pack.path);
-  return existsSync(file) ? { pack, file } : undefined;
+  const file = transitionPackFile(ctx, pack);
+  return file ? { pack, file } : undefined;
 }
 
 export function findTransitionPack(ctx: Pick<Ctx, "paths">, idOrName: string): { pack: TransitionPack; file: string } | undefined {
@@ -112,15 +126,16 @@ export function findTransitionPack(ctx: Pick<Ctx, "paths">, idOrName: string): {
     ?? packs.find(p => p.name.trim().toLowerCase() === needle)
     ?? packs.find(p => p.name.trim().toLowerCase().includes(needle));
   if (!pack) return undefined;
-  const file = join(ctx.paths.transitions, pack.path);
-  return existsSync(file) ? { pack, file } : undefined;
+  const file = transitionPackFile(ctx, pack);
+  return file ? { pack, file } : undefined;
 }
 
 /** Build a map of packId -> absolute file path for the renderer. */
 export function transitionPackFileMap(ctx: Pick<Ctx, "paths">): Record<string, string> {
   const map: Record<string, string> = {};
   for (const pack of readManifest(ctx)) {
-    map[pack.id] = join(ctx.paths.transitions, pack.path);
+    const file = transitionPackFile(ctx, pack);
+    if (file) map[pack.id] = file;
   }
   return map;
 }
@@ -182,14 +197,16 @@ export async function importTransitionPack(
 }
 
 export async function deleteTransitionPack(ctx: Pick<Ctx, "paths" | "log">, packId: string): Promise<void> {
-  if (!PACK_ID_RE.test(packId)) throw notFound("transition pack");
+  if (!PACK_ID_RE.test(packId) || packId.toLowerCase() === "index") throw notFound("transition pack");
   const existing = readManifest(ctx).find(p => p.id === packId);
-  if (!existing) throw notFound("transition pack");
-  await rm(join(ctx.paths.transitions, existing.path), { force: true });
+  const file = existing && transitionPackFile(ctx, existing);
+  if (!existing || !file) throw notFound("transition pack");
+  await rm(file, { force: true });
   await updateManifest(ctx, packs => packs.filter(p => p.id !== packId));
   ctx.log(`[transitions] deleted pack ${packId}`);
 }
 
 export function setLinkedTransition(ctx: Pick<Ctx, "paths">, pack: TransitionPack) {
+  if (!transitionPackFile(ctx, pack)) throw badRequest("invalid_transition", "Invalid transition pack file.");
   return updateManifest(ctx, current => [pack, ...current.filter(item => item.id !== pack.id)]);
 }

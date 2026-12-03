@@ -39,6 +39,33 @@ export async function send(socket: Duplex, path: string, init: RequestInit = {})
   return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
 }
 
+export async function readBoundedText(req: Request, maxBytes: number): Promise<string> {
+  const reader = req.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  if (!reader) throw new HttpError(400, "device_request", "Missing request.");
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    bytes += part.value.length;
+    if (bytes > maxBytes) {
+      await reader.cancel();
+      throw new HttpError(413, "device_request", "Request is too large.");
+    }
+    chunks.push(part.value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export async function readBoundedJson(req: Request, maxBytes: number): Promise<unknown> {
+  try {
+    return JSON.parse(await readBoundedText(req, maxBytes));
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(400, "device_request", "Invalid request body.");
+  }
+}
+
 export async function readReply<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;

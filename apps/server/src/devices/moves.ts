@@ -6,17 +6,20 @@ import type { ProjectMove } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { engineIsAlive } from "../context.js";
 import { ensureColumn } from "../db.js";
-import { conflict, notFound } from "../errors.js";
+import { conflict, forbidden, notFound } from "../errors.js";
 import { prepareSourceProxies } from "../services/sourcePreviews.js";
 import { checkedProjectDir } from "../services/storage.js";
 import { digest, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { checkFiles, importNames, installRows, Manifest, mappedTokens, projectRows, snapshot } from "./projectSnapshot.js";
-import { DeviceId, readReply } from "./transport.js";
+import { DeviceId, readBoundedJson, readBoundedText, readReply } from "./transport.js";
 
 type Incoming = {id:string; peer:string; project:string; target:string; state:string; names:string};
 const transferId = z.string().uuid();
 const filesLimit = 500000;
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+const MAX_SEAL_BYTES = 8 * 1024 * 1024;
+const MAX_CONCURRENT_INCOMING = 4;
 
 export class ProjectMoves {
   private jobs = new Map<string, { state: ProjectMove; controller: AbortController }>();
@@ -30,6 +33,7 @@ export class ProjectMoves {
         state TEXT NOT NULL, names TEXT NOT NULL, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS linked_parts (transfer TEXT NOT NULL, part INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(transfer,part))`);
     ensureColumn(db,"linked_outgoing","worker","ALTER TABLE linked_outgoing ADD COLUMN worker INTEGER");
+    ensureColumn(db,"linked_incoming","bytes","ALTER TABLE linked_incoming ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0");
     const timer = setInterval(() => { void this.recover().catch(() => {}); }, 15_000);
     timer.unref(); shutdown.addEventListener("abort", () => {
       clearInterval(timer);
@@ -55,8 +59,9 @@ export class ProjectMoves {
     void this.copy(state,controller.signal);
     return state;
   }
-  cancel(id: string) {
+  cancel(id: string, onlyDestination?: string) {
     const job = this.jobs.get(id);
+    if (onlyDestination && job && job.state.destination !== onlyDestination) throw forbidden("That move belongs to another computer.");
     if (job?.state.state === "copying") job.controller.abort();
     return {ok:true};
   }
@@ -146,11 +151,14 @@ export class ProjectMoves {
     this.writing.add(id);
     try {
       if (action === "begin" && req.method === "POST" && !record) {
-        const text = await req.text();
+        const active = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(bytes), 0) reserved FROM linked_incoming WHERE state<>'done'").get() as { n: number; reserved: number };
+        if (active.n >= MAX_CONCURRENT_INCOMING) throw conflict("move_busy", "Too many project transfers are already in progress.");
+        const text = await readBoundedText(req, MAX_MANIFEST_BYTES);
         const m = Manifest.parse(JSON.parse(text));
         if (m.files.length > filesLimit || new Set(m.files.map(f => relativeFile(f.name))).size !== m.files.length) throw new Error("Invalid list of project files.");
+        const neededBytes = m.files.reduce((sum,f)=>sum+f.size,Buffer.byteLength(text)*3);
         const space = statfsSync(this.ctx.paths.root);
-        if (m.files.reduce((sum,f)=>sum+f.size,Buffer.byteLength(text)*3) + 32*1024*1024 > space.bavail*space.bsize)
+        if (neededBytes + active.reserved + 32*1024*1024 > space.bavail*space.bsize)
           throw conflict("disk_space","There is not enough space on the destination device.");
         const names = importNames(this.ctx,m);
         const target = names[m.project] ?? m.project;
@@ -160,7 +168,8 @@ export class ProjectMoves {
         await mkdir(join(dir,"files"),{recursive:true,mode:0o700});
         try {
           await writeFile(join(dir,"manifest.json"),text,{flag:"wx",mode:0o600,flush:true});
-          db.prepare("INSERT INTO linked_incoming VALUES(?,?,?,?,'copying',?,?)").run(id,peer,m.project,target,JSON.stringify(names),Date.now());
+          db.prepare("INSERT INTO linked_incoming(id,peer,project,target,state,names,updated,bytes) VALUES(?,?,?,?,'copying',?,?,?)")
+            .run(id,peer,m.project,target,JSON.stringify(names),Date.now(),neededBytes);
         } catch(e) { await rm(dir,{recursive:true,force:true}); throw e; }
         return Response.json({hash:digest(text)});
       }
@@ -179,7 +188,7 @@ export class ProjectMoves {
         return Response.json({hash});
       }
       if (action === "seal" && req.method === "POST" && record.state === "copying") {
-        const hashes = z.array(z.string().regex(/^[a-f\d]{64}$/)).parse(await req.json());
+        const hashes = z.array(z.string().regex(/^[a-f\d]{64}$/)).max(filesLimit).parse(await readBoundedJson(req, MAX_SEAL_BYTES));
         const parts = db.prepare("SELECT hash FROM linked_parts WHERE transfer=? ORDER BY part").all(id) as {hash:string}[];
         if (hashes.length !== m.files.length || parts.length !== hashes.length || parts.some((p,i)=>p.hash !== hashes[i])) throw new Error("Some project files did not arrive.");
         // Exercise the real schema and constraints before the source can go to Trash.

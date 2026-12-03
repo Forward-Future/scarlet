@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame } from "@scarlet/render";
+import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame } from "@scarlet/render";
 import type { GraphicRenderRequest, GraphicRenderResponse, SaveStyleGuideRequest, TaskAttachment, User } from "@scarlet/shared";
 import { newId, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -217,11 +217,17 @@ export async function adoptLinkedFiles(html: string, folder: string, roots: stri
     let file = linkedFile(link);
     // A path with a literal `%` that decoding read as an escape is the file as written.
     if (file && !(await stat(file).catch(() => null))?.isFile() && !/^file:/i.test(link) && resolve(link) !== file) file = resolve(link);
-    if (!file || !roots.some(root => inside(root, file!))) continue;
-    if (!(await stat(file).catch(() => null))?.isFile()) continue;
-    const name = `${createHash("sha256").update(file).digest("hex").slice(0, 8)}-${basename(file)}`;
+    if (!file) continue;
+    let verified: string | undefined;
+    for (const root of roots) {
+      if (!inside(root, file)) continue;
+      verified = await fileInDirectoryAsync(root, relative(root, file));
+      if (verified) break;
+    }
+    if (!verified) continue;
+    const name = `${createHash("sha256").update(verified).digest("hex").slice(0, 8)}-${basename(verified)}`;
     await mkdir(join(folder, "linked"), { recursive: true });
-    await cp(file, join(folder, "linked", name));
+    await cp(verified, join(folder, "linked", name));
     copies.set(link, `linked/${encodeURIComponent(name)}`);
   }
   if (!copies.size) return html;

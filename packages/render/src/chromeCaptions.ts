@@ -14,7 +14,7 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -651,7 +651,7 @@ async function acquireBrowser(chromePath: string, signal?: AbortSignal): Promise
       const hostFile = path.join(hostDir, "caption-host.html");
       try {
         await fs.writeFile(hostFile, CAPTION_HOST_HTML, "utf8");
-        const browser = await Browser.launch(chromePath);
+        const browser = await Browser.launch(chromePath, undefined, undefined, ["--proxy-server=http://127.0.0.1:1", "--proxy-bypass-list=<-loopback>"]);
         installExitHook();
         const entry: PooledBrowser = {
           chromePath,
@@ -732,7 +732,9 @@ async function withCaptionTab<T>(
   try {
     tab = entry.idleTabs.pop();
     if (!tab) {
-      const page = await answered(openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal));
+      const page = await answered(openPage(entry.browser, entry.hostUrl, { width, height, scale: 1 }, signal, {
+        allowRequest: reqUrl => reqUrl === entry.hostUrl || reqUrl.startsWith("data:") || reqUrl === "about:blank",
+      }));
       tab = { page, width, height };
     } else if (tab.width !== width || tab.height !== height) {
       await answered(entry.browser.send("Emulation.setDeviceMetricsOverride", {
@@ -862,6 +864,35 @@ function fontFormatHint(file: string): string | undefined {
   }
 }
 
+function fontMimeType(file: string): string {
+  switch (path.extname(file).toLowerCase()) {
+    case ".woff2": return "font/woff2";
+    case ".woff": return "font/woff";
+    case ".ttf": return "font/ttf";
+    case ".otf": return "font/otf";
+    default: return "application/octet-stream";
+  }
+}
+
+const fontDataCache = new Map<string, { stamp: string; url: string }>();
+
+/** Embed a verified local caption font as a cached data URI so Chrome needs no `--allow-file-access-from-files`. */
+function fontDataUrl(file: string): string | undefined {
+  try {
+    const info = statSync(file);
+    if (!info.isFile() || info.size > 32 * 1024 * 1024) return undefined;
+    const stamp = `${info.mtimeMs}:${info.size}`;
+    const cached = fontDataCache.get(file);
+    if (cached?.stamp === stamp) return cached.url;
+    const url = `data:${fontMimeType(file)};base64,${readFileSync(file).toString("base64")}`;
+    if (fontDataCache.size >= 32) fontDataCache.delete(fontDataCache.keys().next().value!);
+    fontDataCache.set(file, { stamp, url });
+    return url;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Collect visible caption clips in `range`, validating colors and planning their visual states. */
 export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timeline" | "range" | "width" | "height" | "fps" | "sampleRate" | "fontOpts" | "singleFrame">): VisibleCaption[] {
   const { timeline, range, fps, sampleRate: SR, fontOpts, singleFrame } = opts;
@@ -889,7 +920,7 @@ export function collectVisibleCaptions(opts: Pick<ChromeCaptionOptions, "timelin
         style,
         states,
         tokens,
-        fontUrl: customFont ? pathToFileURL(customFont).href : undefined,
+        fontUrl: customFont ? fontDataUrl(customFont) : undefined,
         fontFormat: customFont ? fontFormatHint(customFont) : undefined,
         color,
         bg,

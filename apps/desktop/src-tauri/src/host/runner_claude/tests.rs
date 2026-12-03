@@ -522,6 +522,44 @@ printf '%s\n' '{done}'
         assert!(!failed.ok);
         assert!(failed.error.as_deref().unwrap().contains("unknown option '--tools'"));
     }
+
+    #[tokio::test]
+    async fn falls_back_to_no_shell_when_claude_sandbox_is_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("no-sandbox-claude");
+        let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"Done without shell."}"#;
+        let script = format!(
+            r#"#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    *Bash*)
+      echo "Error: sandbox is unavailable (bubblewrap missing)" >&2
+      exit 1
+      ;;
+  esac
+done
+printf '%s\n' '{INIT}'
+printf '%s\n' '{done}'
+"#,
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (mut opts, _) = options("claude", dir.path(), Some(bin.to_string_lossy().into_owned()));
+        opts.workspace = Some(crate::host::types::Workspace { bin_dir: None, read_dirs: vec![] });
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called2 = called.clone();
+        opts.prompt_without_shell = Some(std::sync::Arc::new(move || {
+            called2.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Some(("SYS_NO_SHELL".to_string(), "INST_NO_SHELL".to_string())) })
+        }));
+        let res = run_claude(opts).await;
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.summary, "Done without shell.");
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+    }
 }
 
 #[test]
@@ -533,10 +571,12 @@ fn gives_a_request_its_own_tools_with_the_shell_sandboxed_and_the_control_files_
     assert_eq!(after("--tools"), "ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch");
     assert_eq!(after("--allowedTools"), "mcp__scarlet__*,ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,WebFetch(domain:*)");
     let settings: Value = serde_json::from_str(&after("--settings")).unwrap();
+    let mut expected_deny_read = vec!["/w/.scarlet"];
+    expected_deny_read.extend(command::CLAUDE_SENSITIVE_DENY_READ);
     assert_eq!(settings, json!({
-        "sandbox": { "enabled": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": true,
+        "sandbox": { "enabled": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": true, "failIfUnavailable": true,
             "network": { "allowedDomains": ["*"] },
-            "filesystem": { "denyRead": ["/w/.scarlet"], "allowRead": ["/Applications/Google Chrome.app"] } },
+            "filesystem": { "denyRead": expected_deny_read, "allowRead": ["/Applications/Google Chrome.app"] } },
         "permissions": { "blockReadsOutsideWorkingDirectories": true, "allow": ["WebFetch(domain:*)"], "deny": ["Read(//w/.scarlet/**)", "Edit(//w/.scarlet/**)"] },
     }));
     let planned = build_claude_command(None, None, None, "SYS", "x", None, false, true, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
