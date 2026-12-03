@@ -199,7 +199,8 @@ function WaitingRun({ task, events, changes, say, result, banded, paused, held, 
   // A request in line again says Queued, the word its cut's card and the queue use, or Paused while it waits for Resume.
   // One the editor holds back says so, as the queue does of the request that's next: it won't start by itself.
   const waitsOnEditor = waiting && !paused ? held : undefined;
-  const label = waiting ? paused ? "Paused" : waitsOnEditor?.words ?? "Queued" : "Needs your answer";
+  const reconnecting = waiting && !!task.retryAfter;
+  const label = waiting ? paused ? "Paused" : waitsOnEditor?.words ?? (reconnecting ? "Connection lost. Trying again…" : "Queued") : "Needs your answer";
   // A question's steps open from its line. A question under a heading has no such line: the heading's dot says it, and
   // the question is on top of the message box. Nor has a paused request: its heading says Paused.
   const line = !(banded && (asking || (waiting && paused)));

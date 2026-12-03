@@ -25,6 +25,10 @@ import { computeWorkspaceStateSummary } from "./workspaceState.js";
 const INTERRUPTED = "Scarlet closed while you were working on this request, and it is open again. Carry on from where you stopped. " +
   "What you saved is kept. Read the current project and change states first: the editor may have decided some of it since.";
 
+/** What a run hears when it carries on in its own CLI session after its connection to the model dropped. */
+const RECONNECTED = "Your connection dropped while you were working on this request, and it is back. Carry on from where you stopped. " +
+  "What you saved is kept. Read the current project and change states first: the editor may have decided some of it since.";
+
 /** What a run hears when it carries on in its own CLI session after the editor paused editing on it and resumed. */
 const PAUSED = "The editor paused editing while you were working on this request, and has resumed it. Carry on from where you stopped. " +
   "What you saved is kept. Read the current project and change states first: the editor may have decided some of it since.";
@@ -228,7 +232,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
       }).join(", ")}.`
       : "";
     return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"${answerMediaNote}\nContinue the task with that answer.`
-      : `${task.resumesAfterProjectStop ? PAUSED : INTERRUPTED}${since ? `\n\n${since}` : ""}`), resumeSession, ...launch };
+      : `${task.resumesAfterProjectStop ? PAUSED : task.retryAfter ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`), resumeSession, ...launch };
   }
   // Every reader takes the prompt: the desktop host's JSON reader refuses a message with half a character in it.
   return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(firstMessage(instruction.trim())), ...launch };

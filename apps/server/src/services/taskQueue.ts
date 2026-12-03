@@ -98,6 +98,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
   const checkedAt = now();
   const rows = ctx.db.prepare(`SELECT q.id, q.project_id, q.kind, q.json, q.created_at, p.editing_paused,
     coalesce(json_extract(q.json, '$.rewordingUntil') > ?, 0) AS rewording,
+    coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting,
     coalesce(steer.state IN ('claimed', 'running'), 0) AS steering FROM tasks q JOIN projects p ON p.id = q.project_id
     LEFT JOIN tasks root ON root.id = json_extract(q.json, '$.resumeRootId')
     LEFT JOIN tasks steer ON steer.id = json_extract(q.json, '$.steeringInto')
@@ -107,8 +108,8 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     AND (q.kind NOT IN ('area_check', 'listen_check', 'hand_off') OR asker.state IN ('claimed', 'running')) AND q.kind NOT IN ('broll_make', 'batch_summary')
     ORDER BY coalesce(asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
-    .iterate(checkedAt, ...filterArgs) as Iterable<{
-      id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; steering: number;
+    .iterate(checkedAt, checkedAt, ...filterArgs) as Iterable<{
+      id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; reconnecting: number; steering: number;
     }>;
   function readQueue(projectId: string, editingPaused: boolean) {
     const { tasks: snapshot, changes, lookup, mapSpot } = projectQueueSnapshot(ctx, projectId);
@@ -131,6 +132,11 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
   for (const row of rows) {
     if (row.rewording) {
       logBlocked(row, "rewording");
+      continue;
+    }
+    // Its connection dropped: it waits a little before it tries again.
+    if (row.reconnecting) {
+      logBlocked(row, "reconnecting");
       continue;
     }
     // Steered into the run Scarlet is on: that run hears the words on its next tool call. Once it stops, this takes its turn.

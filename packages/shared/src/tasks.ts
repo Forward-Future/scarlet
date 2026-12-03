@@ -247,6 +247,10 @@ export const Task = z.object({
   interrupted: z.boolean().optional(),
   /** The run's worker went missing while Scarlet stayed open. A quit doesn't count: only these limit how often a run carries on by itself. */
   lostWorker: z.boolean().optional(),
+  /** The model's connection dropped and ended this attempt. Scarlet tries the run again by itself a few times, then the editor has Retry. */
+  connectionLost: z.boolean().optional(),
+  /** This attempt picks up a run whose connection dropped (`connectionLost`). No host claims it before this time. */
+  retryAfter: z.string().datetime().optional(),
   /**
    * A finished run waited for these recordings' transcripts or dialogue analysis and ended before they were ready,
    * so it saved only what it could do without them. Scarlet measures this from the run's waits; it can be resumed.

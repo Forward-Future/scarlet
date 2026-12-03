@@ -1342,6 +1342,16 @@ describe("the workspace and its column of edits", () => {
       expect(queuedLi.querySelector(".simple-pass-spin")).not.toBeNull();
       // Nothing in the queue holds it (another edit), so long after it was asked it waits for an agent to be free.
       expect(queuedLi.querySelector(".simple-edit-check")?.textContent).toBe("Waiting for an agent");
+      // One whose connection dropped says it is being tried again.
+      const queuedWord = async (task: Task) => {
+        data = { ...data, tasks: [...baseTasks, runningTask, task] };
+        await act(async () => { useProjectStore.setState({ current: data }); });
+        await act(async () => {});
+        return [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')]
+          .find(li => li.textContent?.includes("Safe music bed"))?.querySelector(".simple-edit-check")?.textContent;
+      };
+      expect(await queuedWord({ ...queuedTask, retryAfter: "2026-11-26T10:03:00.000Z" })).toBe("Reconnecting…");
+      expect(await queuedWord(queuedTask)).toBe("Waiting for an agent");
       // Neither working row is duplicated in Working yet.
       expect(footHead("Working").textContent).toBe("Working0");
 

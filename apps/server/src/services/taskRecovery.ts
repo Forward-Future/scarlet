@@ -1,17 +1,18 @@
 import os from "node:os";
-import { beginRevision, harnessResumes, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type RunChoice, type Task } from "@scarlet/shared";
+import { beginRevision, harnessResumes, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { logId } from "../logText.js";
 import { recordTaskFinished } from "../telemetry/events.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
-import { appendTaskEvent, cancelTask, createTask, dropOrphanedChecks, dropWaitingLooks, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, editsDialogue, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask } from "./tasks.js";
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -21,6 +22,14 @@ const LOST_WORKER_ATTEMPTS = 3;
  */
 const READY_RESUME_ATTEMPTS = 3;
 const readyResumeFailures = new WeakMap<Ctx, Map<string, number>>();
+
+/** How long a run whose connection to its model dropped waits before each try of its own. After the last, the editor has Retry. */
+const CONNECTION_RETRY_MS = [10_000, 60_000, 180_000];
+/**
+ * agy (Gemini) says its model couldn't be reached as a last line of the model's own words, and ends the turn as if the
+ * work were done (2026-12-03: three edits read as finished with nothing saved).
+ */
+const AGY_DROPPED = /(?:^|\n)\s*⚠\uFE0F?\s*((?:There was a network issue connecting to the server|Our servers are experiencing high traffic|The model API is currently overloaded|Agent execution terminated due to error)[^\n]*)\s*$/;
 
 function completedTranscriptAfter(ctx: Ctx, projectId: string, mediaId: string, since: string) {
   return ctx.repos.transcripts.select(
@@ -79,6 +88,39 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   ctx.db.afterCommit(() => ctx.log(`[task] recovery task=${logId(task.id)} project=${logId(task.projectId)} ` +
     `state=${saved.state} outcome=${outcome} reason=${quit ? "engine_stopped" : "worker_lost"} attempts=${lost}`));
   return saved;
+}
+
+/**
+ * Called with the write lock held, with how a host says a run ended. A request whose connection to its model dropped
+ * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
+ */
+export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
+  const notice = body.state === "done" && task.agent === "gemini" ? AGY_DROPPED.exec(body.summary ?? "")?.[1] : undefined;
+  if (notice) body = { ...body, state: "failed", error: notice, summary: undefined };
+  const dropped = body.state === "failed" && !body.interrupted
+    && (!!notice || ["network", "provider_error"].includes(taskFailureReason({ kind: task.kind, error: body.error })));
+  if (!dropped || !editsDialogue(task.kind) || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
+  const attempts = runAttempts(task.projectId, runRoot(task));
+  const drops = ctx.repos.tasks.count(`${attempts.where} AND json_extract(json, '$.connectionLost') = 1`, attempts.params);
+  const wait = CONNECTION_RETRY_MS[drops];
+  if (wait !== undefined) {
+    try {
+      return ctx.db.savepoint(() => {
+        const settled = settleTask(ctx, task, false, true);
+        // It had already asked the editor something, or holds an answer to carry on with.
+        if (settled.state !== "failed") return settled;
+        dropWaitingLooks(ctx, settled);
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, connectionLost: true, error: body.error }), {});
+        saveTask(ctx, { ...next, retryAfter: new Date(Date.now() + wait).toISOString() });
+        ctx.log(`[task] ${task.id} lost its connection; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
+        // As saved with the next attempt: the host keeps the CLI session it carries on in.
+        return ctx.repos.tasks.get(task.id)!;
+      });
+    } catch (err) {
+      ctx.log(`[task] ${task.id} couldn’t try again by itself: ${errorMessage(err)}`);
+    }
+  }
+  return saveTask(ctx, { ...completeTask(ctx, task, body), connectionLost: true });
 }
 
 function restartDecisionCheck(ctx: Ctx, check: Task, asked: Task): Task | undefined {
