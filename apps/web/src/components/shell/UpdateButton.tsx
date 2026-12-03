@@ -1,5 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
+import type { ComputerUpdate } from "@scarlet/shared";
 import { useAppUpdate } from "../../lib/appUpdate";
+import { computerNames, updateOtherComputers, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { desktop } from "../../lib/desktop";
 import { changesSince, parseChangelog, plainChange } from "../../lib/changelog";
 
@@ -57,26 +59,90 @@ function UpdateHint({ id, revision, title, children }: { id: string; revision: s
   </span></span>;
 }
 
+/** What one of the editor's other computers has ready, in the words the button uses for this one. */
+const readyThere = (computer: ComputerUpdate) => computer.release ? <>version {computer.ready}</> : <>build {build(computer.ready)}</>;
+
+/** What hovering says about the editor's other computers that only someone there can update, or that couldn't. */
+function OtherComputersNotes({ computers }: { computers: ComputerUpdate[] }) {
+  return computers.map(computer => <span key={computer.id}>{computer.name}: {computer.blocked ?? computer.error}</span>);
+}
+
 /**
  * The update, as one small control. It appears when the updater starts building a new version and shows how far along
  * the build is. Once the build is verified it becomes the button that restarts into it. A newer build takes over the control
  * while it is under way. It sits at the top right of the window, and Settings › About says the same.
+ *
+ * The editor's other computers (Settings › Connections) are updated from here too, as T3 Code does: one with its update
+ * ready joins the restart here ("Update both computers"), or has the button to itself ("Update Mac Studio") when this
+ * one has nothing to install. Each installs its own update and opens again by itself.
  */
 export function UpdateButton() {
   const { ready, restarting, error, release, updating, percent, install, clearRefusal } = useAppUpdate();
+  const others = useOtherComputersUpdate();
+  const [asking, setAsking] = useState(false);
+  const [refused, setRefused] = useState("");
   const hint = useId();
+  const notes = [...others.blocked, ...others.ready.filter(computer => computer.error)];
 
-  if (restarting || (ready && !updating)) return <aside className="update-control update-corner" aria-label="Scarlet update"
-    onPointerLeave={clearRefusal} onBlur={clearRefusal}>
-    <button type="button" className="update-button" disabled={restarting} onClick={install}
-      aria-describedby={ready && !error ? hint : undefined}>
-      <span className="update-button-dot" aria-hidden="true" />
-      {restarting ? "Restarting…" : "Restart to update"}
-    </button>
-    {error ? <span role="alert" className="update-button-error">{error}</span>
-      : ready && <UpdateHint id={hint} revision={ready} title={release ? <>Version {ready} is ready</> : <>Build {build(ready)} is ready</>}>
-        <span>Restarting installs it and brings you back here. An edit Scarlet is working on picks up where it left off.</span>
-      </UpdateHint>}
+  async function updateOthers() {
+    setAsking(true);
+    setRefused("");
+    try {
+      const failed = await updateOtherComputers(others.ready.map(computer => computer.id));
+      if (failed.length) setRefused(failed.map(computer => `${computer.name}: ${computer.error}`).join(" "));
+    } catch (err) {
+      setRefused(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAsking(false);
+    }
+  }
+  const leave = () => { clearRefusal(); setRefused(""); };
+
+  if (restarting || (ready && !updating)) {
+    const along = others.ready;
+    const shown = error || refused;
+    return <aside className="update-control update-corner" aria-label="Scarlet update" onPointerLeave={leave} onBlur={leave}>
+      <button type="button" className="update-button" disabled={restarting || asking}
+        onClick={async () => { if (along.length) await updateOthers(); await install(); }}
+        aria-describedby={ready && !shown ? hint : undefined}>
+        <span className="update-button-dot" aria-hidden="true" />
+        {restarting || asking ? "Restarting…" : along.length === 1 ? "Update both computers" : along.length ? "Update all computers" : "Restart to update"}
+      </button>
+      {shown ? <span role="alert" className="update-button-error">{shown}</span>
+        : ready && <UpdateHint id={hint} revision={ready} title={release ? <>Version {ready} is ready</> : <>Build {build(ready)} is ready</>}>
+          {along.length ? <span>Updating restarts Scarlet here and on {computerNames(along)}, and each opens again by itself. An edit Scarlet is working on picks up where it left off.</span>
+            : <span>Restarting installs it and brings you back here. An edit Scarlet is working on picks up where it left off.</span>}
+          <OtherComputersNotes computers={notes} />
+        </UpdateHint>}
+    </aside>;
+  }
+  if (others.ready.length) {
+    const [first] = others.ready;
+    return <aside className="update-control update-corner" aria-label="Scarlet update" onPointerLeave={leave} onBlur={leave}>
+      <button type="button" className="update-button" disabled={asking} onClick={updateOthers} aria-describedby={refused ? undefined : hint}>
+        <span className="update-button-dot" aria-hidden="true" />
+        {asking ? "Updating…" : others.ready.length === 1 ? `Update ${first!.name}` : `Update ${others.ready.length} computers`}
+      </button>
+      {refused ? <span role="alert" className="update-button-error">{refused}</span>
+        : <UpdateHint id={hint} revision={first!.ready} title={others.ready.length === 1
+          ? <>{first!.name} has {readyThere(first!)} ready</> : <>{others.ready.length} of your computers have an update ready</>}>
+          {others.ready.length > 1 && others.ready.map(computer => <span key={computer.id}>{computer.name}: {readyThere(computer)}</span>)}
+          <span>Updating restarts Scarlet on {computerNames(others.ready)}, and each opens again by itself. An edit Scarlet is working on there picks up where it left off.</span>
+          <OtherComputersNotes computers={notes} />
+        </UpdateHint>}
+    </aside>;
+  }
+  if (!updating && others.restarting.length) return <aside className="update-control update-corner" aria-label="Scarlet update">
+    <span role="status" className="update-button" aria-describedby={hint}>
+      <svg className="update-button-ring animate-spin" viewBox="0 0 14 14" aria-hidden="true">
+        <circle cx="7" cy="7" r="5" />
+        <circle cx="7" cy="7" r="5" strokeDasharray={RING} strokeDashoffset={RING * 0.7} />
+      </svg>
+      Updating {others.restarting.length === 1 ? others.restarting[0]!.name : `${others.restarting.length} computers`}…
+    </span>
+    <span id={hint} role="tooltip" className="update-hint"><span>
+      <span>{computerNames(others.restarting)} {others.restarting.length === 1 ? "is" : "are"} installing the update and will open again by {others.restarting.length === 1 ? "itself" : "themselves"}.</span>
+    </span></span>
   </aside>;
   if (!updating) return null;
   return <aside className="update-control update-corner" aria-label="Scarlet update">

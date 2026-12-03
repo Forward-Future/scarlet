@@ -680,6 +680,46 @@ it("stays awake while linked to another computer, unless the editor turns it off
   expect(await awake(studio)).toEqual({awake:false});
 },60000);
 
+it("updates the editor's other computers from this one: lists what each has ready and restarts them into it", async () => {
+  const { studio, laptop } = await paired();
+  const call = async (m: typeof studio, method: string, path: string, body?: unknown) => {
+    const res = await fetch(m.baseUrl + "/api/devices" + path, { method, headers: { authorization: "Bearer " + m.token, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as any };
+  };
+  const report = (m: typeof studio, update: object) => call(m, "PUT", "/app-update", update);
+  // A computer whose app hasn't said, or is up to date, has nothing to offer.
+  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  expect((await report(studio, { version: "1.4.0", release: true })).body).toEqual({ restart: null });
+  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  // Once it has one ready, the other computer sees it.
+  await report(studio, { version: "1.4.0", ready: "1.5.0", release: true });
+  const listed = (await call(laptop, "GET", "/updates")).body.computers;
+  expect(listed).toEqual([{ id: studio.links.id, name: "Mac Studio", kind: "mac-studio", ready: "1.5.0", release: true }]);
+  // The other computer can't speak for this one's app.
+  const forged = await fetch(laptop.baseUrl + "/api/devices/to/" + studio.links.id + "/api/devices/app-update", { method: "PUT",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" }, body: JSON.stringify({ version: "1.4.0", release: true }) });
+  expect(forged.ok).toBe(false);
+  // Restarting it from the laptop: the studio's app hears of it on its next report, once.
+  const asked = (await call(laptop, "POST", "/updates/restart", {})).body.computers;
+  expect(asked).toEqual([expect.objectContaining({ id: studio.links.id, ready: "1.5.0", restarting: true })]);
+  expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: "1.5.0" });
+  expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: null });
+  // While it restarts it stays listed as restarting, and once it's back on the new version it's gone from the list.
+  expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ restarting: true })]);
+  await report(studio, { version: "1.5.0", release: true });
+  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  // One that can't install by itself says why, and isn't asked.
+  await report(studio, { version: "1.5.0", ready: "1.6.0", release: true, blocked: "Ubuntu asks for your password on Mac Studio." });
+  expect((await call(laptop, "POST", "/updates/restart", { ids: [studio.links.id] })).body.computers)
+    .toEqual([expect.objectContaining({ ready: "1.6.0", blocked: "Ubuntu asks for your password on Mac Studio." })]);
+  expect((await report(studio, { version: "1.5.0", ready: "1.6.0", release: true })).body).toEqual({ restart: null });
+  // An install that failed there says so here, and a restart asked for an update that's gone is refused.
+  await report(studio, { version: "1.5.0", ready: "1.6.0", release: true, error: "The installer couldn’t replace Scarlet." });
+  expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ error: "The installer couldn’t replace Scarlet." })]);
+  expect(() => studio.links.updates.ask("1.7.0")).toThrow(/no longer ready/);
+}, 60000);
+
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
   const { studio, laptop, account } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {

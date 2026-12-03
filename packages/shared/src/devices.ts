@@ -57,6 +57,33 @@ export interface LinkedDevicesView {
   peers: LinkedComputer[];
 }
 
+/**
+ * Scarlet's own update on one computer, as its desktop app tells its engine every few seconds: the version (or, for a
+ * build from source, the revision) running there and the one that installs when it restarts.
+ */
+export interface AppUpdateState {
+  /** The version running there. */
+  version: string;
+  /** What installs when it restarts, once it is downloaded and verified (or built). */
+  ready?: string;
+  /** A release version rather than a build's revision. */
+  release: boolean;
+  /** Why it can't restart into the update by itself, when it can't (Ubuntu asks for a password there). */
+  blocked?: string;
+  /** Why the last restart asked of it from another computer didn't install. */
+  error?: string;
+}
+
+/** One of the editor's other computers with an update ready, as the update button offers it. */
+export interface ComputerUpdate extends DeviceIdentity {
+  ready: string;
+  release: boolean;
+  blocked?: string;
+  error?: string;
+  /** Asked from here to restart into it, and not back on the new version yet. */
+  restarting?: boolean;
+}
+
 /** Files on their way from this computer into a project on another one. It is gone from the list once they are all in. */
 export interface FileSend {
   id: string;

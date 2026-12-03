@@ -131,6 +131,10 @@ impl Api {
         self.request(reqwest::Method::POST, path, Some(body), None).await
     }
 
+    pub async fn put<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, ApiError> {
+        self.request(reqwest::Method::PUT, path, Some(body), Some(Duration::from_secs(10))).await
+    }
+
     // -- hosts ----------------------------------------------------------------
 
     pub async fn register_host(&self, name: &str, platform: &str, agents: &[AgentAvailability]) -> Result<AgentHost, ApiError> {
