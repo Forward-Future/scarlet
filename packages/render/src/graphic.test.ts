@@ -236,7 +236,9 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const pdf = path.join(dir, "guide.pdf");
     const profile = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-print-"));
     try {
-      await new Promise<void>((resolve, reject) => execFile(findChrome(), ["--headless=new", "--no-pdf-header-footer", `--user-data-dir=${profile}`, `--print-to-pdf=${pdf}`, html], error => error ? reject(error) : resolve()));
+      // As Scarlet starts it: otherwise Chrome on a Mac waits on the keychain and its own background services.
+      const quiet = ["--no-first-run", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--password-store=basic", "--use-mock-keychain"];
+      await new Promise<void>((resolve, reject) => execFile(findChrome(), ["--headless=new", ...quiet, "--no-pdf-header-footer", `--user-data-dir=${profile}`, `--print-to-pdf=${pdf}`, html], error => error ? reject(error) : resolve()));
     // On Windows Chrome's helpers can hold its log a moment after it exits.
     } finally { await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined); }
     expect(pdfPageCount(await fs.readFile(pdf))).toBe(2);
