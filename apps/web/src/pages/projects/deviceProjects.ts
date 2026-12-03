@@ -4,7 +4,7 @@ import { expandDroppedPaths } from "../../lib/expandMediaPaths";
 import type { ImportSource } from "../../components/media/importQueue";
 import { isLink } from "../../lib/pendingImports";
 
-export type LibraryProject = ProjectSummary & { device?: Pick<DeviceIdentity,"id"|"name">; offline?: boolean; reconnecting?: boolean };
+export type LibraryProject = ProjectSummary & { device?: DeviceIdentity; offline?: boolean; reconnecting?: boolean };
 export const libraryKey = (p:LibraryProject) => (p.device?.id ?? "local") + "/" + p.id;
 
 export async function addDeviceFiles(device:string,project:string,sources:ImportSource[],onProgress?:(fraction:number)=>void) {

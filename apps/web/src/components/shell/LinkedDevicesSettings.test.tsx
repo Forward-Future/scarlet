@@ -76,6 +76,16 @@ describe("LinkedDevicesSettings", () => {
     expect(rows()[1]!.querySelector(".bg-ok")).toBeNull();
   });
 
+  it("shows the hardware beside renamed computers and a fallback for older peers", async () => {
+    await show({ state: "on", device: { ...device, name: "Field kit", kind: "laptop" }, peers: [
+      { ...studio, name: "Color suite", kind: "mac-studio", online: false },
+      { id: "mini", name: "Mira’s Mac mini", online: true },
+      { id: "unknown", name: "Bay 2", online: true },
+    ] });
+    expect([...el.querySelectorAll(".linked-setting-row strong .computer-icon")].map(icon => icon.getAttribute("title")))
+      .toEqual(["Laptop", "Mac Studio", "Mac mini", "Computer"]);
+  });
+
   it("asks before removing a computer, and signs out in one press", async () => {
     await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 0 }] });
     await act(async () => button("Remove")!.click());

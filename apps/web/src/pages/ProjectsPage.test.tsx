@@ -856,7 +856,7 @@ it("hides the devices dropdown and per-project device labels unless multiple dev
   const localProject = { ...db.summaries[PRJ]!, id: "prj_local", name: "Local cut", poster: null };
   const studioProject = { ...db.summaries[PRJ]!, id: "prj_studio", name: "Studio cut", poster: null };
   const macbook = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
-  const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
+  const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Edit suite", kind: "mac-studio" as const };
   let deviceState: { view: LinkedDevicesView | null; peers: DeviceProjects[] } = {
     view: { state: "off", device: macbook, peers: [] },
     peers: [],
@@ -898,13 +898,16 @@ it("hides the devices dropdown and per-project device labels unless multiple dev
     };
     await renderPage();
     expect(container.querySelector(".device-filter")).not.toBeNull();
-    expect([...container.querySelectorAll(".device-pill")].map(el => el.textContent)).toEqual(["MacBook Pro", "Mac Studio"]);
+    expect([...container.querySelectorAll(".device-pill")].map(el => el.textContent)).toEqual(["MacBook Pro", "Edit suite"]);
+    expect([...container.querySelectorAll(".device-pill .computer-icon")].map(el => el.getAttribute("title"))).toEqual(["Laptop", "Mac Studio"]);
 
     // Filter to the remote device, then remove it: dropdown and pills disappear and local projects stay visible.
     const trigger = container.querySelector<HTMLButtonElement>(".device-filter button")!;
     await act(async () => trigger.click());
-    const studioOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent?.trim() === "Mac Studio")!;
+    const studioOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent?.trim() === "Edit suite")!;
+    expect(studioOption.querySelector(".computer-icon")?.getAttribute("title")).toBe("Mac Studio");
     await act(async () => studioOption.click());
+    expect(trigger.querySelector(".computer-icon")?.getAttribute("title")).toBe("Mac Studio");
     expect([...container.querySelectorAll(".project-caption h2")].map(el => el.textContent)).toEqual(["Studio cut"]);
 
     deviceState = { view: { state: "on", account: "editor@example.com", device: macbook, peers: [] }, peers: [] };

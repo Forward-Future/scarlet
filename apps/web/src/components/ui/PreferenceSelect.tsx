@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { mediaPlaying } from "../../lib/hotkeys";
 import { Icon } from "./primitives";
@@ -7,7 +7,7 @@ import { Icon } from "./primitives";
  * `detail` is a second, dimmer line under the label; `tag` is a word at the row's right, such as "Now"; a new
  * `group` starts a heading over the rows that share it, such as a day.
  */
-type Choice<T> = { value: T; label: string; detail?: string; tag?: string; group?: string };
+type Choice<T> = { value: T; label: string; icon?: ReactNode; detail?: string; tag?: string; group?: string };
 
 /** Where the list can be seen: inside the open dialog or the element that is full screen, which draw over the page. */
 function layerOf(trigger: HTMLElement | null) {
@@ -121,7 +121,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         e.preventDefault();
         e.stopPropagation();
       }}>
-      <span className="truncate">{valueLabel ?? options[selected]?.label ?? value}</span>
+      <span className="truncate">{options[selected]?.icon}{valueLabel ?? options[selected]?.label ?? value}</span>
       <span className={open ? "-rotate-90" : "rotate-90"}><Icon name="chevron" size={12} /></span>
     </button>
     {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options">
@@ -129,7 +129,8 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         {option.group && option.group !== options[i - 1]?.group && <li role="presentation" className="preference-group" onMouseDown={e => e.preventDefault()}>{option.group}</li>}
         <li id={list + "-" + i} role="option" aria-selected={i === selected} data-detailed={option.detail ? "" : undefined}
           data-active={i === index} onPointerMove={() => setActive(i)} onMouseDown={e => e.preventDefault()} onClick={() => choose(i)}>
-          {option.detail ? <span className="preference-option-text"><span>{option.label}</span><span className="preference-option-detail">{option.detail}</span></span> : option.label}
+          {option.detail ? <span className="preference-option-text"><span>{option.icon}{option.label}</span><span className="preference-option-detail">{option.detail}</span></span>
+            : option.icon ? <span>{option.icon}{option.label}</span> : option.label}
           {option.tag && <span className="preference-option-tag">{option.tag}</span>}
           {i === selected && <Icon name="check" size={14} />}
         </li>

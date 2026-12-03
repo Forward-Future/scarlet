@@ -4,11 +4,13 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
+import { ProjectSummary, type ComputerKind, type DeviceIdentity, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { ensureColumn } from "../db.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
+import { detectComputerKind } from "./computerKind.js";
 import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
@@ -44,7 +46,10 @@ export function devices(ctx: Ctx) {
   return instance;
 }
 
-type PeerRow = { id: string; node: string; name: string; removed: number; projects: string | null; seen: number };
+type PeerRow = { id: string; node: string; name: string; kind: ComputerKind | null; removed: number; projects: string | null; seen: number };
+function peerIdentity({ id, name, kind }: PeerRow): DeviceIdentity {
+  return { id, name, ...(kind && { kind }) };
+}
 const errorResponse = (err: unknown) => Response.json({ error: {
   code: err instanceof HttpError ? err.code : "linked_device",
   message: err instanceof Error ? err.message : "The computer couldn’t complete the request.",
@@ -101,6 +106,7 @@ const sameSecret = (a: string, b: string) => a.length === b.length && timingSafe
 export interface LinkOptions {
   /** This computer's name as the editor's other computers show it. */
   name?: string;
+  kind?: ComputerKind;
   /** The network between the editor's computers; null when this build has none. Defaults to the bundled scarlet-net. */
   net?: NetFactory | null;
 }
@@ -114,6 +120,7 @@ export class DeviceLinks {
   private deviceId: string;
   get id(): string { return this.deviceId; }
   readonly name: string;
+  private kind?: Promise<ComputerKind | undefined>;
   readonly moves: ProjectMoves;
   readonly library: SharedLibrary;
   readonly handoffs: DeviceHandoffs;
@@ -148,9 +155,11 @@ export class DeviceLinks {
     // Stay awake: on by default, so a computer that locks or sits idle stays reachable from the editor's others.
     const linkColumns = db.prepare("PRAGMA table_info(device_link)").all() as Array<{ name: string }>;
     if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
+    ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
     this.deviceId = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
     this.name = options.name ?? computerName();
+    if (options.kind) this.kind = Promise.resolve(options.kind);
     if (options.net !== undefined) this.factory = options.net ?? undefined;
     else {
       const binary = netBinary();
@@ -188,6 +197,11 @@ export class DeviceLinks {
   }
   private row(id: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE id=?").get(id) as PeerRow | undefined; }
   private rowByNode(node: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE node=?").get(node) as PeerRow | undefined; }
+
+  private async identity(): Promise<DeviceIdentity> {
+    const kind = await (this.kind ??= detectComputerKind());
+    return { id: this.id, name: this.name, ...(kind && { kind }) };
+  }
 
   private healthFor(node: string): PeerHealth {
     let h = this.health.get(node);
@@ -245,7 +259,7 @@ export class DeviceLinks {
     if (this.ctx.shutdown.aborted) return;
     const sig = this.last.state + "|" + this.lastError + "|" + this.rows().map(r => {
       const h = this.health.get(r.node);
-      return `${r.id}:${this.peerStatus(r)}:${h?.catalogFetchedAt ?? 0}:${r.projects?.length ?? -1}`;
+      return `${r.id}:${r.kind ?? ""}:${this.peerStatus(r)}:${h?.catalogFetchedAt ?? 0}:${r.projects?.length ?? -1}`;
     }).join(",");
     if (!force && sig === this.lastPublishedState) return;
     this.lastPublishedState = sig;
@@ -296,7 +310,7 @@ export class DeviceLinks {
     this.present();
     return this.rows().map(r => {
       const status = this.peerStatus(r);
-      return { id: r.id, name: r.name, online: status === "online", status };
+      return { ...peerIdentity(r), online: status === "online", status };
     });
   }
 
@@ -310,12 +324,12 @@ export class DeviceLinks {
       const lastSeen = online ? undefined : peer?.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
       // How many projects it has, once it has said: never a guess of 0.
       const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
-      return { id: r.id, name: r.name, online, status, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
+      return { ...peerIdentity(r), online, status, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
     });
   }
 
   async view(): Promise<LinkedDevicesView> {
-    const device = { id: this.id, name: this.name };
+    const device = await this.identity();
     if (!this.factory) return { state: "unavailable", device, peers: [] };
     if (!this.signedIn()) return { state: "off", device, peers: [] };
     if (this.opening) await this.opening.catch(() => {});
@@ -529,10 +543,9 @@ export class DeviceLinks {
       if (!peer.online) continue;
       const row = this.rowByNode(peer.id);
       if (row?.removed) continue;
-      if (!row) {
-        void this.greet(peer);
-        continue;
-      }
+      // A peer saved by an older build can share its hardware the next time it comes online.
+      if (!row || (!row.kind && !prevOnline.get(peer.id))) void this.greet(peer);
+      if (!row) continue;
       const h = this.healthFor(peer.id);
       // Tailscale just saw a previously offline computer come back: clear backoff and verify immediately.
       if (!prevOnline.get(peer.id) && this.unreachable.has(peer.id)) {
@@ -602,7 +615,7 @@ export class DeviceLinks {
       if (peer.ips.length) this.healthFor(peer.id).ips = peer.ips;
       const socket = await this.dialDirect(peer.id, peer.ips, AbortSignal.timeout(8000), { skipOfflineMark: true });
       try {
-        const reply = Hello.parse(await readReply(await send(socket, "/hello", jsonRequest({ id: this.id, name: this.name }))));
+        const reply = Hello.parse(await readReply(await send(socket, "/hello", jsonRequest(await this.identity()))));
         this.remember(reply, peer.id);
         this.noteAlive(peer.id);
         this.listed = 0;
@@ -626,8 +639,9 @@ export class DeviceLinks {
       const existingById = this.row(hello.id);
       if (existingById && (existingById.node !== node || existingById.removed)) throw forbidden();
       db.prepare("DELETE FROM device_peers WHERE node=? AND id<>?").run(node, hello.id);
-      db.prepare(`INSERT INTO device_peers(id,node,name,seen) VALUES(?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET name=excluded.name, seen=excluded.seen WHERE node=excluded.node AND removed=0`).run(hello.id, node, hello.name, Date.now());
+      db.prepare(`INSERT INTO device_peers(id,node,name,kind,seen) VALUES(?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=coalesce(excluded.kind,device_peers.kind),
+          seen=excluded.seen WHERE node=excluded.node AND removed=0`).run(hello.id, node, hello.name, hello.kind ?? null, Date.now());
     })();
   }
 
@@ -814,14 +828,14 @@ export class DeviceLinks {
     const cachedProjects = () => JSON.parse(row.projects || "[]") as DeviceProjects["projects"];
     const status = this.peerStatus(row);
     if (status !== "online") {
-      return { id: row.id, name: row.name, online: false, status, projects: cachedProjects() };
+      return { ...peerIdentity(row), online: false, status, projects: cachedProjects() };
     }
     const h = this.healthFor(row.node);
     if (options?.allowStale && row.projects !== null) {
       if (Date.now() - h.catalogFetchedAt > CATALOG_STALE_MS) {
         void this.fetchCatalog(row).catch(() => {});
       }
-      return { id: row.id, name: row.name, online: true, status: "online", projects: cachedProjects() };
+      return { ...peerIdentity(row), online: true, status: "online", projects: cachedProjects() };
     }
     return this.fetchCatalog(row);
   }
@@ -849,15 +863,15 @@ export class DeviceLinks {
       this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=?").run(serialized, row.id);
       this.healthFor(row.node).catalogFetchedAt = Date.now();
       if (changed) this.notifyChanged(true);
-      return { id: row.id, name: row.name, projects, online: true, status: "online" };
+      return { ...peerIdentity(row), projects, online: true, status: "online" };
     } catch {
       // A slow or transiently failing /api/projects must NOT mark a live computer offline: verify reachability first.
       const alive = await this.verifyPeer(row.node, row.id, { showReconnecting: true });
       if (alive) {
-        return { id: row.id, name: row.name, online: true, status: "online", projects: cachedProjects() };
+        return { ...peerIdentity(row), online: true, status: "online", projects: cachedProjects() };
       }
       const status = this.peerStatus(row);
-      return { id: row.id, name: row.name, online: status === "online", status, projects: cachedProjects() };
+      return { ...peerIdentity(row), online: status === "online", status, projects: cachedProjects() };
     }
   }
 
@@ -907,7 +921,7 @@ export class DeviceLinks {
     if (url.pathname === "/hello" && req.method === "POST") {
       this.remember(Hello.parse(await smallJson(req)), node);
       void this.refresh();
-      return Response.json({ id: this.id, name: this.name } satisfies Hello);
+      return Response.json(await this.identity());
     }
     const row = this.rowByNode(node);
     if (!row || row.removed) throw forbidden();

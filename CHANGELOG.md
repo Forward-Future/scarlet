@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## December 3, 2026
+
+- A small icon beside each computer’s name shows what kind of computer it is, even when it’s offline.
+
 ## December 2, 2026
 
 - A computer linked under Your other computers now stays reachable while it's locked or idle: Scarlet keeps it from going to sleep by itself (the screen still locks and turns off). Turn off Stay awake for your other computers in Settings › Accounts to let it sleep.

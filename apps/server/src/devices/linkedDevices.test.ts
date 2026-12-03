@@ -5,13 +5,15 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { ScarletClient } from "@scarlet/shared";
+import { ScarletClient, type ComputerKind } from "@scarlet/shared";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { DeviceLinks } from "./links.js";
+import { chassisKind } from "./computerKind.js";
+import { Hello } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
@@ -84,14 +86,14 @@ class Computer implements LinkNet {
   }
 }
 
-async function machine(name:string, account:Account, user="editor") {
+async function machine(name:string, account:Account, user="editor", kind: ComputerKind = "desktop") {
   const root=await mkdtemp(join(tmpdir(),"scarlet-linked-"));
   const logs:string[]=[];
   const {app,ctx}=createApp({dataDir:root,log:line=>{logs.push(line);},env:{}});
   const server=serve({hostname:"127.0.0.1",port:0,fetch:app.fetch}) as Server;
   if(!server.listening) await once(server,"listening");
   const port=(server.address() as AddressInfo).port;
-  const links=new DeviceLinks(ctx,port,{name,net:account.factory(user)});
+  const links=new DeviceLinks(ctx,port,{name,kind,net:account.factory(user)});
   const ws=attachWebSocket(server,ctx,(req,sock,head)=>{void links.websocket(req,sock,head);});
   const baseUrl="http://127.0.0.1:"+port,token=accessToken(ctx);
   const client=new ScarletClient({baseUrl,token});
@@ -108,11 +110,18 @@ const linked=async(a:DeviceLinks,b:DeviceLinks)=>vi.waitFor(async()=>{
 },{timeout:5000});
 async function paired() {
   const account=new Account(); account.approve=true;
-  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account);
+  const studio=await machine("Mac Studio",account,"editor","mac-studio"), laptop=await machine("MacBook Pro",account,"editor","laptop");
   await studio.links.signIn(); await laptop.links.signIn();
   await linked(studio.links,laptop.links);
   return {studio,laptop,account};
 }
+
+it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
+  expect(["12\r\n10\r\n", "31", "7", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "server", undefined]);
+  const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };
+  expect(Hello.parse(legacy)).toEqual(legacy);
+  expect(Hello.parse({ ...legacy, kind: "future-hardware" })).toEqual(legacy);
+});
 
 it("links computers signed in to one account, edits live, lists projects while offline, and removes a computer",async()=>{
   // How long each step took, printed only if the test fails (Windows CI runs it many times slower than a Mac).
@@ -188,8 +197,8 @@ it("keeps a computer and its projects listed, offline, when it drops out of the 
   const studioNet=nets.find(c=>c.options.hostname==="scarlet-mac-studio")!, laptopNet=nets.find(c=>c.options.hostname==="scarlet-macbook-pro")!;
   // Tailscale stops listing it (its key expired, or it left the account for a while): offline, never gone.
   studioNet.signedIn=false;
-  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false,projects:1}]);
-  expect(await laptop.links.catalogs()).toMatchObject([{online:false,projects:[{id:project.id}]}]);
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",kind:"mac-studio",online:false,projects:1}]);
+  expect(await laptop.links.catalogs()).toMatchObject([{kind:"mac-studio",online:false,projects:[{id:project.id}]}]);
   // This computer's own link goes down: the computers it knows stay listed, offline.
   const status=laptopNet.status.bind(laptopNet);
   laptopNet.status=()=>Promise.reject(new Error("link down"));
@@ -410,7 +419,7 @@ it("clears previously linked computers on sign-out so signing back in on one com
 it("waits for a signed-in computer's link startup before rejecting an immediate remote project request", async () => {
   const account = new Account();
   account.approve = true;
-  const studio = await machine("Mac Studio", account);
+  const studio = await machine("Mac Studio", account, "editor", "mac-studio");
   const laptop = await machine("MacBook Pro", account);
   await Promise.all([studio.links.signIn(), laptop.links.signIn()]);
   await vi.waitFor(async () => {
@@ -421,12 +430,15 @@ it("waits for a signed-in computer's link startup before rejecting an immediate 
   // Simulate restarting the local laptop engine while signed in: the same Tailscale node comes back up and a remote
   // project request arrives immediately before the constructor's background `start()` finishes initializing `this.net`.
   const laptopNode = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
+  // A link saved before hardware types existed learns the type automatically at startup.
+  laptop.ctx.db.prepare("UPDATE device_peers SET kind=NULL WHERE id=?").run(studio.links.id);
   const restartedLinks = new DeviceLinks(laptop.ctx, laptop.links.localPort, {
-    name: "MacBook Pro",
+    name: "MacBook Pro", kind: "laptop",
     net: () => laptopNode,
   });
   const reply = await restartedLinks.request(studio.links.id, "/api/projects");
   expect(reply.status).toBe(200);
+  await vi.waitFor(() => expect(restartedLinks.peers()).toMatchObject([{ id: studio.links.id, kind: "mac-studio" }]));
 }, 30000);
 
 it("reuses persistent keep-alive connections, retries stale sockets, resists transient blips, and reports reconnecting during startup", async () => {
