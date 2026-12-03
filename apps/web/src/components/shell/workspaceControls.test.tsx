@@ -121,9 +121,9 @@ it("lists Settings once, with the key of the computer it is on, and the keys of 
 
   // The L row stays read-only (no inline picker) and reflects the chosen speed-up rate.
   expect(el.querySelector('dialog [role="combobox"]')).toBeNull();
-  expect(keysFor("Speed up playback to 1.5× (again for 1×, Shift slower)")).toEqual(["L"]);
+  expect(keysFor("Speed up playback to 1.5× (again for +0.5×, Shift slower)")).toEqual(["L"]);
   await act(async () => usePlayerStore.getState().setSpeedUpRate(2));
-  expect(keysFor("Speed up playback to 2× (again for 1×, Shift slower)")).toEqual(["L"]);
+  expect(keysFor("Speed up playback to 2× (again for +0.5×, Shift slower)")).toEqual(["L"]);
   await act(async () => usePlayerStore.getState().setSpeedUpRate(1.5));
 });
 
