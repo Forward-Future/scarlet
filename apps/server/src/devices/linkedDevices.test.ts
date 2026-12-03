@@ -457,6 +457,14 @@ it("survives a malformed link token and a reply with no end", async () => {
   expect(laptop.links.peers()).toHaveLength(1);
 }, 60000);
 
+it("drops a check on another computer that is still under way when Scarlet closes", async () => {
+  const { studio, laptop } = await paired();
+  await laptop.ctx.close();
+  laptop.ctx.close = async () => {}; // The clean-up closes it too.
+  // The database is closed by now: a check that fell through to here read it and failed outside any request.
+  await expect(laptop.links["verifyPeer"]("node", studio.links.id, { showReconnecting: true })).resolves.toBe(false);
+}, 60000);
+
 it("clears previously linked computers on sign-out so signing back in on one computer does not resurface them", async () => {
   const { studio, laptop, account } = await paired();
   await studio.client.createProject({ name: "Studio interview" });
