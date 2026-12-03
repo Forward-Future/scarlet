@@ -61,10 +61,11 @@ Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Br
 
 /clean-up-audio, then /even-levels, on my dialogue mic once the dialogue cuts are in. A bare `/matt-talking-head` isn't finished until both are done, with these changes:
 
-- Always take out steady white noise, hiss or hum under my voice, however light, keeping natural room tone between words. Where room echo or changing background noise still distracts after that, use `voiceCleanup` blended with the original.
+- Always take out steady white noise, hiss or hum under my voice, however light, keeping natural room tone between words. My mic is often recorded quiet (around -30 LUFS), so leveling to -14 LUFS adds ~15–20 dB of gain that pulls leftover hiss up into audible range: roll off low rumble (~80 Hz `highpass`) first, then set `denoise` strong enough to absorb that boost (`noiseFloor` ~8–10 dB above the quiet room floor and well below speech; `amount` ~14–18 dB when adding large gain), and add a gentle `expander` if pauses still hiss. Put any clarity/presence EQ **after** `denoise` (never boosting 2–5 kHz into the denoiser), and set the `compressor` threshold above my normal speaking level so it only catches loud peaks instead of shrinking SNR before `loudnorm`. Where room echo or changing background noise still distracts after that, use `voiceCleanup` blended with the original (after lifting a quiet recording toward normal speech level).
 - Low thumps from plosives and desk bumps go with the rumble.
-- When my mic sounds muddy, boxy or dull, a light `eq` can ease it or add a little clarity, without changing how my voice sounds.
+- When my mic sounds muddy, boxy or dull, a light post-denoise `eq` can ease it or add a little clarity, without changing how my voice sounds.
 - Leave the screen recording's own sound, music and sound effects out of the voice cleanup.
+- Verify the processed mix after leveling with `render_status` (`inspectFile: true`) as well as by ear: confirm not only -14 LUFS and <= -1 dBTP, but also a clean post-leveling noise floor (`soundLevels`: `roomToneDbfs` around -62 dBFS or lower, `hissDbfs` around -65 dBFS or lower, `snrDb` >= 50 dB) without making my voice thin or watery; tighten the cleanup and re-check if hiss is still above that.
 - If the project includes a music bed, run /music-under-speech to duck it under my voice and add brief 1–2 s music dropouts on punchlines or key twists.
 
 ## Show the demo

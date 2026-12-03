@@ -160,7 +160,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
   tool(
     "render_status",
     "Status of a render: state (queued|running|done|failed|cancelled), progress 0..1, duration, dimensions, error.",
-    { renderId: z.string(), inspectFile: z.boolean().optional().describe("Probe the completed file for its actual duration, dimensions, fps, bitrate and audio/video stream details, and measure its sound's loudness (integrated LUFS, loudness range LU, true peak dBTP) with every gain and effect applied, to compare with media_profile's figures for the source") },
+    { renderId: z.string(), inspectFile: z.boolean().optional().describe("Probe the completed file for its actual duration, dimensions, fps, bitrate and audio/video stream details, and measure its sound's loudness (integrated LUFS, loudness range LU, true peak dBTP) and post-processing soundLevels (roomToneDbfs, >2 kHz hissDbfs, speechDbfs, snrDb) with every gain and effect applied, to compare with media_profile's figures for the source") },
     async ({ renderId, inspectFile }) => {
       const { render, fileInfo } = await client.render(renderId, inspectFile);
       return json(fileInfo ? { ...render, fileInfo } : render);

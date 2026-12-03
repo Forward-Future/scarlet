@@ -19,7 +19,7 @@ import { framePriority, machineBusy, pictureDecoder, pictureLane, type PicturePr
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
 import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
-import { measuredLoudness, type Loudness } from "../render/loudness.js";
+import { measuredLoudness, measuredSoundLevels, type Loudness, type SoundLevels } from "../render/loudness.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { transitionPackFileMap } from "../services/transitions.js";
 
@@ -327,23 +327,32 @@ export function renderRoutes(ctx: Ctx) {
     const file = render.path && await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("render file");
     const { duration, width, height, fps, bitrate, videoCodec, audioCodec, hasAudio, sampleRate, channels } = await probeMedia(file);
-    // The rendered sound's loudness, with every gain and effect applied: what processing did, beside the source's figures.
+    // The rendered sound's loudness and noise floor, with every gain and effect applied: what processing did, beside the source's figures.
     // Measured once per file. A measurement that fails leaves the probe's figures standing and says why it's missing.
     let loudness: Loudness | undefined, loudnessUnavailable: string | undefined;
+    let soundLevels: SoundLevels | undefined;
     if (hasAudio) {
       const info = await stat(file);
-      try {
-        loudness = await measuredLoudness(ctx, file, [info.size, info.ctimeMs, info.mtimeMs], {
-          projectId: render.projectId, stop: ctx.shutdown, signal: c.req.raw.signal,
-        });
-      } catch (error) {
-        if (c.req.raw.signal.aborted || ctx.shutdown.aborted) throw error;
-        loudnessUnavailable = error instanceof Error ? error.message : String(error);
+      const identity = [info.size, info.ctimeMs, info.mtimeMs];
+      const opts = { projectId: render.projectId, stop: ctx.shutdown, signal: c.req.raw.signal };
+      const [loudnessResult, levelsResult] = await Promise.allSettled([
+        measuredLoudness(ctx, file, identity, opts),
+        measuredSoundLevels(ctx, file, identity, opts),
+      ]);
+      if (loudnessResult.status === "fulfilled") loudness = loudnessResult.value;
+      else {
+        if (c.req.raw.signal.aborted || ctx.shutdown.aborted) throw loudnessResult.reason;
+        loudnessUnavailable = loudnessResult.reason instanceof Error ? loudnessResult.reason.message : String(loudnessResult.reason);
         ctx.log(`[renders] loudness of ${render.id} unavailable: ${loudnessUnavailable}`);
+      }
+      if (levelsResult.status === "fulfilled") soundLevels = levelsResult.value;
+      else {
+        if (c.req.raw.signal.aborted || ctx.shutdown.aborted) throw levelsResult.reason;
+        ctx.log(`[renders] sound levels of ${render.id} unavailable: ${levelsResult.reason instanceof Error ? levelsResult.reason.message : String(levelsResult.reason)}`);
       }
     }
     return c.json({ render, fileInfo: { duration, width, height, fps, bitrate, videoCodec, audioCodec, hasAudio, sampleRate, channels,
-      ...(loudness && { loudness }), ...(loudnessUnavailable !== undefined && { loudnessUnavailable }) } });
+      ...(loudness && { loudness }), ...(loudnessUnavailable !== undefined && { loudnessUnavailable }), ...(soundLevels && { soundLevels }) } });
   });
 
   r.get("/renders/:renderId/filmstrip", async c => {

@@ -11,7 +11,7 @@ A viewer should never reach for the volume. Every speaker and every recording si
 ## Voices first
 
 - **Recordings against each other.** Match each recording's speech level to the others, so a cut from one microphone or one day to another doesn't change how loud the speaker is. Set a recording's level once for all of its clips.
-- **Within a recording.** A gentle compressor on the voice evens out the rise and fall without flattening it: about 2 to 3 to 1, taking a few dB off the loudest words, as a guide, not a rule. A shout should still feel louder than a whisper, just not painfully so.
+- **Within a recording.** A gentle compressor on the voice evens out the rise and fall without flattening it: about 2 to 3 to 1, taking a few dB off only the loudest words, as a guide, not a rule. Set `thresholdDb` above the normal speaking level (catching peaks rather than compressing average speech): setting the threshold below normal speech pushes the voice down without lowering the noise floor, shrinking SNR and forcing `loudnorm` to boost background hiss even further. A shout should still feel louder than a whisper, just not painfully so.
 - Level a recording as a whole rather than clip by clip, so the speaker's own rise and fall survives the cuts.
 - Where one line is plainly too quiet or too loud after that, lift or lower just that line and ease in and out of it.
 
@@ -26,6 +26,6 @@ A viewer should never reach for the volume. Every speaker and every recording si
 
 ## Check it
 
-Hear the edit itself at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness and peak, and say in your reply what it measured and what it was aiming for.
+Hear the edit itself at the loudest and the quietest moments, and across each cut between recordings. Measure the finished mix's loudness, true peak, and post-leveling `soundLevels` (`roomToneDbfs`, `hissDbfs`, `snrDb`), and say in your reply what it measured and what it was aiming for. Whenever leveling adds large gain (more than ~10 dB on a quiet recording), verify that `soundLevels` stayed clean rather than dragging room hiss up into audible range — if the floor rose, tighten the voice cleanup before finishing.
 
-`media_profile` measures each recording's speech level and loudness, and `render_status` with `inspectFile` measures a render of the finished mix. `timeline_propose` (`volume`, `volumeKeyframes`, track `effects` via `updateTrack`, master `audioEffects` via `setTimeline`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.
+`media_profile` measures each recording's speech level, room floor, SNR and loudness, and `render_status` with `inspectFile` measures a render of the finished mix (loudness and `soundLevels`). `timeline_propose` (`volume`, `volumeKeyframes`, track `effects` via `updateTrack`, master `audioEffects` via `setTimeline`, and `compressor`, `limiter` or `loudnorm` effects) sets the levels.

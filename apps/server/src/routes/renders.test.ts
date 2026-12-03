@@ -24,8 +24,13 @@ let fails = false;
 const loudness = vi.hoisted(() => ({ fails: false }));
 vi.mock("../render/loudness.js", async real => {
   const actual = await real<typeof import("../render/loudness.js")>();
-  return { ...actual, measuredLoudness: (...args: Parameters<typeof actual.measuredLoudness>) =>
-    loudness.fails ? Promise.reject(new Error("ffmpeg ebur128 exited with 1")) : actual.measuredLoudness(...args) };
+  return {
+    ...actual,
+    measuredLoudness: (...args: Parameters<typeof actual.measuredLoudness>) =>
+      loudness.fails ? Promise.reject(new Error("ffmpeg ebur128 exited with 1")) : actual.measuredLoudness(...args),
+    measuredSoundLevels: (...args: Parameters<typeof actual.measuredSoundLevels>) =>
+      loudness.fails ? Promise.reject(new Error("ffmpeg sound-levels exited with 1")) : actual.measuredSoundLevels(...args),
+  };
 });
 
 beforeEach(() => {
@@ -257,9 +262,13 @@ it("measures a finished render's file when asked to, and only then", async () =>
   expect(fileInfo).toMatchObject({ width: 160, height: 90, fps: 25, videoCodec: "h264", audioCodec: "aac", hasAudio: true, sampleRate: 48000, channels: 1 });
   expect(fileInfo!.duration).toBeCloseTo(2, 1);
   expect(fileInfo!.bitrate).toBeGreaterThan(0);
-  expect(Object.keys(fileInfo!).sort()).toEqual(["audioCodec", "bitrate", "channels", "duration", "fps", "hasAudio", "height", "loudness", "sampleRate", "videoCodec", "width"]);
+  expect(Object.keys(fileInfo!).sort()).toEqual(["audioCodec", "bitrate", "channels", "duration", "fps", "hasAudio", "height", "loudness", "sampleRate", "soundLevels", "videoCodec", "width"]);
   // The sound as rendered, with its gain and effects, measured the way media_profile measures a source.
   expect(Object.keys(fileInfo!.loudness!).sort()).toEqual(["integratedLufs", "loudnessRangeLu", "truePeakDbtp"]);
+  expect(Object.keys(fileInfo!.soundLevels!).sort()).toEqual(["hissDbfs", "roomToneDbfs", "snrDb", "speechDbfs"]);
+  // FFmpeg's sine source plays a steady -18 dBFS peak (-21 dBFS RMS) tone with negligible energy above 2 kHz.
+  expect(fileInfo!.soundLevels!.speechDbfs).toBeCloseTo(-21, 0);
+  expect(fileInfo!.soundLevels!.snrDb).toBeCloseTo(0, 0);
 });
 
 it("keeps a finished render's figures when its loudness can't be measured, and says why it's missing", async () => {
@@ -270,6 +279,7 @@ it("keeps a finished render's figures when its loudness can't be measured, and s
   expect(status).toBe(200);
   expect(fileInfo).toMatchObject({ width: 160, height: 90, fps: 25, hasAudio: true, loudnessUnavailable: "ffmpeg ebur128 exited with 1" });
   expect(fileInfo).not.toHaveProperty("loudness");
+  expect(fileInfo).not.toHaveProperty("soundLevels");
 });
 
 it("has no file to measure for a render that failed, and says so when a finished one's file is gone", async () => {

@@ -348,6 +348,14 @@ export interface FullRenderKeys {
   delivery: string;
 }
 
+/** Post-processing room floor, high-frequency (>2 kHz) hiss floor, speech level and SNR (dBFS / dB). Silence reads null. */
+export interface SoundLevels {
+  roomToneDbfs: number | null;
+  hissDbfs: number | null;
+  speechDbfs: number | null;
+  snrDb: number | null;
+}
+
 /** Stream and container measurements read from a completed output on demand. */
 export interface RenderFileInfo {
   duration: number;
@@ -364,6 +372,8 @@ export interface RenderFileInfo {
   loudness?: { integratedLufs: number | null; loudnessRangeLu: number | null; truePeakDbtp: number | null };
   /** Why the loudness couldn't be measured, when it couldn't. The other figures still hold. */
   loudnessUnavailable?: string;
+  /** Room/noise floor, >2 kHz hiss floor, speech level and SNR of the rendered sound, with every gain and effect applied. */
+  soundLevels?: SoundLevels;
 }
 
 export const RenderKind = z.enum(["segment", "full", "proxy", "preview", "playback", "export"]);

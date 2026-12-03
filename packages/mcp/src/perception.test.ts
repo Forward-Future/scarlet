@@ -171,7 +171,7 @@ describe("media profile", () => {
     const list = words([["a", 0, .5, "S1"], ["b", .8, 1.2, "S1"], ["c", 1.6, 2, "S1"], ["d", 6, 6.4, "S1"], ["e", 6.5, 7, "S2"]]);
     expect(pauseStats(list)).toEqual([{ speaker: "S1", pauses: 2, median: .4, p90: .4, over3s: 1 }]);
     const rms = Array.from({ length: 80 }, (_, i) => (list.some(w => i / 10 >= w.start && i / 10 < w.end) ? .1 : .001));
-    expect(levelProfile({ from: 0, to: 8, rms }, list)).toMatchObject({ roomToneDbfs: -60, speechDbfs: -20 });
+    expect(levelProfile({ from: 0, to: 8, rms }, list)).toMatchObject({ roomToneDbfs: -60, speechDbfs: -20, snrDb: 40 });
   });
 
   it("groups nearby repeats of a line as retake evidence with word ranges", () => {

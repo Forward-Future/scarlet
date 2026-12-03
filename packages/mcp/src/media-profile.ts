@@ -34,9 +34,12 @@ export function levelProfile(reading: { from: number; to: number; rms: number[] 
   const all = reading.rms.map(toDb).sort((a, b) => a - b);
   const floor = words && quiet.length >= 10 ? percentile(quiet, .25) : percentile(all, .1);
   const voice = words && speech.length ? percentile(speech, .5) : percentile(all, .9);
+  const roomToneDbfs = floor !== undefined ? Math.round(floor) : undefined;
+  const speechDbfs = voice !== undefined ? Math.round(voice) : undefined;
   return {
-    roomToneDbfs: floor !== undefined ? Math.round(floor) : undefined,
-    speechDbfs: voice !== undefined ? Math.round(voice) : undefined,
+    roomToneDbfs,
+    speechDbfs,
+    snrDb: roomToneDbfs !== undefined && speechDbfs !== undefined ? speechDbfs - roomToneDbfs : undefined,
     resolution: round2(step),
   };
 }
