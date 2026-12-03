@@ -8312,18 +8312,24 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   await click(menuRow("Learnings"));
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
   const rows = [...panel.querySelectorAll<HTMLElement>(".learn-item")];
-  expect(rows.map(r => [r.querySelector(".learn-rule")!.textContent, r.querySelector(".learn-said")!.textContent, r.querySelector('[role="combobox"]')!.textContent]))
-    .toEqual([["Leave the breath before a punchline.", "You said: “Keep the breath before the punchline.”", "dialogue-pass"],
-      ["Keep a laugh in.", "You said: “Don’t cut the laugh.”", "frame-screen"]]);
-  // What the skill already says that a rule would change is under the words it came from, in the skill's words.
+  expect(rows.map(r => [r.querySelector(".learn-rule")!.textContent, r.querySelector('[role="combobox"]')!.textContent, r.querySelector("button.learn-from")!.textContent]))
+    .toEqual([["Leave the breath before a punchline.", "dialogue-pass", "Replaces 2 lines"],
+      ["Keep a laugh in.", "frame-screen", "Details"]]);
+  // Source words and replaced passages stay folded behind the quiet details toggle until opened.
+  expect(rows[0]!.querySelector(".learn-details")).toBeNull();
+  expect(rows[1]!.querySelector(".learn-details")).toBeNull();
+  await click(rows[0]!.querySelector<HTMLButtonElement>("button.learn-from")!);
+  expect(rows[0]!.querySelector(".learn-said")?.textContent).toBe("You said: “Keep the breath before the punchline.”");
   const replaces = rows[0]!.querySelector<HTMLElement>(".learn-said + .learn-replaces")!;
-  expect(replaces.textContent).toBe("Replaces “Cut a breath to its first beat.” and “Keep every pause short.”");
-  expect(replaces.querySelector(".learn-replaces-label")?.textContent).toBe("Replaces");
-  expect(replaces.title).toBe(replaces.textContent);
+  expect(replaces.textContent).toBe("Replaces: “Cut a breath to its first beat.” and “Keep every pause short.”");
+  expect(replaces.querySelector(".learn-replaces-label")?.textContent).toBe("Replaces:");
+  expect(replaces.title).toBe("Replaces “Cut a breath to its first beat.” and “Keep every pause short.”");
+  await click(rows[1]!.querySelector<HTMLButtonElement>("button.learn-from")!);
+  expect(rows[1]!.querySelector(".learn-said")?.textContent).toBe("You said: “Don’t cut the laugh.”");
   expect(rows[1]!.querySelector(".learn-replaces")).toBeNull();
-  // The decision is the row's one button, after Revise in plain text; declining is the small × after it, as on a call's card.
-  expect([...rows[0]!.querySelectorAll(".learn-actions button:not([role=combobox])")].map(b => [b.textContent || b.getAttribute("aria-label"), b.className]))
-    .toEqual([["Revise", "btn-quiet learn-revise"], ["Approve", "btn-primary"], ["Decline", "edit-card-icon"]]);
+  // The rule itself is clicked directly to reword; the row's only decision buttons are Approve and the small × that declines.
+  expect([...rows[0]!.querySelectorAll(".learn-decide button")].map(b => [b.textContent || b.getAttribute("aria-label"), b.className]))
+    .toEqual([["Approve", "btn-primary"], ["Decline", "edit-card-icon"]]);
   await click(buttonIn(rows[0]!, "Approve")!);
   // It is saved by the model chosen now, whichever one the request ran on.
   expect(approveLearning).toHaveBeenCalledWith("lrn_a", "skl_dialogue", { agent: "claude", model: "opus" });
@@ -8338,9 +8344,11 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   await click(rows[0]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "frame-screen")!);
   expect(rows[0]!.querySelector(".learn-replaces")).toBeNull();
+  expect(rows[0]!.querySelector("button.learn-from")!.textContent).toBe("Details");
   await click(rows[0]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
   expect(rows[0]!.querySelector(".learn-replaces")).not.toBeNull();
+  expect(rows[0]!.querySelector("button.learn-from")!.textContent).toBe("Replaces 2 lines");
   // Esc closes the list and leaves the rest as it was.
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(container.querySelector('[role="dialog"][aria-label="Learnings"]')).toBeNull();
@@ -8374,24 +8382,22 @@ it("shows a rule learned from the editor's decisions as one line that unfolds in
   await click(menuRow("Learnings"));
   const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
   const [fromDecisions, fromWords] = [...panel.querySelectorAll<HTMLElement>(".learn-item")];
-  // Where "You said:" goes, one folded line in the check's words, with a chevron.
-  expect(fromDecisions!.querySelector(".learn-said")).toBeNull();
+  // Both decision-learned and message-learned rules fold their details behind one quiet footer toggle.
+  expect(fromDecisions!.querySelector(".learn-details")).toBeNull();
   const toggle = fromDecisions!.querySelector<HTMLButtonElement>("button.learn-from")!;
   expect([toggle.textContent, toggle.getAttribute("aria-expanded"), !!toggle.querySelector("svg")]).toEqual(["From 3 cuts you rejected", "false", true]);
-  expect(fromDecisions!.querySelector(".learn-decisions")).toBeNull();
-  expect(fromWords!.querySelector(".learn-said")?.textContent).toBe("You said: “Don’t cut the laugh.”");
-  expect(fromWords!.querySelector(".learn-from")).toBeNull();
-  // Everything else on the rule is as it was: Replaces, then Save to, Revise, Approve and ×.
-  expect(fromDecisions!.querySelector(".learn-from ~ .learn-replaces")?.textContent).toBe("Replaces “Bring every pause down to a quarter second.”");
-  expect([...fromDecisions!.querySelectorAll(".learn-actions button:not([role=combobox])")].map(b => b.textContent || b.getAttribute("aria-label")))
-    .toEqual(["Revise", "Approve", "Decline"]);
-  // Pressed, it unfolds one row per decision: its time, its summary and what the editor did.
+  expect(fromWords!.querySelector(".learn-details")).toBeNull();
+  const wordsToggle = fromWords!.querySelector<HTMLButtonElement>("button.learn-from")!;
+  expect([wordsToggle.textContent, wordsToggle.getAttribute("aria-expanded")]).toEqual(["Details", "false"]);
+  expect([...fromDecisions!.querySelectorAll(".learn-decide button")].map(b => b.textContent || b.getAttribute("aria-label")))
+    .toEqual(["Approve", "Decline"]);
+  // Pressed, it unfolds one row per decision: its time, its summary and what the editor did, plus Replaces below it.
   await click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   const rows = () => [...fromDecisions!.querySelectorAll<HTMLElement>(".learn-decisions > .learn-decision")];
   expect(rows().map(r => [r.querySelector(".learn-decision-time")?.textContent, r.querySelector(".learn-decision-what")?.textContent]))
     .toEqual([["1:12", "captions · Rejected"], ["3:40", "wrap · Rejected"], ["5:02", "Pause cut to 0.2 s · Rejected"]]);
-  expect(fromDecisions!.querySelector(".learn-decisions + .learn-replaces")).not.toBeNull();
+  expect(fromDecisions!.querySelector(".learn-decisions + .learn-replaces")?.textContent).toBe("Replaces: “Bring every pause down to a quarter second.”");
   // A time in this video is a link; one in another video is plain, and says where it is on hover.
   expect(rows().map(r => r.querySelector(".learn-decision-time")!.tagName)).toEqual(["BUTTON", "BUTTON", "SPAN"]);
   expect(rows()[2]!.querySelector(".learn-decision-time")!.getAttribute("title")).toBe("In another video");
@@ -8401,9 +8407,11 @@ it("shows a rule learned from the editor's decisions as one line that unfolds in
   expect(editPanel()).not.toBeNull();
   expect(openTitle()).toBe("wrap");
   expect(container.querySelector('[role="dialog"][aria-label="Learnings"]')).not.toBeNull();
-  // Pressed again, the line folds.
+  // Pressed again, the details fold.
   await click(toggle);
-  expect([toggle.getAttribute("aria-expanded"), fromDecisions!.querySelector(".learn-decisions")]).toEqual(["false", null]);
+  expect([toggle.getAttribute("aria-expanded"), fromDecisions!.querySelector(".learn-details")]).toEqual(["false", null]);
+  await click(wordsToggle);
+  expect(fromWords!.querySelector(".learn-said")?.textContent).toBe("You said: “Don’t cut the laugh.”");
 });
 
 it("opens Learnings at a rule from Review on its line in the chat, and takes the line away once the rule is decided", async () => {
@@ -8453,7 +8461,7 @@ it("declines a rule from Decline on its line in the chat, and says why when that
   expect(line()).toBeNull();
 });
 
-it("names a rule's skill in full on hover, and moves the decisions under it together where the panel is too narrow for both", async () => {
+it("opens Learnings wider than the chat column, with a borderless skill picker and single-row footer", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
   data = { ...data, learnings: [learning("lrn_a")] };
   useProjectStore.setState({ current: data });
@@ -8461,21 +8469,20 @@ it("names a rule's skill in full on hover, and moves the decisions under it toge
     await show();
     await openMenu();
     await click(menuRow("Learnings"));
-    const actions = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"] .learn-actions')!;
+    const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
+    const actions = panel.querySelector<HTMLElement>(".learn-actions")!;
     const picker = actions.querySelector<HTMLElement>('[role="combobox"]')!;
-    // A narrow chat can clip the name. The hover title always shows it in full.
+    // The full skill name stays available on hover.
     expect([picker.textContent, picker.title]).toEqual(["dialogue-pass", "dialogue-pass"]);
-    // "Save to", Revise, Approve and × take about 250px, nearly all a 320px chat leaves the panel. The picker takes the
-    // room left, up to its whole name, and with less than 6em of it the row wraps: the decisions go under it together, at
-    // the right, rather than leave the name nothing.
-    expect([...actions.children].map(part => part.className)).toEqual(["learn-to", "preference-select compact", "learn-decide"]);
-    expect([...actions.querySelector(".learn-decide")!.children].map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Revise", "Approve", "Decline"]);
-    expect([...styled(actions, "flex-wrap"), ...styled(picker, "flex-grow", "flex-basis", "min-width", "max-width"), ...styled(actions.querySelector(".learn-decide")!, "margin-left")])
-      .toEqual(["wrap", "1", "6em", "0", "max-content", "auto"]);
+    // One quiet footer: skill picker and folded details on the left, Approve and × together on the right.
+    expect([...actions.children].map(part => part.className)).toEqual(["learn-meta", "learn-decide"]);
+    expect([...actions.querySelector(".learn-decide")!.children].map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Approve", "Decline"]);
+    expect([...styled(panel, "width"), ...styled(actions, "flex-wrap"), ...styled(actions.querySelector(".learn-decide")!, "margin-left")])
+      .toEqual(["580px", "wrap", "auto"]);
   });
 });
 
-it("lets the editor reword a rule in place: Esc puts it back, Enter keeps it, and Approve saves the wording they wrote", async () => {
+it("lets the editor reword a rule in place by clicking it: Esc puts it back, Enter keeps it, and Approve saves the wording they wrote", async () => {
   useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
   const order: string[] = [];
   const saves: Array<() => Promise<void>> = [];
@@ -8494,16 +8501,18 @@ it("lets the editor reword a rule in place: Esc puts it back, Enter keeps it, an
   const panel = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]');
   const row = () => panel()!.querySelector<HTMLElement>(".learn-item")!;
   const field = () => row().querySelector<HTMLTextAreaElement>("textarea.learn-rule-edit");
-  const rule = () => row().querySelector("p.learn-rule")?.textContent;
+  const ruleEl = () => row().querySelector<HTMLElement>("p.learn-rule");
+  const rule = () => ruleEl()?.textContent;
   const write = (text: string) => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field()!, text);
     field()!.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-  // Revise turns the rule into a line with the keyboard in it, and stays lit while it is.
-  await click(buttonIn(row(), "Revise")!);
-  expect([field()?.value, document.activeElement === field(), buttonIn(row(), "Revise")!.getAttribute("aria-pressed")])
-    .toEqual(["Leave the breath before a punchline.", true, "true"]);
+  // Clicking the rule itself turns it into a line with the keyboard in it.
+  expect([ruleEl()!.getAttribute("role"), ruleEl()!.title]).toEqual(["button", "Click to edit"]);
+  await click(ruleEl()!);
+  expect([field()?.value, document.activeElement === field()])
+    .toEqual(["Leave the breath before a punchline.", true]);
   // Esc puts it back as it was, and the list stays open.
   await write("Keep every breath.");
   // While an input method composes, Esc puts its candidates away and Enter commits its words: the rewording goes on.
@@ -8511,11 +8520,11 @@ it("lets the editor reword a rule in place: Esc puts it back, Enter keeps it, an
   await act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })); });
   expect([field()?.value, document.activeElement === field(), panel() !== null]).toEqual(["Keep every breath.", true, true]);
   await press("Escape");
-  expect([field(), rule(), panel() !== null, buttonIn(row(), "Revise")!.getAttribute("aria-pressed")]).toEqual([null, "Leave the breath before a punchline.", true, "false"]);
+  expect([field(), rule(), panel() !== null, document.activeElement === ruleEl()]).toEqual([null, "Leave the breath before a punchline.", true, true]);
   expect(reviseLearning).not.toHaveBeenCalled();
 
   // Enter keeps the new wording, on one line however it was pasted, and it shows at once.
-  await click(buttonIn(row(), "Revise")!);
+  await click(ruleEl()!);
   await write("Keep the breath\nbefore every punchline.");
   await act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   expect([field(), rule()]).toEqual([null, "Keep the breath before every punchline."]);
@@ -8525,7 +8534,7 @@ it("lets the editor reword a rule in place: Esc puts it back, Enter keeps it, an
   expect(row().querySelector(".learn-problem")).toBeNull();
 
   // Approve pressed straight from the line keeps what was written and waits for it to be saved.
-  await click(buttonIn(row(), "Revise")!);
+  await click(ruleEl()!);
   await write("Never cut the breath before a punchline.");
   const approve = buttonIn(row(), "Approve")!;
   await act(async () => approve.focus());

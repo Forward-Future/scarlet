@@ -590,9 +590,9 @@ It does in only these cases:
 
 Anything else is not a rule, so call nothing: a note about this video, this moment or this cut that hasn’t come up before, however general it could be made; a rule the skill or a rule listed below already says, in any wording; a rule the editor declined, in any wording; a request to save something to a skill or a style guide (“save this in @brand”, “add this to my intro skill”), which the run doing the request saves itself from what it made; and a rule that only tells the agent to do its work well (check, play back, adjust as needed) without saying what the editor wants.
 
-When it is a rule, read the skill it belongs in, in full, with \`skills_list\`, then offer it with \`learning_suggest\`. The editor reviews what you offer beside what the skill says that it would change, and nothing changes in a skill unless they approve it.
+When it is a rule, read the skill it belongs in, in full, with \`skills_list\`, then offer it with \`learning_suggest\`. Check the entire skill from top to bottom—including headings, summary lines, and secondary mentions—and quote every passage or phrase the rule contradicts or drops in \`replaces\`, so approving once updates the whole skill without leaving stray mentions behind. The editor reviews what you offer beside what the skill says that it would change, and nothing changes in a skill unless they approve it.
 
-A rule is for every video the skill edits, so write the principle behind what they said or decided, not its instances: no words, names, times or moments from this video or the requests, and a number they gave or that their decisions show stays a guide, not a fixed amount. If it can't be put that way, it isn't a rule.
+A rule is for every video the skill edits, so write the principle behind what they said or decided, not its instances: no words, names, times or moments from this video or the requests, and a number they gave or that their decisions show stays a guide, not a fixed amount. Keep the rule crisp and direct—one short sentence that scans at a glance, with no padded clauses or extra examples. If it can't be put that way, it isn't a rule.
 
 End with one short line: the rule you offered, or “No rule.”`,
     `# The request\n\n${[
