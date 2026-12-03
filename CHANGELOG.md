@@ -9,6 +9,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Audio cleanup and leveling now measure post-processing room tone, high-frequency hiss, and speech-to-noise ratio on rendered previews and scale noise reduction, EQ order, and compression for quiet-recorded microphones so leveling to -14 LUFS doesn't leave background white noise behind.
 - When the edit named above the message box is too long to fit, rest on it to read it whole, or click it to open it in full and click again to fold it.
 - Your keyboard shortcuts now stay as you set them through updates, and Settings › Shortcuts can save your keys and timeline scrolling as presets of your own to switch between.
+- Settings › Kits packs your skills, styles, transitions, LUTs and preferences into one file another editor can open to edit the way you do. Scarlet shows them what it would change first, and lets them keep both, replace theirs or skip wherever the two differ.
 - A small icon beside each computer’s name shows what kind of computer it is, even when it’s offline.
 
 ## December 2, 2026

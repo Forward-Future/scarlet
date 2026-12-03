@@ -324,6 +324,22 @@ export function PageHeading({ title, back, children }: { title: string; back?: R
   );
 }
 
+/** A few choices side by side, one of them pressed, or none where `value` is none of them. */
+export function Segmented<const T extends string>({ id, label, options, value, onChange, disabled }: {
+  id?: string; label: string; options: Array<{ value: T; label: string }>; value: T | undefined; onChange(value: NoInfer<T>): void; disabled?: boolean;
+}) {
+  return (
+    <div id={id} role="group" aria-label={label} className="export-segment">
+      {options.map(option => (
+        <button key={option.value} type="button" aria-pressed={option.value === value} disabled={disabled}
+          onClick={() => onChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
   return (
     <div className="flex items-center justify-between mb-3 mt-1">

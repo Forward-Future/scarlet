@@ -23,6 +23,7 @@ import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, C
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
+import type { ImportKitRequest, ImportKitResult, KitChoices, KitPlan, KitPreference } from "./kits.js";
 import type { Skill, SkillVersion, EditSkillRequest, UpsertSkillRequest } from "./skills.js";
 import type { BuiltInStyleSound } from "./builtInSfx.js";
 import type {
@@ -836,6 +837,20 @@ export class ScarletClient extends ClientTransport {
   }
   saveSkillEdit(projectId: string, taskId: string, body: TaskSkillDraft & { skillId: string; hostId: string }) {
     return this.post<{ skill: Skill }>(`/projects/${projectId}/tasks/${taskId}/skill-edit`, body);
+  }
+
+  // Editing kits
+  kitChoices() {
+    return this.get<KitChoices>("/kits/library");
+  }
+  kitUrl(kit: { name: string; items: string[]; preferences: KitPreference[] }) {
+    return this.fileUrl("/kits/export", { name: kit.name, items: kit.items.join(","), preferences: kit.preferences.join(",") });
+  }
+  inspectKit(path: string) {
+    return this.post<KitPlan>("/kits/inspect", { path });
+  }
+  importKit(body: ImportKitRequest) {
+    return this.post<ImportKitResult>("/kits/import", body);
   }
 
   // Style guides

@@ -1,0 +1,476 @@
+/**
+ * Editing kits: one file with what another editor needs to edit the same way. A kit is made from the library, reviewed
+ * item by item where it is opened, and brought in as the editor chose. An item is known again by its maker's id, so a
+ * later version of the kit updates what nobody changed since and asks only about the rest.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { resolveFontFile, resolveWebFontFile } from "@scarlet/render";
+import {
+  BUILT_IN_COMMANDS, type ImportKitRequest, KitManifest, KitPreference, kitReferences, renameReferences, ServerSettings, skillRuns, slugifyStyleGuideName, StyleGuideRecord,
+  TALKING_TO_YOU_MAX, taskModelChoice, withNeeded,
+  type ImportKitResult, type KitAction, type KitChoices, type KitFile, type KitKind, type KitPlan, type KitPlanItem, type KitSettings, type User,
+} from "@scarlet/shared";
+import { newId, stableStringify } from "@scarlet/timeline";
+import type { z } from "zod/v3";
+import type { Ctx } from "../context.js";
+import { now } from "../db.js";
+import { inside } from "../devices/files.js";
+import { badRequest, conflict, notFound } from "../errors.js";
+import { fileEntry, openZip, textEntry, type OpenZip, type ZipEntry } from "../zip.js";
+import { actorFor, logActivity, quote } from "./activity.js";
+import { assertDiskSpace } from "./diskSpace.js";
+import { importLut, listLuts, MAX_LUT_BYTES, setLinkedLut } from "./luts.js";
+import { exampleSkill } from "./skillSeed.js";
+import { createSkill, outOfBoxSkill, updateSkill } from "./skills.js";
+import { findDuplicateStyleGuide, listStyleGuides, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
+import { importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, setLinkedTransition } from "./transitions.js";
+
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+// ---------------------------------------------------------------------------
+// Text that names files in the library
+// ---------------------------------------------------------------------------
+
+/** Where the styles' folder goes in text a kit carries: the maker's own path never leaves their computer. */
+const STYLES = "{scarlet-styles}";
+
+function eachText<T>(value: T, change: (text: string) => string): T {
+  if (typeof value === "string") return change(value) as T;
+  if (Array.isArray(value)) return value.map(item => eachText(item, change)) as T;
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, eachText(item, change)])) as T;
+  return value;
+}
+const portable = (ctx: Ctx) => (text: string) => {
+  const moved = text.replaceAll(ctx.paths.styleGuidesLibrary, STYLES);
+  return sep === "\\" ? moved.replace(/\{scarlet-styles\}[^"'\n]*/g, path => path.replaceAll("\\", "/")) : moved;
+};
+
+// ---------------------------------------------------------------------------
+// What makes two items the same
+// ---------------------------------------------------------------------------
+
+/** A skill's words, whatever it is called here. */
+const skillHash = (skill: { description: string; content: string }) =>
+  sha(`${skill.description}\n${skill.content.replace(/\r\n/g, "\n").replace(/^(---\n(?:(?!---\n).*\n)*?)name:.*\n/, "$1")}`);
+
+/** What a style sets and the files it uses, wherever it is kept. `files` and `packs` name those by their contents. */
+function styleHash(ctx: Ctx, style: StyleGuideRecord, files: ReadonlyMap<string, string>, packs: ReadonlyMap<string, string>) {
+  const { description, instructions, captionStyle, transitions, graphics, sounds, colorLook } = style;
+  return sha(stableStringify(eachText({
+    description, instructions, captionStyle, graphics, sounds, colorLook,
+    transitions: transitions.map(t => t.packId ? { ...t, packId: packs.get(t.packId) ?? t.packId } : t),
+    assets: style.assets.map(a => [a.id, a.name, files.get(`assets/${a.id}/${a.name}`)]),
+  }, text => portable(ctx)(text).replaceAll(style.id, "{style}"))));
+}
+
+const contents = async (file: string) => (await fileEntry("", file)).sha256;
+async function packHashes(ctx: Ctx) {
+  const hashes = new Map<string, string>();
+  for (const pack of listTransitionPacks(ctx)) hashes.set(pack.id, `${await contents(join(ctx.paths.transitions, pack.path))} ${pack.mode}`);
+  return hashes;
+}
+async function localStyleHash(ctx: Ctx, style: StyleGuideRecord, packs: ReadonlyMap<string, string>) {
+  const files = new Map<string, string>();
+  for (const asset of styleGuideAssetPaths(ctx, style)) {
+    const found = await contents(asset.path).catch(() => undefined);
+    if (found) files.set(`assets/${asset.id}/${asset.name}`, found);
+  }
+  return styleHash(ctx, style, files, packs);
+}
+
+/** Fonts on this computer that a style's captions and graphics use and its own files don't hold. */
+function fontsNeeded(ctx: Ctx, style: StyleGuideRecord): string[] {
+  const named = [style.captionStyle?.fontFamily ?? "", ...style.graphics.flatMap(g =>
+    [...(g.html ?? "").matchAll(/font-family\s*:\s*["']?([^;,}"'<]+)/gi)].map(match => match[1]!.trim()))];
+  const own = { fontDirs: [ctx.paths.styleGuideAssets(style.id)] };
+  return [...new Set(named)].filter(font => font && !/[\\/]/.test(font) && !resolveWebFontFile(font, own) && resolveFontFile(font)?.exact);
+}
+/** Fonts that come with macOS are on every Mac, so saving a kit doesn't mention them. Opening one checks them all. */
+const comesWithSystem = (font: string) => !!resolveFontFile(font)?.file.startsWith("/System/");
+
+// ---------------------------------------------------------------------------
+// Preferences
+// ---------------------------------------------------------------------------
+
+type SettingKey = Exclude<KitPreference, "defaultStyle">;
+const SETTINGS = KitPreference.options.filter((key): key is SettingKey => key !== "defaultStyle");
+const untouched = (key: SettingKey, value: unknown) => stableStringify(value) === stableStringify(ServerSettings.shape[key].parse(undefined));
+
+/** A setting in words, for the editor to compare. */
+function said(key: SettingKey, settings: KitSettings): string {
+  if (key === "taskModels") return (settings.taskModels ?? []).map(type => {
+    const choice = taskModelChoice(type);
+    return `${type.name}: ${choice ? choice.model ?? choice.agent : "same as chat"}`;
+  }).join(", ") || "None";
+  const value = settings[key];
+  if (typeof value === "boolean") return value ? "On" : "Off";
+  return key === "checkIn" ? `${String(value)[0]!.toUpperCase()}${String(value).slice(1)}` : String(value ?? "");
+}
+
+// ---------------------------------------------------------------------------
+// Making a kit
+// ---------------------------------------------------------------------------
+
+/** Everything in the library that can go in a kit, with the editor's own chosen. */
+export function kitChoices(ctx: Ctx): KitChoices {
+  const skills = ctx.repos.skills.select("1=1", [], "name ASC");
+  const styles = listStyleGuides(ctx);
+  // One Scarlet came with is in every library. Switched on or off from how it came, it is part of how they edit.
+  const everywhere = new Set(skills.filter(s => outOfBoxSkill(s) && s.enabled !== exampleSkill(s.content)).map(s => s.id));
+  const uses = (text: string) => {
+    const named = kitReferences(text);
+    return [...skills.filter(s => named.skills.includes(s.name) && !everywhere.has(s.id)), ...styles.filter(s => named.styles.includes(s.name.toLowerCase()))].map(item => item.id);
+  };
+  return {
+    items: [
+      ...skills.map(s => ({ id: s.id, kind: "skill" as const, name: s.name, description: s.description, selected: outOfBoxSkill(s) ? !everywhere.has(s.id) : s.enabled,
+        uses: uses(s.content).filter(id => id !== s.id), ...(/(?:\/Users\/|\/home\/|\/Volumes\/|\b[A-Z]:\\)\S/.test(s.content) && { localFiles: true }) })),
+      ...styles.map(s => {
+        const fonts = fontsNeeded(ctx, s).filter(font => !comesWithSystem(font));
+        return { id: s.id, kind: "style" as const, name: s.name, description: s.description, selected: true,
+          uses: [...uses(s.instructions).filter(id => id !== s.id), ...s.transitions.flatMap(t => t.packId ?? [])], ...(fonts.length && { fonts }) };
+      }),
+      ...listTransitionPacks(ctx).map(p => ({ id: p.id, kind: "transition" as const, name: p.name, selected: true, uses: [] })),
+      ...listLuts(ctx).map(l => ({ id: l.id, kind: "lut" as const, name: l.name, selected: true, uses: [] })),
+    ],
+    preferences: [
+      ...(styles.some(s => s.isDefault) ? [{ key: "defaultStyle" as const, selected: true }] : []),
+      ...SETTINGS.map(key => ({ key, selected: !untouched(key, ctx.settings()[key]) })),
+    ],
+  };
+}
+
+/** The files of a kit with the chosen items and what they use, its list of them first. */
+export async function makeKit(ctx: Ctx, opts: { name: string; items: string[]; preferences: KitPreference[] }): Promise<ZipEntry[]> {
+  const chosen = withNeeded(kitChoices(ctx).items, opts.items);
+  const files: ZipEntry[] = [];
+  const add = (folder: string, name: string, entry: ZipEntry): KitFile => {
+    files.push({ ...entry, name: folder + name });
+    return { name, size: entry.size, sha256: entry.sha256 };
+  };
+  const styles: z.input<typeof KitManifest>["styles"] = [];
+  for (const guide of listStyleGuides(ctx).filter(s => chosen.has(s.id))) {
+    const folder = `styles/${guide.id}/`, own: KitFile[] = [], assets: StyleGuideRecord["assets"] = [];
+    for (const { path, ...asset } of styleGuideAssetPaths(ctx, guide)) {
+      // A file that is gone here is as gone there.
+      const entry = await fileEntry("", path).catch(() => undefined);
+      if (!entry) continue;
+      own.push(add(folder, `assets/${asset.id}/${asset.name}`, entry));
+      assets.push(guide.assets.find(a => a.id === asset.id)!);
+    }
+    const preview = ctx.paths.styleGuidePreview(guide.id);
+    if (guide.preview) for (const name of ["preview.png", ...(await readdir(join(preview, "linked")).catch(() => [])).filter(n => !n.startsWith(".")).map(n => `linked/${n}`)]) {
+      const entry = await fileEntry("", join(preview, name)).catch(() => undefined);
+      if (entry) own.push(add(folder, `preview/${name}`, entry));
+    }
+    const page = guide.preview && await readFile(join(preview, "index.html"), "utf8").catch(() => undefined);
+    if (page) own.push(add(folder, "preview/index.html", textEntry("", portable(ctx)(page))));
+    // The footage behind a preview is from the maker's own projects.
+    const { previewBackdrop: _, ...record } = guide;
+    styles.push({ ...eachText(record, portable(ctx)), assets, isDefault: false, files: own, fonts: fontsNeeded(ctx, guide) });
+  }
+  const transitions = [], luts = [];
+  for (const pack of listTransitionPacks(ctx).filter(p => chosen.has(p.id))) {
+    transitions.push({ ...pack, file: add("transitions/", pack.path, await fileEntry("", join(ctx.paths.transitions, pack.path))) });
+  }
+  for (const lut of listLuts(ctx).filter(l => chosen.has(l.id))) {
+    luts.push({ ...lut, file: add("luts/", lut.path, await fileEntry("", join(ctx.paths.luts, lut.path))) });
+  }
+  const settings = ctx.settings();
+  const manifest = KitManifest.parse({
+    format: 1, name: opts.name, createdAt: now(), styles, transitions, luts,
+    skills: ctx.repos.skills.select("1=1", [], "name ASC").filter(s => chosen.has(s.id)),
+    settings: Object.fromEntries(SETTINGS.filter(key => opts.preferences.includes(key)).map(key => [key, settings[key]])),
+    defaultStyle: opts.preferences.includes("defaultStyle") ? styles.find(s => ctx.repos.styleGuides.get(s.id)?.isDefault)?.id : undefined,
+  });
+  ctx.log(`[storage] kit made: ${manifest.skills.length} skills, ${styles.length} styles, ${transitions.length} transitions, ${luts.length} LUTs`);
+  return [textEntry("kit.json", JSON.stringify(manifest)), ...files];
+}
+
+// ---------------------------------------------------------------------------
+// Reading one
+// ---------------------------------------------------------------------------
+
+interface Kit { zip: OpenZip; root: string; manifest: KitManifest; digest: string }
+
+async function withKit<T>(path: string, use: (kit: Kit) => Promise<T>): Promise<T> {
+  const info = isAbsolute(path) ? await stat(path).catch(() => null) : null;
+  if (!info?.isFile()) throw notFound("file");
+  const zip = await openZip(path);
+  try {
+    // A kit unpacked and zipped again has its files in a folder.
+    const list = zip.names.filter(name => /^(?:[^/]+\/)?kit\.json$/.test(name) && !name.startsWith("__MACOSX")).sort((a, b) => a.length - b.length)[0];
+    const unreadable = () => badRequest("not_a_kit", "That file isn’t a kit Scarlet can read.");
+    if (!list) throw unreadable();
+    const text = (await zip.read(list, MAX_MANIFEST_BYTES)).toString("utf8");
+    let raw: { format?: unknown } | undefined;
+    try { raw = JSON.parse(text); } catch { throw unreadable(); }
+    if (typeof raw?.format === "number" && raw.format > 1) throw badRequest("newer_kit", "This kit was made with a newer version of Scarlet. Update Scarlet to open it.");
+    const parsed = KitManifest.safeParse(raw);
+    if (!parsed.success) throw unreadable();
+    for (const style of parsed.data.styles) {
+      const held = new Set(style.files.map(file => file.name));
+      // Its files are written by these names, and what reads the style later joins them into paths.
+      if (style.assets.some(a => !/^[a-zA-Z0-9_-]+$/.test(a.id) || basename(a.name) !== a.name || /^\.|[\\/:]/.test(a.name) || !held.has(`assets/${a.id}/${a.name}`)) ||
+        style.files.some(f => !/^(?:assets\/[a-zA-Z0-9_-]+|preview(?:\/linked)?)\/[^./\\:][^/\\:]*$/.test(f.name))) throw unreadable();
+    }
+    return await use({ zip, root: list.slice(0, -"kit.json".length), manifest: parsed.data, digest: sha(text) });
+  } finally {
+    await zip.close();
+  }
+}
+
+/** One of the kit's files, as it was when the kit was made. */
+async function* kitFile(kit: Kit, folder: string, file: KitFile): AsyncGenerator<Buffer> {
+  const hash = createHash("sha256");
+  for await (const chunk of await kit.zip.stream(kit.root + folder + file.name, file.size) as AsyncIterable<Buffer>) {
+    hash.update(chunk);
+    yield chunk;
+  }
+  if (hash.digest("hex") !== file.sha256) throw badRequest("damaged_kit", "That kit is damaged. Ask for it again.");
+}
+
+// ---------------------------------------------------------------------------
+// What it would change here
+// ---------------------------------------------------------------------------
+
+interface Local { id: string; name: string; hash: string }
+interface Planned { id: string; kind: KitKind; name: string; hash: string; status: KitPlanItem["status"]; local?: Local; turns?: "on" | "off" }
+
+/** A style in words, to read beside another version of it. */
+const styleText = (s: StyleGuideRecord) => [
+  s.description, s.instructions,
+  ...([["Transitions", s.transitions], ["Graphics", s.graphics], ["Sounds", s.sounds]] as const).flatMap(([title, list]) =>
+    list.length ? [`${title}: ${list.map(item => item.usageRule ? `${item.name} (${item.usageRule})` : item.name).join(", ")}`] : []),
+  s.captionStyle && `Captions: ${Object.entries(s.captionStyle).map(([key, value]) => `${key} ${String(value).split(/[\\/]/).at(-1)}`).join(", ")}`,
+  s.colorLook && `Color look: ${s.colorLook.name || "custom"}`,
+].filter(Boolean).join("\n");
+
+async function planKit(ctx: Ctx, { manifest }: Kit): Promise<Planned[]> {
+  const packs = await packHashes(ctx);
+  const theirPacks = new Map(manifest.transitions.map(p => [p.id, `${p.file.sha256} ${p.mode}`]));
+  const links = new Map((ctx.db.prepare("SELECT * FROM kit_items").all() as Array<{ source_id: string; local_id: string; source_hash: string; local_hash: string }>).map(l => [l.source_id, l]));
+  const planned: Planned[] = [];
+  const plan = async <L extends { id: string; name: string }>(kind: KitKind, theirs: Array<{ id: string; name: string; hash: string }>, mine: L[], hash: (item: L) => string | Promise<string>, byContents = false) => {
+    for (const item of theirs) {
+      const link = links.get(item.id);
+      const linked = link && mine.find(m => m.id === link.local_id);
+      // LUTs and transitions are the same file under any name.
+      let found = linked ?? mine.find(m => m.id === item.id);
+      if (!found && byContents) for (const m of mine) if (await hash(m) === item.hash) { found = m; break; }
+      found ??= mine.find(m => m.name.toLowerCase() === item.name.toLowerCase());
+      const local = found && { id: found.id, name: found.name, hash: await hash(found) };
+      const status = !local ? "new"
+        : local.hash === item.hash || (linked && link.source_hash === item.hash) ? "same"
+        : linked && link.local_hash === local.hash ? "update" : "conflict";
+      planned.push({ ...item, kind, status, local });
+    }
+  };
+  await plan("skill", manifest.skills.map(s => ({ id: s.id, name: s.name, hash: skillHash(s) })), ctx.repos.skills.select("1=1"), skillHash);
+  await plan("style", manifest.styles.map(s => ({ id: s.id, name: s.name, hash: styleHash(ctx, s, new Map(s.files.map(f => [f.name, f.sha256])), theirPacks) })),
+    listStyleGuides(ctx), style => localStyleHash(ctx, style, packs));
+  await plan("transition", manifest.transitions.map(p => ({ id: p.id, name: p.name, hash: theirPacks.get(p.id)! })), listTransitionPacks(ctx), p => packs.get(p.id)!, true);
+  const luts = new Map<string, string>();
+  for (const lut of listLuts(ctx)) luts.set(lut.id, await contents(join(ctx.paths.luts, lut.path)));
+  await plan("lut", manifest.luts.map(l => ({ id: l.id, name: l.name, hash: l.file.sha256 })), listLuts(ctx), l => luts.get(l.id)!, true);
+  // The same skill, on for one editor and off for the other. Once it came in, on or off is theirs.
+  for (const item of planned) {
+    if (item.kind !== "skill" || item.status !== "same" || links.has(item.id)) continue;
+    const enabled = manifest.skills.find(s => s.id === item.id)!.enabled;
+    if (ctx.repos.skills.get(item.local!.id)!.enabled !== enabled) Object.assign(item, { status: "update", turns: enabled ? "on" : "off" });
+  }
+  return planned;
+}
+
+export function inspectKit(ctx: Ctx, path: string): Promise<KitPlan> {
+  return withKit(path, async kit => {
+    const { manifest } = kit, settings = ctx.settings();
+    const plan = await planKit(ctx, kit);
+    const items = plan.map(({ id, kind, name, status, local, turns }): KitPlanItem => {
+      const item = { id, kind, name, status, ...(turns && { turns }) };
+      if (kind === "skill") {
+        const theirs = manifest.skills.find(s => s.id === id)!, mine = local && ctx.repos.skills.get(local.id)!;
+        return { ...item, description: theirs.description, ...(mine && outOfBoxSkill(mine) && { stock: true }),
+          ...(mine && !turns && status !== "same" && { mine: mine.content, theirs: theirs.content }) };
+      }
+      if (kind !== "style") return item;
+      const theirs = manifest.styles.find(s => s.id === id)!;
+      return { ...item, description: theirs.description, ...(local && status !== "same" && { mine: styleText(ctx.repos.styleGuides.get(local.id)!), theirs: styleText(theirs) }) };
+    });
+    const preferences: KitPlan["preferences"] = SETTINGS.filter(key => manifest.settings[key] !== undefined && stableStringify(manifest.settings[key]) !== stableStringify(settings[key]))
+      .map(key => ({ key, mine: said(key, settings), theirs: said(key, manifest.settings), selected: untouched(key, settings[key]) }));
+    const style = manifest.styles.find(s => s.id === manifest.defaultStyle), mine = listStyleGuides(ctx).find(s => s.isDefault);
+    if (style && (!mine || mine.id !== plan.find(i => i.id === style.id)!.local?.id)) {
+      preferences.unshift({ key: "defaultStyle", mine: mine ? `@${mine.name}` : "", theirs: `@${style.name}`, selected: !mine });
+    }
+    const fonts = new Set(manifest.styles.flatMap(s => s.fonts));
+    return { name: manifest.name, digest: kit.digest, items, preferences, missingFonts: [...fonts].filter(font => !resolveFontFile(font)?.exact) };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Bringing it in
+// ---------------------------------------------------------------------------
+
+/** A skill's text under another name. One that was a command's guide by its name says so in its header instead. */
+function renamedSkill(content: string, from: string, to: string): string {
+  if (from === to) return content;
+  const runs = BUILT_IN_COMMANDS.some(c => c.name === from) && !skillRuns({ content }).length ? `runs: ${from}\n` : "";
+  const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+  if (!header) return `---\nname: ${to}\n${runs}---\n\n${content}`;
+  const rest = header[1]!.replace(/^name:.*(?:\r?\n|$)/m, "");
+  return `---\nname: ${to}\n${runs}${rest}\n---${content.slice(header[0].length)}`;
+}
+
+export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitRequest>, signal: AbortSignal): Promise<ImportKitResult> {
+  return withKit(body.path, async kit => {
+    const { manifest } = kit, settings = ctx.settings();
+    if (kit.digest !== body.digest) throw conflict("kit_changed", "That kit changed since you opened it. Open it again.");
+    const words = body.preferences.talkingToYou === "append" && settings.talkingToYou.trim()
+      ? `${settings.talkingToYou.trim()}\n${manifest.settings.talkingToYou ?? ""}` : manifest.settings.talkingToYou;
+    if ((words?.length ?? 0) > TALKING_TO_YOU_MAX) throw badRequest("too_long", `Talking to you can be up to ${TALKING_TO_YOU_MAX} characters. Keep yours or replace it.`);
+    const bytes = [...manifest.styles.flatMap(s => s.files), ...[...manifest.transitions, ...manifest.luts].map(item => item.file)].reduce((sum, file) => sum + file.size, 0);
+    if (bytes) await assertDiskSpace(ctx.paths.root, bytes + 32 * 1024 * 1024, "bring in this kit", ctx.options.env);
+
+    // What each item will be called here, so what uses it can be told.
+    const plan = await planKit(ctx, kit);
+    const taken: Record<KitKind, Set<string>> = {
+      skill: new Set(ctx.repos.skills.select("1=1").map(s => s.name)), style: new Set(listStyleGuides(ctx).map(s => s.name.toLowerCase())),
+      transition: new Set(listTransitionPacks(ctx).map(p => p.name.toLowerCase())), lut: new Set(listLuts(ctx).map(l => l.name.toLowerCase())),
+    };
+    const free = (kind: KitKind, name: string, mark: string) => {
+      const slug = kind === "skill" || kind === "style";
+      const tag = slug ? `-${slugifyStyleGuideName(mark.replace(/['’]/g, "")) || "kit"}` : ` (${mark})`;
+      let next = taken[kind].has(name.toLowerCase()) ? name + tag : name;
+      for (let n = 2; taken[kind].has(next.toLowerCase()); n++) next = slug ? `${name}${tag}-${n}` : `${name}${tag} ${n}`;
+      taken[kind].add(next.toLowerCase());
+      return next;
+    };
+    const items = plan.map(item => {
+      const action: KitAction = item.status === "same" ? "skip" : body.choices[item.id] ?? ({ new: "add", update: "replace", conflict: "skip" } as const)[item.status];
+      // With nothing of the editor's to replace, it is added.
+      return { ...item, action: action === "replace" && !item.local ? "add" as const : action, to: item.local?.name ?? item.name };
+    });
+    // A name nobody has is kept before one is made up.
+    for (const item of [...items].sort((a, b) => Number(!!a.local) - Number(!!b.local))) if (item.action === "add") item.to = free(item.kind, item.name, manifest.name);
+    const renamed = { skills: new Map<string, string>(), styles: new Map<string, string>() };
+    for (const item of items) if (item.to !== item.name && (item.kind === "skill" || item.kind === "style")) renamed[`${item.kind}s`].set(item.name.toLowerCase(), item.to);
+    const of = (kind: KitKind) => items.filter(item => item.kind === kind);
+    const becomes = new Map(items.flatMap(item => item.local ? [[item.id, item.local.id]] : []));
+    /** Make way for the kit's: the editor's own stays, under another name, so nothing made with it changes. */
+    const old = (item: { kind: KitKind; to: string }) => free(item.kind, item.to, "old");
+
+    for (const item of of("transition").filter(i => i.action !== "skip")) {
+      const pack = manifest.transitions.find(p => p.id === item.id)!;
+      if (pack.file.size > MAX_TRANSITION_PACK_BYTES) throw badRequest("kit_file_too_large", `“${pack.name}” is too large.`);
+      const added = await importTransitionPack(ctx, { filename: pack.fileName, stream: kitFile(kit, "transitions/", pack.file), name: item.to, mode: pack.mode }, signal);
+      if (item.action === "replace") await setLinkedTransition(ctx, { ...listTransitionPacks(ctx).find(p => p.id === item.local!.id)!, name: old(item) });
+      becomes.set(item.id, added.id);
+    }
+    for (const item of of("lut").filter(i => i.action !== "skip")) {
+      const lut = manifest.luts.find(l => l.id === item.id)!;
+      if (lut.file.size > MAX_LUT_BYTES) throw badRequest("kit_file_too_large", `“${lut.name}” is too large.`);
+      const chunks: Buffer[] = [];
+      for await (const chunk of kitFile(kit, "luts/", lut.file)) chunks.push(chunk);
+      const added = await importLut(ctx, { filename: lut.fileName, text: Buffer.concat(chunks).toString("utf8"), name: item.to });
+      if (item.action === "replace") await setLinkedLut(ctx, { ...listLuts(ctx).find(l => l.id === item.local!.id)!, name: old(item) });
+      becomes.set(item.id, added.id);
+    }
+
+    const made: string[] = [];
+    try {
+      const styles: Array<{ item: (typeof items)[number]; record: StyleGuideRecord; inPlace: boolean }> = [];
+      for (const item of of("style").filter(i => i.action !== "skip")) {
+        const { files, fonts: _, ...source } = manifest.styles.find(s => s.id === item.id)!;
+        // Only an untouched one from an earlier version is written over.
+        const inPlace = item.status === "update" && item.action === "replace";
+        const id = inPlace ? item.local!.id : newId("sg");
+        const here = (text: string) => text.replaceAll(source.id, id).replaceAll(STYLES, ctx.paths.styleGuidesLibrary);
+        const folder = ctx.paths.styleGuideDir(id);
+        if (!inPlace) made.push(folder);
+        for (const file of files) {
+          const target = join(folder, file.name);
+          await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+          inside(folder, file.name);
+          const part = join(folder, `.${randomUUID()}`);
+          try {
+            await pipeline(kitFile(kit, `styles/${source.id}/`, file), async function* (chunks: AsyncIterable<Buffer>) {
+              if (file.name !== "preview/index.html") return yield* chunks;
+              let page = "";
+              for await (const chunk of chunks) page += chunk.toString("latin1");
+              yield Buffer.from(here(Buffer.from(page, "latin1").toString("utf8")));
+            }, createWriteStream(part, { flags: "wx", mode: 0o600 }), { signal });
+            await rename(part, target);
+          } finally {
+            await rm(part, { force: true });
+          }
+        }
+        const record = eachText(source, here);
+        styles.push({ item, inPlace, record: StyleGuideRecord.parse({
+          ...record, id, name: item.to, isDefault: false, source: "kit", previewBackdrop: undefined, updatedAt: now(), createdAt: now(),
+          description: renameReferences(record.description, renamed), instructions: renameReferences(record.instructions, renamed),
+          transitions: record.transitions.map(t => t.packId ? { ...t, packId: becomes.get(t.packId) ?? t.packId } : t),
+        }) });
+        becomes.set(item.id, id);
+      }
+      signal.throwIfAborted();
+      ctx.db.transaction(() => {
+        for (const { item, record, inPlace } of styles) {
+          const current = item.local && ctx.repos.styleGuides.get(item.local.id);
+          if (item.action === "replace" && !inPlace && current) updateStyleGuide(ctx, null, current, { name: old(item) });
+          if (findDuplicateStyleGuide(ctx, record.name, record.id)) throw conflict("style_guide_exists", `A style named "@${record.name}" already exists. Open the kit again.`);
+          const saved = ctx.repos.styleGuides.put(inPlace && current
+            ? { ...record, isDefault: current.isDefault, previewBackdrop: current.previewBackdrop, createdAt: current.createdAt, source: current.source } : record);
+          ctx.bus.publish({ type: "style_guide.updated", styleGuide: saved });
+          if (current?.isDefault && !inPlace && item.action === "replace") updateStyleGuide(ctx, null, saved, { isDefault: true });
+        }
+        for (const item of of("skill").filter(i => i.action !== "skip")) {
+          const { name, enabled, favorite, bundledName, ...source } = manifest.skills.find(s => s.id === item.id)!;
+          const current = item.action === "replace" ? ctx.repos.skills.get(item.local!.id) : null;
+          if (current && item.turns) {
+            updateSkill(ctx, user, current, { enabled });
+            continue;
+          }
+          const text = { description: renameReferences(source.description, renamed), content: renamedSkill(renameReferences(source.content, renamed), name, item.to) };
+          const saved = current ? updateSkill(ctx, user, current, { ...text, enabled: item.status === "update" ? current.enabled : enabled })
+            : createSkill(ctx, user, { name: item.to, ...text, enabled, favorite }, { source: "kit" });
+          // A customized stock guide is still read when its work comes up, not into every request.
+          if (bundledName && !saved.bundledName) ctx.repos.skills.put({ ...saved, bundledName });
+          becomes.set(item.id, saved.id);
+        }
+        logActivity(ctx, { projectId: null, actor: actorFor(user), type: "kit.imported", summary: `${user.name} brought in the kit ${quote(manifest.name)}` });
+      }, "immediate")();
+    } catch (error) {
+      for (const folder of made) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+
+    const patch: KitSettings = Object.fromEntries(SETTINGS.filter(key => body.preferences[key] && manifest.settings[key] !== undefined).map(key => [key, manifest.settings[key]]));
+    if (patch.talkingToYou !== undefined) patch.talkingToYou = words;
+    if (Object.keys(patch).length) ctx.repos.settings.update(patch);
+    const style = body.preferences.defaultStyle && manifest.defaultStyle && ctx.repos.styleGuides.get(becomes.get(manifest.defaultStyle) ?? "");
+    if (style) ctx.db.transaction(() => updateStyleGuide(ctx, null, style, { isDefault: true }), "immediate")();
+
+    // What each item is now, to know the next time whether the editor changed it.
+    const packs = await packHashes(ctx);
+    const link = ctx.db.prepare("INSERT OR REPLACE INTO kit_items (source_id, local_id, source_hash, local_hash) VALUES (?, ?, ?, ?)");
+    for (const item of items) {
+      const id = becomes.get(item.id);
+      if (!id || (item.action === "skip" && item.status !== "same")) continue;
+      const skill = item.kind === "skill" ? ctx.repos.skills.get(id) : undefined, guide = item.kind === "style" ? ctx.repos.styleGuides.get(id) : undefined;
+      // Scarlet's own follow its releases, and the maker's own library needs no note of what came from it.
+      if (id === item.id || (skill && outOfBoxSkill(skill))) continue;
+      const hash = skill ? skillHash(skill) : guide ? await localStyleHash(ctx, guide, packs) : packs.get(id) ?? item.hash;
+      // One the editor changed since it came in keeps what it was then, so their change still counts as one.
+      if (item.status !== "same" || hash === item.hash) link.run(item.id, id, item.hash, hash);
+    }
+    const count = (action: KitAction) => items.filter(item => item.action === action).length;
+    ctx.log(`[storage] kit brought in: ${count("add")} added, ${count("replace")} updated`);
+    return { added: count("add"), updated: count("replace") };
+  });
+}

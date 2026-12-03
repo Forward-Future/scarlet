@@ -10,7 +10,7 @@ import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports
 import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useYouTubeStore } from "../../stores/youtube";
-import { ActivityProgress, Icon, InlineError, Modal } from "../ui/primitives";
+import { ActivityProgress, Icon, InlineError, Modal, Segmented } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
@@ -414,21 +414,6 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
         </div>
       )}
     </Modal>
-  );
-}
-
-function Segmented<const T extends string>({ id, label, options, value, onChange, disabled }: {
-  id?: string; label: string; options: Array<{ value: T; label: string }>; value: T; onChange(value: NoInfer<T>): void; disabled?: boolean;
-}) {
-  return (
-    <div id={id} role="group" aria-label={label} className="export-segment">
-      {options.map(option => (
-        <button key={option.value} type="button" aria-pressed={option.value === value} disabled={disabled}
-          onClick={() => onChange(option.value)}>
-          {option.label}
-        </button>
-      ))}
-    </div>
   );
 }
 
