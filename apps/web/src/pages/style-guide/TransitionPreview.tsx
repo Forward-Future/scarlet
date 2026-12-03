@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { BUILT_IN_STYLE_SOUNDS, dbToLinearGain, type StyleGuideRecord, type StyleGuideTransition, type StyleGuideTransitionType } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { isVideoGraphic } from "./GraphicPreview";
+import { isHtmlGraphic, isVideoGraphic } from "./GraphicPreview";
+import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
 
 const TYPE_LABEL: Record<StyleGuideTransitionType, string> = {
   dissolve: "Dissolve",
@@ -168,12 +169,15 @@ export function TransitionPreview({ transition, phase, guide }: { transition: St
     ? guide?.graphics.find(g => g.id === transition.graphicId)
     : undefined;
   const stingIsVideo = Boolean(sting && guide && isVideoGraphic(guide, sting));
+  const stingIsHtml = Boolean(sting && !stingIsVideo && isHtmlGraphic(sting));
   const stingVideoRef = useRef<HTMLVideoElement | null>(null);
   const [stingVideoFailed, setStingVideoFailed] = useState(false);
+  const [stingHtmlFailed, setStingHtmlFailed] = useState(false);
 
   useEffect(() => {
     setStingVideoFailed(false);
-  }, [transition.id, sting?.id]);
+    setStingHtmlFailed(false);
+  }, [transition.id, sting?.id, sting?.html]);
 
   useEffect(() => {
     const el = stingVideoRef.current;
@@ -219,6 +223,14 @@ export function TransitionPreview({ transition, phase, guide }: { transition: St
               autoPlay
               muted={Boolean(transition.soundId) || !sting.hasAudio}
               onError={() => setStingVideoFailed(true)}
+            />
+          ) : stingIsHtml && !stingHtmlFailed ? (
+            <HtmlGraphicPreview
+              guide={guide}
+              graphic={sting}
+              mode="external"
+              externalTime={Math.min(1, Math.max(0, phase)) * (sting.duration ?? transition.duration)}
+              onError={() => setStingHtmlFailed(true)}
             />
           ) : (
             <img

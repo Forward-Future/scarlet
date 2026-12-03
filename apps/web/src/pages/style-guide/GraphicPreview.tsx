@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { dbToLinearGain, type StyleGuideGraphic, type StyleGuideGraphicKind, type StyleGuideRecord } from "@scarlet/shared";
 import { api } from "../../lib/client";
+import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
 
 const VIDEO_EXT = /\.(?:mp4|mov|webm|mkv|m4v|avi|mts|mxf)$/i;
 
@@ -17,6 +18,10 @@ export function isVideoGraphic(guide: StyleGuideRecord | null, graphic: StyleGui
   const asset = guide.assets.find(a => a.id === graphic.assetId);
   if (!asset) return false;
   return Boolean(asset.mime?.startsWith("video/") || VIDEO_EXT.test(asset.name));
+}
+
+export function isHtmlGraphic(graphic: StyleGuideGraphic): boolean {
+  return Boolean(graphic.html?.trim());
 }
 
 function cornerClass(graphic: StyleGuideGraphic): string {
@@ -46,17 +51,22 @@ export function GraphicPreview({
   onEnded(): void;
 }) {
   const isVideo = isVideoGraphic(guide, graphic);
+  const isHtml = !isVideo && isHtmlGraphic(graphic);
   const mediaUrl = graphic.assetId ? api.styleGuideAssetUrl(guide.id, graphic.assetId) : undefined;
   const thumbUrl = api.styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [htmlFailed, setHtmlFailed] = useState(false);
   const [thumbFailed, setThumbFailed] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [htmlProgress, setHtmlProgress] = useState<number | null>(null);
 
   useEffect(() => {
     setVideoFailed(false);
+    setHtmlFailed(false);
     setThumbFailed(false);
     setProgress(0);
+    setHtmlProgress(null);
   }, [guide.id, graphic.id, graphic.assetId, graphic.html]);
 
   useEffect(() => {
@@ -110,6 +120,14 @@ export function GraphicPreview({
           onEnded={onEnded}
           onError={() => setVideoFailed(true)}
         />
+      ) : isHtml && !htmlFailed ? (
+        <HtmlGraphicPreview
+          guide={guide}
+          graphic={graphic}
+          mode="loop"
+          onProgress={setHtmlProgress}
+          onError={() => setHtmlFailed(true)}
+        />
       ) : !thumbFailed ? (
         <img
           className={`sg-graphic-media ${corner ? `sg-graphic-corner ${corner}` : ""}`}
@@ -129,9 +147,12 @@ export function GraphicPreview({
           </span>
         </div>
       )}
-      {isVideo && !videoFailed && (
+      {((isVideo && !videoFailed) || (isHtml && !htmlFailed && htmlProgress !== null)) && (
         <div className="sg-ab-progress" aria-hidden="true">
-          <div className="sg-ab-progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
+          <div
+            className="sg-ab-progress-fill"
+            style={{ width: `${Math.round((isVideo && !videoFailed ? progress : (htmlProgress ?? 0)) * 100)}%` }}
+          />
         </div>
       )}
     </div>

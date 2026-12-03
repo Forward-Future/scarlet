@@ -196,3 +196,49 @@ it("labels sting transitions with their graphic name and cuts cleanly at the mid
   await act(async () => root.render(<TransitionPreview transition={stingTr} phase={0.5} guide={stingGuide} />));
   expect(container.querySelector(".sg-sting-overlay img")).not.toBeNull();
 });
+
+it("drives HTML-backed sting transitions live in sync with transition phase", async () => {
+  const htmlStingGuide: StyleGuideRecord = {
+    ...guide,
+    graphics: [{
+      id: "gfx_html_sting",
+      name: "Stepped wipe",
+      kind: "sting",
+      html: "<!doctype html><html><body><div id='wipe'></div><script>window.scarletSeek = () => {};</script></body></html>",
+      editableText: false,
+      duration: 0.5,
+      hasAlpha: true,
+      usageRule: "",
+    }],
+  };
+  const stingTr: StyleGuideTransition = {
+    id: "tr_html_sting",
+    name: "HTML Wipe",
+    type: "sting",
+    duration: 0.5,
+    direction: "right",
+    graphicId: "gfx_html_sting",
+    usageRule: "",
+    isDefault: false,
+  };
+  await act(async () => root.render(<TransitionPreview transition={stingTr} phase={0.2} guide={htmlStingGuide} />));
+  const iframe = container.querySelector<HTMLIFrameElement>(".sg-sting-overlay iframe.sg-graphic-frame");
+  expect(iframe).not.toBeNull();
+  const srcDoc = iframe!.getAttribute("srcdoc") ?? "";
+  expect(srcDoc).toContain('"mode":"external"');
+  const token = /"token":"(sp_[^"]+)"/.exec(srcDoc)![1]!;
+  const postMessage = vi.fn();
+  const fakeWin = { postMessage } as unknown as MessageEventSource;
+  Object.defineProperty(iframe!, "contentWindow", { value: fakeWin, configurable: true });
+
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      source: fakeWin,
+      data: { type: "scarlet-preview", token, kind: "ready", hasMotion: true, hasDuration: true },
+    }));
+  });
+  expect(postMessage).toHaveBeenCalledWith({ type: "scarlet-preview-seek", token, time: 0.1 }, "*");
+
+  await act(async () => root.render(<TransitionPreview transition={stingTr} phase={0.6} guide={htmlStingGuide} />));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: "scarlet-preview-seek", token, time: 0.3 }, "*");
+});
