@@ -13,6 +13,7 @@ import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { useEffect, useRef, useState } from "react";
 import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
+import { devicesAvailable, useDeviceList } from "../lib/linkedDevices";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
@@ -305,6 +306,7 @@ const tabGroups: SettingsTab[][] = [
   [
     { id: "general", label: "General", to: "/settings" },
     { id: "accounts", label: "Accounts", to: "/settings#accounts" },
+    { id: "connections", label: "Connections", to: "/settings#connections" },
     { id: "models", label: "Models", to: "/settings#models" },
     { id: "media", label: "Media", to: "/settings#media" },
   ],
@@ -324,7 +326,7 @@ const tabs = tabGroups.flat();
 // Old links to tabs that were folded into another one.
 const movedTabs: Record<string, string> = { "#tools": "/settings/skills", "#storage": "/settings#usage", "#actions": "/settings/skills" };
 // Links to one card keep their hash, so the card can scroll itself into view, and open the section it's in.
-const cardTabs: Record<string, string> = { "#hosts": "accounts", "#youtube": "accounts", "#linked-settings": "accounts" };
+const cardTabs: Record<string, string> = { "#hosts": "accounts", "#youtube": "accounts", "#linked-settings": "connections" };
 
 export function SettingsPage() {
   const returnTo = useUiStore(s => s.settingsReturnTo);
@@ -337,6 +339,10 @@ export function SettingsPage() {
   const kits = useMatch("/settings/kits");
   // A section with something for the editor to do carries the amber dot, as the menus do.
   const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined };
+  // Where this computer can't be linked to others, Connections would be an empty page, so it isn't listed.
+  const { view: devices } = useDeviceList();
+  const canLink = devicesAvailable && devices?.state !== "unavailable";
+  const listed = (t: SettingsTab) => t.id !== "connections" || canLink;
   // Esc leaves Settings like the back link, unless a menu, dialog or text field is using it.
   // Leaving would drop a form's unsaved changes, so until they're saved Esc moves focus to its Save instead.
   useEscapeToLeave(() => {
@@ -345,8 +351,9 @@ export function SettingsPage() {
     else navigate(returnTo ?? "/", { replace: !!returnTo });
   });
   if (movedTabs[hash]) return <Navigate replace to={movedTabs[hash]} />;
-  const tab = skills ? "tools" : styleGuides ? "style-guides" : kits ? "kits" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash] ?? "general";
-  const current = tabs.find(t => t.id === tab)!;
+  const asked = skills ? "tools" : styleGuides ? "style-guides" : kits ? "kits" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash];
+  const current = tabs.find(t => t.id === asked && listed(t)) ?? tabs[0]!;
+  const tab = current.id;
   const backLabel = returnTo ? "Back to project" : "Projects";
   return (
     <div className="settings-layout">
@@ -363,7 +370,7 @@ export function SettingsPage() {
           <nav className="settings-nav" aria-label="Settings sections">
             {tabGroups.map((group, i) => (
               <div key={i} className="settings-nav-group">
-                {group.map(t => (
+                {group.filter(listed).map(t => (
                   <Link key={t.id} to={t.to} aria-current={tab === t.id ? "page" : undefined} aria-description={attention[t.id]} title={attention[t.id]}>
                     {t.label}
                     {attention[t.id] && <span className="settings-nav-dot" aria-hidden />}
@@ -394,9 +401,9 @@ export function SettingsPage() {
               <>
                 <DesktopAgents />
                 <YouTubeSettings />
-                <LinkedDevicesSettings />
               </>
             )}
+            {tab === "connections" && <LinkedDevicesSettings />}
             {tab === "models" && (
               <>
                 <ModelSettings />
