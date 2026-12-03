@@ -355,7 +355,7 @@ export function registerPerception(deps: PerceptionDeps) {
     });
 
   tool("media_profile",
-    "Whole-recording measurements of one media asset, optionally for a source range: roomToneDbfs (the room floor between words) and speechDbfs, integrated loudness (EBU R128: LUFS, loudness range LU, true peak dBTP), pause statistics per speaker (median and 90th percentile of pauses from 0.15 to 3 s, and how many run longer), and retake candidates: nearby clauses whose words closely repeat, with a 0..1 similarity score and transcript_get word ranges. Retake groups are evidence only; deliberate repetition looks the same.",
+    "Whole-recording measurements of one media asset, optionally for a source range: roomToneDbfs (the room floor between words), speechDbfs, snrDb (speech-to-room gap in dB), integrated loudness (EBU R128: LUFS, loudness range LU, true peak dBTP), pause statistics per speaker (median and 90th percentile of pauses from 0.15 to 3 s, and how many run longer), and retake candidates: nearby clauses whose words closely repeat, with a 0..1 similarity score and transcript_get word ranges. Retake groups are evidence only; deliberate repetition looks the same.",
     { mediaId: z.string(), from: z.number().min(0).optional(), to: z.number().min(0).optional() },
     async ({ mediaId, from, to }) => {
       const { project } = await deps.getProject();
