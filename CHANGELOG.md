@@ -17,6 +17,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - The player has a mute button beside the playback speed. It silences only the player, never your video or an export.
 - In Settings › Shortcuts, presets now sit right above the list of keys, and the note describing each preset’s keys is gone.
 - Evening out a voice no longer makes it harsh and crackly: Scarlet now knows which unit the sound cleanup’s timings are in, and is told when one is fast enough to distort the voice.
+- A request that Gemini couldn’t finish, such as when the connection dropped, now says so and offers to try again. Before, it was marked done with nothing changed.
 - Each of your styles in Settings › Styles has a ⋯ menu at its top right to edit or delete it.
 - In the Newsroom cards style, every graphic with an orange corner now gets the stepped one, not only tweet and article cards.
 - The update button in Settings › About now always matches the one at the top right: both show how far along an update is, and either one restarts into it when it’s ready.

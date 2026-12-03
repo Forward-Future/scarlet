@@ -31,6 +31,8 @@ export interface GeminiParseState extends QuestionCallState {
   pendingQuestionId?: string;
   completed: boolean;
   failed?: string;
+  /** agy's own error, while nothing has come after it in the turn (`AGY_ERROR`). */
+  turnError?: string;
   model?: string;
   sessionId?: string;
   completedUsage?: AgentUsage;
@@ -73,6 +75,18 @@ function contentText(content: unknown): string {
   if (typeof rec.text === "string") return rec.text;
   if (rec.content !== undefined) return contentText(rec.content);
   return "";
+}
+
+/**
+ * How agy reports an error that ended its turn, such as a lost connection: a message chunk of its own, in the model's
+ * place, and then `end_turn`, as if the turn had finished.
+ */
+const AGY_ERROR = /^\n⚠ (.+)\n$/s;
+
+/** Gemini went on after an error of agy's, so it didn't end the turn. It stays in the run's history. */
+function passTurnError(st: GeminiParseState, events: RunnerEvent[]) {
+  if (st.turnError) events.push({ type: "log", text: st.turnError });
+  st.turnError = undefined;
 }
 
 function flushThought(st: GeminiParseState, events: RunnerEvent[]) {
@@ -351,15 +365,24 @@ export function parseGeminiAcpUpdate(rawUpdate: unknown, st: GeminiParseState): 
     case "agent_message_chunk": {
       flushThought(st, events);
       const text = contentText(update.content ?? update.text);
-      if (text) st.partial += text;
+      if (!text) break;
+      passTurnError(st, events);
+      const error = AGY_ERROR.exec(text)?.[1]?.trim();
+      if (error) {
+        flushPartial(st, events);
+        st.turnError = error;
+      } else st.partial += text;
       break;
     }
     case "agent_thought_chunk": {
       const text = contentText(update.content ?? update.text);
-      if (text) st.thought += text;
+      if (!text) break;
+      passTurnError(st, events);
+      st.thought += text;
       break;
     }
     case "tool_call": {
+      passTurnError(st, events);
       flushStreams(st, events);
       const { rawName, input } = throughToolCall(extractToolName(update), toolInput(update));
       const name = prettyToolName(rawName);
