@@ -296,7 +296,7 @@
   border-radius: 8px;
   overflow: hidden;
 }
-/* Speed and full screen, at the monitor's bottom right: the pair of the play button and time on its left. */
+/* Mute, speed and full screen, at the monitor's bottom right: the pair of the play button and time on its left. */
 .monitor-controls {
   position: absolute;
   right: 10px;

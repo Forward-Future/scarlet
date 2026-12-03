@@ -25,6 +25,8 @@ interface PlayerState {
   /** The attached player has enough media to keep playing after its latest start, seek or wait. */
   playbackReady: boolean;
   rate: number;
+  /** The editor muted the player. It holds across every video the player puts up, until they unmute or quit. */
+  muted: boolean;
   /** Active J/K/L shuttle speed (−4, −2, −1, 0 when off, 1, 2, 4). Leaves `rate` untouched. */
   shuttleRate: number;
   /** Playback speed applied by pressing L / speed-up shortcut (defaults to 1.5×). */
@@ -33,6 +35,7 @@ interface PlayerState {
   setDuration(d: number): void;
   setPlaying(p: boolean): void;
   setRate(r: number): void;
+  setMuted(m: boolean): void;
   setShuttleRate(r: number): void;
   setSpeedUpRate(r: SpeedUpRate): void;
   /** Drops a non-1× playback rate back to 1× on pause without changing `speedUpRate`. */
@@ -46,12 +49,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   playing: false,
   playbackReady: false,
   rate: 1,
+  muted: false,
   shuttleRate: 0,
   speedUpRate: loadSpeedUpRate(),
   setTime: (time, seek) => set(state => !seek && state.time === time ? state : { time, ...(seek && { seeks: state.seeks + 1 }) }),
   setDuration: (duration) => set({ duration }),
   setPlaying: (playing) => set({ playing, playbackReady: false }),
   setRate: (rate) => set({ rate }),
+  setMuted: (muted) => set({ muted }),
   setShuttleRate: (shuttleRate) => set({ shuttleRate }),
   setSpeedUpRate: (speedUpRate) => {
     try {
