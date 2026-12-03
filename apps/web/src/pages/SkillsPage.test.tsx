@@ -64,6 +64,7 @@ it("groups skills by the category they name, in the app's order, by name within 
   expect(row("clean-audio").querySelector('[role="switch"]')?.getAttribute("aria-label")).toBe("Enable clean-audio");
   expect(row("house-style").textContent).toContain("from an applied edit");
   expect(row("zoom-in").textContent).not.toContain("from an applied edit");
+  expect(container.textContent).not.toContain("Type / in an edit message to choose one.");
 });
 
 it("says which skill couldn't be turned on or off and why, until the next switch is tried", async () => {
