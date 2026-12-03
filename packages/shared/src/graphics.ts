@@ -2,13 +2,37 @@
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
 
+export const GraphicFieldValue = z.union([
+  z.string().max(10_000),
+  z.array(z.string().max(2_000)).max(24),
+  z.number().finite(),
+  z.boolean(),
+]);
+export type GraphicFieldValue = z.infer<typeof GraphicFieldValue>;
+
+export const GraphicReplacement = z.object({
+  find: z.string().min(1).max(4_000),
+  replace: z.string().max(10_000),
+  all: z.boolean().optional(),
+});
+export type GraphicReplacement = z.infer<typeof GraphicReplacement>;
+
 /**
- * POST /projects/:id/graphics, the `options` field of the multipart form; the page is the `html` file field,
+ * POST /projects/:id/graphics, the `options` field of the multipart form; the page is either the `html` file field
+ * or instantiated server-side from a saved style-guide HTML graphic (`styleGuideId` + `graphicId` + `fields`/`replacements`),
  * and any `asset` file fields are files it links to by relative path (the part's filename).
  */
 export const GraphicRenderRequest = z.object({
   /** The graphic this one revises: its files come along. */
   basedOn: Id.optional(),
+  /** Library style guide id (or @slug) owning `graphicId`, to instantiate a saved HTML graphic without resending its HTML. */
+  styleGuideId: z.string().trim().min(1).max(120).optional(),
+  /** Saved HTML graphic id (or name) inside `styleGuideId`. */
+  graphicId: z.string().trim().min(1).max(120).optional(),
+  /** Slot values substituted into `styleGuideId`/`graphicId` on the server (e.g. headline, excerpt, highlight, ticker). */
+  fields: z.record(GraphicFieldValue).optional(),
+  /** Exact text replacements applied on the server to `styleGuideId`/`graphicId` when custom HTML has no declared slots. */
+  replacements: z.array(GraphicReplacement).max(60).optional(),
   duration: z.number().positive().max(600).optional(),
   width: z.number().int().positive().max(8192).optional(),
   height: z.number().int().positive().max(8192).optional(),
@@ -47,6 +71,8 @@ export const GraphicRenderResponse = z.object({
   checkAt: z.number().optional(),
   width: z.number(), height: z.number(), fps: z.number(), duration: z.number(),
   renderMs: z.number(),
+  /** True when an identical rendered graphic already existed in this project and was reused without re-rendering. */
+  reused: z.boolean().optional(),
 });
 export type GraphicRenderResponse = z.infer<typeof GraphicRenderResponse>;
 

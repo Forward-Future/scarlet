@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -236,6 +236,7 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
         "",
         "### Graphics",
         ...g.graphics.map(gr => {
+          const slots = !gr.assetId && gr.html?.trim() ? extractGraphicSlots(gr.html) : [];
           const details = [
             `graphicId="${gr.id}"`,
             gr.kind,
@@ -245,6 +246,7 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
             ...(gr.hasAudio ? [`audio${gr.volumeDb !== undefined ? ` ${gr.volumeDb} dB${gr.volumeLinear !== undefined ? ` / volume ${gr.volumeLinear}` : ""}` : ""}`] : []),
             ...(gr.editableText ? ["words change each time"] : []),
             ...(!gr.assetId && gr.html ? ["HTML graphic"] : []),
+            ...(slots.length ? [`slots: ${slots.map(s => s.name).join(", ")}`] : []),
           ];
           const rule = gr.usageRule ? ` · when: ${gr.usageRule}` : "";
           return `- "${gr.name}" (${details.join(", ")}${rule})`;

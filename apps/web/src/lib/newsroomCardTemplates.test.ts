@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { StyleGuideGraphic } from "@scarlet/shared";
+import { extractGraphicSlots, instantiateGraphicTemplate, StyleGuideGraphic } from "@scarlet/shared";
 import { NEWSROOM_CARD_GRAPHICS } from "./newsroomCardTemplates";
 
 describe("NEWSROOM_CARD_GRAPHICS", () => {
@@ -41,5 +41,46 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(byId.get("gfx_ff_split_card")?.html).toContain("ff-ticker-track");
     expect(byId.get("gfx_ff_pip_card")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-backdrop"');
+  });
+
+  it("declares reusable data-slot bindings on every card so agents instantiate templates without rewriting HTML", () => {
+    const byId = new Map(NEWSROOM_CARD_GRAPHICS.map(g => [g.id, g]));
+    for (const g of NEWSROOM_CARD_GRAPHICS) {
+      const slots = extractGraphicSlots(g.html!);
+      expect(slots.length).toBeGreaterThanOrEqual(8);
+      expect(slots.map(s => s.name)).toContain("tag");
+      expect(slots.map(s => s.name)).toContain("highlight");
+    }
+
+    const article = byId.get("gfx_ff_full_article")!;
+    const instantiated = instantiateGraphicTemplate(article.html!, {
+      duration: 6,
+      title: "CIRG statement",
+      fields: {
+        ticker: "CIRG.ORG // CRYPTOGRAPHIC RESILIENCE",
+        publication: "CIRG.ORG",
+        dateline: "NOV 2026 // OFFICIAL STATEMENT",
+        tag: "MISSION",
+        kicker: "INDEPENDENT CRYPTOGRAPHERS",
+        headline: "Cryptography Incident Review Group",
+        byline: "",
+        excerpt: "A group of cryptographers aiming to review and help navigate cryptanalytic advances.",
+        highlight: [
+          "We advise on how to disclose a break, communicate with those",
+          "affected, and plan for cryptographic resilience.",
+        ],
+        footerLeft: "CIRG.ORG // FORTHCOMING STATEMENT",
+        footerRight: "NOV 2026",
+      },
+    });
+    expect(instantiated.unknownFields).toEqual([]);
+    expect(instantiated.html).toContain(
+      "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);",
+    );
+    expect(instantiated.html).toContain("CIRG.ORG // CRYPTOGRAPHIC RESILIENCE");
+    expect(instantiated.html).not.toContain("FORWARD FUTURE // SPECIAL REPORT");
+    expect(instantiated.html).toContain('<span data-slot="tag">MISSION</span>');
+    expect(instantiated.html).toContain('<div class="ff-byline" data-slot="byline" data-slot-optional style="display:none !important"></div>');
+    expect(instantiated.html).toContain("const DURATION = 6;");
   });
 });

@@ -42,7 +42,7 @@ function buildTickerMarkup(spec: TickerBackdropSpec): string {
   const rows = spec.rows ?? 11;
   const unit = escapeHtml(spec.tickerText.toUpperCase());
   const repeatCount = spec.mode === "full" ? 6 : 4;
-  const segments = Array.from({ length: repeatCount }, () => `<span>${unit}</span>`).join("");
+  const segments = Array.from({ length: repeatCount }, () => `<span data-slot="ticker">${unit}</span>`).join("");
   const rowMarkup = Array.from({ length: rows }, (_, i) => {
     const tone = i % 2 === 0 ? "is-primary" : "is-secondary";
     return `<div class="ff-ticker-row ${tone}" data-row="${i}">
@@ -228,6 +228,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     font-weight: 500;
     letter-spacing: 0.16em;
     line-height: 1;
+    text-transform: uppercase;
   }
   .ff-ticker-track {
     display: flex;
@@ -612,7 +613,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 
 const X_ICON_SVG = `<svg class="ff-x-mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>`;
 
-const VERIFIED_BADGE_SVG = `<svg class="ff-verified" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="2" width="20" height="20" fill="#CCA5FF"/><path d="M7.5 12.4l3 3 6-6.2" stroke="#101010" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/></svg>`;
+const VERIFIED_BADGE_SVG = `<svg class="ff-verified" data-slot-toggle="verified" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="2" width="20" height="20" fill="#CCA5FF"/><path d="M7.5 12.4l3 3 6-6.2" stroke="#101010" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/></svg>`;
 
 /**
  * Ready-to-use, editable Forward Future HTML motion graphic templates for tweets, social posts, and articles.
@@ -654,31 +655,31 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
         <header class="ff-masthead">
           <div class="ff-mast-left">
             ${X_ICON_SVG}
-            <div class="ff-dateline">DEC. 2, 2026 // 09:14 ET</div>
+            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // 09:14 ET</div>
           </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span>POST</span>
+          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">POST</span></span>
         </header>
         <div class="ff-rule"></div>
         <div class="ff-author">
-          <div class="ff-avatar">AR</div>
+          <div class="ff-avatar" data-slot="avatar">AR</div>
           <div class="ff-author-meta">
             <div class="ff-author-name-row">
-              <span class="ff-author-name">Alex Rivera</span>
+              <span class="ff-author-name" data-slot="authorName">Alex Rivera</span>
               ${VERIFIED_BADGE_SVG}
             </div>
-            <span class="ff-handle">@arivera</span>
+            <span class="ff-handle" data-slot="handle">@arivera</span>
           </div>
         </div>
         <div class="ff-body">
-          <p>Open Compute Review — independent benchmark notes are now live.</p>
-          <div class="ff-hl-wrap">
+          <p data-slot="body">Open Compute Review — independent benchmark notes are now live.</p>
+          <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
             <span class="ff-hl-line is-butter">Every test ran locally on a single desktop.</span>
           </div>
-          <span class="ff-link">opencompute.org/report</span>
+          <span class="ff-link" data-slot="link" data-slot-optional>opencompute.org/report</span>
         </div>
         <footer class="ff-foot">
-          <span>09:14 // DEC 2, 2026</span>
-          <span><strong>2.4M</strong> VIEWS</span>
+          <span data-slot="footerLeft" data-slot-optional>09:14 // DEC 2, 2026</span>
+          <span data-slot="footerRight" data-slot-optional><strong>2.4M</strong> VIEWS</span>
         </footer>
       `,
     }),
@@ -720,24 +721,24 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
         <header class="ff-masthead">
           <div class="ff-mast-left">
             ${X_ICON_SVG}
-            <div class="ff-dateline">DEC. 2, 2026 // 18:01 ET</div>
+            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // 18:01 ET</div>
           </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span>POST</span>
+          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">POST</span></span>
         </header>
         <div class="ff-rule"></div>
         <div class="ff-author">
-          <div class="ff-avatar is-violet">SL</div>
+          <div class="ff-avatar is-violet" data-slot="avatar">SL</div>
           <div class="ff-author-meta">
             <div class="ff-author-name-row">
-              <span class="ff-author-name">Signal Labs</span>
+              <span class="ff-author-name" data-slot="authorName">Signal Labs</span>
               ${VERIFIED_BADGE_SVG}
             </div>
-            <span class="ff-handle">@SignalLabsAI</span>
+            <span class="ff-handle" data-slot="handle">@SignalLabsAI</span>
           </div>
         </div>
         <div class="ff-body">
-          <p>Today, we published open evaluations measuring local video-editing latency, frame accuracy, and memory efficiency across everyday studio hardware.</p>
-          <div class="ff-hl-wrap">
+          <p data-slot="body">Today, we published open evaluations measuring local video-editing latency, frame accuracy, and memory efficiency across everyday studio hardware.</p>
+          <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
             <span class="ff-hl-line is-butter">The results hold up on standard laptops</span>
             <span class="ff-hl-line is-butter">without sending raw footage to the cloud.</span>
           </div>
@@ -775,22 +776,22 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       cardHtml: `
         <header class="ff-masthead">
           <div class="ff-mast-left">
-            <div class="ff-pub-name">The Signal</div>
-            <div class="ff-dateline">DEC. 2, 2026 // TECHNOLOGY</div>
+            <div class="ff-pub-name" data-slot="publication">The Signal</div>
+            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // TECHNOLOGY</div>
           </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span>ARTICLE</span>
+          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">ARTICLE</span></span>
         </header>
         <div class="ff-rule"></div>
-        <div class="ff-kicker">ANALYSIS</div>
-        <h1 class="ff-headline">Local models close the gap on everyday workstations</h1>
-        <div class="ff-byline">By Jordan Ellis</div>
-        <p class="ff-excerpt">Independent testing across twelve desktop rigs shows quantized weights now hold studio accuracy while running fully offline.</p>
-        <div class="ff-hl-wrap">
+        <div class="ff-kicker" data-slot="kicker" data-slot-optional>ANALYSIS</div>
+        <h1 class="ff-headline" data-slot="headline">Local models close the gap on everyday workstations</h1>
+        <div class="ff-byline" data-slot="byline" data-slot-optional>By Jordan Ellis</div>
+        <p class="ff-excerpt" data-slot="excerpt">Independent testing across twelve desktop rigs shows quantized weights now hold studio accuracy while running fully offline.</p>
+        <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
           <span class="ff-hl-line">Inference latency fell 62% with zero cloud calls.</span>
         </div>
         <footer class="ff-foot">
-          <span>THESIGNAL.PRESS/LOCAL-MODELS</span>
-          <span>4 MIN READ</span>
+          <span data-slot="footerLeft" data-slot-optional>THESIGNAL.PRESS/LOCAL-MODELS</span>
+          <span data-slot="footerRight" data-slot-optional>4 MIN READ</span>
         </footer>
       `,
     }),
@@ -831,23 +832,23 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       cardHtml: `
         <header class="ff-masthead">
           <div class="ff-mast-left">
-            <div class="ff-pub-name">The Signal</div>
-            <div class="ff-dateline">DEC. 2, 2026 // SPECIAL REPORT</div>
+            <div class="ff-pub-name" data-slot="publication">The Signal</div>
+            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // SPECIAL REPORT</div>
           </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span>ARTICLE</span>
+          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">ARTICLE</span></span>
         </header>
         <div class="ff-rule"></div>
-        <div class="ff-kicker">COMPUTE &amp; HARDWARE</div>
-        <h1 class="ff-headline">Open-weight models now match cloud benchmarks on one desktop</h1>
-        <div class="ff-byline">By Jordan Ellis // San Francisco</div>
-        <p class="ff-excerpt">For three years, flagship reasoning required data-center clusters. New distillation passes and unified memory bandwidth are redrawing that line for creators.</p>
-        <div class="ff-hl-wrap">
+        <div class="ff-kicker" data-slot="kicker" data-slot-optional>COMPUTE &amp; HARDWARE</div>
+        <h1 class="ff-headline" data-slot="headline">Open-weight models now match cloud benchmarks on one desktop</h1>
+        <div class="ff-byline" data-slot="byline" data-slot-optional>By Jordan Ellis // San Francisco</div>
+        <p class="ff-excerpt" data-slot="excerpt">For three years, flagship reasoning required data-center clusters. New distillation passes and unified memory bandwidth are redrawing that line for creators.</p>
+        <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
           <span class="ff-hl-line">Teams cut latency by 62 percent while keeping</span>
           <span class="ff-hl-line">every project file local on the editing machine.</span>
         </div>
         <footer class="ff-foot">
-          <span>THESIGNAL.PRESS/WORKSTATION-BENCHMARKS</span>
-          <span>DEC 2026</span>
+          <span data-slot="footerLeft" data-slot-optional>THESIGNAL.PRESS/WORKSTATION-BENCHMARKS</span>
+          <span data-slot="footerRight" data-slot-optional>DEC 2026</span>
         </footer>
       `,
     }),
@@ -889,22 +890,22 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       cardHtml: `
         <header class="ff-masthead">
           <div class="ff-mast-left">
-            <div class="ff-pub-name">The Signal</div>
-            <div class="ff-dateline">DEC. 2, 2026 // FIELD NOTES</div>
+            <div class="ff-pub-name" data-slot="publication">The Signal</div>
+            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // FIELD NOTES</div>
           </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span>ARTICLE</span>
+          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">ARTICLE</span></span>
         </header>
         <div class="ff-rule"></div>
-        <h1 class="ff-headline">Why 2/3 speaker framing holds attention longer</h1>
-        <div class="ff-byline">By Jordan Ellis // Editorial Desk</div>
-        <p class="ff-excerpt">Keeping the speaker large in two-thirds of the frame preserves eye contact while the right third carries the proof.</p>
-        <div class="ff-hl-wrap">
+        <h1 class="ff-headline" data-slot="headline">Why 2/3 speaker framing holds attention longer</h1>
+        <div class="ff-byline" data-slot="byline" data-slot-optional>By Jordan Ellis // Editorial Desk</div>
+        <p class="ff-excerpt" data-slot="excerpt">Keeping the speaker large in two-thirds of the frame preserves eye contact while the right third carries the proof.</p>
+        <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
           <span class="ff-hl-line">Viewers stayed through 84% of segments</span>
           <span class="ff-hl-line">when the speaker led the 2/3 split.</span>
         </div>
         <footer class="ff-foot">
-          <span>THESIGNAL.PRESS</span>
-          <span>DATA STUDY</span>
+          <span data-slot="footerLeft" data-slot-optional>THESIGNAL.PRESS</span>
+          <span data-slot="footerRight" data-slot-optional>DATA STUDY</span>
         </footer>
       `,
     }),
@@ -941,30 +942,30 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
         <header class="ff-masthead">
           <div class="ff-mast-left">
             ${X_ICON_SVG}
-            <div class="ff-dateline">DEC. 2, 2026 // 11:05 ET</div>
+            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // 11:05 ET</div>
           </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span>POST</span>
+          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">POST</span></span>
         </header>
         <div class="ff-rule"></div>
         <div class="ff-author">
-          <div class="ff-avatar">ML</div>
+          <div class="ff-avatar" data-slot="avatar">ML</div>
           <div class="ff-author-meta">
             <div class="ff-author-name-row">
-              <span class="ff-author-name">Maya Lin</span>
+              <span class="ff-author-name" data-slot="authorName">Maya Lin</span>
               ${VERIFIED_BADGE_SVG}
             </div>
-            <span class="ff-handle">@mayalin</span>
+            <span class="ff-handle" data-slot="handle">@mayalin</span>
           </div>
         </div>
         <div class="ff-body">
-          <p>Quick update: v2.4 ships with native hardware decode enabled by default.</p>
-          <div class="ff-hl-wrap">
+          <p data-slot="body">Quick update: v2.4 ships with native hardware decode enabled by default.</p>
+          <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
             <span class="ff-hl-line is-butter">Zero setup required on Apple Silicon.</span>
           </div>
         </div>
         <footer class="ff-foot">
-          <span>11:05 // DEC 2, 2026</span>
-          <span><strong>418K</strong> VIEWS</span>
+          <span data-slot="footerLeft" data-slot-optional>11:05 // DEC 2, 2026</span>
+          <span data-slot="footerRight" data-slot-optional><strong>418K</strong> VIEWS</span>
         </footer>
       `,
     }),

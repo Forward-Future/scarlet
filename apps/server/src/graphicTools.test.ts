@@ -113,4 +113,110 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(result).toMatchObject({ added: false, missingFonts: [{ family: "Brand Nope", sample: "Hi" }], next: expect.stringContaining("A font the editor named: ask them"), installedFonts: expect.arrayContaining([expect.any(String)]) });
     expect(images(missing)).toEqual([]);
   });
+
+  it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
+    const STEPPED_CLIP = "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);";
+    const ARTICLE_TEMPLATE = `<!doctype html><html><head><title>Article</title><style>
+      html,body{margin:0;width:320px;height:180px;background:#101010;font:12px Helvetica,Arial,sans-serif;color:#101010}
+      .ff-card{position:absolute;left:24px;top:18px;right:24px;bottom:18px;background:#FAF8F7;border-left:4px solid #FF5033;padding:10px}
+      .ff-steps{position:absolute;right:0;bottom:0;width:48px;height:44px;background:#FF5033;${STEPPED_CLIP}}
+      .ff-hl-line{background:#CCA5FF;padding:1px 3px;display:inline-block}
+    </style></head><body>
+      <div class="ff-steps"></div>
+      <article class="ff-card">
+        <div class="ff-pub-name">The Signal</div>
+        <span class="ff-kind-tag"><span class="ff-kind-dot"></span>ARTICLE</span>
+        <h1 class="ff-headline">Sample headline</h1>
+        <div class="ff-byline">By Sample</div>
+        <div class="ff-hl-wrap"><span class="ff-hl-line">Sample highlight</span></div>
+      </article>
+      <script>const DURATION = 8; window.scarletSeek = function(){};</script>
+    </body></html>`;
+    const STATIC_BADGE = `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;right:12px;top:12px;padding:4px 8px;background:#FF5033;color:#101010;font:bold 12px Helvetica,Arial,sans-serif">FF</div>
+    </body></html>`;
+
+    const createdGuide = await api.createStyleGuide({ name: "ff-test", description: "FF test", instructions: "Stepped corners." });
+    await api.updateStyleGuide(createdGuide.styleGuide.id, {
+      graphics: [
+        { id: "gfx_ff_full_article", name: "Full-screen article", kind: "graphic", html: ARTICLE_TEMPLATE, editableText: true, duration: 1, width: 320, height: 180, hasAlpha: false, placement: "full screen", usageRule: "Articles" },
+        { id: "gfx_ff_bug", name: "Corner bug", kind: "overlay", html: STATIC_BADGE, editableText: false, duration: 1, width: 320, height: 180, hasAlpha: true, placement: "top right", usageRule: "Bug" },
+      ],
+    });
+
+    const call = await session(agentCapabilities("claude"));
+    const fields = {
+      publication: "CIRG.ORG",
+      tag: "MISSION",
+      headline: "Cryptography Incident Review Group",
+      byline: "",
+      highlight: ["We advise on disclosure", "and cryptographic resilience."],
+    };
+
+    const first = await call("graphic_render", {
+      styleGuideId: createdGuide.styleGuide.id,
+      graphicId: "gfx_ff_full_article",
+      name: "CIRG statement",
+      duration: 0.6,
+      fields,
+    });
+    expect(first.isError, textOf(first)).toBeFalsy();
+    const firstOut = JSON.parse(textOf(first));
+    expect(firstOut).toMatchObject({ mediaId: expect.stringMatching(/^med_/), duration: expect.closeTo(0.6, 1) });
+    expect(firstOut.reused).toBeUndefined();
+    const savedHtml = await readFile(firstOut.source, "utf8");
+    expect(savedHtml).toContain(STEPPED_CLIP);
+    expect(savedHtml).toContain("CIRG.ORG");
+    expect(savedHtml).toContain("Cryptography Incident Review Group");
+    expect(savedHtml).toContain("const DURATION = 0.6;");
+    expect(savedHtml).toContain('<div class="ff-byline" style="display:none !important"></div>');
+
+    // Second identical call reuses the rendered media immediately without launching Chrome/ffmpeg again.
+    const second = await call("graphic_render", {
+      styleGuideId: "ff-test",
+      graphicId: "Full-screen article",
+      name: "CIRG statement",
+      duration: 0.6,
+      fields,
+    });
+    expect(second.isError, textOf(second)).toBeFalsy();
+    const secondOut = JSON.parse(textOf(second));
+    expect(secondOut.mediaId).toBe(firstOut.mediaId);
+    expect(secondOut.reused).toBe(true);
+    expect(secondOut.renderSeconds).toBe(0);
+
+    // Revising via basedOn + fields updates the page without resending html.
+    const revised = await call("graphic_render", {
+      basedOn: firstOut.mediaId,
+      name: "CIRG statement v2",
+      duration: 0.6,
+      fields: { headline: "Updated CIRG Headline" },
+    });
+    expect(revised.isError, textOf(revised)).toBeFalsy();
+    const revisedOut = JSON.parse(textOf(revised));
+    expect(revisedOut.mediaId).not.toBe(firstOut.mediaId);
+    const revisedHtml = await readFile(revisedOut.source, "utf8");
+    expect(revisedHtml).toContain("Updated CIRG Headline");
+    expect(revisedHtml).toContain(STEPPED_CLIP);
+
+    // Unknown field names fail clearly with the template's valid slot list instead of silently dropping text.
+    const badField = await call("graphic_render", {
+      styleGuideId: createdGuide.styleGuide.id,
+      graphicId: "gfx_ff_full_article",
+      fields: { nonExistentSlot: "Oops" },
+    });
+    expect(badField.isError).toBe(true);
+    expect(textOf(badField)).toContain("Available slots:");
+
+    // Static (editableText: false) HTML graphics import directly via style_guide_media_import and deduplicate.
+    const bug1 = JSON.parse(textOf(await call("style_guide_media_import", { styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_bug" })));
+    const bug2 = JSON.parse(textOf(await call("style_guide_media_import", { styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_bug" })));
+    expect(bug1.mediaId).toMatch(/^med_/);
+    expect(bug2.mediaId).toBe(bug1.mediaId);
+
+    // Editable HTML graphics tell the caller to instantiate via graphic_render with fields.
+    const editableImport = await call("style_guide_media_import", { styleGuideId: createdGuide.styleGuide.id, graphicId: "gfx_ff_full_article" });
+    expect(editableImport.isError).toBe(true);
+    expect(textOf(editableImport)).toContain("graphic_render");
+  });
 });

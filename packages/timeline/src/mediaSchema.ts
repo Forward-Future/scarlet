@@ -164,6 +164,11 @@ export const MediaAsset = z.object({
     fadesIn: z.boolean().optional(),
     /** True when a full-frame graphic ends transparent (e.g. CSS fade-out), revealing what sits beneath at its end. */
     fadesOut: z.boolean().optional(),
+    /** Saved style guide and graphic entry id when instantiated from a style-guide HTML template. */
+    styleGuideId: Id.optional(),
+    graphicId: Id.optional(),
+    /** Content hash of resolved page + assets + dimensions + fps + duration, for instant deduplication. */
+    renderHash: z.string().optional(),
     /** Earlier builds filled graphics from saved templates. Kept so those projects still open. */
     templateId: Id.optional(),
     fields: z.record(z.string()).optional(),

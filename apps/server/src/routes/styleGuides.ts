@@ -12,6 +12,7 @@ import {
   ImportStyleGuideSoundRequest,
   SetStyleGuidePreviewBackdropRequest,
   StyleGuideFromGraphicRequest,
+  StyleGuideGraphic,
   StyleGuidePreviewRenderRequest,
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
@@ -290,6 +291,17 @@ export function styleGuideRoutes(ctx: Ctx) {
       }
       requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
       const guide = requireStyleGuide(target.styleGuideId);
+      const resolvedGraphics = body.graphics?.map(item => {
+        const existing = guide.graphics.find(g => g.id === item.id);
+        const merged = !item.assetId && !item.html?.trim() && existing
+          ? { ...item, ...(existing.assetId && { assetId: existing.assetId }), ...(existing.html && { html: existing.html }) }
+          : item;
+        const parsed = StyleGuideGraphic.safeParse(merged);
+        if (!parsed.success) {
+          throw badRequest("invalid_graphic", `Graphic "${item.name}" (${item.id}) needs an attached file (assetId) or HTML source (html).`);
+        }
+        return parsed.data;
+      });
       const saved = updateStyleGuide(
         ctx,
         c.var.user,
@@ -299,7 +311,7 @@ export function styleGuideRoutes(ctx: Ctx) {
           ...(body.instructions !== undefined && { instructions: body.instructions }),
           ...(body.captionStyle !== undefined && { captionStyle: body.captionStyle }),
           ...(body.transitions !== undefined && { transitions: body.transitions }),
-          ...(body.graphics !== undefined && { graphics: body.graphics }),
+          ...(resolvedGraphics !== undefined && { graphics: resolvedGraphics }),
           ...(body.sounds !== undefined && { sounds: body.sounds }),
           ...(body.colorLook !== undefined && { colorLook: body.colorLook }),
         },

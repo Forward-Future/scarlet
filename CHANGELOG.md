@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 2, 2026
 
+- Saved HTML graphics in a Style (such as tweet and article cards) now fill in your new text directly from the template instead of being redrawn from scratch each time, preserving exact brand geometry like stepped corners and reusing identical renders without re-drawing them.
 - Settings lists its sections down the left, with new Accounts and Media sections for sign-ins and footage, so General keeps only how Scarlet works with you.
 - When one of your other computers goes offline, it and its projects stay in your list, dimmed, with a Reconnect button instead of disappearing, in Settings and in an open project too.
 - `/matt-talking-head` now runs an end-to-end talking-head edit by default, chaining dialogue cuts, audio cleanup and leveling, screen demo framing, direct B-roll and active-style editorial cards/motion graphics, split edits, camera punch-ins on remaining full-screen camera stretches, stepped wipe transitions, and color matching.

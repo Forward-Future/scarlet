@@ -690,6 +690,54 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     expect(updated.colorLook?.name).toBe("Warm Studio");
   });
 
+  it("preserves existing saved graphic html when style_guide_edit keeps a graphic without resending its html", async () => {
+    const guide = (await (await api("POST", "/style-guides", {
+      name: "keep-graphic-html",
+      instructions: "Rules",
+    })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
+    await api("PUT", `/style-guides/${guide.id}`, {
+      graphics: [{ id: "gfx_card", name: "Card", kind: "graphic", html: "<div data-slot=\"title\">Saved</div>", editableText: true, usageRule: "Main" }],
+    });
+
+    const { task } = await (await api("POST", `/style-guides/${guide.id}/edit`, {
+      prompt: "Add a second card while keeping the first",
+      agent: "claude",
+    })).json() as { task: Task };
+    const startedAt = "2026-11-26T10:00:00.000Z";
+    saveTask(workspace.ctx, { ...task, state: "running", hostId: "host_1", startedAt });
+
+    const saveRes = await api(
+      "POST",
+      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      {
+        styleGuideId: guide.id,
+        hostId: "host_1",
+        graphics: [
+          { id: "gfx_card", name: "Card", kind: "graphic", editableText: true, usageRule: "Updated rule" },
+          { id: "gfx_card_2", name: "Card 2", kind: "graphic", html: "<div>New</div>", editableText: true, usageRule: "Alt" },
+        ],
+      },
+      { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt },
+    );
+    expect(saveRes.status).toBe(200);
+    const { styleGuide: updated } = await saveRes.json() as { styleGuide: StyleGuideRecord };
+    expect(updated.graphics).toHaveLength(2);
+    expect(updated.graphics[0]).toMatchObject({ id: "gfx_card", html: "<div data-slot=\"title\">Saved</div>", usageRule: "Updated rule" });
+
+    // Brand-new graphic without html or assetId is still rejected.
+    const badRes = await api(
+      "POST",
+      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      {
+        styleGuideId: guide.id,
+        hostId: "host_1",
+        graphics: [{ id: "gfx_brand_new", name: "Empty", kind: "graphic", editableText: true, usageRule: "" }],
+      },
+      { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt },
+    );
+    expect(badRes.status).toBe(400);
+  });
+
   it("imports a portable .style.json file defining graphics, transitions, sounds, and color look, and reads YAML docs", async () => {
     const def = {
       version: 1,
