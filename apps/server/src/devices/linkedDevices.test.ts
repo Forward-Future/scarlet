@@ -1,11 +1,11 @@
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { ScarletClient, type ComputerKind } from "@scarlet/shared";
+import { ScarletClient, type ComputerKind, type FileSend } from "@scarlet/shared";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
@@ -69,6 +69,8 @@ class Computer implements LinkNet {
     const server=createServer((req,res)=>{
       const up=httpRequest({host,port:+forward,method:req.method,path:req.url,agent:false,headers:{...req.headers,...tag}},r=>{res.writeHead(r.statusCode!,r.headers);r.pipe(res);});
       up.on("error",()=>res.destroy()); req.pipe(up);
+      // As Go's ReverseProxy does: a caller that goes away ends the request it was making.
+      res.on("close",()=>{ if (!res.writableFinished) up.destroy(); });
     });
     server.on("upgrade",(req,socket,head)=>{
       const up=connect(+forward,host,()=>{
@@ -629,3 +631,58 @@ it("stays awake while linked to another computer, unless the editor turns it off
   await studio.links.signOut();
   expect(await awake(studio)).toEqual({awake:false});
 },60000);
+
+it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
+  const { studio, laptop, account } = await paired();
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+    return { status: res.status, ...(await res.json() as { sends: FileSend[] }) };
+  };
+  const { project } = await studio.client.createProject({ name: "Crypto2" });
+  const files = await Promise.all(["a.png", "b.png"].map(async name => {
+    const file = join(laptop.root, name);
+    // Padding after the picture makes it big enough to be caught on its way.
+    await writeFile(file, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(40e6, name)]));
+    return file;
+  }));
+  const arrived = async () => (await studio.client.media(project.id)).media.map(m => m.name).sort();
+  const partial = async () => (await readdir(studio.ctx.paths.media(project.id)).catch(() => [])).filter(n => n.endsWith(".part"));
+
+  expect((await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [join(laptop.root, "gone.mp4")] })).status).toBe(400);
+  const started = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
+  const id = started.sends[0]!.id;
+  expect(started.sends[0]).toMatchObject({ projectId: project.id, destination: studio.links.id, state: "sending", name: "a.png", file: 1, files: 2 });
+  expect((await call("PUT", "/" + id, { paused: true })).sends[0]).toMatchObject({ state: "paused" });
+  // What was already on its way settles, then nothing more leaves.
+  await new Promise(r => setTimeout(r, 300));
+  const held = (await call("GET")).sends[0]!;
+  expect(held.sent).toBeLessThan(held.total);
+  await new Promise(r => setTimeout(r, 300));
+  expect((await call("GET")).sends[0]).toEqual(held);
+  expect(await arrived()).toEqual([]);
+
+  // Scarlet restarts while it is paused: the next engine has it, still paused, and it finishes from there.
+  laptop.links.sends["jobs"].get(id)!.controller.abort();
+  laptop.links.sends["jobs"].clear();
+  laptop.ctx.db.prepare("UPDATE linked_sends SET worker=NULL").run();
+  laptop.links.sends.recover();
+  expect((await call("GET")).sends[0]).toMatchObject({ id, state: "paused", files: 2 });
+  await call("PUT", "/" + id, { paused: false });
+  await vi.waitFor(async () => expect((await call("GET")).sends).toEqual([]), { timeout: 20_000 });
+  expect(await arrived()).toEqual(["a.png", "b.png"]);
+
+  // Cancelled: what arrived stays, and nothing half-sent is left on the other computer.
+  const again = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
+  await call("PUT", "/" + again.sends[0]!.id, { paused: true });
+  expect((await call("DELETE", "/" + again.sends[0]!.id)).sends).toEqual([]);
+  await vi.waitFor(async () => expect(await partial()).toEqual([]), { timeout: 5000 });
+  expect(await arrived()).toEqual(["a.png", "b.png"]);
+  expect(laptop.ctx.db.prepare("SELECT 1 FROM linked_sends").all()).toEqual([]);
+
+  // The other computer out of reach: it waits instead of failing.
+  for (const c of account.computers.values()) if (c.options.hostname.includes("studio")) c.online = false;
+  await laptop.links.refresh();
+  await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
+  await vi.waitFor(async () => expect((await call("GET")).sends[0]).toMatchObject({ state: "waiting", sent: 0 }), { timeout: 5000 });
+}, 60_000);

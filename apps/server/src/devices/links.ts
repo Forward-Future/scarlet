@@ -15,6 +15,7 @@ import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJ
 import { PEER_HEADER } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
+import { FileSends } from "./sends.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
@@ -128,6 +129,7 @@ export class DeviceLinks {
   readonly name: string;
   private kind?: Promise<ComputerKind | undefined>;
   readonly moves: ProjectMoves;
+  readonly sends: FileSends;
   readonly library: SharedLibrary;
   readonly handoffs: DeviceHandoffs;
   private readonly factory?: NetFactory;
@@ -174,6 +176,7 @@ export class DeviceLinks {
     this.handoffs = new DeviceHandoffs(ctx);
     void this.handoffs.cleanup().catch(() => {});
     this.moves = new ProjectMoves(this);
+    this.sends = new FileSends(this);
     this.library = new SharedLibrary(this);
     instances.set(ctx, this);
     if (this.signedIn()) void this.start().catch(e => ctx.log("[devices] " + (e as Error).message));
