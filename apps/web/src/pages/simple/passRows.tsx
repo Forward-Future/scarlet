@@ -7,7 +7,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { asksEditor, editGroups, revisionWord, useAdding, useCanUnkeep, useRejecting, useReviewed, useRevising, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
-import { editKindWord, editRowWord } from "../../lib/editKind";
+import { editKindWord, editRowTitle, editRowWord } from "../../lib/editKind";
 import { listMoments, type Moment } from "../../lib/editMoments";
 import { callRowTooltip, changeForEdit, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip, type RowTooltipContext, type RowTooltipInfo } from "../../lib/editRowTooltip";
 import { editKey, unkeepEdits } from "../../lib/keptEdits";
@@ -208,7 +208,7 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
       const at = (e as ThreadEdit).at ?? e.range.start;
       const displayAt = (!seen && !sent ? e.reviewRange?.start : undefined) ?? at;
       const unkeepable = decided && !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(key));
-      const label = (e.reason && e.summary) || e.label;
+      const label = editRowTitle(e);
       const version = editVersion(e);
       const editChange = rail ? changeForEdit(thread, e.changeId) : undefined;
       const removed = rail && (!!e.beforeCut || e.kind === "cut") ? cutRemovedSeconds(e, editChange) : undefined;

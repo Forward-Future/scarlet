@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REVISED_CHECK, type ThreadEdit } from "@scarlet/shared";
-import { editFocus, editKindWord, editNote, editRowWord } from "./editKind";
+import { editFocus, editKindWord, editNote, editRowTitle, editRowWord } from "./editKind";
 
 const edit = (extra: Partial<ThreadEdit>): ThreadEdit => ({ changeId: "c", spot: 0, label: "An edit", range: { start: 27, end: 200 }, previous: [], ...extra });
 
@@ -52,6 +52,13 @@ describe("drawing an applied edit on the timeline", () => {
     expect(editRowWord(edit({ beforeCut: { version: "v1", removed: { start: 1, end: 2 } } }))).toBe("Cut");
     expect(editRowWord(edit({ kind: "other" }))).toBe("Edit");
     expect(editRowWord(edit({ kind: "other", marker: true }))).toBe("To do");
+  });
+
+  it("prefers the short edit label over a longer summary sentence for list rows, falling back to summary when blank", () => {
+    expect(editRowTitle({ label: "Joint Statement full-screen card", summary: "Placed a full-screen Forward Future editorial card for the eight-company joint statement." }))
+      .toBe("Joint Statement full-screen card");
+    expect(editRowTitle({ label: "   ", summary: "Shortened the pause after 'encryption.'" }))
+      .toBe("Shortened the pause after 'encryption.'");
   });
 });
 

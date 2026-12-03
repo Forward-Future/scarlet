@@ -21,6 +21,14 @@ export function editRowWord(edit: Pick<ThreadEdit, "kind" | "marker" | "onlyChec
   return editKindWord(edit) ?? (edit.marker ? "To do" : edit.onlyCheck ? "Check" : "Edit");
 }
 
+/**
+ * Short title for an edit in the edits column, tooltips, timeline markers, and revision headers: prefers the edit's
+ * concise label so rows match their card instead of truncating a longer summary sentence.
+ */
+export function editRowTitle(edit: Pick<ThreadEdit, "label" | "summary">): string {
+  return edit.label.trim() || edit.summary?.trim() || edit.label;
+}
+
 /** The card shows why Scarlet made the edit and what to check. */
 export function editNote(edit: Pick<ThreadEdit, "label" | "check" | "summary" | "reason" | "recheck" | "marker" | "todo" | "reviewSays">, reviewFirst = false): string {
   // A marker changed nothing the editor sees or hears: what it asks of them is the point, so it comes first. A revision
