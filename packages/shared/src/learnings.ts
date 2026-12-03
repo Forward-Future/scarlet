@@ -10,7 +10,7 @@ export const LearningState = z.enum(["suggested", "saving", "saved", "declined"]
 export type LearningState = z.infer<typeof LearningState>;
 const LearningRule = z.string().trim().min(1).max(280).regex(/^[^\r\n]+$/);
 /** What a skill already says that a rule would change, quoted from it. */
-const LearningReplaces = z.array(z.string().trim().min(1).max(600)).max(6);
+const LearningReplaces = z.array(z.string().trim().min(1).max(600)).max(10);
 /**
  * One of the editor's decisions a rule was learned from, as it was when the rule was offered: Keep or Reject on a cut
  * or edit Scarlet made (a call of a pass included), or a revision they asked of one. `id` is the one the check cited.
