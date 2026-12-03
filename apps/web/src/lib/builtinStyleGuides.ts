@@ -1,7 +1,8 @@
-import type { StyleGuideColorLook, StyleGuideSound, StyleGuideTransition } from "@scarlet/shared";
+import type { StyleGuideColorLook, StyleGuideGraphic, StyleGuideSound, StyleGuideTransition } from "@scarlet/shared";
 import type { CaptionStyle } from "@scarlet/timeline";
+import { NEWSROOM_CARD_GRAPHICS } from "./newsroomCardTemplates";
 
-export type BuiltinStyleVariant = "clean" | "editorial" | "tech" | "bold";
+export type BuiltinStyleVariant = "clean" | "editorial" | "tech" | "bold" | "newsroom";
 
 export interface BuiltinStyleGuide {
   /** Slug used when adding this starter to the editor's library (referenced as @name). */
@@ -11,7 +12,7 @@ export interface BuiltinStyleGuide {
   /** Distinct layout & visual language rendered by StyleSpecimen. */
   variant: BuiltinStyleVariant;
   /** Which visual area this starter is tailored around, while still covering the full set. */
-  focus: "Captions" | "Lower thirds" | "Callout boxes" | "Graphics";
+  focus: "Captions" | "Lower thirds" | "Callout boxes" | "Graphics" | "Tweets & articles";
   /** One-line summary saved on the style guide. */
   description: string;
   /** Full written rules covering captions, lower thirds, callout boxes, and graphics. */
@@ -20,6 +21,8 @@ export interface BuiltinStyleGuide {
   captionStyle: Partial<CaptionStyle>;
   /** Preferred clip transitions seeded when adding this starter. */
   transitions: StyleGuideTransition[];
+  /** Reusable HTML motion graphics seeded when adding this starter. */
+  graphics?: StyleGuideGraphic[];
   /** Built-in sound effects seeded when adding this starter. */
   sounds: StyleGuideSound[];
   /** Camera color look seeded when adding this starter. */
@@ -385,6 +388,112 @@ export const BUILTIN_STYLE_GUIDES: readonly BuiltinStyleGuide[] = [
         highlights: -0.04,
         blacks: -0.08,
         whites: 0.1,
+        gamma: 1,
+      },
+    },
+  },
+  {
+    name: "newsroom-cards",
+    label: "Newsroom cards",
+    variant: "newsroom",
+    focus: "Tweets & articles",
+    description: "Forward Future charcoal & violet cards with slow-scrolling backdrops.",
+    instructions: [
+      "## Visual World & Palette (Forward Future)",
+      "- Calm, high-contrast Forward Future editorial system built for tweets, social posts, and articles: FF Charcoal (#101010 / #1B1B1C) primary backdrops and ink, FF Light (#FAF8F7) crisp off-white paper card surfaces, FF Violet (#CCA5FF) for article highlights, subtle scrolling accents, and badges, plus Butter (#FDF3BA) for classic tweet highlights.",
+      "- Use FF Orange (#FF5033) purposefully and sparingly as Forward Future's architectural signature: crisp vertical seam lines, the card's vertical leading bar, the bottom-right stepped corner triangle (kept clear of scrolling text), and the small POST/ARTICLE status spark — never solid orange backdrop walls or heavy orange highlight blocks.",
+      "- Strictly sharp 0px corners everywhere on an 8px grid — never rounded cards or decorative blurs. Keep scrolling background text cleanly faded away before reaching the stepped corner triangle.",
+      "- Backdrops layer subtle, slowly scrolling horizontal rows of tracked uppercase mono topic words (alternating opposing directions in soft FF Light and faint FF Violet) running smoothly and seamlessly from first frame to last.",
+      "- Every FF Light (#FAF8F7) card wears a crisp 8px FF Orange vertical leading bar, a clean masthead (platform mark or sentence-case publication nameplate + mono dateline + dark POST/ARTICLE tag with a tiny FF Orange spark square), and a 2px FF Charcoal rule tipped with a short FF Orange accent.",
+      "- Animated highlight sweeps paint left-to-right across the decisive spoken line using Butter (#FDF3BA) on tweets or FF Violet (#CCA5FF) on articles with high-contrast FF Charcoal (#101010) text.",
+      "",
+      "## Typography",
+      "- Primary display & body: Object Sans (fallback Inter / Helvetica Neue / Arial / system-ui), Bold sentence-case headlines (-0.045em tracking, never Title Case) and Regular body.",
+      "- Technical metadata, dates, handles, kickers, URLs, and slowly scrolling ticker rows: Pressura Mono (fallback IBM Plex Mono / Menlo / ui-monospace).",
+      "",
+      "## Dynamic Framing Options for Tweets & Articles",
+      "- Read this style's saved Graphics templates via `style_guide_get`, swap in the real author, publication, date, URL, topic ticker phrase, body copy, and highlight timing, and render via `graphic_render`. Rotate layouts across consecutive citations to keep videos dynamic:",
+      "  1. **Side-rail overlapping card (`Side-rail tweet` / `Side-rail article`)**: Shift the speaker cleanly to the left (~70% with `timeline_framing` `align: \"left\"`), bring a slow-scrolling FF Charcoal kinetic rail with a crisp FF Orange vertical seam line and stepped corner triangle onto the right ~28%, and bridge the FF Light card across the seam. Best for short-to-medium posts, quick headlines, and beats where seeing the speaker react carries the line.",
+      "  2. **Full-screen editorial stage (`Full-screen tweet` / `Full-screen article`)**: Full-bleed FF Charcoal stage with slowly scrolling mono text, a slim FF Orange top bar, clean FF Orange stepped corner triangle (clear of text), centered FF Light card, and live line-by-line highlight sweep. Best for longer multi-line quotes, key thesis passages, or a crisp visual reset.",
+      "  3. **2/3 – 1/3 split screen (`2/3–1/3 split card`)**: Keep the speaker large in **2/3 of the frame** (`[0, 0, 66.7, 100]` or flipped via `faces` + `timeline_framing` `region`) beside a clean **1/3 FF Charcoal graphic column** (`[66.7, 0, 100, 100]`) separated by a crisp FF Orange vertical seam line with slowly scrolling background text, an FF Orange stepped corner triangle, and a tailored card inset cleanly inside the third. Best for keeping strong eye contact while citing articles, findings, or social posts.",
+      "  4. **Picture-in-Picture (`PiP floating card` or full-screen + speaker PiP inset)**: Either float a sharp FF Light card with an FF Orange vertical leading bar directly over uninterrupted studio camera (no side rail) for fast proof hits, or pair a full-screen editorial stage with a compact speaker PiP inset in an open corner.",
+      "",
+      "## Motion & Sound",
+      "- Drive every frame deterministically via `window.scarletSeek(seconds)`: measured 280–360ms horizontal reveal with ease-out entry and ease-in exit, continuous seamless slow horizontal scrolling of the subtle background text rows, subtle continuous card scale life, line-by-line highlight sweep synced to speech, and clean exit.",
+      "- Pair entrances sparingly with `paper-flip` or `airy-slide` and highlight sweeps with `marker-swipe`, kept quiet under speech.",
+      "",
+      "## Captions & Lower Thirds",
+      "- Captions sit centered low at y = 0.88, maxWidth = 0.78, Helvetica Neue SemiBold (#FAF8F7) on a sharp FF Charcoal strip (#101010E6) with FF Violet active-word highlight (#CCA5FF).",
+      "- Lower thirds use a sharp FF Light (#FAF8F7) plate bottom-left with an 8px FF Orange (#FF5033) vertical leading bar, bold FF Charcoal speaker name, and mono role below.",
+    ].join("\n"),
+    captionStyle: {
+      fontFamily: "Helvetica Neue",
+      fontWeight: "semibold",
+      fontSize: 0.046,
+      color: "#FAF8F7",
+      backgroundColor: "#101010E6",
+      outlineWidth: 0,
+      highlightColor: "#CCA5FF",
+      y: 0.88,
+      align: "center",
+      maxWidth: 0.78,
+      uppercase: false,
+    },
+    transitions: [
+      {
+        id: "tr_newsroom_push",
+        name: "Stepped push",
+        type: "push",
+        duration: 0.32,
+        direction: "left",
+        soundId: "sfx_newsroom_flip",
+        usageRule: "Default crisp push between source cards and section turns",
+        isDefault: true,
+      },
+    ],
+    graphics: NEWSROOM_CARD_GRAPHICS,
+    sounds: [
+      {
+        id: "sfx_newsroom_flip",
+        name: "Paper flip",
+        source: "builtin",
+        builtInId: "paper-flip",
+        volumeDb: -15,
+        duration: 0.24,
+        usageRule: "When an editorial tweet or article card lands on screen",
+      },
+      {
+        id: "sfx_newsroom_highlight",
+        name: "Marker swipe",
+        source: "builtin",
+        builtInId: "marker-swipe",
+        volumeDb: -15,
+        duration: 0.28,
+        usageRule: "When the highlighter sweeps across a key quote",
+      },
+      {
+        id: "sfx_newsroom_slide",
+        name: "Airy slide",
+        source: "builtin",
+        builtInId: "airy-slide",
+        volumeDb: -16,
+        duration: 0.38,
+        usageRule: "When a side rail or 2/3 split panel glides in",
+      },
+    ],
+    colorLook: {
+      name: "Broadcast Neutral",
+      notes: "Balanced Forward Future studio grade with clean natural skin tones and crisp contrast so orange & light cards pop.",
+      adjustments: {
+        exposure: 0.04,
+        contrast: 1.07,
+        saturation: 0.98,
+        warmth: -0.03,
+        tint: 0,
+        shadows: 0.05,
+        highlights: -0.08,
+        blacks: -0.03,
+        whites: 0.06,
         gamma: 1,
       },
     },

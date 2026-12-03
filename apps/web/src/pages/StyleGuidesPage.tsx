@@ -109,6 +109,7 @@ export function StyleGuidesPage() {
         instructions: preset.instructions,
         captionStyle: preset.captionStyle,
         transitions: preset.transitions,
+        ...(preset.graphics?.length ? { graphics: preset.graphics } : {}),
         sounds: preset.sounds,
         colorLook: preset.colorLook,
       });

@@ -744,7 +744,7 @@ export async function styleGuideGraphicThumbnail(
             width,
             height,
             time: at,
-            outputWidth: Math.min(width, 640),
+            outputWidth: Math.min(width, PREVIEW_OUTPUT_WIDTH),
             chromePath: chrome(ctx),
             signal,
           });
