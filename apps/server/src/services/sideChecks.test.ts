@@ -51,10 +51,14 @@ it("hands side checks only to check slots and requests only to request slots, fo
   expect(claimTask(ctx, host, undefined, ["gemini"], undefined, ["gemini"])?.id).toBe(third.id);
 });
 
-it("counts a learning check as a side check, and a skill edit as a request", () => {
+it("counts a learning check and a skill's revision as side checks, and the request as a request", () => {
   const asker = edit(project("Interview"));
   const check = learningCheck(asker);
+  // A rule the editor approved is saved beside their edits, not behind them.
+  const save = createTask(ctx, { projectId: asker.projectId, kind: "skill_edit", agent: "gemini", instruction: "Work this standing rule into the skill",
+    context: { skillId: "skl_house" }, createdBy: by });
   expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(check.id);
+  expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(save.id);
   // The asker itself is a request.
   expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])).toBeNull();
   expect(claimTask(ctx, host, undefined, ["gemini"], undefined, [])?.id).toBe(asker.id);

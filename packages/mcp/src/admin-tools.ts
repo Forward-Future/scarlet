@@ -19,6 +19,7 @@ import {
   modelDisplayName,
 } from "@scarlet/shared";
 import { clipById, describeDiff, type Author, type Change } from "@scarlet/timeline";
+import { stripFrontmatter } from "./prompt.js";
 import { errorText, json, text, type ToolRegistrar } from "./tool-result.js";
 import { guessKind, readArtifact, sanitize, writeArtifact } from "./workspace-files.js";
 
@@ -35,6 +36,39 @@ export interface ChangeAndAssetToolsDeps {
   readApprovedExample(changeId: string): Promise<Change>;
   /** A source frame as an image, with a project LUT drawn on it when one is named (`sourceFrame` in inspection-tools.ts). */
   sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string): Promise<{ data: string; mimeType: string }>;
+}
+
+/**
+ * A skill's revision. A model that rewrote a whole skill to change one line wrote out thousands of words it kept as
+ * they were, and saving one approved rule to a long skill took minutes (2026-12-03): edits name only what changes.
+ */
+const SkillEditDraft = {
+  description: TaskSkillDraft.shape.description.optional(),
+  instructions: TaskSkillDraft.shape.instructions.optional(),
+  edits: z.array(z.object({
+    find: z.string().min(1).describe("A passage of the instructions, word for word as the skill has it now, found there once"),
+    replace: z.string().describe("What goes in its place; empty to take it out"),
+  })).max(50).optional(),
+};
+
+/** The instructions with each passage replaced in turn. Each must be found exactly once in the text as it stands then. */
+export function applySkillEdits(body: string, edits: ReadonlyArray<{ find: string; replace: string }>): { text: string } | { error: string } {
+  let out = body;
+  for (const [i, { find, replace }] of edits.entries()) {
+    const at = out.indexOf(find);
+    const which = edits.length > 1 ? `Edit ${i + 1}` : "The edit";
+    if (at < 0) return { error: `${which}: its find isn't in the skill as it reads now. Quote the passage word for word, with its punctuation and Markdown. Nothing was saved.` };
+    if (out.indexOf(find, at + 1) >= 0) return { error: `${which}: its find appears more than once in the skill. Quote more of the passage around it so it is found once. Nothing was saved.` };
+    // A passage taken out leaves no run of blank lines where it was. The rest of the skill keeps its spacing.
+    const before = out.slice(0, at);
+    const after = out.slice(at + find.length);
+    const lead = /\n*$/.exec(before)![0].length;
+    const trail = /^\n*/.exec(after)![0].length;
+    out = replace ? before + replace + after
+      : before.slice(0, before.length - lead) + "\n".repeat(Math.min(2, lead + trail)) + after.slice(trail);
+  }
+  const text = out.trim();
+  return text ? { text } : { error: "These edits would leave the skill empty. Nothing was saved." };
 }
 
 /** Changes still waiting on someone: change_list lists them with the request's own thread. */
@@ -428,10 +462,24 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
   if (task && editing) {
     tool(
       "skill_save_edit",
-      "Save your revision of the skill the editor asked you to change. Provide its one-line description and the complete Markdown instructions without frontmatter: this replaces both, so include what stays as well as what changed. Scarlet keeps the name and the earlier version.",
-      TaskSkillDraft.shape,
-      async ({ description, instructions }) => {
-        const { skill } = await client.saveSkillEdit(projectId, task.id, { skillId: editing.skillId, hostId: editing.hostId, description, instructions });
+      "Save your revision of the skill the editor asked you to change. For a change to part of the skill, give edits: each replaces one passage of the instructions, quoted in find word for word as the skill has it now and found there once, with replace (empty to take it out); the rest of the skill stays exactly as it is. Only when most of the skill changes, give instructions instead: the complete Markdown instructions without frontmatter, which replace them whole. Give description only to change the one-line description. Scarlet keeps the name and the earlier version.",
+      SkillEditDraft,
+      async ({ description, instructions, edits }) => {
+        if (!instructions === !edits?.length) return errorText("Give either edits or the complete instructions, not both.");
+        // Edits are made to the skill as it reads now, and a description left out stays as it is.
+        let current: Skill | undefined;
+        if (edits?.length || !description) {
+          current = (await client.skills({ projectId })).skills.find(s => s.id === editing.skillId);
+          if (!current) return errorText("The skill being revised wasn't found.");
+        }
+        let revised = instructions ?? "";
+        if (edits?.length) {
+          const applied = applySkillEdits(stripFrontmatter(current!.content).trim(), edits);
+          if ("error" in applied) return errorText(applied.error);
+          revised = applied.text;
+        }
+        const { skill } = await client.saveSkillEdit(projectId, task.id, { skillId: editing.skillId, hostId: editing.hostId,
+          description: description ?? current!.description, instructions: revised });
         return json({ skillId: skill.id, name: skill.name, version: skill.version });
       },
     );

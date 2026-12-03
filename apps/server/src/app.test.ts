@@ -1408,8 +1408,10 @@ describe("scarlet server", () => {
     const approve = async (id: string) => (await api<{ learning: Learning }>("POST", `/projects/${project.id}/learnings/${id}/approve`, { body: {} })).json.learning;
     const rules: Learning[] = [];
     for (const rule of ["Leave the breath before a punchline.", "Never cut laughter.", "Keep the room tone.", "Hold the last look."]) {
-      rules.push(await approve((await api<{ learning: Learning }>("POST", `/projects/${project.id}/tasks/${check.id}/learnings`, { body: { rule, skill: skill.id } })).json.learning.id));
+      rules.push((await api<{ learning: Learning }>("POST", `/projects/${project.id}/tasks/${check.id}/learnings`, { body: { rule, skill: skill.id } })).json.learning);
     }
+    // Each rule is approved while the one before it saves, so each has a save of its own.
+    await approve(rules[0]!.id);
     const learning = (id: string) => scarlet.ctx.repos.learnings.get(id)!;
     const editOf = async (rule: Learning) => {
       const id = learning(rule.id).editTaskId!;
@@ -1427,6 +1429,7 @@ describe("scarlet server", () => {
       instructions += `\n\n${rules[i]!.rule}`;
       const draft = { skillId: skill.id, hostId: host.id, description: "House rules", instructions };
       expect((await api<{ skill: Skill }>("POST", `/projects/${project.id}/tasks/${id}/skill-edit`, { body: draft })).json.skill.version).toBe(i + 2);
+      await approve(rules[i + 1]!.id);
       await end(id);
       expect(learning(rules[i]!.id)).toMatchObject({ state: "saved" });
       expect(learning(rules[i]!.id).error).toBeUndefined();
@@ -1448,6 +1451,56 @@ describe("scarlet server", () => {
     await fail(await editOf(last));
     expect(learning(last.id)).toMatchObject({ state: "suggested", error: "claude exited with code 1" });
     expect(scarlet.ctx.repos.skills.get(skill.id)!.version).toBe(4);
+    for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
+  });
+
+  it("saves the rules approved for a skill while its save runs in one revision, and gives back the one it left out", async () => {
+    const skill = (await api<{ skill: Skill }>("POST", "/skills", { body: { name: "batched-style", description: "House rules",
+      content: "---\nname: batched-style\ndescription: House rules\n---\n\nKeep the cold open.\n\nCut every laugh.\n" } })).json.skill;
+    for (const queued of scarlet.ctx.repos.tasks.select("project_id = ? AND state = 'queued'", [project.id])) await api("POST", `/tasks/${queued.id}/cancel`);
+    const asked = (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { body: { agent: "claude", instruction: "Keep the breath and the laughter." } })).json.task;
+    const check = scarlet.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asked.id])[0]!;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: check.id } });
+    const offer = async (rule: string, replaces?: string[]) => (await api<{ learning: Learning }>("POST", `/projects/${project.id}/tasks/${check.id}/learnings`,
+      { body: { rule, skill: skill.id, ...(replaces && { replaces }) } })).json.learning;
+    const approve = (id: string) => api("POST", `/projects/${project.id}/learnings/${id}/approve`, { body: {} });
+    const learning = (id: string) => scarlet.ctx.repos.learnings.get(id)!;
+    const [first, laughter, tone, look] = [await offer("Leave the breath before a punchline."), await offer("Never cut laughter.", ["Cut every laugh."]),
+      await offer("Keep the room tone."), await offer("Hold the last look.")];
+    await approve(first!.id);
+    const running = learning(first!.id).editTaskId!;
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: running } });
+    // Three more are approved while the first saves: they wait, and then go in one save together.
+    for (const rule of [laughter!, tone!, look!]) await approve(rule.id);
+    expect([laughter!, tone!, look!].map(r => learning(r.id).editTaskId)).toEqual([undefined, undefined, undefined]);
+    const opening = "Keep the cold open.\n\nCut every laugh.";
+    await api("POST", `/projects/${project.id}/tasks/${running}/skill-edit`, { body: { skillId: skill.id, hostId: host.id, description: "House rules",
+      instructions: `${opening}\n\nLeave the breath before a punchline.` } });
+    await api("POST", `/tasks/${running}/complete`, { body: { state: "done", summary: "Added the rule." } });
+    expect(learning(first!.id).state).toBe("saved");
+    const batch = learning(laughter!.id).editTaskId!;
+    expect([tone!, look!].map(r => learning(r.id).editTaskId)).toEqual([batch, batch]);
+    const save = scarlet.ctx.repos.tasks.get(batch)!;
+    expect(save.context).toMatchObject({ skillId: skill.id, learningId: laughter!.id, learningIds: [laughter!.id, tone!.id, look!.id] });
+    expect(save.instruction).toContain("Work these 3 standing rules into the skill in one save.");
+    for (const rule of [laughter!, tone!, look!]) expect(save.instruction).toContain(`“${rule.rule}”`);
+
+    await api("POST", `/hosts/${host.id}/claim`, { body: { taskId: batch } });
+    const draft = (instructions: string) => ({ skillId: skill.id, hostId: host.id, description: "House rules", instructions });
+    // Something no rule was shown to replace still can't change.
+    expect((await api("POST", `/projects/${project.id}/tasks/${batch}/skill-edit`,
+      { body: draft("Keep the cold open short.\n\nNever cut laughter.\n\nKeep the room tone.\n\nLeave the breath before a punchline.") })).status).toBe(409);
+    // It carries two of the three, the replaced passage going with the rule that replaces it; the third goes back with why.
+    const saved = await api<{ skill: Skill }>("POST", `/projects/${project.id}/tasks/${batch}/skill-edit`,
+      { body: draft("Keep the cold open.\n\nNever cut laughter.\n\nLeave the breath before a punchline.\n\nKeep the room tone.") });
+    expect(saved.status).toBe(200);
+    expect(scarlet.ctx.repos.tasks.get(batch)!.resultLearningIds).toEqual([laughter!.id, tone!.id]);
+    await api("POST", `/tasks/${batch}/complete`, { body: { state: "done", summary: "Saved two rules. The skill says “Hold on the speaker”, so the last look needs your call." } });
+    expect([laughter!, tone!].map(r => learning(r.id).state)).toEqual(["saved", "saved"]);
+    expect(learning(look!.id)).toMatchObject({ state: "suggested", error: "Saved two rules. The skill says “Hold on the speaker”, so the last look needs your call." });
+    // The skill's history notes the rules that save carried.
+    const history = (await api<{ versions: { note?: string }[] }>("GET", `/skills/${skill.id}`)).json.versions;
+    expect(history.some(v => v.note === "Never cut laughter. Keep the room tone.")).toBe(true);
     for (const open of [asked.id, check.id]) await api("POST", `/tasks/${open}/cancel`);
   });
 
