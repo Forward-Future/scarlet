@@ -52,7 +52,7 @@ const customLocalSettings: ServerSettings = {
   transcription: { ...defaults.transcription, provider: "whispercpp", localModel: "custom", whisperModelPath: "/models/old.bin", whisperCppPath: "/adapters/old" },
 };
 
-it("saves the telemetry switch from About and links the filler-word model credit", async () => {
+it("saves the telemetry switch from About and keeps the filler-word model credit folded under Credits", async () => {
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
   const browse = vi.spyOn(desktop, "openUrl").mockResolvedValue();
   await open("/settings#about");
@@ -61,7 +61,12 @@ it("saves the telemetry switch from About and links the filler-word model credit
   await act(async () => toggle.click());
   expect(save).toHaveBeenCalledExactlyOnceWith({ telemetryEnabled: false });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  const credit = el.querySelector<HTMLAnchorElement>('a[href="https://desertant.com"]')!;
+  const credits = el.querySelector<HTMLDetailsElement>(".about-credits")!;
+  expect(credits.open).toBe(false);
+  expect(credits.querySelector("summary")?.textContent).toBe("Credits");
+  await act(async () => credits.querySelector<HTMLElement>("summary")!.click());
+  expect(credits.open).toBe(true);
+  const credit = credits.querySelector<HTMLAnchorElement>('a[href="https://desertant.com"]')!;
   expect(credit.textContent).toBe("Uhm by Desert Ant Labs");
   await act(async () => credit.click());
   expect(browse).toHaveBeenCalledExactlyOnceWith("https://desertant.com");
