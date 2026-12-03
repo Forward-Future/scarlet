@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ScarletApiError, type TaskAttachment } from "@scarlet/shared";
-import { RevisionTargetHeader, type RevisionTargetInfo } from "../../pages/simple/beta/RevisionTargetHeader";
+import { RevisionTargetHeader, type RevisionTargetInfo } from "../../pages/simple/RevisionTargetHeader";
 import { MessageAttachments } from "../agent/ComposerAttachments";
 import { Icon } from "../ui/primitives";
 
@@ -10,7 +10,7 @@ export interface QueuedRequest {
   text: string;
   /** What it revises, when it's about one edit or cut: "Revising the cut at 2:05". */
   target?: string;
-  /** Rich target header for a single-edit revision bubble in the beta layout. */
+  /** Rich target header for a single-edit revision bubble. */
   revisionTarget?: RevisionTargetInfo;
   /** Files attached to this queued request. */
   attachments?: readonly TaskAttachment[];
@@ -30,7 +30,7 @@ export interface QueuedRequest {
 /**
  * The requests waiting their turn, in the chat as the editor's other messages are: each a bubble at the chat's right,
  * in running order, after the request Scarlet is on and just above the message box (the editor chose this on
- * 2026-11-24, in place of the tray on the box). Under each bubble one small line says where it stands: "Up next" for
+ * 2026-11-24). Under each bubble one small line says where it stands: "Up next" for
  * the first, in amber what it waits for when that is the editor ("Waits for your calls"), "Queued" for the rest. Its
  * pencil, or a click on its words, hands them to the message box to change, and × takes it out of the queue; both stay
  * visible alongside the play mark ("Start now, before your calls") when a request is held back. One that waits behind

@@ -11,16 +11,13 @@ function chatRowOf(taskId: string): { scroll: HTMLElement; flash: HTMLElement } 
   const escaped = CSS.escape(taskId);
   const run = document.querySelector<HTMLElement>(`#simple-chat [data-run="${escaped}"], .review-rail [data-run="${escaped}"]`);
   if (!run) return;
-  // A request folded to its band, or one under a row of it, has nothing else in view: the band is what is shown and lit.
-  const band = run.closest(".unit.is-collapsed")?.querySelector<HTMLElement>(":scope > .unit-msg");
-  if (band) return { scroll: band, flash: band };
-  // In the beta edits rail, a revision inside a folded Working section lights that section's header instead.
+  // In the edits rail, a revision inside a folded Working section lights that section's header instead.
   const foldedSection = run.closest<HTMLElement>(".review-sec-body[hidden]");
   if (foldedSection?.previousElementSibling instanceof HTMLElement) {
     return { scroll: foldedSection.previousElementSibling, flash: foldedSection.previousElementSibling };
   }
-  // In the beta one-row revision style, `.subunit > .req` is visually hidden while the parent `<li>` holds the row.
-  if (run.classList.contains("subunit") && run.closest("[data-new-layout]") && run.parentElement?.tagName === "LI") {
+  // In the one-row revision style, `.subunit > .req` is visually hidden while the parent `<li>` holds the row.
+  if (run.classList.contains("subunit") && run.parentElement?.tagName === "LI") {
     return { scroll: run.parentElement, flash: run.parentElement };
   }
   const now = [...run.querySelectorAll<HTMLElement>(".req-now")].find(row => row.closest("[data-run]") === run);

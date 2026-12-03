@@ -123,9 +123,9 @@ it("shows Stop all and per-row Stop/Remove controls in an expanded Working secti
 it("keeps Working timestamps and trailing status visible and places Stop/Remove in the trailing subgrid column so it cannot overlap the title", async () => {
   const { readFileSync } = await import("node:fs");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-  const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
   const styleEl = document.createElement("style");
-  styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${betaCss}`;
+  styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${workspaceCss}`;
   document.head.appendChild(styleEl);
 
   const store = new RailStore();
@@ -144,7 +144,7 @@ it("keeps Working timestamps and trailing status visible and places Stop/Remove 
       ],
     });
     await act(async () => root.render(
-      <div data-new-layout="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={() => {}} />
       </div>,
     ));
@@ -165,8 +165,8 @@ it("keeps Working timestamps and trailing status visible and places Stop/Remove 
     expect(busyCheck.querySelector(".working-text")?.textContent).toBe("Adding…");
     // Guard against `:is(:has(...), [data-working="busy"])` out-ranking `.review-sec-body[aria-label="Working"]` in real browsers
     // (CSS Selectors Level 4 gives `:is()` the max specificity of its branches, whereas happy-dom does not).
-    expect(betaCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-edit-check/);
-    expect(betaCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\][^;\n]*\)\s*>\s*button\s+:is\(\.simple-pass-time,\s*\.edit-row-time\)/);
+    expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\]\)[^;\n]*>\s*button\s*>\s*:is\([^;\n]*\.simple-edit-check/);
+    expect(workspaceCss).not.toMatch(/>\s*li:is\([^;\n]*\[data-working="busy"\][^;\n]*\)\s*>\s*button\s+:is\(\.simple-pass-time,\s*\.edit-row-time\)/);
 
     // Stop / Remove share the trailing subgrid track on row 1 instead of floating absolutely over the title text.
     expect(getComputedStyle(busyBtn).gridRow).toMatch(/^1\b/);
@@ -187,9 +187,9 @@ it("keeps Working timestamps and trailing status visible and places Stop/Remove 
 it("always renders a spinning indicator on busy Working rows, survives reduced-motion and nested subunits, and stops hidden ::after animations", async () => {
   const { readFileSync } = await import("node:fs");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-  const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
   const styleEl = document.createElement("style");
-  styleEl.textContent = `${simpleCss}\n${betaCss}`;
+  styleEl.textContent = `${simpleCss}\n${workspaceCss}`;
   document.head.appendChild(styleEl);
 
   const store = new RailStore();
@@ -219,7 +219,7 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
       ],
     });
     await act(async () => root.render(
-      <div data-new-layout="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={() => {}} />
       </div>,
     ));
@@ -241,10 +241,10 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
     // Spinner keyframes define explicit start/end angles, .review-work-spin is blockified with reduced-motion !important,
     // and Working rows disable the hidden ::after spinner animation so WebKit doesn't run a ghost animation.
     expect(simpleCss).toMatch(/@keyframes req-mark-turn\s*\{\s*from\s*\{\s*transform:\s*rotate\(0deg\);\s*\}\s*to\s*\{\s*transform:\s*rotate\(360deg\);\s*\}\s*\}/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-work-spin\s*\{[^}]*display:\s*inline-block;/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-sec-body\[aria-label="Working"\][^\n{]*::after\s*\{\s*content:\s*none;\s*animation:\s*none !important;/);
-    const reducedBlocks = [...betaCss.matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(m => m[1]!).join("\n");
-    expect(reducedBlocks).toMatch(/\[data-new-layout\]\s+\.review-work-spin\s*\{\s*animation:\s*media-link-breathe 2\.4s ease-in-out infinite !important;\s*\}/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-work-spin\s*\{[^}]*display:\s*inline-block;/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec-body\[aria-label="Working"\][^\n{]*::after\s*\{\s*content:\s*none;\s*animation:\s*none !important;/);
+    const reducedBlocks = [...workspaceCss.matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(m => m[1]!).join("\n");
+    expect(reducedBlocks).toMatch(/\[data-workspace\]\s+\.review-work-spin\s*\{\s*animation:\s*media-link-breathe 2\.4s ease-in-out infinite !important;\s*\}/);
   } finally {
     store.dispose();
     styleEl.remove();
@@ -253,7 +253,7 @@ it("always renders a spinning indicator on busy Working rows, survives reduced-m
 
 it("spotlights only the selected reply’s rows", async () => {
   const { readFileSync } = await import("node:fs");
-  const betaCss = readFileSync(`${import.meta.dirname}/beta/beta.css`, "utf8");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
   const store = new RailStore();
   try {
     store.report("t1", {
@@ -270,7 +270,7 @@ it("spotlights only the selected reply’s rows", async () => {
       ],
     });
     await act(async () => root.render(
-      <div data-new-layout="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} spotlightRows={new Set([store.view().findForEdit("t1", { changeId: "chg", spot: 1 })!.key])} />
       </div>,
     ));
@@ -284,15 +284,15 @@ it("spotlights only the selected reply’s rows", async () => {
 
     // Clearing spotlight removes data-spotlight attributes from every row.
     await act(async () => root.render(
-      <div data-new-layout="">
+      <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />
       </div>,
     ));
     expect([...container.querySelectorAll<HTMLLIElement>("li[data-spotlight]")]).toHaveLength(0);
 
-    // beta.css defines spotlight dimming and brightens matched Safe edit rows above .review-low-body muting.
-    expect(betaCss).toMatch(/li\[data-spotlight="dim"\]\s*\{\s*opacity:/);
-    expect(betaCss).toMatch(/\.review-low-body\s+:is\(\.simple-pass-list,\s*\.simple-edits\)\s*>\s*li\[data-spotlight="match"\]:not\(\[data-lingering\]\)\s*>\s*button/);
+    // simpleWorkspace.css defines spotlight dimming and brightens matched Safe edit rows above .review-low-body muting.
+    expect(workspaceCss).toMatch(/li\[data-spotlight="dim"\]\s*\{\s*opacity:/);
+    expect(workspaceCss).toMatch(/\.review-low-body\s+:is\(\.simple-pass-list,\s*\.simple-edits\)\s*>\s*li\[data-spotlight="match"\]:not\(\[data-lingering\]\)\s*>\s*button/);
   } finally {
     store.dispose();
   }

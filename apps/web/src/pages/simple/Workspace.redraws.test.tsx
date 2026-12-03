@@ -19,7 +19,9 @@ import { RailStore } from "./railStore";
 const drawn = vi.hoisted(() => ({ turns: 0 }));
 vi.mock("./Turn", async importOriginal => {
   const mod = await importOriginal<typeof import("./Turn")>();
-  return { ...mod, Turn: (props: Parameters<typeof mod.Turn>[0]) => { drawn.turns++; return mod.Turn(props); } };
+  const { memo } = await import("react");
+  const { type: draw } = mod.Turn as unknown as { type(props: object): React.ReactNode };
+  return { ...mod, Turn: memo((props: object) => { drawn.turns++; return draw(props); }) };
 });
 
 const REQUESTS = 12;
@@ -46,7 +48,7 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     usePlayerStore.setState({ rate: 1 });
     container = document.createElement("div");
     document.body.append(container);

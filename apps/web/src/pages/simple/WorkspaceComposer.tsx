@@ -9,10 +9,10 @@ export type NewEditPlace = { newEdit: boolean; playerVersion?: string; mediaId?:
 
 /**
  * The message box's tag for the moment a new edit is aimed at, and whether it is that moment's (`targetTag`, when given,
- * is the box's own and wins). It lets go of the moment once the editor plays or moves on. `tagTyped` says whether a time
- * typed in the message is tagged too.
+ * is the box's own and wins). It lets go of the moment once the editor plays or moves on. A time in the words
+ * themselves, typed or picked on the timeline, is read there instead of re-tagged above the box.
  */
-export function usePointTarget({ newEdit, playerVersion, mediaId }: NewEditPlace, targetTag: string | undefined, tagTyped = true) {
+export function usePointTarget({ newEdit, playerVersion, mediaId }: NewEditPlace, targetTag: string | undefined) {
   const point = useUiStore(s => newEdit ? pointOf(s.agentContext) : undefined);
   const written = useUiStore(s => !!point && !!s.agentDraft.trim());
   const speaking = useUiStore(s => !!point && s.speaking);
@@ -34,10 +34,9 @@ export function usePointTarget({ newEdit, playerVersion, mediaId }: NewEditPlace
       if ((now.playing && !was.playing) || moved(now.time)) release();
     });
   }, [point, written, speaking, playerVersion, mediaId]);
-  // A time typed in the message aims it as a picked moment does, so it has the same tag: it can be seen, and taken off.
-  // Without `tagTyped` (the new layout) a time in the words themselves, typed or picked on the timeline, is read there:
-  // the line over the box says nothing more. A moment the message was aimed at any other way keeps its tag.
-  const pointTag = point && (tagTyped || !point.fromMessage) ? `At ${clockLabel(point.time)}` : undefined;
+  // A time in the words themselves, typed or picked on the timeline, is read there: the line over the box says nothing
+  // more. A moment the message was aimed at any other way keeps its tag.
+  const pointTag = point && !point.fromMessage ? `At ${clockLabel(point.time)}` : undefined;
   return { targetTag: targetTag ?? pointTag, targetIsPoint: !targetTag && !!pointTag };
 }
 

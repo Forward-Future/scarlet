@@ -204,7 +204,7 @@ it("keeps the ring of the work under way fading with motion reduced, the line un
   const reduced = (sheet: string, mark: string) => [...readFileSync(`${import.meta.dirname}/../../${sheet}`, "utf8")
     .matchAll(/@media \(prefers-reduced-motion: reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)]
     .flatMap(block => [...block[1]!.matchAll(/([^{}]+)\{([^{}]*)\}/g)]).find(rule => rule[1]!.includes(mark))?.[2]?.trim();
-  for (const [sheet, mark] of [["simple.css", '.req-mark[data-state="working"]'], ["simple.css", ".simple-pass-spin"], ["simple.css", ".progress-line.is-unknown > span"], ["pages/simple/beta/beta.css", ".review-work-spin"], ["index.css", ".animate-spin"], ["index.css", ".pulse"]] as const)
+  for (const [sheet, mark] of [["simple.css", '.req-mark[data-state="working"]'], ["simple.css", ".simple-pass-spin"], ["simple.css", ".progress-line.is-unknown > span"], ["pages/simple/simpleWorkspace.css", ".review-work-spin"], ["index.css", ".animate-spin"], ["index.css", ".pulse"]] as const)
     expect(reduced(sheet, mark), mark).toMatch(/(^|; )animation: .+ infinite !important;$/);
 });
 
@@ -493,16 +493,16 @@ it("leaves a question under a heading to the heading, opens the steps before it 
 it("says what a request in line again waits for when that is the editor, with the way to start it before their calls", () => {
   openProject();
   const queued: Task = { ...task, state: "queued", summary: null, finishedAt: undefined };
-  // The row's words, whether they are amber as a question's are, and the tray's play mark at the row's right.
+  // The row's words, whether they are amber as a question's are, and the queue's play mark at the row's right.
   const row = (host: HTMLElement) => {
     const status = host.querySelector<HTMLElement>(".req-status [role=status]");
     return [status?.textContent, status?.classList.contains("req-ask"), !!host.querySelector(".req-status .req-right > button.queue-start")];
   };
   const mark = (host: HTMLElement) => host.querySelector<HTMLButtonElement>(".req-status .req-right > button.queue-start")!;
-  // Nothing of the editor's holds it: Queued, the word its cut's card and the tray use, and nothing to press.
+  // Nothing of the editor's holds it: Queued, the word its cut's card and the queue use, and nothing to press.
   const view = render(<RunBundle task={queued} events={[]} changes={[]} banded />);
   expect(row(view.host)).toEqual(["Queued", false, false]);
-  // The calls of a pass hold it: the tray's own words, in amber, and its play mark, which starts it without them.
+  // The calls of a pass hold it: the queue's own words, in amber, and its play mark, which starts it without them.
   const startNow = vi.fn();
   const calls = { words: "Waits for your calls", startNow };
   view.rerender(<RunBundle task={queued} events={[]} changes={[]} banded held={calls} />);
@@ -807,7 +807,7 @@ it("places a reply trail on its own row below the text, never folds when full is
     expect(onJump).toHaveBeenCalledTimes(2);
     fullReply.unmount();
 
-    // Collapsible reply (Classic layout / other callers): still folds when clipped, and trail stays below without toggling collapse.
+    // Collapsible reply (other callers): still folds when clipped, and trail stays below without toggling collapse.
     const long = render(<Said text="A long reply that runs past two lines." trail={pill} />);
     expect(long.host.querySelector("p.said.is-clipped")).not.toBeNull();
     expect(long.host.querySelector("p.said .reply-jump-pill")).toBeNull();

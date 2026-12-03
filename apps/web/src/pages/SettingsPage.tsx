@@ -5,7 +5,6 @@ import { LearningSettings } from "../components/shell/LearningSettings";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
-import { WorkspaceLayoutSettings } from "../components/shell/WorkspaceLayoutSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { StorageSettings } from "../components/shell/StorageSettings";
@@ -386,7 +385,6 @@ export function SettingsPage() {
             </header>
             {tab === "general" && (
               <>
-                <WorkspaceLayoutSettings />
                 <TalkingToYouSettings />
                 <CheckInSettings />
                 <LearningSettings />

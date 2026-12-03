@@ -1,8 +1,8 @@
-import { clock as clockLabel } from "../../../lib/format";
-import { blurOnPointerClick } from "../../../lib/hotkeys";
+import { clock as clockLabel } from "../../lib/format";
+import { blurOnPointerClick } from "../../lib/hotkeys";
 
 /**
- * Compact jump pill shown below Scarlet's finished reply in the three-column layout.
+ * Compact jump pill shown below Scarlet's finished reply.
  * Shows the edit's timestamp (`▶ 3:23`) when a reply made one edit, or the count (`▶ 4 edits`)
  * when it made several. Clicking opens/plays the edit and reveals/spotlights its rows in the Edits column.
  */

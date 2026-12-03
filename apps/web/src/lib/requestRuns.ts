@@ -24,7 +24,7 @@ export const laterAttempts = (tasks: readonly Task[]) => new Set(tasks.flatMap(t
 const redoOf = (redo: Task, tasks: readonly Task[]) => isRedo(redo) && redo.context.changeId
   ? tasks.find(t => t.id !== redo.id && t.changeIds.includes(redo.context.changeId!)) : undefined;
 /**
- * What Scarlet's redo of a suggestion waits under in the tray: the words of the request it carries on, or the
+ * What Scarlet's redo of a suggestion waits under in the queue: the words of the request it carries on, or the
  * suggestion's own when no request made it. Never the engine's name for the task ("Redo on the current edit").
  */
 export function redoWords(redo: Task, tasks: readonly Task[], changes: readonly Change[]) {
@@ -37,7 +37,7 @@ export function redoWords(redo: Task, tasks: readonly Task[], changes: readonly 
  * again from the start doesn't, so it is found through the attempt whose Retry made it: the request keeps its one
  * block, instead of leaving the failed block behind and starting a second. Scarlet's own redo of a suggestion is found
  * through the attempt that made the suggestion, once Scarlet has started on it: the request goes back to work under
- * its own heading, as it does on Retry. Until then the redo waits its turn in the tray, as every request does.
+ * its own heading, as it does on Retry. Until then the redo waits its turn in the queue, as every request does.
  */
 export function requestRoots(tasks: readonly Task[]) {
   const madeBy = new Map(tasks.flatMap(t => t.retryTaskId ? [[t.retryTaskId, t] as const] : []));
@@ -56,7 +56,7 @@ export function requestRoots(tasks: readonly Task[]) {
   };
 }
 /**
- * A request that hasn't begun: it waits in the tray. One Scarlet already began and that is in line again, after the
+ * A request that hasn't begun: it waits in the queue. One Scarlet already began and that is in line again, after the
  * editor answered its question or Scarlet reopened, has its place in the conversation and keeps it.
  */
 export const waitingToStart = (task: Task) => task.state === "queued" && !task.startedAt;
@@ -85,7 +85,7 @@ export function stagingTask(pass: Change, changes: readonly Change[], tasks: rea
 /** A request and the attempts that carried it on after an interruption: one run, one block in the chat. */
 export interface Run { root: string; task: Task; attempts: Task[] }
 
-/** A thread's requests that are in the conversation. One that hasn't started waits in the tray, not in the chat. */
+/** A thread's requests that are in the conversation. One that hasn't started waits in the queue, not in the chat. */
 export function threadRuns(thread: Thread): Run[] {
   const byRoot = new Map<string, Task[]>();
   const rootOf = requestRoots(thread.tasks);

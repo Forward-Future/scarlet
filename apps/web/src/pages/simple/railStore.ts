@@ -3,7 +3,7 @@ import { type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { editKey } from "../../lib/editMoments";
 import { lengthLabel } from "../../lib/format";
-import { ReviewLinger, type HeldFrom, type RowPlace } from "./beta/reviewTabsBeta";
+import { ReviewLinger, type HeldFrom, type RowPlace } from "../../lib/reviewTabs";
 import type { HoveredReviewRow, Nest } from "./types";
 
 /** How long a row that just finished lingering stays flagged as freshly arrived in Working or Done for its glide-in animation. */
@@ -44,7 +44,7 @@ export interface RailSubRow {
   nests?: readonly Nest[];
 }
 
-/** One row reported by a single request thread to the unified beta edits column. */
+/** One row reported by a single request thread to the unified edits column. */
 export interface RailRow {
   /** Unique within its thread (e.g. `editKey(e)` or `call/${n}`). */
   key: string;
@@ -140,7 +140,7 @@ export interface RailRow {
   editRef?: Omit<ThreadEdit, "at">;
 }
 
-/** A unified row rendered in one of the four beta edit lists (either one row or several combined across requests). */
+/** A unified row rendered in one of the four edit lists (either one row or several combined across requests). */
 export interface UnifiedRailRow extends RailRow {
   /** Globally unique key across the rail. */
   key: string;
@@ -191,7 +191,7 @@ export interface RailView {
 }
 
 /**
- * What one request reports to the unified beta edits column.
+ * What one request reports to the unified edits column.
  * `rows` feeds the unified time-ordered lists; bare count fields remain supported for count-only callers/tests.
  */
 export interface RailInfo {
@@ -544,7 +544,7 @@ export interface RailLingerLookup {
 }
 
 /**
- * Combine cross-request edits that modify the same clip/stretch and sort every section of the beta edits column into
+ * Combine cross-request edits that modify the same clip/stretch and sort every section of the edits column into
  * one unified timeline-ordered list (never stacked by chat request). `sections` holds pure logical placement (used for
  * keyboard stepping, Keep-next, and Keep all); `display` holds the visual lists where rows briefly pause and fade out
  * in their previous section before moving cleanly into Working or Done without appearing twice.

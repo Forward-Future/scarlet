@@ -24,7 +24,7 @@ const voicePhase: Record<SpeakerProgress["phase"], string> = {
 };
 
 /**
- * Scarlet's words in the chat. When `full` is set (the default three-column workspace), the summary reads in full
+ * Scarlet's words in the chat. With `full` (Scarlet's reply to a request), the words read in full
  * without collapsing. Otherwise it folds to a couple of lines, opening on a click and folding again on the next.
  */
 export function Said({ text, lead, trail, className, fixed, full, children }: { text: string; lead?: ReactNode;
@@ -93,7 +93,7 @@ interface RunBundleProps {
   paused?: boolean;
   /**
    * What a run in line waits for when that is the editor, in the queue's own words ("Waits for your calls"), and the
-   * way to start it without them when there is one. A request picked up again isn't in the queue's tray, so its block
+   * way to start it without them when there is one. A request picked up again isn't in the queue, so its block
    * says it.
    */
   held?: { words: string; startNow?(): void };
@@ -196,8 +196,8 @@ function WaitingRun({ task, events, changes, say, result, banded, paused, held, 
     return shownItems(runItems(task, events, changes).filter(item => !(item.kind === "note" && item.text === aim?.note)));
   }, [asking, banded, task, events, changes]);
   const lines = useMemo(() => open ? tidy(runLines(task, events, shown, Date.now())) : [], [open, task, events, shown]);
-  // A request in line again says Queued, the word its cut's card and the tray use, or Paused while it waits for Resume.
-  // One the editor holds back says so, as the tray does of the request that's next: it won't start by itself.
+  // A request in line again says Queued, the word its cut's card and the queue use, or Paused while it waits for Resume.
+  // One the editor holds back says so, as the queue does of the request that's next: it won't start by itself.
   const waitsOnEditor = waiting && !paused ? held : undefined;
   const label = waiting ? paused ? "Paused" : waitsOnEditor?.words ?? "Queued" : "Needs your answer";
   // A question's steps open from its line. A question under a heading has no such line: the heading's dot says it, and

@@ -65,7 +65,7 @@ describe("version switching playhead behavior in SimpleWorkspace", () => {
     stubMedia();
     localStorage.clear();
     clearVersionPlaces();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     usePlayerStore.setState({ ...oldPlayer, time: 0, duration: 0, playing: false, rate: 1, shuttleRate: 0 }, true);
     vi.spyOn(window, "matchMedia").mockImplementation(query => ({
       matches: true, media: query, onchange: null,

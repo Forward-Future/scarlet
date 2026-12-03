@@ -1,23 +1,20 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import type { Change, TimeRange } from "@scarlet/timeline";
+import type { Change } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
-import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
+import { useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
-import { QuestionText } from "../../components/agent/QuestionText";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
 import { RequestMetrics, RunBundle, runEnded, Said } from "../../components/review/RunBundle";
-import { editGroups, useReviewed, useRevising, useThreadEdits, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
+import { editGroups, useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
 import { markedFrameUrl } from "../../lib/markedFramePictures";
-import { usePauseOn, type PauseOffer } from "../../lib/pauseControl";
-import { decidedPassCalls, isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
-import { ReviewLinger } from "../../lib/reviewTabs";
+import { isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runAim, runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, RECHECK_WORDS, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
@@ -26,13 +23,11 @@ import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
-import type { PassSummary as PassSummaryBeta, ThreadResult as ThreadResultBeta } from "./beta/PassSummaryBeta";
-import { useChatSlots } from "./beta/chatSlots";
-import { ReplyJumpPill } from "./beta/ReplyJumpPill";
-import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./beta/RevisionTargetHeader";
+import { useChatSlots } from "./chatSlots";
+import { ReplyJumpPill } from "./ReplyJumpPill";
+import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
 import { useReviewRailReporter } from "./railStore";
-import { useReviewDockStore } from "./reviewDockStore";
 import { callRowKey, isWorking, letGo, noop, PAUSED_HINT, tagOf, type ChatActions, type Nest, type PassList, type ReportReviewMarkers } from "./types";
 import { ReportLink } from "../../components/shell/ReportLink";
 
@@ -116,34 +111,19 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
 }
 
 /**
- * The default three-column layout's own lists of a request's edits. Given, the turn
- * draws as that layout does: inside its column of edits, with the editor's words as bubbles and no Pause or folding.
+ * One thread's requests. Each is the editor's message as a bubble, then what Scarlet is doing about it or what it made,
+ * with its edit rows reported to the edits column beside the chat. On narrow windows, the request Scarlet is on now or
+ * the pass waiting on calls is `pinned` into `pinHost` above the message box.
  */
-export type TurnBeta = { PassSummary: typeof PassSummaryBeta; ThreadResult: typeof ThreadResultBeta };
-
-/**
- * One thread's requests. Each is the editor's message, then what Scarlet is doing about it or what it made. The request
- * Scarlet is on now, or the pass waiting on the editor's calls, is `pinned`: it draws above the message box, in
- * `pinHost`, and takes its place in the chat when it's done. A request still waiting its turn isn't here at all; it's in
- * the tray on the message box.
- */
-export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, reportEvery, laterRequests = 0, askingRowKey, cardActionsInRail = false, beta }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
+export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, askingRowKey, cardActionsInRail = false }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
   reportReviewMarkers?: ReportReviewMarkers;
-  /** With no request picked the timeline marks every request's edits, so this one reports them all, not only the ones that wait. */
-  reportEvery?: boolean;
   /** Which of this request's lists is open. */
   list: PassList;
-  /** Newer threads below this one in the chat; an increase collapses held blank tab space. */
-  laterRequests?: number;
-  /** The row key whose question is currently displayed over the message box, so it lights up (the new layout). */
+  /** The row key whose question is currently displayed over the message box, so it lights up. */
   askingRowKey?: string;
   /** Card-triggered Add / Reject actions live purely in the Edits column's Working section instead of chat bubbles. */
-  cardActionsInRail?: boolean;
-  beta?: TurnBeta }) {
-  // The new layout's column of edits: every request reports its rows there, and they are never in the chat. Read in
-  // either layout, so the hooks are the same; there is no column without the new layout.
-  const railStore = useReviewRailReporter();
-  const rail = beta ? railStore : undefined;
+  cardActionsInRail?: boolean }) {
+  const rail = useReviewRailReporter();
   const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
   const media = useProjectStore(s => s.current?.media ?? []);
@@ -158,8 +138,6 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   const loadTaskEvents = useProjectStore(s => s.loadTaskEvents);
   const cancelTask = useProjectStore(s => s.cancelTask);
   const editingPaused = useProjectStore(s => s.current?.id === projectId && s.current.project.editingPaused);
-  const stopEditing = useProjectStore(s => s.stopEditing);
-  const resumeEditing = useProjectStore(s => s.resumeEditing);
   const retryRun = useProjectStore(s => s.retryTask);
   // Retry and Resume run on the model picked now, which may not be the one that failed.
   const { effective } = useAgentAvailability();
@@ -191,31 +169,29 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   }, [historyKey, loadTaskEvents]); // eslint-disable-line react-hooks/exhaustive-deps
   const firstCuts = useMemo(() => firstCutDeliveries(thread), [thread]);
   // A request's list is read again for each new working cut only while it is used: in the chat's view, above the
-  // message box, open, on the timeline, or carrying an edit that asks for a look, which the timeline marks from this
+  // message box, open, in the edits column, or carrying an edit that asks for a look, which the timeline marks from this
   // list. Out of view it keeps its last list until it comes back.
   const section = useRef<HTMLElement>(null);
-  const dockStore = useReviewDockStore();
-  const dock = beta ? undefined : dockStore;
   const inView = useNearView(section, ".simple-chat");
   const asksForALook = useRef(false);
-  const { listed, rejected, keptCalls, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, !!dock || inView || !!passList[0] || actions.marked === thread.id
-    || (!!pinned && thread.tasks.some(t => t.id === pinned)) || !!rail || (!!reportReviewMarkers && (!!reportEvery || asksForALook.current)));
+  const { listed, rejected, keptCalls, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
+    || (!!pinned && thread.tasks.some(t => t.id === pinned)) || !!rail || (!!reportReviewMarkers && asksForALook.current));
   asksForALook.current = listed.some(edit => !!edit.check);
   const { timeline: shownTimeline } = useShownCut();
-  const brollSections = useMemo(() => beta && shownTimeline && listed.some(e => e.kind === "broll")
-    ? continuousBrollSections(shownTimeline, media) : undefined, [beta, shownTimeline, media, listed]);
+  const brollSections = useMemo(() => shownTimeline && listed.some(e => e.kind === "broll")
+    ? continuousBrollSections(shownTimeline, media) : undefined, [shownTimeline, media, listed]);
   const reviewed = useReviewed(projectId, thread);
   const revising = useRevising(thread);
   useEffect(() => {
     if (!reportReviewMarkers || !located) return;
     const waits = (edit: ThreadEdit) => !!edit.check && !reviewed(edit) && !revising(edit);
-    const reported = reportEvery ? located : located.filter(waits);
+    const reported = located.filter(waits);
     if (!reported.length) return;
     const markers = reported.map(edit => ({ edit,
       state: reviewed(edit) ? "kept" as const : waits(edit) ? "check" as const : undefined }));
     reportReviewMarkers(thread.id, { head, markers });
     return () => reportReviewMarkers(thread.id);
-  }, [thread.id, head, located, rejected, reviewed, revising, reportReviewMarkers, reportEvery, rail]);
+  }, [thread.id, head, located, rejected, reviewed, revising, reportReviewMarkers, rail]);
   // A thread with a dialogue pass sums it up on one line instead of listing every cut.
   const waitingPass = openPass(thread, allTasks);
   const pendingPass = !!waitingPass;
@@ -230,14 +206,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // conversation and the place above the message box is mounted anew, and a list the editor opened must not close by
   // itself then. Which list is open is held by the workspace, for the same reason.
   const passListed = useRef(new Set<string>());
-  // Whether one of the request's edits was open when its line last drew, and which.
-  const wasShowing = useRef(false);
+  // The edit last opened, held by the turn.
   const lastOpen = useRef<string>(undefined);
-  // Whether the request's rows are under Needs review, Working and Done, as its block works it out (the default layout).
-  const [tabbed, setTabbed] = useState(false);
-  // The rows the editor has just decided or sent back, which stay in Needs review a moment before they leave.
-  const [linger] = useState(() => new ReviewLinger(!!beta));
-  useEffect(() => () => linger.dispose(), [linger]);
   // Edits saved along the way belong to their run. Only the run's last edit is a result to Play, Revise or Undo.
   const { finals, folded } = useMemo(() => {
     const finals = new Map<string, Change | undefined>();
@@ -274,7 +244,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // of the request that asked for it, and the revision's card says what it did to its cut.
   const owner = runs.find(run => run.attempts.some(t => passTasks.has(t.id)))
     ?? (pendingPass ? runs.find(run => !aboutOne(run) && run.attempts.some(t => t.id === waitingPass?.taskId)) ?? runs.find(run => !aboutOne(run)) : undefined)
-    ?? (beta ? runs.find(run => !aboutOne(run)) : runs[0]);
+    ?? runs.find(run => !aboutOne(run));
   // A follow-up has its own jump target. A revised edit can still belong to the reply that first made it.
   const replyEdits = useMemo(() => {
     const byChange = new Map<string, Run>();
@@ -304,11 +274,10 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       }
       return byReply;
     };
-    if (!beta) return;
     const byReply = groupByReply(listed);
     return { groups: new Map([...byReply].map(([run, edits]) => [run, editGroups(edits, brollSections)])),
       rejected: groupByReply(rejected) };
-  }, [beta, runs, owner, thread.changes, listed, rejected, brollSections]);
+  }, [runs, owner, thread.changes, listed, rejected, brollSections]);
   // A rejected edit keeps its row, also when it was the request's only edit: nothing else says it was rejected (2026-11-23).
   const hasRows = listed.length > 0 || rejected.length > 0 || (summed && (actions.pass?.threadId === thread.id || (listLoaded && hasDecidedCalls)));
   // With no line for the pass (it was thrown away), its list is closed: a pass staged again starts folded. A pass that
@@ -318,7 +287,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // Only when the line goes: a list kept open across a restart is drawn before its rows have loaded, and stays open.
   const hadPassLine = useRef(passLine);
   useEffect(() => {
-    if (hadPassLine.current && !passLine) passList[1](open => open !== "all" && hasRows ? open : undefined);
+    if (hadPassLine.current && !passLine) passList[1](open => hasRows ? open : undefined);
     hadPassLine.current = passLine;
   }, [passLine]); // eslint-disable-line react-hooks/exhaustive-deps
   // Each press starts clean: the last failure's line doesn't stay under a request once the same action works.
@@ -337,7 +306,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       case "answer":
         return <div key={i} className="simple-msg from-you"><span className="simple-who">You</span><Said text={entry.text} /></div>;
       case "agent":
-        return <div key={i} className="simple-msg from-scarlet"><span className="simple-who">Scarlet</span><Said text={entry.fullText ?? entry.text} trail={trail} full={!!beta} /></div>;
+        return <div key={i} className="simple-msg from-scarlet"><span className="simple-who">Scarlet</span><Said text={entry.fullText ?? entry.text} trail={trail} full /></div>;
       case "change":
         // An applied change with no request behind it says what it did once: in the sentence over its edits.
         if (entry.change.state === "approved" && (hasRows || !listLoaded)) return null;
@@ -358,17 +327,17 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   // the request that asked for it, still checking its joins, stays under that row rather than in a block of its own.
   const everyEdit = useMemo(() => rejected.length ? [...listed, ...rejected] : listed, [listed, rejected]);
   // Fallback saved edit list so revision bubbles still name their target edit before threadEdits resolves or after removal.
-  const savedEdits = useMemo(() => beta ? threadEditList(thread, media, projectChanges) : [], [beta, thread, media, projectChanges]);
+  const savedEdits = useMemo(() => threadEditList(thread, media, projectChanges), [thread, media, projectChanges]);
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
   // Card-triggered button clicks (Add on a to-do, Reject on an edit card) carry no typed words of the editor's.
   // When the Edits column is visible beside chat, their progress lives in Working instead of posting chat bubbles.
   const isCardAction = (run: Run) => { const aim = aimOf(run); return isAddRequest(aim) || isRejectRequest(aim); };
-  // In the beta layout, typed human single-edit revisions stay visible in the chat (in chronological order) with a clear
-  // target header instead of hiding under rail rows or vanishing once done. Automatic rechecks, stopped-early
-  // revisions (which surface a Resume/Retry button under their rail row in Needs review), and card button clicks
-  // when the Edits column is visible stay out of chat bubbles.
-  const isUserRevision = (run: Run) => !!beta && run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task)
+  // Typed human single-edit revisions stay visible in the chat (in chronological order) with a clear target header
+  // instead of hiding under rail rows or vanishing once done. Automatic rechecks, stopped-early revisions (which
+  // surface a Resume/Retry button under their rail row in Needs review), and card button clicks when the Edits column
+  // is visible stay out of chat bubbles.
+  const isUserRevision = (run: Run) => run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task)
     && !(cardActionsInRail && isCardAction(run));
 
   // The cut or edit a request is about, as its row's key, whether or not that row is listed now: an applied edit, or a
@@ -455,18 +424,13 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
 
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
   // `more`; with no request behind the edits they list in a card of their own.
-  const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; laterRuns: number; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
-    const shared = { projectId, thread, edits: listed, rejected, keptCalls, actions, list: passList, listedNeed: passListed, linger, lastOpen, listLoaded,
-      ...more && { aside: more.aside, working: more.working, nests: more.nests, spent } };
-    if (beta) return summed
-      ? <beta.PassSummary {...shared} threadOrder={threadOrder} askingRowKey={askingRowKey} replyHasPill={more?.replyHasPill} fallbackPill={more?.fallbackPill} />
-      : <beta.ThreadResult {...shared} {...more && { wasShowing }} threadOrder={threadOrder} askingRowKey={askingRowKey} replyHasPill={more?.replyHasPill} fallbackPill={more?.fallbackPill} />;
-    const later = laterRequests + (more?.laterRuns ?? 0);
-    return summed ? <PassSummary {...shared} onTabs={setTabbed} laterRequests={later} />
-      : <ThreadResult {...shared} {...more && { wasShowing }} onTabs={setTabbed} laterRequests={later} />;
+  const editLists = (more?: { aside: ReactNode; working: boolean; nests: Nest[]; replyHasPill?: boolean; fallbackPill?: ReactNode }) => {
+    const shared = { projectId, thread, threadOrder, edits: listed, rejected, keptCalls, actions, list: passList, listedNeed: passListed, lastOpen, listLoaded, askingRowKey,
+      ...more && { aside: more.aside, working: more.working, nests: more.nests, spent, replyHasPill: more.replyHasPill, fallbackPill: more.fallbackPill } };
+    return summed ? <PassSummary {...shared} /> : <ThreadResult {...shared} />;
   };
   const leadQuestionId = actions.firstQuestionId?.(thread) ?? thread.question?.id;
-  // In the new layout a request under a row is redrawn in the column of edits only when this changes.
+  // A request under a row is redrawn in the column of edits only when this changes.
   const nestVersion = (about: Run) => {
     const runEvents = events[about.task.id] ?? [];
     const lastEv = runEvents.at(-1);
@@ -484,22 +448,8 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     ].join("|");
   };
 
-  // Whether Scarlet has this request and it can be stopped: such a request has Stop at its heading's right.
+  // Whether Scarlet has this request and it can be stopped: such a request has Stop.
   const stoppable = (r: Run) => runIsActive(r.task) && !(waitingToStart(r.task) && r.root === r.task.id);
-  // Pause holds all editing in the project, so one band in the whole chat draws it: this thread says which of its
-  // bands could, as they are drawn below, and reads which one does. The new layout has no Pause: its offer stays empty.
-  const pauseOffer: PauseOffer = { bands: [], under: [] };
-  const pauseOn = usePauseOn(thread.id, section, pauseOffer);
-  // How many of the request's calls and flagged edits still wait on the editor: the number its Needs review tab shows,
-  // counted as the tab counts it (`waitingPassRows`, `waitingRows`). Only a folded request's band says it, so it is
-  // counted only then.
-  const forYou = () => {
-    if (!hasRows) return 0;
-    if (!summed) return waitingRows(listed, { reviewed, revising });
-    const pass = actions.pass?.threadId === thread.id ? actions.pass : undefined;
-    const fromCalls = decidedPassCalls(pass ? undefined : thread, listed, rejected).decidedCallEditKeys;
-    return waitingPassRows(pass?.calls, listed, e => !!e.check || fromCalls.has(editKey(e)), { reviewed, revising });
-  };
 
   const unit = (run: Run, inside = false): ReactElement => {
     const { task } = run;
@@ -520,17 +470,9 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     // Scarlet answers the editor's note and then closes the request, mostly in the same words. The closing message is
     // the reply; what it wrote on the note shows only while there is no other.
     const closed = entries.some(e => e.kind === "agent" && !e.onNote && ids.has((e.taskId ?? e.replyTo)!));
-    // While every edit is listed, the list takes the place of Scarlet's reply; putting it away brings the reply back. The
-    // short list of what needs the editor, shown without a click, leaves the reply where it is.
-    // Under Needs review, Working and Done, and with the fixed bottom lists dock, the reply stays in chat. In the new
-    // layout's column of edits the list is never in the chat, so the reply stays where it is.
-    const listing = !rail && !dock && run === owner && hasRows && passList[0] === "all" && !tabbed;
     // Scarlet's recheck of a cut the editor approved, under that cut's row: its reason is its heading, not a line under its work.
     const autoHeading = inside && isRecheck(task);
     const final = finalOf(run);
-    // The arrow at the band's left folds the request to its heading, on one line, and opens it again. What is under the
-    // band stays mounted, so Scarlet's work goes on being read while it is out of sight. The new layout doesn't fold.
-    const shut = !beta && !inside && !!request && !!actions.collapsed?.has(run.root);
     // A request about one cut or edit says what it did there, and its row opens that cut or edit on the timeline.
     const isRevision = isUserRevision(run);
     const aimTask = aimOf(run);
@@ -554,14 +496,14 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     const open = aimed ? () => actions.openEdit(thread, aimed, isRevision ? undefined : run.root) : anyCall ? () => pass!.openCall(anyCall.index)
       : call ? () => pass!.openCall(call.index)
       : final?.state === "approved" && run !== owner ? () => actions.play(thread, final) : undefined;
-    // Inline jump pill (`▶ 3:23` or `▶ N edits`) attached to the end of Scarlet's finished reply in the three-column layout.
+    // Inline jump pill (`▶ 3:23` or `▶ N edits`) attached to the end of Scarlet's finished reply.
     const displayTimeOf = (edit: Omit<ThreadEdit, "at">) =>
       (!reviewed(edit) && !revising(edit) ? edit.reviewRange?.start : undefined) ?? ((edit as ThreadEdit).at ?? edit.range.start);
-    const jumpPill: ReactNode = !beta || inside || runIsActive(task) ? null : (() => {
+    const jumpPill: ReactNode = inside || runIsActive(task) ? null : (() => {
       if (run !== owner && final?.state !== "approved") return null;
-      const groups = replyEdits?.groups.get(run) ?? [];
+      const groups = replyEdits.groups.get(run) ?? [];
       const calls = run === owner && pass ? pass.calls.filter(c => c.state === "open" || c.state === "revising") : [];
-      const refs = groups.length || calls.length ? groups.map(g => g.members[0]!.edit) : replyEdits?.rejected.get(run) ?? [];
+      const refs = groups.length || calls.length ? groups.map(g => g.members[0]!.edit) : replyEdits.rejected.get(run) ?? [];
       const count = refs.length + calls.length;
       if (count > 1) {
         return <ReplyJumpPill count={count} active={actions.spotlightReplyId === run.root}
@@ -590,44 +532,28 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       }
       return null;
     })();
-    const closingEntries = listing || shut ? [] : entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [{ e, i }] : []);
+    const closingEntries = entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [{ e, i }] : []);
     let lastInlineAgentIdx = -1;
     if (!closingEntries.length) {
       mine.forEach((e, i) => {
         if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
-        if (e.kind === "agent" && !quiet && !(e.onNote && closed) && !listing) lastInlineAgentIdx = i;
+        if (e.kind === "agent" && !quiet && !(e.onNote && closed)) lastInlineAgentIdx = i;
       });
     }
     const pillOnReply = !!jumpPill && (closingEntries.length > 0 || lastInlineAgentIdx >= 0);
     mine.forEach((e, i) => {
       if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
-      // All of what Scarlet said: shown in full in the three-column layout; in Classic layout it folds at two lines.
+      // All of what Scarlet said: shown in full without collapsing.
       if (e.kind === "agent") {
         if (!quiet && !(e.onNote && closed)) {
           told = true;
-          if (!listing) said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} full={!!beta} />);
+          said.push(<Said key={i} className="req-say" text={e.fullText ?? e.text} trail={i === lastInlineAgentIdx ? jumpPill : undefined} full />);
         }
       }
-      // In the new layout a question still waiting isn't in the chat: it sits on top of the message box, which answers
+      // A question still waiting isn't in the chat: it sits on top of the message box, which answers
       // it, and the band's dot says it waits (the editor's choice, 2026-11-24). Once answered it stays, quiet, so the
       // history still reads.
-      else if (e.kind === "question" && beta) { if (e.answered) said.push(<p key={i} className="req-say is-quiet">{e.text}</p>); }
-      // Several questions can wait in one block, one from each cut or edit Scarlet works on. They are answered one at a
-      // time, in the order asked: Answer is on the one the message box will answer, and moves on once that is sent.
-      // While the box is already answering it (its tag says Answer), the link is left out: it comes back whenever the
-      // box is aimed elsewhere.
-      else if (e.kind === "question") {
-        const qTaskId = !e.answered ? (e.taskId ?? leadQuestionId ?? thread.question?.id) : undefined;
-        const qTimeline = qTaskId && actions.showQuestionRange && actions.questionDuration
-          ? {
-              duration: actions.questionDuration,
-              activeRange: actions.activeQuestionSpot?.taskId === qTaskId ? actions.activeQuestionSpot.range : undefined,
-              onJump: (range: TimeRange) => actions.showQuestionRange!(thread, qTaskId, range),
-            }
-          : undefined;
-        said.push(<p key={i} className={e.answered ? "req-say is-quiet" : "req-say"}><QuestionText text={e.text} timeline={qTimeline} />
-          {!e.answered && (!leadQuestionId || leadQuestionId === e.taskId) && actions.answering !== e.taskId && <button type="button" className="simple-link is-warn" onClick={() => actions.reply(thread, e.task)}>Answer</button>}</p>);
-      }
+      else if (e.kind === "question") { if (e.answered) said.push(<p key={i} className="req-say is-quiet">{e.text}</p>); }
       // The editor's answer is their message: two lines at most, and a click opens the rest.
       else if (e.kind === "answer") said.push(<Said key={i} className="req-say is-yours" text={e.text} />);
       // An applied change is on the card's last row. A suggestion still says what it is and how to play it. A pass's
@@ -660,18 +586,16 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     // One that asks a question, or stopped early and offers its one action, itself waits on the editor.
     const below = !inside && run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({ key, node: unit(about, true), needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
-      ...beta && { version: nestVersion(about) } }));
-    const laterRuns = owner && !beta ? runs.filter(r => r !== owner && !settled(r) && !nested.has(r.root)).length : 0;
-    const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, laterRuns, replyHasPill: pillOnReply, fallbackPill: pillOnReply ? undefined : jumpPill }) : undefined;
-    // The block holds the place above the message box while Scarlet is on it, or on a request drawn inside it. With the
-    // fixed bottom review dock, every request stays in .simple-chat above the lists.
-    const isPinned = !dock && !inside && (pinned === run.root || (!!pinned && nests.length > 0 && nested.has(pinned)));
+      version: nestVersion(about) }));
+    const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply, fallbackPill: pillOnReply ? undefined : jumpPill }) : undefined;
+    // On narrow windows, the block holds the place above the message box while Scarlet is on it, or on a request drawn inside it.
+    const isPinned = !inside && (pinned === run.root || (!!pinned && nests.length > 0 && nested.has(pinned)));
     // The heading is the editor's words, with no name or number: "Edit 14" anywhere is an edit Scarlet made. A request
     // about one cut or edit says which before its words, in the tag the message box showed: "Cut 2" for a call, by its
     // time otherwise. A request about a whole edit says which the same way.
     const tag = request?.revisionLabel ? tagOf(tagFor(request) ?? request.revisionLabel) : undefined;
     const about = aboutOne(run) ? actions.cutName?.(aimTask.context) ?? tag : undefined;
-    // Which version (v2, v3…) this specific revision made or is making, for the beta revision bubble header.
+    // Which version (v2, v3…) this specific revision made or is making, for the revision bubble's header.
     const revisionVersion = (() => {
       if (!isRevision || isAddRequest(aimTask) || isRejectRequest(aimTask)) return undefined;
       if (anyCall) return anyCall.state === "revising" ? anyCall.version + 1 : anyCall.version > 1 ? anyCall.version : 2;
@@ -745,52 +669,29 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     const atOnce = actions.atOnce ?? 0;
     const among = !inside && !isRevision && atOnce > 1 && [run, ...(run === owner ? runs.filter(r => nested.has(r.root)) : [])]
       .some(r => aboutOne(r) && isWorking(r.task.state));
-    // In the new layout a question waiting isn't in the chat: it sits on top of the message box while the box answers
-    // it. With the box aimed elsewhere, Answer after the dot puts it back on the question (and opens the cut a question
+    // A question waiting isn't in the chat: it sits on top of the message box while the box answers it.
+    // With the box aimed elsewhere, Answer after the dot puts it back on the question (and opens the cut a question
     // is about).
-    const answerHere = beta && task.state === "waiting_for_user" && !!task.question && leadQuestionId === task.id && actions.answering !== task.id
+    const answerHere = task.state === "waiting_for_user" && !!task.question && leadQuestionId === task.id && actions.answering !== task.id
       ? <button type="button" className="simple-link is-warn unit-answer" onClick={() => actions.reply(thread, task)}>Answer</button> : null;
     const standing = stands ?? (among ? <span className="unit-word is-at-once" title={`Scarlet is working on ${atOnce} cuts or edits at the same time.`}>Working on {atOnce} at once</span> : null);
     const stop = stoppable(run) ? () => attempt(run.root, cancelTask(task.id)) : undefined;
-    // A request that edits the video has Stop at the band's right for as long as Scarlet has it, which ends just this
-    // one, paused or not. One band in the whole chat has Pause too, which holds all editing in the project, then Resume
-    // once it is paused, which picks the paused work up first. Each is an icon alone, named the moment the pointer
-    // rests on it. The new layout has Stop alone.
-    const hold = editingPaused
-      ? () => { const runWith = resumeRunChoice(useProjectStore.getState().current?.tasks ?? [], effective); return attempt(run.root, runWith ? resumeEditing(projectId, runWith) : resumeEditing(projectId)); }
-      : () => attempt(run.root, stopEditing(projectId));
     // Scarlet has a request under one of this block's rows: the band reads as the one it works on, on two lines.
     const worksUnder = !inside && !!request && run === owner && runs.some(r => nested.has(r.root) && isProjectEditTask(r.task) && stoppable(r));
-    // Pause is the project's, so the chat draws it on one band only (`usePauseOn`): this one says whether it could.
-    // A request under a row never draws it, and has Stop alone: with no band of its own at work, its block's band
-    // holds Pause for as long as Scarlet has a request under its rows, also once the band's own request is done.
     const stops = editsProject && !!stop;
-    if (!beta && !inside && (stops || worksUnder)) {
-      (stops ? pauseOffer.bands : pauseOffer.under).push(run.root);
-      if (isPinned) pauseOffer.pinned = run.root;
-    }
-    const pause = !beta && !inside && pauseOn === run.root && <TipButton className="unit-pause-edit" tip={editingPaused ? "Resume editing" : "Pause editing"}
-      aria-description={editingPaused ? "Paused work picks up first, where it left off."
-        : "All editing in this project stops. Nothing new starts, and edits already made stay."}
-      // Pause becomes Resume in place: clicked, it lets go of the focus, so Space plays and can't press Resume.
-      onClick={letGo(hold)}><Icon name={editingPaused ? "play" : "pause"} size={13} /></TipButton>;
     const editActions = stops ?
       <div className="unit-actions">
-        {pause}
         <TipButton className="unit-stop-edit" tip="Stop this edit" aria-label={request ? `Stop this edit: ${request.text}` : "Stop this edit"}
           aria-description="What it already changed stays, and the next request can start." onClick={stop}><Icon name="stop" size={13} /></TipButton></div>
-      : pause ? <div className="unit-actions">{pause}</div> : undefined;
-    // In the new layout a revision bubble at work keeps its Stop on the "Working on your edit" line under it, beside
-    // what it stops, with each request's own Stop when several run at once. There it is the word Stop (2026-11-29).
-    // Every request at work in the new layout has it there, a whole-video one too, not only a revision bubble: the
-    // square under the bubble is gone (2026-11-30). One under a row keeps Stop at its words' right.
-    const stopOnRow = !!beta && !inside && !!editActions && isWorking(task.state);
+      : undefined;
+    // Every request at work keeps its Stop on the "Working on your edit" line under it, beside what it stops, with each
+    // request's own Stop when several run at once. One under a row keeps Stop at its words' right.
+    const stopOnRow = !inside && !!editActions && isWorking(task.state);
     const requestControl = stopOnRow ? undefined : editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
     // The request Scarlet is working on keeps its time and tokens in view, where they count up. Any other (finished,
-    // stopped, waiting on the editor or its turn) and one under a row show them when the pointer rests on the heading (on
-    // the bubble in the new layout): under a row, the row and the line of what Scarlet is on say enough. So does a
-    // revision bubble in the new layout: "Scarlet is editing" under the timeline already says it works.
-    const quietMetrics = inside || (!!beta && !!revTarget) || !isWorking(task.state);
+    // stopped, waiting on the editor or its turn), one under a row, or a revision bubble show them when the pointer
+    // rests on the bubble or heading.
+    const quietMetrics = inside || !!revTarget || !isWorking(task.state);
     const metrics = <RequestMetrics attempts={run.attempts} events={events} quiet={quietMetrics} />;
     const headingEnd = <>{metrics}{requestControl}</>;
     // The sentence Scarlet opened the request with is written once and stays: picked up after a pause or a restart,
@@ -803,7 +704,7 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
     const hasClosingReply = entries.some(e => closingReply(e) && ids.has(e.replyTo!));
     const bundle = <RunBundle task={task} events={events[task.id] ?? []} opening={opened && events[opened.id]} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
         say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
-        // Under its call's row, or on a beta revision bubble whose header already names and opens the edit, skip
+        // Under its call's row, or on a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,
         // show "Updated to v2" (or "Updated") rather than echoing the user's prompt from the change summary.
         summary={target?.note ?? (isRevision && !ended && final?.state === "approved" && !told && !hasClosingReply ? (revisionVersion ? `Updated to v${revisionVersion}` : "Updated") : undefined)}
@@ -831,65 +732,42 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       {bundle}
       {wrong}
     </div>;
-    // A press on a request's band picks it: its band is deep violet and its edits are the ones on the timeline, whether
-    // it has finished or Scarlet is still on it, and whether or not it has applied anything yet. Pressed again it lets
-    // go, and the timeline marks every request's edits. Either press shows the whole timeline. The band's words stay
-    // folded, so a press on them is the band's too. Its arrow, links and Stop keep their own presses.
-    const markable = !!actions.mark;
-    const marked = markable && actions.marked === thread.id;
-    const pressable = markable || !!actions.fitTimeline;
-    // Folded, everything under the band is out of sight, so the band says what waits on the editor there: Needs review and
-    // how many calls or flagged edits still wait, and the dot for a question, its own or one under a row. Both when both.
-    const ownerNeed = !beta && run === owner ? forYou() : 0;
-    const need = shut ? ownerNeed : 0;
-    const asksUnder = shut && task.state !== "waiting_for_user" && below.some(({ run: about }) => about.task.state === "waiting_for_user");
-    const block = <div key={run.root} className={`unit${shut ? " is-collapsed" : ""}`} data-run={run.root} data-pinned={isPinned || undefined} data-has-need={ownerNeed > 0 || undefined}>
-      {request && <div className={`unit-msg${pressable ? " is-markable" : ""}${marked ? " is-marked" : ""}${isWorking(task.state) || worksUnder ? " is-live" : ""}`}
-        aria-current={marked || undefined} onClick={pressable ? e => {
+    const block = <div key={run.root} className="unit" data-run={run.root} data-pinned={isPinned || undefined}>
+      {request && <div className={`unit-msg${isWorking(task.state) || worksUnder ? " is-live" : ""}`}
+        onClick={e => {
+          // A press on the message shows the whole timeline. Its links, buttons and selected words keep their own presses.
           if ((e.target as Element).closest('button, a, input, textarea, [role="menu"]') || window.getSelection()?.toString()) return;
-          if (markable) actions.mark!(thread.id);
           actions.fitTimeline?.();
-        } : undefined}>
-        {!beta && actions.collapse && <TipButton className="unit-fold" tip={shut ? "Expand" : "Collapse"} aria-expanded={!shut}
-          aria-label={`${shut ? "Expand" : "Collapse"} this edit: ${request.text}`} onClick={() => actions.collapse!(run.root)}><Icon name="chevron" size={11} /></TipButton>}
+        }}>
         <span className="simple-who">You</span>
-        {beta ? <>
-          {/* The editor's words are always the same bubble at the chat's right. Single-edit revisions sit directly
-              under a quiet single-line reference naming the edit (and version) they revise. Quiet metrics sit on the
-              bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
-          {revTarget && <RevisionTargetHeader target={revTarget} />}
-          <div className={revTarget ? "unit-bubble is-revision" : "unit-bubble"}>
-            <MessageAttachments projectId={projectId} attachments={task.context.attachments} mediaIds={task.context.mediaIds} excludeId={task.context.pictureMarks?.attachmentId} />
-            <Said fixed lead={<>{!revTarget && (about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
-            {quietMetrics && metrics}
-          </div>
-          <div className="unit-meta">
-            <span className="unit-state">{standing}</span>
-            {answerHere}
-            {!quietMetrics && metrics}
-            {requestControl}</div></> : <>
-          <Said fixed lead={<>{(about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
+        {/* The editor's words are always the same bubble at the chat's right. Single-edit revisions sit directly
+            under a quiet single-line reference naming the edit (and version) they revise. Quiet metrics sit on the
+            bubble itself (never inside display:none .unit-meta) so hover stats anchor to the bubble. */}
+        {revTarget && <RevisionTargetHeader target={revTarget} />}
+        <div className={revTarget ? "unit-bubble is-revision" : "unit-bubble"}>
+          <MessageAttachments projectId={projectId} attachments={task.context.attachments} mediaIds={task.context.mediaIds} excludeId={task.context.pictureMarks?.attachmentId} />
+          <Said fixed lead={<>{!revTarget && (about ?? tag) && <span className="simple-revising">{about ?? tag}</span>}<MarkedFrameOnRequest projectId={projectId} task={task} /></>} text={request.text} />
+          {quietMetrics && metrics}
+        </div>
+        <div className="unit-meta">
           <span className="unit-state">{standing}</span>
-          {asksUnder && <span className="unit-state"><span className="unit-dot" aria-hidden /></span>}
-          {need > 0 && <span className="unit-need" title={`${need} ${need === 1 ? "needs" : "need"} you`}>Needs review<span className="unit-need-count">{need}</span></span>}
-          {headingEnd}</>}</div>}
-      {!beta && request && <MessageAttachments projectId={projectId} attachments={task.context.attachments} mediaIds={task.context.mediaIds} excludeId={task.context.pictureMarks?.attachmentId} />}
+          {answerHere}
+          {!quietMetrics && metrics}
+          {requestControl}</div></div>}
       {bundle}
       {learnedIn(run).map(l => <LearnedLine key={l.id} learning={l} onReview={actions.reviewLearning} />)}
       {wrong}
     </div>;
     // Scarlet's closing words on what it applied read under the block and go where it goes: above the message box
-    // with it, and out of the chat with a request about one cut or edit that has left. The open list takes their place.
+    // with it, and out of the chat with a request about one cut or edit that has left.
     const replies = closingEntries.map(({ e, i }, idx) => loose(e, i, idx === closingEntries.length - 1 ? jumpPill : undefined));
-    // Always the same shape, so the block isn't mounted anew when its replies give way to its list and come back.
+    // Always the same shape, so the block isn't mounted anew when its replies change.
     const node = <Fragment key={run.root}>{block}{replies}</Fragment>;
     const slot = isRevision && !isPinned ? chatSlots?.host(run.root) : null;
     if (slot) return createPortal(node, slot, run.root);
     return isPinned && pinHost ? createPortal(node, pinHost, run.root) : node;
   };
   const placed = new Set<string>();
-  // The request the lines that follow are under. Folded to its heading, it takes them out of sight with it.
-  let under: Run | undefined;
   const nodes = entries.flatMap((item, i) => {
     if (item.kind === "change" && folded.has(item.change.id)) return [];
     const run = item.taskId ? runOf.get(item.taskId) : undefined;
@@ -897,16 +775,14 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
       if (placed.has(run.root)) return [];
       placed.add(run.root);
       if (settled(run) || nested.has(run.root) || handledInRail(run)) return [];
-      under = run;
       return [unit(run)];
     }
     // A closing reply is drawn with the request it answers.
     if (closingReply(item) && runOf.has(item.replyTo!)) return [];
-    // An applied edit no request made is said once, by the sentence that lists it below, with its link (2026-11-14:
-    // "Put the camera in the bottom-right corner" read twice).
+    // An applied edit no request made is said once, by its row in the edits column.
     if (!owner && (hasRows || !listLoaded) && item.kind === "change" && item.change.state === "approved") return [];
-    // What a queued request says is in the tray.
-    return item.taskId || (!beta && under && actions.collapsed?.has(under.root)) ? [] : [loose(item, i)];
+    // What a queued request says is in QueueInChat.
+    return item.taskId ? [] : [loose(item, i)];
   });
   // A run that has said nothing yet still shows.
   for (const run of runs) if (!placed.has(run.root) && !settled(run) && !nested.has(run.root) && !handledInRail(run)) nodes.push(unit(run));
@@ -915,4 +791,4 @@ export function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinH
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>
     {nodes}
   </section>;
-}
+});

@@ -1,7 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 
 /**
- * Chronological slots inside `.simple-chat` for single-edit revisions in the beta layout.
+ * Chronological slots inside `.simple-chat` for single-edit revisions.
  * A revision belongs to the thread that created the edit, which may be far above in the chat;
  * portaling its unit into a chronological slot keeps it right where the editor sent it.
  */

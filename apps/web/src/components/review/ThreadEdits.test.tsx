@@ -1,13 +1,12 @@
 // @vitest-environment happy-dom
-import { clock } from "../../lib/format";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildThreads, REVISED_CHECK, ScarletApiError, threadEditList, type VersionSummary } from "@scarlet/shared";
+import { buildThreads, ScarletApiError, threadEditList, type VersionSummary } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
-import { addInstruction, RejectEdit, rejectInstruction, ThreadAction, ThreadEdits } from "./ThreadEdits";
+import { addInstruction, RejectEdit, rejectInstruction, ThreadAction } from "./ThreadEdits";
 import { revisionWord, useThreadEdits } from "./threadEditState";
 import type { Thread, ThreadEdit } from "@scarlet/shared";
 
@@ -200,132 +199,9 @@ it("says Needs your answer, not Revising…, while the request about a cut or ed
   expect(revisionWord({ id: "t1", state: "running" })).toBe("Revising…");
 });
 
-it("ends an edit's row on Needs your answer in amber, its time amber and still, while its revision asks the editor something", async () => {
-  const base = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
-  const edits = threadEditList(base) as ThreadEdit[];
-  const asked = (state: "running" | "waiting_for_user") => ({ ...base, tasks: [...base.tasks,
-    { ...data.tasks[0]!, id: "task_ask", state, context: { changeId: edits[1]!.changeId, editIndex: edits[1]!.spot, threadId: base.id } }] }) as Thread;
-  useProjectStore.setState({ current: data, status: "ready" });
-  const row = () => container.querySelectorAll<HTMLElement>(".simple-edit")[1]!;
-  const reads = () => [row().querySelector(".edit-row-time")!.className, row().querySelector(".simple-edit-check")!.textContent, row().querySelector(".simple-edit-check")!.className, row().getAttribute("aria-label")];
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={asked("running")} edits={edits} onPlay={() => {}} />));
-  expect(reads()).toEqual(["edit-row-time simple-pass-time", "Revising…", "simple-edit-check is-kept working-text", expect.stringMatching(/, revising$/)]);
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={asked("waiting_for_user")} edits={edits} onPlay={() => {}} />));
-  expect(reads()).toEqual(["edit-row-time simple-pass-time is-need", "Needs your answer", "simple-edit-check", expect.stringMatching(/, needs your answer$/)]);
-});
-
-it("leads every row with its time, never a number, and keeps a rejected row where it was, with its time and ×", async () => {
-  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
-  const [first, second, third] = threadEditList(thread) as ThreadEdit[];
-  useProjectStore.setState({ current: data, status: "ready" });
-  const reads = () => [...container.querySelectorAll(".simple-edit")].map(row => [
-    row.querySelector(".edit-row-time")?.textContent,
-    !!row.querySelector(".simple-pass-tick.is-rejected"),
-    row.querySelector(".simple-edit-words")!.textContent,
-  ]);
-  const [one, two, three] = [first!, second!, third!].map(edit => clock(edit.range.start));
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={[first!, second!, third!]} onPlay={() => {}} />));
-  expect(reads()).toEqual([[one, false, first!.label], [two, false, second!.label], [three, false, third!.label]]);
-  expect(container.querySelector(".simple-edits .edit-badge")).toBeNull();
-  // The engine's put-back stands where the edit was: a new change's row, keeping its time and an inline × mark.
-  const gone = (edit: ThreadEdit): ThreadEdit => ({ ...edit, changeId: "chg_back", spot: 0, previous: [{ changeId: edit.changeId, spot: edit.spot }], rejected: true });
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={[first!, third!]} rejected={[gone(second!)]} onPlay={() => {}} />));
-  expect(reads()).toEqual([[one, false, first!.label], [two, true, second!.label], [three, false, third!.label]]);
-  expect(container.querySelector(".simple-edits .edit-badge")).toBeNull();
-  // The first one rejected, at the very time the second starts or not: the others keep their times.
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={[second!, third!]} rejected={[gone({ ...first!, range: second!.range })]} onPlay={() => {}} />));
-  expect(reads()).toEqual([[two, true, first!.label], [two, false, second!.label], [three, false, third!.label]]);
-  // The last one rejected leaves the rest as they were, and its row at the end.
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={[first!, second!]} rejected={[gone(third!)]} onPlay={() => {}} />));
-  expect(reads()).toEqual([[one, false, first!.label], [two, false, second!.label], [three, true, third!.label]]);
-});
-
 it("words the request to add a to-do with what it asks for", () => {
   expect(addInstruction("Add the other boat renders")).toBe("The editor asked you to add what this to-do asks for: “Add the other boat renders”. Make or find it, put it in the video at this spot, and mark the to-do resolved.");
   expect(addInstruction()).toMatch(/^The editor asked you to add what this to-do asks for\. /);
-});
-
-it("scrolls the selected edit row into view across stepping, tab switches, and rejected rows", async () => {
-  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
-  const base = threadEditList(thread) as ThreadEdit[];
-  const edits: ThreadEdit[] = base.map((e, i) => i === 1 ? { ...e, check: "Check the pacing." } : e);
-  const rejected: ThreadEdit[] = [{ ...edits[0]!, spot: 99, label: "removed cut", range: { start: 10, end: 11 }, rejected: true, wasCheck: true }];
-  useProjectStore.setState({ current: data, status: "ready" });
-  const scrolled: Element[] = [];
-  const orig = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
-  try {
-    await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={edits} rejected={rejected} showing={edits[1]} only={e => !!e.check || !!e.wasCheck} onPlay={() => {}} />));
-    expect(scrolled).toHaveLength(1);
-    expect(scrolled.at(-1)?.textContent).toContain(edits[1]!.label);
-
-    // Switching from Needs review to See all with the same edit selected scrolls it back into view in the full list.
-    await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={edits} rejected={rejected} showing={edits[1]} onPlay={() => {}} />));
-    expect(scrolled).toHaveLength(2);
-    expect(scrolled.at(-1)?.textContent).toContain(edits[1]!.label);
-
-    // Selecting a rejected row also scrolls that row into view.
-    await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={edits} rejected={rejected} showing={rejected[0]} onPlay={() => {}} />));
-    expect(scrolled).toHaveLength(3);
-    expect(scrolled.at(-1)?.textContent).toContain("removed cut");
-  } finally {
-    if (orig) Object.defineProperty(Element.prototype, "scrollIntoView", orig);
-    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-  }
-});
-
-it("offers Unkeep on kept edit rows and takes back Keep without opening the edit", async () => {
-  const { keepEdits } = await import("../../lib/keptEdits");
-  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
-  const edits = threadEditList(thread) as ThreadEdit[];
-  const rejected: ThreadEdit[] = [{ ...edits[2]!, spot: 99, label: "removed cut", rejected: true, wasCheck: true }];
-  useProjectStore.setState({ current: data, status: "ready" });
-  vi.spyOn(api, "keepEdits").mockResolvedValue(undefined as never);
-  const unkeep = vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined as never);
-  const onPlay = vi.fn();
-  keepEdits(PRJ, thread.id, [edits[0]!]);
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={edits} rejected={rejected} only={() => true} onPlay={onPlay} />));
-
-  // Only the kept edit row gets Unkeep, never an unkept or rejected row.
-  const buttons = [...container.querySelectorAll<HTMLButtonElement>(".simple-unkeep")];
-  expect(buttons).toHaveLength(1);
-  expect(buttons[0]!.textContent).toBe("Unkeep");
-  expect(buttons[0]!.closest("li")?.classList.contains("has-unkeep")).toBe(true);
-
-  await click(buttons[0]!);
-  expect(onPlay).not.toHaveBeenCalled();
-  expect(unkeep).toHaveBeenCalledWith(PRJ, { threadId: thread.id, edits: [{ changeId: edits[0]!.changeId, spot: edits[0]!.spot }] });
-  expect(container.querySelector(".simple-unkeep")).toBeNull();
-});
-
-it("keeps a consistent type tag on every row, including cuts and v2 revisions", async () => {
-  const thread = buildThreads(data).find(t => t.changes.some(c => c.id === "chg_approved_2"))!;
-  const edits: ThreadEdit[] = [
-    { changeId: "chg_v2", spot: 0, label: "Open Opus with “absolute banger”", range: { start: 13, end: 13 }, at: 13, kind: "cut",
-      beforeCut: { version: "ver_2", removed: { start: 13, end: 14 } }, previous: [{ changeId: "chg_v1", spot: 0 }], check: REVISED_CHECK },
-    { changeId: "chg_v2", spot: 1, label: "Re-timed intro", range: { start: 0, end: 3 }, kind: "other",
-      previous: [{ changeId: "chg_v1", spot: 1 }] },
-    { changeId: "chg_v2", spot: 2, label: "Quiet music bed", range: { start: 5, end: 10 }, kind: "audio", previous: [] },
-    { changeId: "chg_broll_1", spot: 0, label: "Online payment checkout", range: { start: 15, end: 20 }, kind: "broll",
-      previous: [{ changeId: "chg_todo", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
-    { changeId: "chg_broll_2", spot: 0, label: "Revised payment checkout", range: { start: 22, end: 26 }, kind: "broll",
-      previous: [{ changeId: "chg_todo", spot: 1 }, { changeId: "chg_broll_prev", spot: 0 }], priorMarkers: 1, check: REVISED_CHECK },
-  ];
-  useProjectStore.setState({ current: data, status: "ready" });
-  await act(async () => root.render(<ThreadEdits projectId={PRJ} thread={thread} edits={edits} inRail onPlay={() => {}} />));
-  const rows = [...container.querySelectorAll<HTMLElement>(".simple-edit")];
-  expect(rows.map(r => [
-    r.querySelector(".edit-version")?.textContent ?? null,
-    r.querySelector(".simple-edit-value")?.textContent ?? null,
-    r.querySelector(".simple-edit-check")?.textContent ?? null,
-    r.querySelector(".edit-row-time")?.classList.contains("is-need"),
-  ])).toEqual([
-    ["v2", "Cut", null, true],
-    ["v2", "Edit", null, false],
-    [null, "Audio", null, false],
-    [null, "B-roll", null, true],
-    ["v2", "B-roll", null, true],
-  ]);
 });
 
 it("refreshes edit positions and retries engine rejection on 409 cut_changed instead of spawning an AI task", async () => {

@@ -3,11 +3,11 @@ import { act, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { REVISED_CHECK, Task, type ThreadEdit } from "@scarlet/shared";
-import { buildDb, PRJ } from "../../../lib/mock/fixtures";
-import { buildThreads } from "../../../lib/threads";
-import { RailStore, ReviewRailContext } from "../railStore";
-import type { ChatActions, OpenList } from "../types";
-import { PassSummary } from "./PassSummaryBeta";
+import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { buildThreads } from "../../lib/threads";
+import { RailStore, ReviewRailContext } from "./railStore";
+import type { ChatActions, OpenList } from "./types";
+import { PassSummary } from "./PassSummary";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -27,7 +27,7 @@ afterEach(async () => {
 
 const actions: ChatActions = {
   listen: vi.fn(), play: vi.fn(), playEdit: vi.fn(), openEdit: vi.fn(), review: vi.fn(), stopShowing: vi.fn(),
-  listOpen: vi.fn(), lightMark: vi.fn(), reply: vi.fn(), revise: vi.fn(),
+  lightMark: vi.fn(), reply: vi.fn(), revise: vi.fn(),
 };
 
 it("counts on Needs review a pass's edit Scarlet didn't flag while the request about it has stopped to ask the editor", async () => {

@@ -59,12 +59,6 @@ export function editTargetAt(time: number, version?: string, timeline?: Timeline
 }
 
 /**
- * Moments the editor attached with Edit here or N. Clearing the message releases its point.
- * Cut revisions and selected transcript ranges keep their own targets.
- */
-export const playheadPoints = new WeakSet<AgentContext>();
-
-/**
  * Words put into a message where the cursor is: a time picked on the timeline. `replaces`, when it is still in the
  * message, is what the new words take the place of (a marked stretch whose end moved); empty words take it out.
  */
@@ -101,7 +95,6 @@ export function pointOf(context: AgentContext | "whole" | null | undefined) {
 
 const AGENT_KEY = "scarlet.agent";
 const RUN_TOKENS_KEY = "scarlet.runTokens";
-const NEW_LAYOUT_KEY = "scarlet.newLayout";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
 
@@ -201,10 +194,6 @@ interface UiState {
   showRunTokens: boolean;
   setShowRunTokens(v: boolean): void;
 
-  /** Use the three-column workspace layout. On by default unless the editor switches to the classic layout in Settings → General. */
-  newLayout: boolean;
-  setNewLayout(v: boolean): void;
-
   /** Per-feature alpha switches synced from ServerSettings (all off by default). */
   alphaFeatures: AlphaFeatures;
   setAlphaFeatures(features: Partial<AlphaFeatures>): void;
@@ -253,26 +242,14 @@ interface UiState {
 
 const DRAFTS_KEY = "scarlet.drafts.v1";
 
-/** A draft as kept on this computer. Which targets came from the playhead is only known in memory, so it is saved beside them. */
-interface SavedDraft extends ComposerDraft {
-  playheadPoint?: true;
-}
-
-function savedDraft(draft: ComposerDraft): SavedDraft {
-  const { agentContext } = draft;
-  return agentContext && agentContext !== "whole" && playheadPoints.has(agentContext) ? { ...draft, playheadPoint: true } : draft;
-}
-
 /** Messages being written when Scarlet last closed, by project and thread. */
 function loadDrafts(): Record<string, ComposerDraft> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-    return Object.fromEntries(Object.entries(saved as Record<string, Partial<SavedDraft>>).flatMap(([owner, draft]) => {
+    return Object.fromEntries(Object.entries(saved as Record<string, Partial<ComposerDraft>>).flatMap(([owner, draft]) => {
       if (!draft || typeof draft.agentDraft !== "string") return [];
       const agentContext = draft.agentContext ?? null;
-      // A point the box took from the playhead is still that after a restart: it goes once the box is emptied.
-      if (draft.playheadPoint && agentContext && agentContext !== "whole") playheadPoints.add(agentContext);
       return [[owner, { agentDraft: draft.agentDraft, agentContext }]];
     }));
   } catch (error) {
@@ -340,15 +317,6 @@ export const useUiStore = create<UiState>((set, get) => ({
       else localStorage.setItem(RUN_TOKENS_KEY, "hidden");
     } catch { /* Keep the choice for this session. */ }
     set({ showRunTokens: v });
-  },
-
-  newLayout: (() => { try { return localStorage.getItem(NEW_LAYOUT_KEY) !== "0"; } catch { return true; } })(),
-  setNewLayout: (v) => {
-    try {
-      if (v) localStorage.removeItem(NEW_LAYOUT_KEY);
-      else localStorage.setItem(NEW_LAYOUT_KEY, "0");
-    } catch { /* Keep the choice for this session. */ }
-    set({ newLayout: v });
   },
 
   alphaFeatures: { ...DEFAULT_ALPHA_FEATURES },
@@ -446,9 +414,9 @@ export const useUiStore = create<UiState>((set, get) => ({
 useUiStore.subscribe((state, previous) => {
   if (state.agentDraft === previous.agentDraft && state.agentContext === previous.agentContext &&
       state.savedDrafts === previous.savedDrafts && state.draftOwner === previous.draftOwner) return;
-  const drafts: Record<string, SavedDraft> = Object.fromEntries(Object.entries(state.savedDrafts).map(([owner, draft]) => [owner, savedDraft(draft)]));
+  const drafts = { ...state.savedDrafts };
   if (state.draftOwner && (state.agentDraft || state.agentContext)) {
-    drafts[state.draftOwner] = savedDraft({ agentDraft: state.agentDraft, agentContext: state.agentContext });
+    drafts[state.draftOwner] = { agentDraft: state.agentDraft, agentContext: state.agentContext };
   }
   try {
     if (Object.keys(drafts).length) localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));

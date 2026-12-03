@@ -26,7 +26,7 @@ export type UndoStep = {
   word: "Keep" | "Done";
   threadId: string;
   refs: KeptRef[];
-  /** Additional threads' edits kept together when a unified beta row combines edits across requests. */
+  /** Additional threads' edits kept together when a row combines edits across requests. */
   extraParts?: { threadId: string; refs: KeptRef[] }[];
   /** The edit the card was on, opened again once its Keep is taken back. */
   edit: EditRef & { single?: boolean };
@@ -54,7 +54,7 @@ export type UndoStep = {
   word: "Unkeep";
   threadId: string;
   refs: KeptRef[];
-  /** Additional threads' edits unkept together when a unified beta row combines edits across requests. */
+  /** Additional threads' edits unkept together when a row combines edits across requests. */
   extraParts?: { threadId: string; refs: KeptRef[] }[];
 } | {
   /** Keep, Reject edit, or Unkeep on a call of a pass that waits on the editor. */

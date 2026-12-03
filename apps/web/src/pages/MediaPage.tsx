@@ -147,10 +147,8 @@ function isInteractiveTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("button, a, input, select, [role='listbox'], [role='option']"));
 }
 
-export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, cutDuration = 0, onBackToEdit, headerSlot, inDrawer = false, onPlay }: {
+export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, onBackToEdit, headerSlot, inDrawer = false, onPlay }: {
   uploads: ReturnType<typeof useUploader>;
-  /** In the three-column layout, clicking a raw file opens it in Notes mode and Your edit sits at the top. */
-  notesMode?: boolean;
   /** The file open in Notes mode now: its row highlights and says Watching. */
   openId?: string;
   hasCut?: boolean;
@@ -219,9 +217,9 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
     }
   };
   const { media } = current;
-  const notes = notesMode ? notesByFile(current.notes) : undefined;
+  const notes = notesByFile(current.notes);
   // Video and sound files are the ones to watch and leave notes on, once they can play.
-  const notable = (m: MediaAsset) => notesMode && (m.kind === "video" || m.kind === "audio") && canPreviewMedia(m) && !m.missing && m.status !== "failed";
+  const notable = (m: MediaAsset) => (m.kind === "video" || m.kind === "audio") && canPreviewMedia(m) && !m.missing && m.status !== "failed";
   const clips = media.filter(m => m.kind === "video" || m.kind === "audio");
   const stills = media.filter(m => m.kind !== "video" && m.kind !== "audio");
   const watchingEdit = !openId;
@@ -436,7 +434,7 @@ export function MediaPage({ uploads, notesMode = false, openId, hasCut = false, 
         } /></div>
       ) : (
         <div className="media-sections">
-          {notesMode && onBackToEdit && (
+          {onBackToEdit && (
             <button type="button" className={`media-row media-edit-row${watchingEdit ? " is-active-edit" : " is-clickable"}`}
               aria-current={watchingEdit ? "true" : undefined}
               onClick={() => { if (!watchingEdit) onBackToEdit(); }}>

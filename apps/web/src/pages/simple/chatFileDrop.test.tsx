@@ -30,7 +30,7 @@ beforeEach(() => {
   setFileDragActive(false);
   useAttachmentsStore.setState({ byProject: {} });
   usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1 });
-  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false, newLayout: true });
+  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -71,14 +71,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(newLayout: boolean) {
-  useUiStore.setState({ newLayout });
+async function mount() {
   await act(async () => {
     root.render(<MemoryRouter initialEntries={[`/p/${PRJ}`]}><SimpleWorkspace /></MemoryRouter>);
   });
 }
 
-it.each([true, false])("routes chat drops to message attachments and stage drops to project media (newLayout=%s)", async (newLayout) => {
+it("routes chat drops to message attachments and stage drops to project media", async () => {
   type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
   let fire!: (event: Drop) => void;
   vi.spyOn(desktop, "onDropFiles").mockImplementation(handler => { fire = handler; return Promise.resolve(() => {}); });
@@ -90,7 +89,7 @@ it.each([true, false])("routes chat drops to message attachments and stage drops
   });
   const importMedia = vi.spyOn(api, "importMedia").mockResolvedValue({ media: data.media[0]! });
 
-  await mount(newLayout);
+  await mount();
   const stop = listenForFileDrops("macos");
   const under = vi.spyOn(document, "elementFromPoint");
 
@@ -154,7 +153,7 @@ it("adds footage let go over the edits column to Media, lighting the stage while
   const uploadAttachment = vi.spyOn(api, "uploadAttachment");
   const importMedia = vi.spyOn(api, "importMedia").mockResolvedValue({ media: data.media[0]! });
 
-  await mount(true);
+  await mount();
   const stop = listenForFileDrops("macos");
   const under = vi.spyOn(document, "elementFromPoint");
   const column = container.querySelector<HTMLElement>(".review-rail")!;

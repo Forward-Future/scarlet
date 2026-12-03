@@ -995,7 +995,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async holdForRewording(taskId, on) {
       // Letting go of a hold lets Scarlet start the request, and so does saving its new words. The socket may have it
-      // claimed before this answer says "queued": that answer must not put a running request back in the tray.
+      // claimed before this answer says "queued": that answer must not put a running request back in the queue.
       return taskAnswered(api.holdForRewording(taskId, on), on ? "held-for-rewording" : "released-from-rewording", { task: taskId });
     },
     async startBeforeCalls(taskId) {

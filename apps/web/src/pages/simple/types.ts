@@ -102,32 +102,16 @@ export type ReportReviewMarkers = (threadId: string, review?: LocatedReview) => 
 export interface ChatActions {
   /** How many requests about one cut or edit Scarlet is working on at this moment. It works on several at once when each is about its own. */
   atOnce?: number;
-  /** The queued request Scarlet will take up next, matching the tray's Next line. */
+  /** The queued request Scarlet will take up next, the one marked Up next. */
   nextQueuedId?: string;
   /**
-   * What a request in line waits for when that is the editor, as the tray says it ("Waits for your calls"), with the
+   * What a request in line waits for when that is the editor, as the queue says it ("Waits for your calls"), with the
    * way to start it before the calls when they are what holds it.
    */
   waitsOn?(task: Task): { words: string; startNow?(): void } | undefined;
   showing?: ThreadEdit;
   /** The request whose own row opened the edit that's showing. Opened from a list or the timeline, there is none. */
   showingFrom?: string;
-  /** The request whose edits the timeline marks. Its band is deep violet. */
-  marked?: string;
-  /** Pick a request, from a press on its band: its edits are the ones on the timeline. Pressed again, it lets go. */
-  mark?(threadId: string): void;
-  /** The requests folded to their headings, by their run. */
-  collapsed?: ReadonlySet<string>;
-  /** Fold a request to its heading, or open it again, from the arrow at its heading's left. */
-  collapse?(run: string): void;
-  /** Show the whole timeline, from a press on any request's band. */
-  fitTimeline?(): void;
-  /**
-   * The new layout's column of edits hears how many rows a request draws under Needs review. That can be more than it
-   * counts as waiting on the editor: a request about a cut or edit that stopped early keeps its row there, with its
-   * Resume or Retry.
-   */
-  forYouRows?(threadId: string, rows: number): void;
   pass?: OpenPass;
   reviewingId?: string;
   listening?: Listening;
@@ -137,6 +121,8 @@ export interface ChatActions {
   playEdit(edit: ThreadEdit, single?: boolean): void;
   /** The edit that's showing was picked on its own from under its moment's row, not as the moment. */
   showingSingle?: boolean;
+  /** Show the whole timeline, from a press on a message's bubble. */
+  fitTimeline?(): void;
   /**
    * Open one edit of a thread in its card on the timeline, loading the thread's markers first if needed. `from` is the
    * request whose row asked. A moment's main edit opens the whole moment; `single` opens that edit on its own, as a
@@ -150,24 +136,13 @@ export interface ChatActions {
   review(change: Change): void;
   /** Turn off whatever the player is showing and go back to the whole timeline. */
   stopShowing(): void;
-  /**
-   * A pass's full list opened or closed in the chat. While it's open, the timeline shows the pass's settled edits too.
-   * `moved` is a list that was open already and only moved with its request: it doesn't take the timeline again.
-   */
-  listOpen(threadId: string, open: boolean, moved?: boolean): void;
-  /** Light the timeline's marker at this time, or none: the pointer is over that edit's row in the chat. */
+  /** Light the timeline's marker at this time, or none: the pointer is over that edit's row in the edits column. */
   lightMark(time?: number, target?: HoveredReviewRow): void;
   reply(thread: Thread, task?: Task): void;
   /** The question the message box is answering now, by its task: its Answer link in the chat would only say so again. */
   answering?: string;
   /** The earliest-queued waiting question in `thread`, so chat Answer links follow the workspace's FIFO queue. */
   firstQuestionId?(thread: Thread): string | undefined;
-  /** Working-cut duration in seconds for clickable timestamps in waiting questions (classic layout). */
-  questionDuration?: number;
-  /** Currently highlighted question section on the timeline, if any. */
-  activeQuestionSpot?: { taskId: string; range: TimeRange };
-  /** Zoom, highlight, and play a section mentioned in a waiting question on the timeline. */
-  showQuestionRange?(thread: Thread, taskId: string, range: TimeRange): void;
   revise(thread: Thread, change: Change): void;
   /**
    * What a request about one cut is called while that cut is a call of the pass waiting now, or an edit of its request
@@ -180,13 +155,8 @@ export interface ChatActions {
   reviewLearning?(learningId: string): void;
 }
 
-/**
- * Which of a request's lists is open. A request with nothing for the editor to review has one list, every edit
- * ("all"). One with review rows has three tabs: Needs review ("need", or none: it is the one shown until another is
- * pressed), Working and Done. There "all" is Needs review with low risk edits included, the edits Scarlet didn't flag listed
- * among the ones that wait, each in its place in the video: the timeline shows them as it does for a list of every edit.
- */
-export type OpenList = "all" | "need" | "working" | "done" | undefined;
+/** Which part of the column of edits a request was last looked at in: Needs review ("need", or none), Working or Done. */
+export type OpenList = "need" | "working" | "done" | undefined;
 export type PassList = [open: OpenList, setOpen: Dispatch<SetStateAction<OpenList>>];
 
 /**
