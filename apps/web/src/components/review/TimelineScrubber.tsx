@@ -17,6 +17,7 @@ import type { TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { LOUPE_PX_PER_FRAME, lastFrameBefore, rangeEdges, useRangeSelect } from "./TimelineRange";
 import { useCutTrim, type CutAdjustOptions, type NudgedEdge } from "./TimelineCutTrim";
 import type { ProgressFocus } from "../player/SimpleProgress";
+import type { ShownStrip } from "./shownStills";
 import { HeldStillsContext, MediaLanes, stripUrl, type FrameAt, type HeldStills, type PreviewStrip } from "./TimelineFilmstrip";
 import { bandLabel, dotState, gapAt, gapLabel, isPill, LANDING_PLAYS, layoutMarks, MARK_GAP, nearestMark, ZOOM_STEPS, type MarkLayout, type TimelineDot, type TimelineGap } from "./timelineMarkerLayout";
 import { TimelineClock, TimelineSlider } from "./TimelineSlider";
@@ -117,7 +118,8 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
   const nudged = useRef<NudgedEdge>(undefined);
   const held = useRef<HeldStills>(undefined);
   const subjectKey = JSON.stringify(subject);
-  const carry = useMemo(() => ({ subject: subjectKey, built: key, start: start ?? 0, duration, held }), [subjectKey, key, start, duration]);
+  const strips = useMemo<RefObject<ShownStrip[]>>(() => ({ current: [] }), [subjectKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const carry = useMemo(() => ({ subject: subjectKey, built: key, start: start ?? 0, duration, held, strips }), [subjectKey, key, start, duration, strips]);
   // Building the timeline again reloads every still on it, so say what made it.
   const built = useRef<unknown[]>(undefined);
   useEffect(() => {
@@ -194,7 +196,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     const view = { from: Math.max(start, Math.min(was.view.from, end - span)), span };
     return showsBand(view, highlightBand) ? was : undefined;
   });
-  const { view: { from, span }, samples, target, blend, minSpan, zoomBy, fitRange, stopZoom, reveal } = useTimelineZoom(track, start, total, playhead, drag, carried?.view);
+  const { view: { from, span }, samples, target, minSpan, zoomBy, fitRange, stopZoom, reveal } = useTimelineZoom(track, start, total, playhead, drag, carried?.view);
   const shownFrom = target?.from ?? from, shownSpan = target?.span ?? span;
   const shownView = shownSpan < total ? { from: shownFrom, span: shownSpan } : undefined;
   // A timeline that doesn't know the video's length yet has shown nothing to keep, and couldn't zoom to its change.
@@ -229,8 +231,6 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     fitAsked.current = fit;
     fitRange();
   }, [fit]); // eslint-disable-line react-hooks/exhaustive-deps
-  const mediaWindows = target && (target.from !== samples.from || target.span !== samples.span)
-    ? [samples, target] : [samples];
   const to = from + span;
   const percent = (t: number) => span ? (t - from) / span * 100 : 0;
   /** The time a press on the slider points to, kept inside `within`. */
@@ -583,16 +583,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           onRange(undefined);
         }} />}
       <div className="timeline-lanes">
-        {mediaWindows.map((sample, i) => {
-          const projection = sample.span !== span || sample.from !== from
-            ? `translateX(${percent(sample.from)}%) scaleX(${sample.span / span})` : undefined;
-          // Crossfade the two filmstrips at their native aspect ratio. Project peaks in time with the ruler.
-          return <div key={sample.from + "/" + sample.span} className="timeline-media"
-            style={target ? { opacity: i === 1 ? blend : 1 } : { transform: projection }}>
-            <MediaLanes start={sample.from} duration={sample.span} pictureAspect={pictureAspect} frameAt={frameAt} preview={previewStrip} waveform={waveform}
-              visibleStart={target ? from : sample.from} visibleSpan={target ? span : sample.span} />
-          </div>;
-        })}
+        <MediaLanes start={samples.from} duration={samples.span} visibleStart={from} visibleSpan={span}
+          pictureAspect={pictureAspect} frameAt={frameAt} preview={previewStrip} waveform={waveform} />
       </div>
       {activeBand && (activeBand.end > activeBand.start
         // Panned or zoomed out of view, the band draws nothing: clamped to the edge it would leave a sliver that reads as a mark there.
