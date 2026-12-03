@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedDevicesView } from "@scarlet/shared";
+import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -149,10 +149,27 @@ export class DeviceLinks {
     return new Map(this.last.state === "Running" ? this.last.peers.map(p => [p.id, { ...p, online: p.online && !this.unreachable.has(p.id) }]) : []);
   }
 
-  /** The editor's other computers that are linked now: in the account, and not removed. */
+  /**
+   * The editor's other computers: every one met and not removed. One Tailscale doesn't list right now (this computer's
+   * own link dropped, its key expired, or the other one left the account for a while) is offline, never gone: its
+   * projects stay in the list with Reconnect. Only Remove or signing out takes a computer away.
+   */
   peers() {
     const present = this.present();
-    return this.rows().filter(r => present.has(r.node)).map(r => ({ id: r.id, name: r.name, online: !!present.get(r.node)?.online }));
+    return this.rows().map(r => ({ id: r.id, name: r.name, online: !!present.get(r.node)?.online }));
+  }
+
+  /** Every computer met, as Settings and the Projects list show it, online only where Tailscale says so now. */
+  private computers(): LinkedComputer[] {
+    const present = this.present();
+    return this.rows().map(r => {
+      const peer = present.get(r.node);
+      const online = !!peer?.online;
+      const lastSeen = online ? undefined : peer?.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
+      // How many projects it has, once it has said: never a guess of 0.
+      const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
+      return { id: r.id, name: r.name, online, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
+    });
   }
 
   async view(): Promise<LinkedDevicesView> {
@@ -161,20 +178,37 @@ export class DeviceLinks {
     if (!this.signedIn()) return { state: "off", device, peers: [] };
     await this.refresh();
     const st = this.last;
-    if (st.state === "Running") {
-      const present = this.present();
-      return { state: "on", account: st.account, device, peers: this.rows().filter(r => present.has(r.node)).map(r => {
-        const peer = present.get(r.node)!;
-        const lastSeen = peer.online ? undefined : peer.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
-        // How many projects it has, once it has said: never a guess of 0.
-        const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
-        return { id: r.id, name: r.name, online: peer.online, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
-      }) };
-    }
+    if (st.state === "Running") return { state: "on", account: st.account, device, peers: this.computers() };
+    // While this computer's own link is down or asks to sign in again, the others it knows stay listed, offline.
     if (st.state === "NeedsLogin" || st.state === "NeedsMachineAuth") {
-      return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers: [], ...(this.lastError && { error: this.lastError }) };
+      return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers: this.computers(), ...(this.lastError && { error: this.lastError }) };
     }
-    return { state: "starting", device, peers: [], ...(this.lastError && { error: this.lastError }) };
+    return { state: "starting", device, peers: this.computers(), ...(this.lastError && { error: this.lastError }) };
+  }
+
+  /**
+   * Reconnect, pressed on a computer that is offline or one of its projects: try now instead of waiting for Tailscale
+   * or the half minute a computer that didn't answer is left alone. It brings this computer's own link back up if it
+   * dropped and asks Tailscale to sign in again if this computer's key expired (the view then carries the page to open).
+   */
+  async reconnect(id?: string) {
+    if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
+    if (!this.signedIn()) throw conflict("devices_off", "Sign in to reach your other computers.");
+    const rows = id ? [this.row(id)] : this.rows();
+    if (rows.some(r => !r || r.removed)) throw notFound("Linked computer");
+    for (const r of rows) this.unreachable.delete(r!.node);
+    await this.start();
+    await this.refresh();
+    if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") {
+      try { this.last = await this.net!.login(); this.lastError = ""; }
+      catch (e) { this.lastError = (e as Error).message; }
+    }
+    if (this.last.state === "Running") {
+      // Ask each one for its projects now: an answer is what turns it back online, and its list comes with it.
+      this.listed = Date.now();
+      await this.catalogs().catch(() => {});
+    }
+    return this.view();
   }
 
   private async start() {
