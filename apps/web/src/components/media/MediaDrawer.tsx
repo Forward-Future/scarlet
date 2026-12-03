@@ -6,11 +6,9 @@ import { Dropzone, type useUploader } from "./UploadDropzone";
 
 const MediaPage = lazy(async () => ({ default: (await import("../../pages/MediaPage")).MediaPage }));
 
-export function MediaDrawer({ uploads, notice, notesMode, openId, hasCut, cutDuration, onBackToEdit, onPlay, onClose }: {
+export function MediaDrawer({ uploads, notice, openId, hasCut, cutDuration, onBackToEdit, onPlay, onClose }: {
   uploads: ReturnType<typeof useUploader>;
   notice?: string;
-  /** Opening a video or sound file watches it in Notes mode (the three-column layout). */
-  notesMode?: boolean;
   /** The file open in Notes mode now. */
   openId?: string;
   hasCut?: boolean;
@@ -31,7 +29,7 @@ export function MediaDrawer({ uploads, notice, notesMode, openId, hasCut, cutDur
         </Dropzone>
       )}>
       <Suspense fallback={<Loading label="Opening media…" />}>
-        <MediaPage uploads={uploads} notesMode={notesMode} openId={openId} hasCut={hasCut} cutDuration={cutDuration}
+        <MediaPage uploads={uploads} openId={openId} hasCut={hasCut} cutDuration={cutDuration}
           onBackToEdit={onBackToEdit} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
       </Suspense>
     </Drawer>

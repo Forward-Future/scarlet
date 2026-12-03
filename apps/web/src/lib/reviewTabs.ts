@@ -1,14 +1,12 @@
 /**
- * A request with something for the editor to review lists its edits and calls under three tabs: Needs review, Working and
- * Done (the editor chose this on 2026-11-23). Every row is in exactly one place: waiting on the editor, optional (a low
- * risk edit: one Scarlet didn't flag that the editor hasn't decided, in Needs review's list once included, or under Low
- * risk below Needs review's rows in the new layout's column of edits), with Scarlet, or decided.
- * The chat draws its lists from this and ↑ ↓ and Keep step by it, so the two can't disagree about a tab's rows.
+ * A request with something for the editor to review lists its edits and calls under Needs review, Safe edits,
+ * Working and Done. Every row is in exactly one place: waiting on the editor, optional (a safe edit: one Scarlet
+ * didn't flag that the editor hasn't decided), with Scarlet, or decided.
  */
 export type RowPlace = "you" | "optional" | "working" | "done";
 export type ReviewTab = "you" | "working" | "done";
 
-/** The tab a request's open list shows. Needs review is the one shown until another is pressed, low risk edits included or not. */
+/** The tab a request's open list shows. Needs review is the one shown until another is pressed. */
 export const tabShown = (open: string | undefined): ReviewTab => open === "working" || open === "done" ? open : "you";
 
 /**
@@ -30,17 +28,9 @@ export function inListOrder<R extends { at: number; num?: number }>(rows: readon
   return order.numbers && sorted.every(r => r.num !== undefined) ? sorted.sort((a, b) => a.num! - b.num!) : sorted;
 }
 
-/**
- * The rows of the tab shown, top to bottom: Needs review's waiting rows, with the low risk ones among them while included,
- * or after them all with `optionalAfter` (the new layout).
- */
-export function rowsOfTab<R extends { place: RowPlace; at: number; num?: number }>(rows: readonly R[], tab: ReviewTab, optionalOpen: boolean, order: ListOrder, optionalAfter = false): R[] {
-  if (optionalAfter && tab === "you") {
-    const of = (place: RowPlace) => inListOrder(rows.filter(r => r.place === place), order);
-    return [...of("you"), ...(optionalOpen ? of("optional") : [])];
-  }
-  const shown = (place: RowPlace) => tab === "you" ? place === "you" || (optionalOpen && place === "optional") : place === tab;
-  return inListOrder(rows.filter(r => shown(r.place)), order);
+/** The rows of the tab shown, top to bottom. Safe edits are in none of them: they have a part of their own. */
+export function rowsOfTab<R extends { place: RowPlace; at: number; num?: number }>(rows: readonly R[], tab: ReviewTab, order: ListOrder): R[] {
+  return inListOrder(rows.filter(r => r.place === tab), order);
 }
 
 /** Where a row is in its list when it isn't one of the list's rows: by number in a list that goes by numbers, else by time. */
@@ -92,9 +82,19 @@ export function reviewStops<E extends { at?: number; range: { start: number } },
   ];
 }
 
-/** The stops of the tab shown that ↑ and ↓ step through, top to bottom as the chat lists them (`optionalAfter` as for `rowsOfTab`). */
-export function stopsShown<E, C>(stops: readonly ReviewStop<E, C>[], open: string | undefined, order: ListOrder, optionalAfter = false) {
-  return rowsOfTab(stops, tabShown(open), open === "all", order, optionalAfter).filter(stop => !!stop.row || !!stop.call);
+/** The stops of the tab shown that ↑ and ↓ step through, top to bottom as the edits column lists them. */
+export function stopsShown<E, C>(stops: readonly ReviewStop<E, C>[], open: string | undefined, order: ListOrder) {
+  return rowsOfTab(stops, tabShown(open), order).filter(stop => !!stop.row || !!stop.call);
+}
+
+/**
+ * The stops ↑ and ↓ step through in the column of edits: the rows of the part the open row is in. A safe edit
+ * (`low`: an edit Scarlet didn't flag) steps through Safe edits; any other through the section `open` shows:
+ * Needs review's waiting rows, Working's, or Done's.
+ */
+export function sectionStops<E, C>(stops: readonly ReviewStop<E, C>[], open: string | undefined, low: boolean, order: ListOrder) {
+  const place: RowPlace = low ? "optional" : tabShown(open);
+  return inListOrder(stops.filter(stop => stop.place === place), order).filter(stop => !!stop.row || !!stop.call);
 }
 
 /** How long a row the editor has just acted on stays where it was with its new word, and how long it then takes to fade. */
@@ -109,28 +109,17 @@ type Held = { key: string; from: HeldFrom; leaving: boolean; busy: boolean; toge
 /**
  * The rows the editor has just acted on. Kept, rejected or sent back, a row of Needs review belongs to Done or Working at
  * once, and one sent back from Done belongs to Working at once; either stays where it was for a moment with its new
- * state before it fades and leaves, so the list doesn't jump under the pointer. Held by the turn, which outlives its
- * block moving between the conversation and the place above the message box.
+ * state before it fades and leaves, so the list doesn't jump under the pointer. A safe edit row the editor acts on is
+ * held if it was on screen when last drawn among its rows, even once they are folded.
  */
 export class ReviewLinger {
-  /** Where each row was at the last draw; "unseen" (with `bySeen`) for a low risk row while those weren't on screen. */
+  /** Where each row was at the last draw; "unseen" for a safe edit row while those weren't on screen. */
   private places = new Map<string, RowPlace | "unseen">();
   private held = new Map<string, Held>();
   /** The rows the draw under way has begun to hold. */
   private starting: HeldTogether = { rows: new Set() };
   private listeners = new Set<() => void>();
   private version = 0;
-  /**
-   * Whether Needs review's low risk switch was on when Needs review was last the tab shown. Working and Done have no switch, so
-   * it is kept here for the way back: Needs review pressed leaves the switch as it was.
-   */
-  lowRisk = false;
-
-  /**
-   * With `bySeen` (the new layout's column of edits) a low risk row the editor acts on is held if it was on screen when
-   * last drawn among its rows, even once they are folded; without it, only while they are shown.
-   */
-  constructor(private readonly bySeen = false) {}
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.version;
@@ -145,7 +134,7 @@ export class ReviewLinger {
   }
 
   /**
-   * Where each row is now. One that was listed in Needs review (`optionalShown`: its optional rows were too; see `bySeen`)
+   * Where each row is now. One that was listed in Needs review (or seen in Safe edits while `optionalShown`)
    * and has gone to Working or Done is held. One that was in Done (`doneShown`: Done is shown, or it was still held in Needs review as
    * kept/done) and has gone to Working is held where it is so it shows Scarlet at work before fading out. `was` names
    * the rows it took the place of: a rejected edit is a new row for the old. `busy` says Scarlet is actively working
@@ -160,8 +149,8 @@ export class ReviewLinger {
     const next = new Map<string, RowPlace | "unseen">();
     const together: HeldTogether = this.starting = { rows: new Set() };
     for (const { key, place, was = [], busy = false } of rows) {
-      // A row seen among the low risk ones stays seen while they are off screen a moment, as while the list loads again.
-      const unseen = this.bySeen && place === "optional" && !optionalShown && this.places.get(key) !== "optional";
+      // A row seen among the safe edits stays seen while they are off screen a moment, as while the list loads again.
+      const unseen = place === "optional" && !optionalShown && this.places.get(key) !== "optional";
       next.set(key, unseen ? "unseen" : place);
       const earlier = [key, ...was].find(k => this.places.has(k));
       const from = earlier === undefined ? undefined : this.places.get(earlier);
@@ -181,7 +170,7 @@ export class ReviewLinger {
           this.drop(key);
           this.hold(key, current.from, busy);
         }
-      } else if ((from === "you" || (from === "optional" && (this.bySeen || optionalShown))) && !current) {
+      } else if ((from === "you" || from === "optional") && !current) {
         this.hold(key, from, busy);
       } else if (current && !current.leaving && place === "working" && busy && !current.busy) {
         // The revision was queued when first held and Scarlet just began working on it: restart the linger

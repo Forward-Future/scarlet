@@ -19,7 +19,7 @@ import { useHostsStore } from "../../stores/hosts";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useSkillsStore } from "../../stores/skills";
-import { playheadPoints, useUiStore, type AgentContext } from "../../stores/ui";
+import { useUiStore, type AgentContext } from "../../stores/ui";
 import { NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
 import { Composer, NEW_EDIT_HINT } from "./Composer";
@@ -67,7 +67,6 @@ const type = (value: string) => act(async () => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const selectPoint = (point: AgentContext) => act(async () => {
-  playheadPoints.add(point);
   useUiStore.getState().setAgentContext(point);
 });
 const submit = () => act(async () => container.querySelector<HTMLButtonElement>(".composer-input button.btn-primary")!.click());
@@ -535,61 +534,6 @@ it("takes the tag off on Backspace in an empty box, but not on a held Backspace,
   expect(onRestoreTarget).toHaveBeenCalledTimes(2);
 });
 
-it("takes an Answer or a Reply tag off on Backspace in an empty box, as its × does, and puts it back on ⌘Z", async () => {
-  const onClearTarget = vi.fn();
-  const onRestoreTarget = vi.fn(() => true);
-  const asking = buildThreads(current).find(t => t.question)!;
-  await show({ thread: asking, targetTag: "Answer", onClearTarget, onRestoreTarget });
-  const press = async (key: string, init: KeyboardEventInit = {}) => {
-    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
-    await act(async () => { container.querySelector("textarea")!.dispatchEvent(event); });
-    return event.defaultPrevented;
-  };
-  expect(container.querySelector(".composer-tag-name")?.textContent).toBe("Answer");
-  // Words in the box are what Backspace deletes, and a held Backspace that just emptied it stops there.
-  await type("Yes");
-  await press("Backspace");
-  await type("");
-  await press("Backspace", { repeat: true });
-  expect(onClearTarget).not.toHaveBeenCalled();
-  expect(await press("Backspace")).toBe(true);
-  expect(onClearTarget).toHaveBeenCalledTimes(1);
-  await press("z", { metaKey: true });
-  expect(onRestoreTarget).toHaveBeenCalledTimes(1);
-  // The × does the same.
-  await act(async () => container.querySelector<HTMLButtonElement>(".composer-tag-clear")!.click());
-  expect(onClearTarget).toHaveBeenCalledTimes(2);
-  // A reply to a request comes off the same way.
-  await show({ thread: buildThreads(current)[0], targetTag: "Reply", onClearTarget, onRestoreTarget });
-  expect(container.querySelector(".composer-tag-name")?.textContent).toBe("Reply");
-  expect(await press("Backspace")).toBe(true);
-  expect(onClearTarget).toHaveBeenCalledTimes(3);
-});
-
-it("says which of several waiting questions an answer is for, after the Answer tag's word", async () => {
-  const asking = buildThreads(current).find(t => t.question)!;
-  /** The tag's word, the count after it, and what the tag says on hover. */
-  const tag = () => [container.querySelector(".composer-tag-name")?.textContent, container.querySelector(".composer-tag-note")?.textContent,
-    container.querySelector<HTMLElement>(".composer-tag")?.title];
-  // Scarlet asked two questions: the box answers them one at a time, in the order asked, and says which this one is.
-  await show({ thread: asking, targetTag: "Answer", targetTagNote: "1 of 2" });
-  expect(tag()).toEqual(["Answer", "1 of 2", "Answering question 1 of 2. The next follows once this is sent."]);
-  // The count follows the word inside the tag, before its ×.
-  expect([...container.querySelector(".composer-tag")!.children].map(el => el.className)).toEqual(["composer-tag-name", "composer-tag-note", "composer-tag-clear"]);
-  // One question waiting: the tag is as it was, with no count.
-  await show({ thread: asking, targetTag: "Answer" });
-  expect(tag()).toEqual(["Answer", undefined, "Answering Scarlet’s question"]);
-  // A count is an answer's alone. A reply has none, and neither has a cut or an edit the box is aimed at.
-  await show({ thread: buildThreads(current)[0], targetTag: "Reply", targetTagNote: "1 of 2" });
-  expect(tag()).toEqual(["Reply", undefined, "Replying to this edit"]);
-  await show({ thread: asking, targetTag: "Cut at 2:05", targetTagNote: "1 of 2" });
-  expect(container.querySelector(".composer-tag-note")).toBeNull();
-  expect(container.textContent).not.toContain("1 of 2");
-  await show({ targetTag: "At 0:07", targetIsPoint: true, targetTagNote: "1 of 2" });
-  expect(container.querySelector(".composer-tag-note")).toBeNull();
-  expect(container.textContent).not.toContain("1 of 2");
-});
-
 it("sends the version of an explicitly attached point even when the project head has advanced", async () => {
   // The edit moved on to v_new and its timeline couldn't be read yet: the one before is on screen and in the player.
   useProjectStore.setState({ current: { ...current, project: { ...project, head: "v_new" } } });
@@ -776,31 +720,6 @@ it("keeps unsent drafts on this computer, so a quit doesn't lose a message being
   ui.setAgentContext(null);
   ui.openDraft(null);
   expect(localStorage.getItem("scarlet.drafts.v1")).toBeNull();
-});
-
-it("still drops a point the box took from the playhead once a draft restored after a restart is emptied", async () => {
-  const ui = useUiStore.getState();
-  ui.openDraft("kept");
-  const point = { time: 1108, clipIds: [] };
-  playheadPoints.add(point);
-  ui.setAgentContext(point);
-  ui.setAgentDraft("Cut the cough");
-  ui.openDraft("kept", "review");
-  ui.setAgentDraft("Tighten the intro");
-  ui.setAgentContext({ time: 12, clipIds: [], label: "the cut at 0:12" });
-  ui.openDraft(null);
-  // The next launch remembers which targets can be released when the draft is emptied.
-  vi.resetModules();
-  const relaunched = await import("../../stores/ui");
-  relaunched.useUiStore.getState().openDraft("kept");
-  const restored = relaunched.useUiStore.getState().agentContext;
-  expect(restored).toMatchObject({ time: 1108 });
-  expect(relaunched.playheadPoints.has(restored as AgentContext)).toBe(true);
-  relaunched.useUiStore.getState().openDraft("kept", "review");
-  const aimed = relaunched.useUiStore.getState().agentContext;
-  expect(aimed).toMatchObject({ label: "the cut at 0:12" });
-  expect(relaunched.playheadPoints.has(aimed as AgentContext)).toBe(false);
-  localStorage.removeItem("scarlet.drafts.v1");
 });
 
 it("dictates into the box aimed at the explicitly attached moment or open thread, and sends on Enter", async () => {
@@ -992,23 +911,6 @@ it("shows a call by its time alone, never a number, and clicking the time toggle
   expect(aimName()?.querySelector(".time-ms")?.textContent).toBe(".200");
   await act(async () => timeBtn.click());
   expect(aimName()?.textContent).toBe("Cut 2:47");
-});
-
-it("shows where the editor paused in an open cut's tag, and sends the message to the cut with that frame", async () => {
-  const ready = buildThreads(current).find(t => t.needs === "decision")!;
-  useUiStore.getState().setAgentContext({ changeId: ready.latest!.id, cutIndex: 0, version: project.head!, time: 2.3, end: 2.5, clipIds: [], label: "Cut at 0:02" });
-  await show({ thread: ready, targetTag: "Cut at 0:02", pausedAt: { time: 37.12, version: "ver_before" } });
-  // Shows the paused frame's time alone; the full name on hover still says which cut the message goes to.
-  expect(aimName()?.textContent).toBe("Cut 0:37");
-  expect(aimName()?.title).toBe("About Cut at 0:02, stopped at 0:37");
-  await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-time")!.click());
-  expect(aimName()?.textContent).toBe("Cut 0:37.120");
-  expect(container.querySelector("textarea")!.placeholder).toBe("What should change at this frame?");
-  expect(container.querySelector("textarea")!.value).toBe("");
-  await type("trim more here");
-  await submit();
-  expect(useProjectStore.getState().revise).toHaveBeenCalledWith(ready.latest!.id, expect.objectContaining({ text: "trim more here",
-    position: expect.objectContaining({ cutIndex: 0, time: 2.3, messageTime: { time: 37.12, version: "ver_before" } }) }));
 });
 
 it("names the open cut by its own time and sends no stopped frame without a pause", async () => {
@@ -1272,7 +1174,6 @@ const aimName = () => container.querySelector<HTMLElement>(".composer-aim-line .
 const aimField = () => container.querySelector<HTMLTextAreaElement>(".composer-message textarea")!;
 const aimClear = (label: string) => container.querySelector<HTMLButtonElement>(`.composer-aim-clear[aria-label="${label}"]`);
 const clearCut = "Start a new edit instead of revising cut at 2:05";
-const clearRange = "Take the marked range 0:42 – 0:51 off the message";
 
 it("names and clears the cut beside the draft", async () => {
   await show();
@@ -1299,69 +1200,19 @@ it("names and clears the cut beside the draft", async () => {
   expect([aimName(), container.querySelector(".composer-tag-name")?.textContent]).toEqual([null, "Reply"]);
 });
 
-it.each([false, true])("keeps the marked range's working-clock wording and original frame coordinates (times in words: %s)", async timesInWords => {
+it("takes the marked range off once its time is written out of the message", async () => {
   const range = { start: 132, end: 133, version: "v_before",
     display: { words: "1:51 – 1:52", precise: "1:51.200 – 1:52.200" } };
-  await show({ timesInWords });
+  await show();
   await act(async () => {
     useUiStore.getState().setAgentContext({ time: range.start, end: range.end, version: range.version, clipIds: [], markedRange: range });
     useUiStore.getState().setAgentDraft("Tighten 1:51 – 1:52");
   });
-  if (timesInWords) {
-    await type("Tighten the whole scene");
-    expect(useUiStore.getState().agentContext).toBeNull();
-    await submit();
-    expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "Tighten the whole scene" }));
-    expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
-  } else {
-    expect(aimName()?.textContent).toBe("Range 1:51 – 1:52");
-    await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-time")!.click());
-    expect(aimName()?.textContent).toBe("Range 1:51.200 – 1:52.200");
-    await submit();
-    expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ time: 132, end: 133, version: "v_before" }));
-  }
-});
-
-it("shows only the chosen range with no tooltip or popover, and clears it independently of an open cut", async () => {
-  const cut: AgentContext = { changeId: "chg_1", cutIndex: 0, version: "v1", time: 125, end: 127, clipIds: [], label: "Cut at 2:05" };
-  await act(async () => useUiStore.getState().setAgentContext({ ...cut, markedRange: { start: 42, end: 51.5, version: "v2" } }));
-  await show({ targetTag: "Cut at 2:05" });
-  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
-  expect(container.querySelector(".composer-aim-icon")).toBeNull();
-  expect(aimName()?.getAttribute("title")).toBeNull();
-  expect(container.querySelector(".composer-aim-button")).toBeNull();
-  expect(container.querySelector(".composer-aim-card")).toBeNull();
-  expect(aimClear(clearCut)).toBeNull();
-  expect(aimClear(clearRange)).not.toBeNull();
-  const rangeBtn = container.querySelector<HTMLButtonElement>(".composer-aim-time")!;
-  await act(async () => rangeBtn.click());
-  expect(aimName()?.textContent).toBe("Range 0:42.000 – 0:51.500");
-  expect(Array.from(aimName()!.querySelectorAll(".time-ms")).map(el => el.textContent)).toEqual([".000", ".500"]);
-  await act(async () => rangeBtn.click());
-  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
-  await act(async () => aimClear(clearRange)!.click());
-  expect(useUiStore.getState().agentContext).toEqual(cut);
-  expect(aimName()?.textContent).toBe("Cut 2:05");
-  expect(aimName()?.title).toBe("About Cut at 2:05");
-  expect(document.activeElement).toBe(aimField());
-  // Taking the only target off leaves a new edit about the whole video.
-  await act(async () => useUiStore.getState().setAgentContext({ time: 42, end: 51.5, clipIds: [], markedRange: { start: 42, end: 51.5 } }));
-  await show();
-  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
-  expect(aimName()?.getAttribute("title")).toBeNull();
-  await act(async () => aimClear(clearRange)!.click());
+  await type("Tighten the whole scene");
   expect(useUiStore.getState().agentContext).toBeNull();
-  expect(aimName()).toBeNull();
-});
-
-it("automatically shows dimmed milliseconds when a marked range starts and ends within the same second", async () => {
-  await act(async () => useUiStore.getState().setAgentContext({ time: 812.444, end: 812.478, clipIds: [], markedRange: { start: 812.444, end: 812.478 } }));
-  await show();
-  expect(aimName()?.textContent).toBe("Range 13:32.444 – 13:32.478");
-  expect(Array.from(aimName()!.querySelectorAll(".time-ms")).map(el => el.textContent)).toEqual([".444", ".478"]);
-  expect(aimName()?.getAttribute("title")).toBeNull();
-  await act(async () => aimClear("Take the marked range 13:32.444 – 13:32.478 off the message")!.click());
-  expect(useUiStore.getState().agentContext).toBeNull();
+  await submit();
+  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({ instruction: "Tighten the whole scene" }));
+  expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -1376,62 +1227,6 @@ it.each([
   expect(aimClear(`Start a new edit instead of revising ${targetTag.toLowerCase()}`)).not.toBeNull();
   expect(container.querySelector(".composer-aim-button")).toBeNull();
   expect(container.querySelector(".composer-aim-card")).toBeNull();
-});
-
-it("clears a chosen range on Backspace in an empty box before taking off the open cut", async () => {
-  const cut: AgentContext = { changeId: "chg_1", cutIndex: 0, version: "v1", time: 125, end: 127, clipIds: [], label: "Cut at 2:05" };
-  const onClearTarget = vi.fn();
-  await act(async () => useUiStore.getState().setAgentContext({ ...cut, markedRange: { start: 42, end: 51.5 } }));
-  await show({ targetTag: "Cut at 2:05", onClearTarget });
-  await act(async () => { aimField().focus(); aimField().dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true })); });
-  expect(useUiStore.getState().agentContext).toEqual(cut);
-  expect(onClearTarget).not.toHaveBeenCalled();
-  expect(aimName()?.textContent).toBe("Cut 2:05");
-  await act(async () => { aimField().dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true })); });
-  expect(onClearTarget).toHaveBeenCalledTimes(1);
-});
-
-it("puts a marked range taken off the empty box back on ⌘Z, until the box is aimed again or written in", async () => {
-  const cut: AgentContext = { changeId: "chg_1", cutIndex: 0, version: "v1", time: 125, end: 127, clipIds: [], label: "Cut at 2:05" };
-  const marked = { ...cut, markedRange: { start: 42, end: 51.5 } };
-  const onRestoreTarget = vi.fn(() => false);
-  const press = async (key: string, init: KeyboardEventInit = {}) => {
-    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
-    await act(async () => { aimField().dispatchEvent(event); });
-    return event.defaultPrevented;
-  };
-  await act(async () => useUiStore.getState().setAgentContext(marked));
-  await show({ targetTag: "Cut at 2:05", onRestoreTarget });
-  // Backspace takes the range off, and ⌘Z puts it back on the cut as it was. Nothing else is asked to undo.
-  await press("Backspace");
-  expect(aimName()?.textContent).toBe("Cut 2:05");
-  expect(await press("z", { metaKey: true })).toBe(true);
-  expect(useUiStore.getState().agentContext).toEqual(marked);
-  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
-  expect(onRestoreTarget).not.toHaveBeenCalled();
-  // Only once: a second ⌘Z has no range to put back.
-  expect(await press("z", { metaKey: true })).toBe(false);
-  expect(onRestoreTarget).toHaveBeenCalledTimes(1);
-  // Its × is the same, also for a range that was all the message was about.
-  await act(async () => useUiStore.getState().setAgentContext({ time: 42, end: 51.5, clipIds: [], markedRange: { start: 42, end: 51.5 } }));
-  await show({ onRestoreTarget });
-  await act(async () => aimClear(clearRange)!.click());
-  expect(aimName()).toBeNull();
-  expect(await press("z", { ctrlKey: true })).toBe(true);
-  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
-  // Words written since the range came off are the message: ⌘Z is theirs.
-  await act(async () => aimClear(clearRange)!.click());
-  await type("Tighten this");
-  await type("");
-  expect(await press("z", { metaKey: true })).toBe(false);
-  expect(aimName()).toBeNull();
-  // A box aimed somewhere else since has that aim, not the range, to keep.
-  await act(async () => useUiStore.getState().setAgentContext({ time: 42, end: 51.5, clipIds: [], markedRange: { start: 42, end: 51.5 } }));
-  await act(async () => aimClear(clearRange)!.click());
-  await selectPoint({ time: 9, clipIds: [] });
-  await act(async () => useUiStore.getState().setAgentContext(null));
-  expect(await press("z", { metaKey: true })).toBe(false);
-  expect(aimName()).toBeNull();
 });
 
 it("takes a marked range off on the first Esc in an empty box, and leaves a message being written and its range alone", async () => {
@@ -1540,33 +1335,6 @@ it("shows the Range tag for words chosen in the transcript (Ask about this), and
   expect(aimName()?.textContent).toBe("Cut 0:02");
 });
 
-it("answers Scarlet's question with words chosen in the transcript beside Answer, and clears the range before Answer", async () => {
-  const asking = buildThreads(current).find(t => t.question)!;
-  const words: AgentContext = { version: project.head!, time: 42, end: 51.5, clipIds: [], label: "“three things”" };
-  const onClearTarget = vi.fn();
-  await act(async () => useUiStore.getState().setAgentContext(words));
-  await show({ thread: asking, targetTag: "Answer", onClearTarget });
-  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
-  expect(container.querySelector(".composer-tag-name")?.textContent).toBe("Answer");
-  await type("Yes, this part");
-  await submit();
-  expect(useProjectStore.getState().answerTask).toHaveBeenLastCalledWith(
-    asking.question!.id,
-    expect.stringMatching(/^At 0:42.*0:51 — Yes, this part$/),
-    undefined,
-    expect.objectContaining({ agent: "claude" }),
-    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } },
-  );
-  // Backspace in an empty box clears the chosen range first, leaving Answer.
-  await act(async () => useUiStore.getState().setAgentContext(words));
-  await show({ thread: asking, targetTag: "Answer", onClearTarget });
-  await act(async () => { aimField().focus(); aimField().dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true })); });
-  expect(useUiStore.getState().agentContext).toBeNull();
-  expect(aimName()).toBeNull();
-  expect(onClearTarget).not.toHaveBeenCalled();
-  expect(container.querySelector(".composer-tag-name")?.textContent).toBe("Answer");
-});
-
 it("keeps a picked moment, and a whole-video choice, through a time typed in the message", async () => {
   const messageClock = { version: project.head!, duration: 150, timeline: current.timeline, seek: vi.fn() };
   await show({ messageClock });
@@ -1584,35 +1352,6 @@ it("keeps a picked moment, and a whole-video choice, through a time typed in the
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
     instruction: "Match the look at 1:30", context: { branch: "main", version: project.head },
   }));
-});
-
-it("answers Scarlet's question with a stretch marked on the ruler beside it, still tagged Answer", async () => {
-  const asking = buildThreads(current).find(t => t.question)!;
-  await act(async () => useUiStore.getState().setAgentContext({ time: 42, end: 51.5, clipIds: [], markedRange: { start: 42, end: 51.5 } }));
-  await show({ thread: asking, targetTag: "Answer" });
-  expect(container.querySelector(".composer-tag-name")?.textContent).toBe("Answer");
-  await type("Yes, this part");
-  await submit();
-  // The picker holds a different model than the asking task (Claude vs Codex), so the answer hands off silently to the picked model.
-  expect(useProjectStore.getState().answerTask).toHaveBeenCalledWith(
-    asking.question!.id,
-    expect.stringMatching(/^At 0:42.*0:51 — Yes, this part$/),
-    undefined,
-    expect.objectContaining({ agent: "claude" }),
-    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } },
-  );
-  // When the picker matches the asking task's model, no model switch is sent so the existing session continues.
-  const sameModel = { ...asking, question: { ...asking.question!, agent: "claude" as const, model: "opus" } };
-  await act(async () => useUiStore.getState().setAgent({ agent: "claude", model: "opus" }));
-  await show({ thread: sameModel, targetTag: "Answer" });
-  await type("Keep the purple");
-  await submit();
-  expect(useProjectStore.getState().answerTask).toHaveBeenLastCalledWith(
-    asking.question!.id,
-    "Keep the purple",
-    undefined, undefined,
-    { expectedQuestion: { question: asking.question!.question, questionAt: asking.question!.questionAt } },
-  );
 });
 
 it("keeps the target's × from taking the box elsewhere while a spoken message is in it", async () => {
@@ -1653,7 +1392,7 @@ it("changes a queued request's words in the box, across its whole width, saving 
   expect(input.value).toBe("Keep the aside.");
   expect(document.activeElement).toBe(input);
   expect(input.selectionStart).toBe("Keep the aside.".length);
-  // Nothing sits before them: the tray's row says which request they are, and the box's own tag waits with its message.
+  // Nothing sits before them: the queue's row says which request they are, and the box's own tag waits with its message.
   expect(container.querySelector(".composer-tag")).toBeNull();
   expect(container.querySelector(".composer-row")?.firstElementChild?.classList.contains("composer-message")).toBe(true);
   expect(container.querySelector(".composer-destination")?.textContent).toBe("Changing the words of a queued request");
@@ -1715,20 +1454,13 @@ it("names the moment beside the draft and clears it for a whole-video request", 
   expect(onClearTarget).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the attached moment while the editor writes, and offers a whole-video request once the draft is erased", async () => {
+it("keeps the attached moment while the editor writes", async () => {
   await show();
   await selectPoint({ time: 10, clipIds: [] });
   await type("Zoom in here");
   await act(async () => usePlayerStore.setState({ time: 42, playing: true }));
   await type("Zoom in here, slowly");
   expect(useUiStore.getState().agentContext).toMatchObject({ time: 10 });
-  await type("");
-  expect(useUiStore.getState().agentContext).toBeNull();
-  await type("Zoom in on every chart");
-  await submit();
-  expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-    instruction: "Zoom in on every chart", context: { branch: "main", version: project.head },
-  }));
 });
 
 it("keeps an explicit range or whole-video choice when text is erased", async () => {
@@ -2592,7 +2324,6 @@ it("turns question timestamps, fallback sections, and the question subject into 
   await show({
     thread: { ...asking, question: rangedTask },
     targetTag: "Answer",
-    askPanel: true,
     askedTask: rangedTask,
     askedSubject: { time: "1:53", label: "Cut 14-second silence", onOpen: onOpenSubject, onHover: onHoverSubject },
     askedTimeline: { duration: 300, activeRange: { start: 155, end: 156 }, onJump },
@@ -2618,7 +2349,6 @@ it("turns question timestamps, fallback sections, and the question subject into 
   await show({
     thread: { ...asking, question: plainTask },
     targetTag: "Answer",
-    askPanel: true,
     askedTask: plainTask,
     askedTimeline: { duration: 300, fallback: { label: "2:35–2:36", onOpen: onFallback }, onJump },
   });

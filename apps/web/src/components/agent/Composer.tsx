@@ -21,7 +21,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
 import { commandSkillIds, enabledSkills, useSkillsStore } from "../../stores/skills";
 import { commandStyleGuideIds } from "../../stores/styleGuides";
-import { draftInserter, editTargetAt, markedRangeOf, pointOf, playheadPoints, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
+import { draftInserter, editTargetAt, markedRangeOf, pointOf, spliceDraft, useUiStore, withMarkedRange, type AgentContext } from "../../stores/ui";
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
 import { SkillCommandInput } from "./SkillCommandInput";
@@ -70,13 +70,11 @@ export interface AskedSubject {
 }
 
 interface ComposerProps {
-  /** What sits attached to the top of the message box: the requests queued behind the one Scarlet is on. */
-  tray?: ReactNode;
   /** What the message revises, as a tag inside the box before the text: "Cut at 2:05". Its × takes the target off. */
   targetTag?: string;
   /**
-   * Which of the questions that wait this answer is for, when Scarlet has asked several: "1 of 2", said in the Answer
-   * tag, or in the question on top of the box with `askPanel`. They are answered one at a time, in the order asked.
+   * Which of the questions that wait this answer is for, when Scarlet has asked several: "1 of 2", said in the
+   * question panel on top of the box. They are answered one at a time, in the order asked.
    */
   targetTagNote?: string;
   /** The tag is a moment a new edit is about ("At 18:28"), not something being revised. Its × makes the message about the whole video. */
@@ -90,31 +88,18 @@ interface ComposerProps {
   onRestoreTarget?(): boolean;
   /**
    * The box is changing the words of a request still in the queue instead of writing a message: it shows `text` alone,
-   * across its whole width, and sending saves them. The request's row in the tray (or its lit bubble in the chat) says which it is, so the box has no
-   * tag then. Esc leaves them as they were. A message being written waits meanwhile in the store, and comes back once
-   * the box is done with the queued one.
+   * across its whole width, and sending saves them. The request's lit bubble in the chat says which it is, so the box
+   * has no tag then. Esc leaves them as they were. A message being written waits meanwhile in the store, and comes back
+   * once the box is done with the queued one.
    */
   rewording?: Rewording;
   /**
-   * Where the editor paused the video while a cut or an edit is open, on the timeline the player showed. The tag shows
-   * that time in place of the cut's or the edit's; the message is still theirs, and Scarlet is told the frame too.
+   * Where the editor picked a moment while a cut or an edit is open, on the timeline the player showed. The tag keeps
+   * the cut's or edit's own time; Scarlet is told the frame too.
    */
   pausedAt?: PausedAt;
   /** Exact time for a time-based target tag ("Cut at 2:05", "Edit at 0:11"), shown to the millisecond above the box. */
   targetTime?: number;
-  /**
-   * With `targetTag` "Answer", the box shows Scarlet's question over itself in place of the tag, with any answers
-   * Scarlet offered to send with one press (the new layout).
-   */
-  askPanel?: boolean;
-  /**
-   * A time picked on the timeline (Shift + click, Shift + drag, N) goes into the words where the cursor is, and a
-   * stretch marked on the ruler is read in the words: no Range tag over the box for it, and deleting its times from the
-   * words takes it off the message (the new layout).
-   */
-  timesInWords?: boolean;
-  /** Paused with a cut or an edit open, the tag keeps the cut's or edit's own time; Scarlet is still told the frame (the new layout). */
-  tagIgnoresPause?: boolean;
   /** While the box talks to the cut or edit that's open, its row draws itself here, in place of the tag's words. */
   aimSlot?(el: HTMLElement | null): void;
   /** The video's clock for the times in a message that already has a destination: they read as times and seek there. */
@@ -139,7 +124,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, tray, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, askPanel, timesInWords, tagIgnoresPause, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, welcome, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, welcome, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -271,9 +256,9 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   const removeTarget = displayAnchor?.changeId ? "Remove revision target" : "Remove timestamp";
   // A reply keeps its original edit if the selection changes while the editor types or dictates.
   const captureTarget = () => {
-    // With times in the words, read as the box is aimed now: a stretch marked on the ruler aims it and writes its times
-    // in the same moment, before this render knows of it.
-    if (replying && !(timesInWords ? useUiStore.getState().agentContext : context)) setContext(selectedEdit ?? "whole");
+    // Read as the box is aimed now: a stretch marked on the ruler aims it and writes its times in the same moment,
+    // before this render knows of it.
+    if (replying && !useUiStore.getState().agentContext) setContext(selectedEdit ?? "whole");
     return displayAnchor;
   };
 
@@ -524,19 +509,19 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   // What taking the tag off says it does instead.
   const newEditInstead = tagAct && `Start a new edit instead of ${lowerFirst(tagAct)}`;
   const tag = rewording ? undefined : targetTag;
-  // A stretch marked on the timeline's ruler rides with the message, beside the tag of the cut or edit it is aimed at.
-  // Words chosen in the transcript ("Ask about this") for a new edit show the same Range tag so the box names them and can take them off.
+  // A stretch marked on the timeline's ruler rides with the message in the words themselves, so the line over the box
+  // doesn't say it again. Words chosen in the transcript ("Ask about this") for a new edit show the Range tag so the
+  // box names them and can take them off.
   const marked = rewording ? undefined : markedRangeOf(context);
   const chosenRange = !rewording && !marked && context && context !== "whole" && !context.changeId && context.end !== undefined
     ? { start: context.time, end: context.end } : undefined;
-  // With `timesInWords`, a stretch marked on the timeline is in the words themselves, so the line over the box doesn't say it again.
-  const shownRange = timesInWords ? chosenRange : marked ?? chosenRange;
+  const shownRange = chosenRange;
   const markedWords = marked ? marked.display?.words ?? preciseRange(marked.start, marked.end) : "";
-  const rangeInWords = !!timesInWords && !!marked && value.includes(markedWords);
-  const rangeWords = shownRange ? marked?.display?.words ?? preciseRange(shownRange.start, shownRange.end) : "";
-  const rangePrecise = shownRange ? marked?.display?.precise ?? `${playbackClock(shownRange.start)} – ${playbackClock(shownRange.end)}` : "";
-  // With `askPanel`, the question the box answers sits on top of it, and says itself who the message goes to: no Answer tag in the box.
-  const asked = askPanel && question && tag === "Answer" ? question : undefined;
+  const rangeInWords = !!marked && value.includes(markedWords);
+  const rangeWords = shownRange ? preciseRange(shownRange.start, shownRange.end) : "";
+  const rangePrecise = shownRange ? `${playbackClock(shownRange.start)} – ${playbackClock(shownRange.end)}` : "";
+  // The question the box answers sits on top of it, and says itself who the message goes to: no Answer tag in the box.
+  const asked = question && tag === "Answer" ? question : undefined;
   const choices = asked?.questionChoices?.length ? asked.questionChoices : undefined;
   // "Answer" and "Reply" name who the message goes to. The target label shows the place it is about.
   const wordTag = asked ? undefined : tag === "Answer" || tag === "Reply" ? tag : undefined;
@@ -558,7 +543,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
   useEffect(() => {
     if (rangeTakenOff.current && rangeTakenOff.current.left !== context) rangeTakenOff.current = undefined;
   }, [context]);
-  // Its times deleted from the words, the stretch is off the message too (only with `timesInWords`).
+  // Its times deleted from the words, the stretch is off the message too.
   const hadRangeInWords = useRef(false);
   useEffect(() => {
     if (marked && hadRangeInWords.current && !rangeInWords && !rewording) takeOffRange();
@@ -571,10 +556,6 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     setContext(taken.was);
     return true;
   };
-  // Paused with a cut or an edit open, the header shows the one time the editor is looking at: where they stopped.
-  // Its full name on hover still says which cut or edit the message goes to. With `tagIgnoresPause` it keeps its own time.
-  const stoppedTime = pausedAt?.displayTime ?? pausedAt?.time;
-  const stopped = replying && !targetIsPoint && !tagIgnoresPause && stoppedTime !== undefined ? clock(stoppedTime) : undefined;
   const exactTime = targetTime !== undefined ? targetTime
     : displayAnchor && placeTag && (placeTag.endsWith(` at ${clock(displayAnchor.time)}`) || placeTag === `At ${clock(displayAnchor.time)}`)
       ? displayAnchor.time : undefined;
@@ -588,14 +569,13 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     const timed = /^(Cut|Edit|\d+ edits) at (.+)$/.exec(placeTag);
     if (timed) {
       const noun = timed[1]!;
-      const time = stopped ?? timed[2]!;
-      const exact = stopped && stoppedTime !== undefined ? playbackClock(stoppedTime) : exactClock;
-      return <><span className="composer-aim-verb">{noun}</span> <AimTimecode key={`edit:${placeTag}:${exact ?? time}`} value={time} precise={exact} /></>;
+      const time = timed[2]!;
+      return <><span className="composer-aim-verb">{noun}</span> <AimTimecode key={`edit:${placeTag}:${exactClock ?? time}`} value={time} precise={exactClock} /></>;
     }
     return <span className="composer-aim-verb">{placeTag}</span>;
   })();
   const placeName = placeTag
-    ? targetIsPoint ? placeTag.replace(/^At /, "") : stopped ? `${placeTag}, stopped at ${stopped}` : placeTag
+    ? targetIsPoint ? placeTag.replace(/^At /, "") : placeTag
     : undefined;
   const rowClockAt = exactTime ?? displayAnchor?.time;
   const aimRowTime = aimSlot && rowClockAt !== undefined
@@ -641,14 +621,14 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
     if (text.trim()) {
       rangeTakenOff.current = undefined;
       captureTarget();
-    } else if (context && context !== "whole" && playheadPoints.has(context)) setContext(null);
+    }
     setRefused(false);
     setDraft(text);
   }
-  // With `timesInWords`, a time picked on the timeline (Shift + click, Shift + drag, N) goes into the words where the cursor is.
+  // A time picked on the timeline (Shift + click, Shift + drag, N) goes into the words where the cursor is.
   const caretAfter = useRef<number>(undefined);
   useEffect(() => {
-    if (rewording || !timesInWords) return;
+    if (rewording) return;
     const insert = (text: string, replaces?: string, stay?: boolean) => {
       const field = inputRef.current, words = useUiStore.getState().agentDraft;
       const next = spliceDraft(words, field ? field.selectionStart ?? words.length : words.length, text, replaces);
@@ -682,7 +662,6 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
         </div>}
         {modelPicker && <div className="composer-model"><AgentChip threadInput={thread ? question ? "answer" : "reply" : undefined} /></div>}
       </div>
-      {tray}
       {/* Scarlet's question, while the box answers it: attached to the top of the box, with the answers it offers to pick
           with one press. Its × makes the message a new edit instead, as the Answer tag's did. */}
       {asked && <div className="composer-ask" role="group" aria-label="Scarlet’s question">
@@ -719,7 +698,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
         </div>}
       </div>}
       {/* Where the message goes (a cut, an edit, a moment, a stretch marked on the ruler) is a flush context header
-          on top of the box, under the queue's tray if there is one, so the box keeps its whole width for the words. */}
+          on top of the box, so the box keeps its whole width for the words. */}
       {aimItem && <div className="composer-aim-line">
         <ComposerAim item={aimItem} disabled={recording || heard} disabledReason="Waits until what you’re saying is sent" />
       </div>}
@@ -783,7 +762,7 @@ function ComposerBox({ project, thread, onCreated, onSent, selectedEdit, onClear
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
           <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills}
-            placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (stopped ? "What should change at this frame?" : placeTag ? "What should change here?" : "What should change?") : replying ? "Write a follow-up…" : NEW_EDIT_HINT}
+            placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : replying ? "Write a follow-up…" : NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
           {/* The reason is only for a mic with no agent to talk to. While a message sends or is written down the spinner says why. */}
           <MicButton onResult={(r) => void onVoice(r)} onStart={() => {

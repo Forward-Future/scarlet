@@ -1,847 +1,602 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { brollSectionForEdit, continuousBrollSections, editVersion, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
-import { useShownCut } from "../../stores/shownCut";
-import { EditVersion, RejectedMark, ThreadAction, ThreadEdits } from "../../components/review/ThreadEdits";
-import { asksEditor, listPlaces, revisionWord } from "../../components/review/threadEditState";
-import { Icon } from "../../components/ui/primitives";
+import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
+import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
+import { useShallow } from "zustand/react/shallow";
+import { ThreadAction } from "../../components/review/ThreadEdits";
+import { asksEditor, revisionWord } from "../../components/review/threadEditState";
 import { editTransitionWord } from "../../lib/editDetail";
 import { editRowWord } from "../../lib/editKind";
-import { changeForEdit } from "../../lib/editRowTooltip";
-import { clock as clockLabel, lengthLabel } from "../../lib/format";
-import { editKey, unkeepEdits } from "../../lib/keptEdits";
-import { madeSentence } from "../../lib/madeSentence";
-import { inListOrder, ReviewLinger, tabShown, type ListOrder, type ReviewTab, type RowPlace } from "../../lib/reviewTabs";
+import { changeForEdit, editRowTooltip } from "../../lib/editRowTooltip";
+import { lengthLabel } from "../../lib/format";
+import { editKey } from "../../lib/keptEdits";
+import { inListOrder, tabShown, type ListOrder, type RowPlace } from "../../lib/reviewTabs";
+import { runNow } from "../../lib/runNow";
 import { type Thread } from "../../lib/threads";
-import { useKeepSelectedInView } from "../../lib/uiHooks";
-import { recordUndo } from "../../lib/undo";
 import { useProjectStore } from "../../stores/project";
-import { useLowRiskFold, useLowRiskLine } from "./lowRiskFold";
-import { EditResultLink, entryKeys, Made, namedEdit, nestsUnder, passEntries, passMade, selectedRowKey, useListOpen, usePassFacts, useReveal, useThreadFacts, threadRowPlaces, type Entry, type PassRow } from "./passRows";
-import { useDockHasTabs, useReviewDockStore, type DockEntry, type DockRow } from "./reviewDockStore";
-import { useReviewTabHeight } from "./reviewTabHeight";
-import { callRowKey, isWorking, letGo, listedBefore, noNests, noRejected, noSpent, type ChatActions, type Nest, type PassList, type Spent } from "./types";
+import { useHandedOffModel, useWorkingModel } from "../../lib/workingModel";
+import { useShownCut } from "../../stores/shownCut";
+import { EditResultLink, entryKeys, nestsUnder, passEntries, usePassFacts, useThreadFacts, threadRowPlaces, type Entry } from "./passRows";
+import { useReviewRailReporter, type RailEditMember, type RailRow, type RailSubRow } from "./railStore";
+import { isWorking, noNests, noRejected, noSpent, type ChatActions, type Nest, type PassList, type Spent } from "./types";
+
+interface SpotClips {
+  clipIds: string[];
+  overlayClipIds: string[];
+}
+
+function safeClipRange(clip: Clip | undefined): TimeRange | undefined {
+  if (!clip) return undefined;
+  try { return clipRange(clip); } catch { return undefined; }
+}
 
 /**
- * The three tabs over a request's rows once it has something for the editor to review: Needs review, Working and Done.
- * Every edit and call is under exactly one of them. A count shows only when there is one: Needs review's in amber, since
- * it is what waits on the editor, the others' muted.
+ * Map each applied edit in a thread to the clip IDs (and overlay/caption clip IDs) touched by its ops.
+ * For multi-edit changes, assigns each op to the single edit with highest IoU so adjacent clips (e.g. a shifted graphic
+ * overlapping a neighbour's earlier span) stay cleanly separated.
  */
-function ReviewListTabs({ need, working, done, list: [open, setOpen], reveal, showNeeded }: {
-  need: number; working: number; done: number; list: PassList; reveal(): void; showNeeded(): void;
-}) {
-  const tab = tabShown(open);
-  const show = (next: "working" | "done") => () => {
-    if (tab === next) return;
-    reveal();
-    setOpen(next);
+function editClipIdsBySpot(changes: readonly Change[], edits: readonly Omit<ThreadEdit, "at">[], timeline: Timeline | null | undefined): Map<string, SpotClips> {
+  const result = new Map<string, { clipIds: Set<string>; overlayClipIds: Set<string> }>();
+  if (!edits.length) return new Map();
+  const baseVideo = timeline?.tracks.find(t => t.kind === "video")?.id;
+  const clipMap = new Map<string, { clip: Clip; trackId: string; trackKind: Track["kind"]; range?: TimeRange }>();
+  if (timeline) {
+    for (const track of timeline.tracks) {
+      for (const clip of track.clips) {
+        if (clipMap.has(clip.id)) continue;
+        clipMap.set(clip.id, { clip, trackId: track.id, trackKind: track.kind, range: safeClipRange(clip) });
+      }
+    }
+  }
+  const byChangeId = new Map(changes.map(c => [c.id, c]));
+  const addClipToEdit = (key: string, clipId: string, overlay: boolean) => {
+    let bucket = result.get(key);
+    if (!bucket) { bucket = { clipIds: new Set(), overlayClipIds: new Set() }; result.set(key, bucket); }
+    bucket.clipIds.add(clipId);
+    if (overlay) bucket.overlayClipIds.add(clipId);
   };
-  const tally = (n: number) => n > 0 && <span className="simple-review-tab-tally" aria-hidden="true">{n}</span>;
-  return <div className="simple-review-tabs" role="group" aria-label="Edit lists">
-    <button type="button" className="simple-review-tab simple-pass-need" aria-label="Needs review" aria-pressed={tab === "you"}
-      title={need ? `${need} ${need === 1 ? "needs" : "need"} you` : undefined} onClick={letGo(showNeeded)}>
-      Needs review{need > 0 && <span className="simple-review-tab-count" aria-hidden="true">{need}</span>}
-    </button>
-    <button type="button" className="simple-review-tab" aria-label="Working" aria-pressed={tab === "working"}
-      title={working ? `${working} with Scarlet` : undefined} onClick={letGo(show("working"))}>Working{tally(working)}</button>
-    <button type="button" className="simple-review-tab" aria-label="Done" aria-pressed={tab === "done"}
-      title={done ? `${done} decided` : undefined} onClick={letGo(show("done"))}>Done{tally(done)}</button>
-  </div>;
+  const assignForChange = (change: Change, changeEdits: readonly Omit<ThreadEdit, "at">[]) => {
+    const ops = (change.ops ?? []) as Record<string, unknown>[];
+    if (!ops.length) return;
+    const addedTracks = new Map<string, Track["kind"]>();
+    for (const op of ops) {
+      const track = op.op === "addTrack" ? op.track as Partial<Track> | undefined : undefined;
+      if (track?.id && track.kind) addedTracks.set(track.id, track.kind);
+    }
+    const trackKindOf = (trackId?: string) => !trackId ? undefined
+      : addedTracks.get(trackId) ?? timeline?.tracks.find(t => t.id === trackId)?.kind;
+    for (const op of ops) {
+      let clipId: string | undefined;
+      let trackId: string | undefined;
+      let opRange: TimeRange | undefined;
+      let clipLabel: string | undefined;
+      if (op.op === "addClip") {
+        const clip = op.clip as Clip | undefined;
+        if (!clip?.id) continue;
+        clipId = clip.id;
+        const info = clipMap.get(clipId);
+        trackId = typeof op.trackId === "string" ? op.trackId : info?.trackId;
+        opRange = info?.range ?? safeClipRange(clip);
+        clipLabel = clip.label ?? info?.clip.label;
+      } else if (op.op === "updateClip" || op.op === "moveClip" || op.op === "removeClip") {
+        if (typeof op.clipId !== "string") continue;
+        clipId = op.clipId;
+        const info = clipMap.get(clipId);
+        trackId = info?.trackId;
+        opRange = info?.range;
+        clipLabel = info?.clip.label;
+      } else {
+        continue;
+      }
+      const kind = trackKindOf(trackId);
+      const isOverlay = !!trackId && trackId !== baseVideo && (kind === "video" || kind === "caption");
+      if (changeEdits.length === 1) {
+        addClipToEdit(editKey(changeEdits[0]!), clipId, isOverlay);
+        continue;
+      }
+      let target: Omit<ThreadEdit, "at"> | undefined;
+      if (opRange) {
+        let bestIoU = 0;
+        for (const edit of changeEdits) {
+          const inter = Math.min(opRange.end, edit.range.end) - Math.max(opRange.start, edit.range.start);
+          if (inter <= 0.05) continue;
+          const union = Math.max(opRange.end, edit.range.end) - Math.min(opRange.start, edit.range.start);
+          const iou = union > 0 ? inter / union : 0;
+          if (iou > bestIoU) { bestIoU = iou; target = edit; }
+        }
+      }
+      if (!target && clipLabel) {
+        const norm = clipLabel.trim().toLowerCase();
+        const matches = changeEdits.filter(e => e.label.trim().toLowerCase() === norm);
+        if (matches.length === 1) target = matches[0];
+      }
+      if (target) addClipToEdit(editKey(target), clipId, isOverlay);
+    }
+  };
+  const editsByChange = new Map<string, Omit<ThreadEdit, "at">[]>();
+  for (const edit of edits) {
+    const list = editsByChange.get(edit.changeId);
+    if (list) list.push(edit); else editsByChange.set(edit.changeId, [edit]);
+  }
+  for (const [changeId, changeEdits] of editsByChange) {
+    const change = byChangeId.get(changeId);
+    if (change) assignForChange(change, changeEdits);
+  }
+  for (const edit of edits) {
+    const key = editKey(edit);
+    if (result.has(key) || !edit.previous.length) continue;
+    for (let i = edit.previous.length - 1; i >= 0 && !result.has(key); i--) {
+      const prevChange = byChangeId.get(edit.previous[i]!.changeId);
+      if (prevChange) assignForChange(prevChange, [edit]);
+    }
+  }
+  return new Map([...result.entries()].map(([k, v]) => [k, { clipIds: [...v.clipIds], overlayClipIds: [...v.overlayClipIds] }]));
 }
-
-/** What "low risk edits" says on hover: what those edits are and that nothing waits on them. */
-export const LOW_RISK_TIP = "Edits Scarlet is confident about. They go into the video without your OK. Include them to look them over.";
 
 /**
- * The one quiet line under Needs review's tabs, for the edits Scarlet didn't flag and the editor hasn't decided: a small
- * switch and their count ("22 low risk edits"). On, they are in Needs review's list, in their place among the rows that
- * wait; off until pressed (the editor chose the switch on 2026-11-24, in place of a box and "Include 22 low risk edits").
+ * What a dialogue pass made, as its block in the chat. Its rows are drawn in the column of edits beside the chat
+ * (`useReviewRail`), every list at once: Needs review with open calls and flagged edits, the edits Scarlet didn't flag
+ * under Safe edits, Working with the rows Scarlet has, and Done every decided row, each by its time, edits that play as
+ * one change on one row. A row opens its edit or call in the card on the timeline. `aside` is what the run used, when that shows.
  */
-function LowRisk({ count, on, onToggle, leaving }: { count: number; on: boolean; onToggle(): void;
-  /** The last of them was just kept: the line closes, and takes no press meanwhile. */
-  leaving?: boolean }) {
-  const edits = count === 1 ? "edit" : "edits";
-  return <div className="simple-low-risk" inert={leaving || undefined} aria-hidden={leaving || undefined}>
-    <button type="button" role="switch" className="simple-low-risk-toggle" aria-checked={on} aria-label={`Include ${count} safe ${edits}`}
-      aria-description={LOW_RISK_TIP} title={LOW_RISK_TIP} data-log-control="include-low-risk" onClick={letGo(onToggle)}>
-      <span className="simple-low-risk-switch" aria-hidden="true" />
-      <span className="simple-low-risk-words">{count} safe {edits}</span>
-    </button>
-  </div>;
-}
-
-/** What an empty tab says. Needs review says it whenever its list has no row, low risk edits included or not. */
-const EMPTY_TAB = { you: "Nothing waits on you.", working: "Nothing in the works.", done: "Nothing decided yet." } as const;
-
-/** The rows a turn holds for its lists while its block moves: which were just acted on, and the edit last opened. */
-function useHeldRows(held?: ReviewLinger) {
-  const [own] = useState(() => new ReviewLinger());
-  useEffect(() => () => own.dispose(), [own]);
-  const linger = held ?? own;
-  useSyncExternalStore(linger.subscribe, linger.snapshot, linger.snapshot);
-  return linger;
-}
-
-/**
- * What a dialogue pass made, as the rows of its block. Once it has something for the editor to review, its rows sit
- * under three tabs and each is under exactly one. Needs review, shown until another is pressed, lists what waits on the
- * editor: open calls and flagged edits, each by its time, with Scarlet's note. Pressed, it opens
- * the first one still waiting. A row the editor has just decided or sent back stays there a moment with its new word,
- * then fades and leaves. Over those rows one box includes the edits Scarlet didn't flag ("Include 112 low risk edits");
- * ticked, they join Needs review's list in their place in the video, edits that play as one change on one row. Working has the rows Scarlet has, each with
- * the editor's request under it, and Done every decided row. A pass with nothing to review has one list of every edit,
- * behind See all. Once Scarlet is done, what the pass applied is one sentence above the list. A row is one line and
- * opens its edit or call in the card on the timeline, where Keep and Reject edit move on to the next that waits. A
- * request about one cut or edit that is still in the chat (`nests`) sits directly under that cut's or edit's row.
- * `aside` is what the run used, when that shows.
- */
-export function PassSummary({ projectId, thread, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, linger: heldLinger, lastOpen: heldOpen, listLoaded, onTabs, laterRequests = 0 }: { projectId: string; thread: Thread; edits: Omit<ThreadEdit, "at">[];
-  /** Hears whether the rows are under Needs review, Working and Done: Scarlet's reply then stays over them. */
-  onTabs?(tabbed: boolean): void;
-  /** Edits the editor rejected: out of the video, each keeps a row in the list of every edit, with a × and "Rejected". */
+export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejected = noRejected, keptCalls, actions, aside, list: listState, listedNeed, working, nests = noNests, spent = noSpent, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[];
+  /** Edits the editor rejected: out of the video, each keeps a row in Done, with a × and "Rejected". */
   rejected?: Omit<ThreadEdit, "at">[];
   keptCalls?: KeptCallRanges;
   actions: ChatActions; aside?: ReactNode; list: PassList; listedNeed: RefObject<Set<string>>; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
-  /** The rows just acted on and the edit last opened, held by the turn: see `ThreadResult`. */
-  linger?: ReviewLinger; lastOpen?: RefObject<string | undefined>;
-  /** True once this thread's live edit list has settled (so initial saved → located arrival won't linger rows). */
+  /** The edit last opened, held by the turn: see `ThreadResult`. */
+  lastOpen?: RefObject<string | undefined>;
+  /** The engine's list of the request's edits has come: before then a row may move only because the list arrived. */
   listLoaded?: boolean;
-  /** Newer requests below this one in the chat; an increase collapses held blank tab space. */
-  laterRequests?: number }) {
+  /** The row key whose question is currently displayed over the message box, so it lights up. */
+  askingRowKey?: string;
+  /** True when Scarlet's reply text already carries the inline jump pill at its end, so no separate link is repeated here. */
+  replyHasPill?: boolean;
+  /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
+  fallbackPill?: ReactNode }) {
   const facts = usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working });
-  const { pass, need, hasForYou, totalRows, fold, single, empty, waiting } = facts;
-  const linger = useHeldRows(heldLinger);
+  const { canUnkeep, pass, decidedCallEditKeys, need, moments, fold, single, empty, waiting } = facts;
   const [open, setOpen] = listState;
-  const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
+  // The column of edits beside the chat, where the rows are drawn.
+  const rail = useReviewRailReporter()!;
   const { timeline } = useShownCut();
   const media = useProjectStore(s => s.current?.media);
+  const fps = useProjectStore(s => s.current?.project.settings.fps);
+  const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
+  const clipsBySpot = useMemo(() => editClipIdsBySpot(threadChanges, edits, timeline), [threadChanges, edits, timeline]);
   const brollSections = useMemo(() => timeline ? continuousBrollSections(timeline, media) : undefined, [timeline, media]);
-  const [host, reveal] = useReveal(open);
-  const dock = useReviewDockStore();
-  const dockHasTabs = useDockHasTabs();
+  const editByKey = useMemo(() => new Map(edits.map(e => [editKey(e), e])), [edits]);
   const tab = tabShown(open);
-  const optionalOpen = hasForYou && open === "all";
-  // Working and Done have no low risk switch: Needs review comes back with it as it was left.
-  if (!dock && hasForYou && tab === "you") linger.lowRisk = optionalOpen;
-  useLayoutEffect(() => { onTabs?.(hasForYou); }, [hasForYou]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Low risk rows open into the list and close out of it: `low.shown` while the list still draws them.
-  const low = useLowRiskFold(host, !dock && optionalOpen && tab === "you", on => setOpen(on ? "all" : undefined), !dock && hasForYou && tab === "you");
-  // A single preview follows the open card. An explicitly opened list keeps the timeline on the whole pass.
-  const fullList = (dock ? !hasForYou : true) && open === "all" && edits.length > 0;
-  // With nothing left in the video and nothing for the editor, the rejected edits' rows are all there is: they show
-  // without a click or a tab, so a request whose only edit was rejected still says so (2026-11-23).
-  const onlyRejected = !edits.length && rejected.length > 0 && !pass && !hasForYou;
-  const listed = fullList || onlyRejected || (!!single && !hasForYou && open !== "need" && !!actions.showing && matchesEdit(actions.showing, single));
-  // The Needs review list closes only if there are no Needs review items at all.
-  useEffect(() => { if (open === "need" && !hasForYou) setOpen(undefined); }, [open, hasForYou]); // eslint-disable-line react-hooks/exhaustive-deps
-  useListOpen(actions, thread.id, fullList);
-  const editOf = new Map(edits.map(e => [editKey(e), e] as const));
-  const editIndexOf = new Map(edits.map((e, i) => [editKey(e), i + 1] as const));
-  const callIndexOf = new Map((pass?.calls ?? []).map(c => [callRowKey(c), c.index] as const));
-  const { rows, calls, entries } = passEntries(facts, { projectId, thread, edits, rejected, actions, nests },
-    // A folded pass with nothing to review has no rows to draw unless the bottom dock renders it.
-    { drawRows: hasForYou || listed || !!dock, numbers: true, backToReview: dockHasTabs || hasForYou });
-  // A row that has just left Needs review for Working or Done, or Done for Working, stays a moment where it was, with its new word.
-  if (!dock && hasForYou) {
-    const callKeys = listLoaded === false ? new Set(entries.filter(e => e.row.n > 0).map(e => e.key)) : undefined;
-    linger.track(
-      entries
-        .filter(e => e.row.n > 0 || listLoaded !== false)
-        .map(e => ({ key: e.key, place: e.place, was: e.row.was, busy: e.row.busy })),
-      optionalOpen && tab === "you",
-      tab === "done",
-      callKeys ? key => !callKeys.has(key) : undefined,
-    );
-  }
-  const heldFrom = (from: "you" | "optional" | "done") => entries.filter(e => (from === "done" ? e.place === "working" : e.place === "working" || e.place === "done") && linger.of(e.key)?.from === from);
+  // Every row is drawn in the column, where a call sent back opens from its row in Working as an edit sent back does:
+  // its card says where its revision stands, and ↑ ↓ then step through Working's rows.
+  const { entries } = passEntries(facts, { projectId, thread, edits, rejected, actions, nests },
+    { rail: { timeline, media, fps } });
   const inPlace = (place: RowPlace) => entries.filter(e => e.place === place);
-  // Every list goes by time, as its rows lead with their times (the editor's call, 2026-11-24): low risk rows open in
-  // their place among the ones that wait, and nothing else in the list moves or changes.
+  // Every list goes by time, as its rows lead with their times.
   const order: ListOrder = { numbers: false };
   const optional = inPlace("optional");
-  const lowLine = useLowRiskLine(host, optional.length, !dock && hasForYou && tab === "you");
-  // The rows that are in Needs review's list only while low risk edits are included, each marked so it can open and close.
-  const lowRows = low.shown ? [...optional, ...heldFrom("optional")] : [];
-  const lowKeys = new Set(lowRows.map(e => e.key));
-  const youBaseRows = inPlace("you").length + heldFrom("you").length;
-  const workingCount = inPlace("working").length;
-  const doneCount = inPlace("done").length;
-  const doneRows = doneCount + heldFrom("done").length;
-  useReviewTabHeight(host, {
-    enabled: !dock && hasForYou && !empty,
-    tab,
-    counts: { you: youBaseRows + lowRows.length, working: workingCount, done: doneRows },
-    youBase: youBaseRows,
-    hasLowRisk: optional.length > 0,
-    lowOpen: low.shown,
-    lowClosing: low.closing,
-    nestedCount: nests.length,
-    laterRequests,
-  });
-  // The lists on screen, top to bottom. With nothing to review there is the one list of every edit.
-  type Drawn = { id: "all" | ReviewTab; label: string; rows: Entry[] };
-  const drawn: Drawn[] = !hasForYou ? (listed ? [{ id: "all", label: "Every edit", rows: entries }] : [])
-    : tab === "you" ? [
-      // With low risk edits included they are in the one list, in their place in the video among the rows that wait.
-      { id: "you", label: pass && calls.length ? "Calls that need you" : "Edits that need you",
-        rows: inListOrder(entries.filter(e => e.place === "you" || ((e.place === "working" || e.place === "done") && linger.of(e.key)?.from === "you") || lowKeys.has(e.key)), order) },
-    ] : [{ id: tab, label: tab === "working" ? "With Scarlet" : "Decided",
-      rows: inListOrder(tab === "done" ? [...inPlace("done"), ...heldFrom("done")] : inPlace(tab), order) }];
-  if (dock) {
-    if (hasForYou) for (const e of entries) if (e.place === "you" && e.row.forYou) listedNeed.current.add(e.row.key);
-  } else {
-    for (const list of drawn) if (list.id === "you") for (const { row } of list.rows) if (row.forYou) listedNeed.current.add(row.key);
-  }
-  // Needs review opens the first waiting row on the timeline, or leaves it open if the editor is already on one.
-  const showNeeded = () => {
-    setOpen(was => was === "all" || linger.lowRisk ? "all" : undefined);
-    if (!rows.some(row => row.on && row.needs)) inListOrder(inPlace("you"), order).find(e => e.row.needs)?.row.open?.();
-  };
-  // An edit or a call opened from somewhere else (the timeline, ⌘Z) shows the tab that holds it. One opened from the
-  // list, stepped to or moved on to is in the tab shown already. The same one still open when the block is mounted
-  // anew, between the conversation and the place above the message box, leaves the tabs as they were.
-  const onEntry = hasForYou ? entries.find(e => e.row.on || e.members?.some(m => m.on)) : undefined;
+  // The column's lists, top to bottom.
+  const drawn = (["you", "optional", "working", "done"] as const).map(id => ({ id, rows: inListOrder(inPlace(id), order) }));
+  for (const list of drawn) if (list.id === "you") for (const { row } of list.rows) if (row.forYou) listedNeed.current.add(row.key);
+  // An edit or a call opened from somewhere else (the timeline, ⌘Z) shows the list that holds it: Working or Done, as
+  // Needs review and Safe edits are always on screen.
+  const onEntry = entries.find(e => e.row.on || e.members?.some(m => m.on));
   const ownOpen = useRef<string>(undefined);
   const lastOpen = heldOpen ?? ownOpen;
   const openId = onEntry?.row.id;
+  const openPlace = onEntry?.place;
   useEffect(() => {
-    if (dock) return;
+    if (listLoaded === false && !onEntry && (actions.showing || actions.listening)) return;
     const was = lastOpen.current;
     lastOpen.current = openId;
-    if (!onEntry || openId === was) return;
-    // A row still in Needs review only for the moment after it was decided is Working's or Done's.
-    const shown = tab === "you" ? onEntry.place === "you" || (onEntry.place === "optional" && optionalOpen) : onEntry.place === tab;
-    if (!shown) setOpen(onEntry.place === "you" ? linger.lowRisk ? "all" : undefined : onEntry.place === "optional" ? "all" : onEntry.place);
-  }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
-  // While the pass's calls are listed, what is outside the list comes after it.
-  const callsListed = hasForYou && !!pass && calls.length > 0;
-  // What it came to, with the link that opens every edit after it. The edits the sentence would name are said by their
-  // rows while the lists on screen have one for each of them. Low risk rows don't count: including them changes the
-  // list and nothing over it.
-  const onScreen = new Set(drawn.flatMap(list => list.rows.filter(e => list.id !== "you" || !lowKeys.has(e.key)).flatMap(entryKeys)));
-  const rowsName = dock ? (!hasForYou && open === "all") : (drawn.length > 0 && !callsListed && edits.filter(namedEdit).every(e => onScreen.has(editKey(e))));
-  const made = passMade(facts, edits, rejected, calls, working, rowsName);
+    if (!onEntry) return;
+    if (openId === was) {
+      // If an open edit returned from Working or Done to Needs review (e.g. a revision landed or Unkeep),
+      // keep the request's active section in sync so Revise and ↑ ↓ treat it as Needs review again.
+      if (tab !== "you" && (openPlace === "you" || openPlace === "optional")) setOpen(undefined);
+      return;
+    }
+    const at = openPlace;
+    const shown = tab === "you" ? at === "you" || at === "optional" : at === tab;
+    if (!shown && at) setOpen(at === "you" || at === "optional" ? undefined : at);
+  }, [openId, openPlace]); // eslint-disable-line react-hooks/exhaustive-deps
   const under = (entry: Entry) => nestsUnder(nests, entry);
-  useKeepSelectedInView(host, !dock && !empty ? selectedRowKey(drawn, nests) : undefined, ".simple-pass-list [aria-current=\"true\"]");
-  const soFar = (!!working || !!pass?.running) && !made;
-  const ownsEdit = (e: Omit<ThreadEdit, "at">) =>
-    thread.changes.some(c => c.id === e.changeId) || e.previous.some(p => thread.changes.some(c => c.id === p.changeId));
-  const dockRowOf = (r: PassRow, rowNests: readonly Nest[], extra?: { more?: string; moment?: string }): DockRow => {
-    const callIdx = callIndexOf.get(r.key);
-    const edit = editOf.get(r.key);
+  // Report structured rows to the unified edits column so every section sorts by video time and combines
+  // cross-request edits touching the same clip or stretch.
+  const railRows: RailRow[] | undefined = empty ? undefined : entries.map((entry): RailRow => {
+    const { row, members: entryMembers, more, moment: momentKey, unfolded: momentOpen, place } = entry;
+    const isCall = row.n > 0;
+    const singleEdit = !isCall && !row.rejected && !row.onlyForYou && !momentKey ? editByKey.get(row.key) : undefined;
+    const momentEdits = momentKey ? moments.find(m => m.key === momentKey)?.edits : undefined;
+    const rowEdits = momentEdits ?? (singleEdit ? [singleEdit] : []);
+    const railMembers: RailEditMember[] = rowEdits.map(e => ({
+      threadId: thread.id,
+      edit: e,
+      canUnkeep: !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(editKey(e))),
+    }));
+    const spotClips = singleEdit ? clipsBySpot.get(editKey(singleEdit)) : undefined;
+    const brollSection = singleEdit?.kind === "broll" && brollSections
+      ? brollSectionForEdit(brollSections, singleEdit.range, [...(spotClips?.overlayClipIds ?? []), ...(spotClips?.clipIds ?? [])])
+      : undefined;
+    const combinable = !!singleEdit && !singleEdit.beforeCut && (singleEdit as ThreadEdit).at === undefined
+      && singleEdit.kind !== "cut" && !singleEdit.marker && railMembers.length > 0;
+    const rowNests = under(entry);
+    // A row whose request has stopped to ask the editor counts, flagged or not, as `waitingPassRows` and `ThreadResult` count it.
+    const countsAsNeed = row.needs || row.asks;
+    const hasNeedNest = rowNests.some(n => !!n.needs);
+    const tipText = row.tip?.tip ?? (momentKey && row.title ? row.title : row.label);
+    const tipMeta = row.tip?.meta;
+    const tipDetail = row.tip ? row.tip.detail : (!momentKey && row.title && row.title !== row.label ? row.title : undefined);
+    const subRows: RailSubRow[] | undefined = more && momentKey && entryMembers ? entryMembers.map(m => ({
+      key: m.key, label: m.label, title: m.title, tipMeta: m.tip?.meta, tipDetail: m.tip?.detail, value: m.value, word: m.word, decided: m.decided, needs: m.needs,
+      asks: m.asks, busy: m.busy, revised: m.revised, version: m.version, spent: spent.get(m.key), on: m.on,
+      mark: m.mark, hover: m.hover, open: m.open, unkeep: m.unkeep, unkeepTip: m.unkeepTip,
+      nests: nests.filter(nest => nest.key === m.key && m.key !== row.key),
+    })) : undefined;
     return {
-      key: `${thread.id}/${r.key}`,
-      rawKey: r.key,
+      key: row.key,
+      was: row.was,
       threadId: thread.id,
-      id: `${thread.id}/${r.id}`,
-      was: r.was?.map(w => `${thread.id}/${w}`),
-      at: r.at,
-      displayAt: r.displayAt,
-      mark: r.mark,
-      hover: r.hover,
-      label: r.label,
-      n: r.n,
-      num: r.num,
-      decision: r.decision,
-      value: r.value,
-      word: r.word,
-      revised: r.revised,
-      rejected: r.rejected,
-      skipped: r.skipped,
-      forYou: r.forYou,
-      busy: r.busy,
-      pending: r.pending,
-      needs: r.needs,
-      asks: r.asks,
-      decided: r.decided,
-      version: r.version,
-      fresh: r.fresh,
-      title: r.title || r.label,
-      ariaLabel: extra?.more ? `${clockLabel(r.displayAt)} ${r.label}, ${extra.more.replace("+ ", "and ")}` : r.rejected ? `${clockLabel(r.displayAt)} ${r.label}, rejected` : undefined,
-      on: r.on,
-      open: r.open,
-      stepOpen: r.open ?? (callIdx !== undefined && pass ? () => pass.openCall(callIdx) : undefined),
-      unkeep: r.unkeep,
-      unkeepTip: r.unkeepTip,
-      spent: spent.get(r.key),
-      dataLogControl: "open-pass-item",
-      dataLogLabel: extra?.moment ? "Moment" : "Pass item",
-      callIndex: callIdx,
-      edit,
-      editKind: edit?.kind,
-      stretch: edit?.range,
-      brollSectionId: edit?.kind === "broll" && brollSections ? (brollSectionForEdit(brollSections, edit.range)?.id ?? null) : undefined,
-      owns: edit ? ownsEdit(edit) : undefined,
-      editOrder: editIndexOf.has(r.key) ? { index: editIndexOf.get(r.key)!, of: edits.length } : undefined,
+      threadOrder,
+      at: entry.at,
+      displayAt: row.displayAt,
+      mark: row.mark,
+      hover: row.hover,
+      place,
+      label: row.label,
+      rawLabel: singleEdit?.label,
+      editKind: singleEdit?.kind,
+      stretch: singleEdit?.range,
+      clipIds: spotClips?.clipIds,
+      overlayClipIds: spotClips?.overlayClipIds,
+      brollSectionId: singleEdit?.kind === "broll" && brollSections ? (brollSection?.id ?? null) : undefined,
+      brollSectionRange: brollSection?.range,
+      combinable,
+      value: row.value,
+      word: row.word,
+      ...(row.workingStatus && { workingStatus: row.workingStatus }),
+      ...(row.workingTaskId && { workingTaskIds: [row.workingTaskId] }),
+      ...(row.workingRunId && { workingRunId: row.workingRunId }),
+      ...(row.isCardAction && { isCardAction: true }),
+      decision: row.decision,
+      needs: row.needs,
+      asks: row.asks,
+      isAskingCurrent: !!askingRowKey && askingRowKey === row.key,
+      pending: row.pending,
+      busy: row.busy,
+      revised: row.revised,
+      decided: row.decided,
+      rejected: row.rejected,
+      skipped: row.skipped,
+      countsAsNeed,
+      hasNeedNest,
+      isCall,
+      isMarker: !!singleEdit?.marker,
+      on: row.on,
+      version: row.version,
+      fresh: row.fresh,
+      spent: spent.get(row.key),
+      tipText,
+      tipMeta,
+      tipDetail,
+      logControl: "open-pass-item",
+      logLabel: momentKey ? "Moment" : "Pass item",
+      open: row.open,
+      members: railMembers,
+      unkeepCall: isCall ? row.unkeep : undefined,
+      unkeepTip: row.unkeepTip,
+      hadCheck: rowEdits.some(e => !!e.check),
       nests: rowNests,
+      ...(subRows && momentKey && more && { moment: { key: momentKey, more, unfolded: !!momentOpen, toggle: () => fold(momentKey), subRows } }),
+      callIndex: row.callIndex,
+      editRef: singleEdit,
     };
-  };
-  const dockEntries: DockEntry[] = !dock || empty ? [] : entries.map(entry => ({
-    key: `${thread.id}/${entry.key}`,
-    threadId: thread.id,
-    row: dockRowOf(entry.row, under(entry), { more: entry.more, moment: entry.moment }),
-    members: entry.members?.map(m => dockRowOf(m, nests.filter(nest => nest.key === m.key && m.key !== entry.row.key))),
-    more: entry.more,
-    moment: entry.moment,
-    unfolded: entry.unfolded,
-    onToggleMoment: entry.moment ? () => fold(entry.moment!) : undefined,
-    place: entry.place,
-    at: entry.at,
-    num: entry.num,
-    isPass: true,
-  }));
-  const singleOpen = !!single && ownsEdit(single) && !hasForYou && !dockHasTabs && open !== "need" && !!actions.showing && matchesEdit(actions.showing, single);
-  const allRowsCount = totalRows + rejected.length;
-  useLayoutEffect(() => {
-    if (!dock) return;
-    if (empty) { dock.report(thread.id); return; }
-    dock.report(thread.id, {
-      threadId: thread.id,
-      isPass: true,
-      hasCalls: !!pass && calls.length > 0,
-      hasForYou,
-      need,
-      entries: dockEntries,
-      allOpen: !hasForYou && open === "all" && edits.length > 0,
-      allLabel: allRowsCount === 2 ? "See both" : "See all",
-      soFar,
-      onCloseAll: () => setOpen(undefined),
-      onlyRejected,
-      singleOpen,
-      onCloseSingle: () => actions.stopShowing(),
-      listLoaded,
-      passApplying: !!(waiting && pass?.deciding),
-      passError: pass?.error || undefined,
-      onRetryPass: waiting && !pass?.deciding ? pass?.apply : undefined,
-      onRowHover: (mark, hover) => actions.lightMark(mark, hover),
+  });
+  useEffect(() => {
+    rail.report(thread.id, empty ? undefined : {
+      you: need, optional: optional.length, working: inPlace("working").length, done: inPlace("done").length,
+      threadOrder, rows: railRows, edits, listLoaded,
     });
   });
-  useLayoutEffect(() => () => dock?.report(thread.id), [dock, thread.id]);
+  useEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
   if (empty) return null;
-  // A request whose row is under a tab is drawn there, under that row, and nowhere else. One about a cut or edit with
+  // A request whose row is under a list is drawn there, under that row, and nowhere else. One about a cut or edit with
   // no row at all still shows, under what the pass made.
-  const placed = new Set((dock ? (dockHasTabs || listed ? entries : []) : hasForYou ? entries : drawn.flatMap(list => list.rows)).flatMap(entryKeys));
-  const pastHour = drawn.some(list => list.rows.some(({ row }) => clockLabel(row.displayAt).length > 5));
-  const rowList = ({ id, label, rows: list }: Drawn) => {
-    // Every list leads with each row's time and keeps its version and amount: the time is bold amber on a tint while
-    // the row needs the editor, and a decided row is ticked. A pass's rows lead with times while it waits too, never
-    // its numbers, so including the low risk edits changes nothing about the rows that wait (the editor's call,
-    // 2026-11-24), and nothing anywhere goes by a number. A list widens its time column for all its
-    // rows once one on screen is past an hour ("1:02:07").
-    return <ol key={id} className={pastHour ? "simple-pass-list has-hours" : "simple-pass-list"} aria-label={label}>
-      {list.map(entry => {
-        const { row, members, more, moment, unfolded: open } = entry;
-        // Under the tabs a decided row says how it was decided; the list of every edit keeps its amount, ticked.
-        const value = id === "all" ? row.value : row.decision ?? row.value;
-        // Only rows leaving the list currently shown fade out: a row looked at in Working or Done meanwhile is where it belongs.
-        const heldRow = linger.of(entry.key);
-        const lingeringHere = !!heldRow && (id === "you" ? heldRow.from === "you" || heldRow.from === "optional" : id === heldRow.from);
-        const lingerKind = lingeringHere ? (entry.place === "working" ? "working" : (row.decided || row.rejected || row.skipped) ? "done" : undefined) : undefined;
-        const workingState = row.pending && !row.asks ? (row.busy ? "busy" : "pending") : undefined;
-        const spinning = workingState === "busy" || (lingerKind === "working" && workingState === "pending" && !paused);
-        const leaving = !!heldRow?.leaving && lingeringHere;
-        const canUnkeepRow = !!row.unkeep && !leaving && !lingeringHere;
-        return <li key={row.key} className={[leaving && "is-leaving", canUnkeepRow && "has-unkeep"].filter(Boolean).join(" ") || undefined}
-          data-low-risk={id === "you" && lowKeys.has(entry.key) ? "" : undefined}
-          data-lingering={lingerKind}
-          data-working={workingState}
-          data-paused={workingState === "pending" && paused ? "" : undefined}><button type="button" className={[row.on && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ") || undefined} aria-current={row.on || undefined}
-          data-log-control="open-pass-item" data-log-label={moment ? "Moment" : "Pass item"} disabled={!row.open} title={row.title || row.label} onClick={letGo(() => row.open?.())}
-          aria-label={more ? `${clockLabel(row.displayAt)} ${row.label}, ${more.replace("+ ", "and ")}` : row.rejected ? `${clockLabel(row.displayAt)} ${row.label}, rejected` : undefined}
-          onPointerEnter={() => actions.lightMark(row.mark, row.hover)} onPointerLeave={() => actions.lightMark()}>
-          <span className={row.needs || row.asks ? "simple-pass-time is-need" : "simple-pass-time"}>{clockLabel(row.displayAt)}{(row.needs || row.asks) && <span>, needs you</span>}</span>
-          <span className="simple-pass-label">{(row.rejected || row.skipped) && <RejectedMark />}{row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}{spinning && <span className="simple-pass-spin" aria-hidden="true" />}<span className="simple-pass-words">{row.label}</span>
-            {row.version > 0 && <EditVersion n={row.version} hover={spent.get(row.key)} />}{row.fresh && <small className="edit-version is-new">New</small>}
-            {/* What else the moment holds, which unfolds its edits under the row and folds them again. */}
-            {more && moment && <span className="simple-pass-more" aria-expanded={!!open} title={open ? "Hide its edits" : "Show its edits"}
-              onClick={e => { e.stopPropagation(); fold(moment); }}>{more}</span>}</span>
-          {/* The word a row ends on (v2, Kept, Revising…) says on hover what the requests about its cut or edit took:
-              their time and tokens, nothing else. The rest of the row keeps the row's own hover. */}
-          {/* Every row ends on a word (2026-11-21, the editor's ask): where it stands once it has moved, or else what it is. */}
-          {/* One whose request stopped to ask the editor something says Needs your answer, in amber and still: it is their turn. */}
-          {!row.word && value && <span className={row.asks ? "simple-pass-value is-need" : row.busy ? "simple-pass-value working-text" : "simple-pass-value"} title={spent.get(row.key)}>{value}</span>}
-          {/* An applied edit sent back, or come back revised, ends on that word in place of its amount: quiet while
-              Scarlet is on it, amber once it is back and waits on the editor. One word a row, on the row's own line. */}
-          {row.word && <span className={`simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy ? " working-text" : ""}`} title={spent.get(row.key)}>{row.word}</span>}
-        </button>
-        {canUnkeepRow && <span className="simple-row-unkeep"
-          onPointerEnter={() => actions.lightMark(row.mark, row.hover)} onPointerLeave={() => actions.lightMark()}>
-          <button type="button" className="simple-unkeep" data-log-control="unkeep-edit"
-            aria-label={`Unkeep ${row.label}`} title={row.unkeepTip ?? "Unkeep"}
-            onClick={letGo(() => row.unkeep!())}>Unkeep</button>
-        </span>}
-        {under(entry).map(nest => nest.node)}
-        {open && members && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
-          {members.map(m => <li key={m.key} className={m.unkeep ? "has-unkeep" : undefined} data-working={m.busy && !m.asks ? "busy" : undefined}><button type="button" className={m.on ? "is-on" : m.decided ? "is-decided" : undefined} aria-current={m.on || undefined}
-            data-log-control="open-pass-item" data-log-label="Edit in a moment" disabled={!m.open} title={m.title || m.label} onClick={letGo(() => m.open?.())}
-            onPointerEnter={() => actions.lightMark(m.mark, m.hover)} onPointerLeave={() => actions.lightMark()}>
-            <span className="simple-pass-label">{m.decided && !m.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}{m.busy && !m.asks && <span className="simple-pass-spin" aria-hidden="true" />}<span className="simple-pass-words">{m.label}</span>
-              {m.version > 0 && <EditVersion n={m.version} hover={spent.get(m.key)} />}</span>
-            {m.value && !m.word && <span className={m.busy && !m.word ? "simple-pass-value working-text" : "simple-pass-value"} title={spent.get(m.key)}>{m.value}</span>}
-            {m.word && <span className={`simple-pass-check${m.revised || m.asks ? "" : " is-kept"}${m.busy ? " working-text" : ""}`} title={spent.get(m.key)}>{m.word}</span>}
-          </button>
-          {m.unkeep && <span className="simple-row-unkeep"
-            onPointerEnter={() => actions.lightMark(m.mark, m.hover)} onPointerLeave={() => actions.lightMark()}>
-            <button type="button" className="simple-unkeep" data-log-control="unkeep-edit"
-              aria-label={`Unkeep ${m.label}`} title={m.unkeepTip ?? "Unkeep"}
-              onClick={letGo(() => m.unkeep!())}>Unkeep</button>
-          </span>}{nests.filter(nest => nest.key === m.key && m.key !== row.key).map(nest => nest.node)}</li>)}
-        </ol>}</li>;
-      })}
-    </ol>;
-  };
-  // The full list includes the pass's calls. A pass with no applied edits has only the calls to show.
-  const canSeeAll = edits.length > 0;
-  const revealList = dock ? () => dock.requestReveal() : reveal;
-  const seeProps = { thread, actions, single, rows: totalRows + rejected.length, count: totalRows, soFar, list: listState, reveal: revealList };
-  const seeEvery = dock && dockHasTabs
-    ? (single && canSeeAll ? <EditResultLink {...seeProps} place="inline" />
-      : null)
-    : !hasForYou && canSeeAll && <EditResultLink {...seeProps} place="inline" />;
-  const seeTab = !dock && !hasForYou && canSeeAll && <EditResultLink {...seeProps} place="tab" />;
-  const tabs = !dock && hasForYou && <ReviewListTabs need={need} working={inPlace("working").length} done={inPlace("done").length} list={listState} reveal={reveal} showNeeded={showNeeded} />;
-  const outsideList = <>
+  const placed = new Set(entries.flatMap(entryKeys));
+  // When Scarlet's reply carries the inline jump pill, skip repeating See edit here; otherwise show the pill or See edit.
+  const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={listState} /> : null));
+  // The column lists and counts what the pass made, so the chat adds no line of counts under Scarlet's reply (the
+  // editor took it out on 2026-11-28); a request's one edit keeps its See edit link.
+  return <div className="simple-pass" role="group" aria-label="Dialogue pass" data-thread={thread.id}>
     {/* A request about a cut or edit that has no row still shows, under what the pass made. */}
     {nests.filter(nest => !placed.has(nest.key)).map(nest => nest.node)}
     <div className="simple-pass-line req-row">
-      {!made && seeEvery}
+      {seeEvery}
       {/* The pass goes in once its calls are decided and Scarlet finishes checking. */}
-      {!dock && waiting && pass?.deciding && <span className="simple-pass-ok">Applying…</span>}
+      {waiting && pass?.deciding && <span className="simple-pass-ok">Applying…</span>}
       <span className="req-right">{aside}</span>
     </div>
-  </>;
-  if (dock) {
-    return <div ref={host} className="simple-pass">
-      {made && <Made parts={made} link={seeEvery} />}
-      {outsideList}
-    </div>;
-  }
-  return <div ref={host} className="simple-pass" role="group" aria-label="Dialogue pass">
-    {made && <Made parts={made} link={seeEvery} />}
-    {!callsListed && outsideList}
-    {seeTab}
-    {tabs}
-    {/* Over Needs review's rows, the edits Scarlet didn't flag are one line: a switch that includes them. */}
-    {lowLine && <LowRisk count={lowLine.count} on={optionalOpen} onToggle={low.toggle} leaving={lowLine.leaving} />}
-    {drawn.map(list => <Fragment key={list.id}>
-      {list.rows.length > 0 ? rowList(list) : list.id !== "all" && <p className="simple-review-empty">{EMPTY_TAB[list.id]}</p>}
-    </Fragment>)}
-    {callsListed && outsideList}
-    {/* Only a failed apply offers Retry, after the reason, whichever list is on screen. */}
+    {/* Only a failed apply offers Retry, after the reason. */}
     {pass?.error && <p className="simple-error" role="alert">{pass.error}
       {waiting && !pass.deciding && <button type="button" className="simple-link req-recover" onClick={pass.apply}>Retry</button>}</p>}
   </div>;
 }
 
 /**
- * What any other request made, as the rows of its block: one sentence, then a link that opens the edits themselves,
- * each by its time. Edits of one name that overlap exactly are one edit. Once Scarlet flagged one, the rows
- * sit under three tabs, as a pass's do: Needs review lists the flagged edits
- * not yet decided and counts them, with the edits Scarlet didn't flag behind one line under them ("3 optional");
- * Working has the ones sent back, each with its request under its row; Done has the ones kept or rejected. A row just
- * decided or sent back stays in Needs review a moment with its new word, then fades and leaves. A request about an edit
- * that is still in the chat (`nests`) sits directly under that edit's row.
+ * What any other request made, as its block in the chat: See edit when it made one with no reply pill, and a request
+ * about an edit with no row (`nests`). Its rows are in the column of edits, as a pass's are: Needs review lists the
+ * flagged edits not yet decided, Safe edits the ones Scarlet didn't flag, Working the ones sent back and Done the ones
+ * kept or rejected. Edits of one name that overlap exactly are one row.
  */
-export function ThreadResult({ projectId, thread, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, wasShowing: heldShowing, linger: heldLinger, lastOpen: heldOpen, listLoaded, onTabs, laterRequests = 0 }: { projectId: string; thread: Thread; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
-  /** Hears whether the rows are under Needs review, Working and Done: Scarlet's reply then stays over them. */
-  onTabs?(tabbed: boolean): void;
+export function ThreadResult({ projectId, thread, threadOrder = 0, edits, rejected, actions, aside, working, nests = noNests, spent = noSpent, list, listedNeed, lastOpen: heldOpen, listLoaded, askingRowKey, replyHasPill, fallbackPill }: { projectId: string; thread: Thread; threadOrder?: number; edits: Omit<ThreadEdit, "at">[]; rejected?: Omit<ThreadEdit, "at">[]; actions: ChatActions;
   aside?: ReactNode; working?: boolean; nests?: readonly Nest[]; spent?: Spent;
-  /** Which list is open and what Needs review has listed, held by the turn: the block is mounted anew when it moves
-   *  between the conversation and the place above the message box, and a list the editor opened must not close then,
-   *  nor turn into another. `wasShowing` is whether one of the edits was open when the block last drew, `lastOpen`
-   *  which, and `linger` the rows just decided or sent back, which stay in Needs review a moment. */
-  list: PassList; listedNeed: RefObject<Set<string>>; wasShowing?: RefObject<boolean>; linger?: ReviewLinger; lastOpen?: RefObject<string | undefined>;
-  /** True once this thread's live edit list has settled (so initial saved → located arrival won't linger rows). */
+  /** Which list is open, what Needs review has listed, and the edit last opened, held by the turn. */
+  list: PassList; listedNeed: RefObject<Set<string>>; lastOpen?: RefObject<string | undefined>;
+  /** The engine's list of the request's edits has come: see `PassSummary`. */
   listLoaded?: boolean;
-  /** Newer requests below this one in the chat; an increase collapses held blank tab space. */
-  laterRequests?: number }) {
+  /** The row key whose question is currently displayed over the message box, so it lights up. */
+  askingRowKey?: string;
+  /** True when Scarlet's reply text already carries the inline jump pill at its end. */
+  replyHasPill?: boolean;
+  /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
+  fallbackPill?: ReactNode }) {
   const facts = useThreadFacts({ projectId, thread, edits, rejected, actions });
+  const modelAt = useWorkingModel();
+  const handedOffAt = useHandedOffModel();
+  const activeTaskEvents = useProjectStore(useShallow(s => Object.fromEntries(thread.tasks.flatMap(t => {
+    if (!isWorking(t.state)) return [];
+    const own = s.current?.taskEvents[t.id];
+    return own ? [[t.id, own] as const] : [];
+  }))));
+  const taskById = useMemo(() => new Map(thread.tasks.map(t => [t.id, t])), [thread.tasks]);
   const { reviewed, canUnkeep, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
-  const { timeline } = useShownCut();
-  const linger = useHeldRows(heldLinger);
   const [open, setOpen] = list;
-  const [host, reveal] = useReveal(open);
-  const dock = useReviewDockStore();
-  const dockHasTabs = useDockHasTabs();
-  const isForYou = (e: Omit<ThreadEdit, "at">) => e.rejected ? (!!e.wasCheck || listedBefore(listedNeed.current, e)) : !!e.check;
-  const flagged = useMemo(() => edits.filter(e => e.check && !reviewed(e) && !revising(e)), [edits, reviewed, revising]);
-  const forYouGroups = groups.filter(group => group.members.some(m => isForYou(m.edit)));
-  const forYouRejected = gone.filter(isForYou);
-  // Whether the request has anything for the editor to review, now or decided: it then has the three tabs.
-  const hasForYou = forYouGroups.length > 0 || forYouRejected.length > 0;
+  const rail = useReviewRailReporter()!;
+  const { timeline } = useShownCut();
+  const media = useProjectStore(s => s.current?.media);
+  const fps = useProjectStore(s => s.current?.project.settings.fps);
+  const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
+  const clipsBySpot = useMemo(() => editClipIdsBySpot(threadChanges, edits, timeline), [threadChanges, edits, timeline]);
   const tab = tabShown(open);
-  const optionalOpen = hasForYou && open === "all";
-  // Working and Done have no low risk switch: Needs review comes back with it as it was left.
-  if (!dock && hasForYou && tab === "you") linger.lowRisk = optionalOpen;
-  useLayoutEffect(() => { onTabs?.(hasForYou); }, [hasForYou]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Low risk rows open into the list and close out of it: `low.shown` while the list still draws them.
-  const low = useLowRiskFold(host, !dock && optionalOpen && tab === "you", on => setOpen(on ? "all" : undefined), !dock && hasForYou && tab === "you");
-  // Each row's tab, with nothing to review only for the bottom dock.
-  const { rowOf, placeOf, tracked } = threadRowPlaces(facts, nests, hasForYou || !!dock);
-  // A row that has just left Needs review for Working or Done, or Done for Working, stays a moment where it was, with its new word.
-  if (!dock && hasForYou) {
-    linger.track(
-      listLoaded === false ? [] : tracked,
-      optionalOpen && tab === "you",
-      tab === "done",
-      listLoaded === false ? () => true : undefined,
-    );
-  }
+  // Each row's list. Working and Done are right below, so a decided or sent-back edit moves there at once.
+  const { rowOf, placeOf, tracked } = threadRowPlaces(facts, nests);
   const place = (e: Omit<ThreadEdit, "at">) => placeOf.get(rowOf.get(editKey(e)) ?? "");
-  const held = (e: Omit<ThreadEdit, "at">) => {
-    const at = place(e);
-    const h = at === "working" || at === "done" ? linger.of(rowOf.get(editKey(e)) ?? "") : undefined;
-    return h && (h.from !== "done" || at === "working") ? h : undefined;
-  };
-  const inYou = (e: Omit<ThreadEdit, "at">) => place(e) === "you" || held(e)?.from === "you";
-  const inOptional = (e: Omit<ThreadEdit, "at">) => place(e) === "optional" || held(e)?.from === "optional";
-  const inDone = (e: Omit<ThreadEdit, "at">) => place(e) === "done" || held(e)?.from === "done";
   const countOf = (at: RowPlace) => tracked.filter(row => row.place === at).length;
-  const some = (only: (e: Omit<ThreadEdit, "at">) => boolean) => edits.some(only) || gone.some(only);
-  // Needs review's one list: what waits, and with low risk edits included those too, each in its place in the video.
-  const lowRow = (e: Omit<ThreadEdit, "at">) => low.shown && !inYou(e) && inOptional(e);
-  const optionalCount = countOf("optional");
-  const lowLine = useLowRiskLine(host, optionalCount, !dock && hasForYou && tab === "you");
-  const forYouList = (e: Omit<ThreadEdit, "at">) => inYou(e) || lowRow(e);
-  const youBaseCount = countOf("you") + tracked.filter(row => (row.place === "working" || row.place === "done") && linger.of(row.key)?.from === "you").length;
-  const lowShownCount = low.shown ? optionalCount + tracked.filter(row => (row.place === "working" || row.place === "done") && linger.of(row.key)?.from === "optional").length : 0;
-  const doneShownCount = countOf("done") + tracked.filter(row => row.place === "working" && linger.of(row.key)?.from === "done").length;
-  useReviewTabHeight(host, {
-    enabled: !dock && hasForYou,
-    tab,
-    counts: { you: youBaseCount + lowShownCount, working: countOf("working"), done: doneShownCount },
-    youBase: youBaseCount,
-    hasLowRisk: optionalCount > 0,
-    lowOpen: low.shown,
-    lowClosing: low.closing,
-    nestedCount: nests.length,
-    laterRequests,
-  });
-  // Every edit belongs to Needs review: Needs review already lists them all.
-  const allForYou = hasForYou && forYouGroups.length === groups.length && forYouRejected.length === gone.length;
   const single = !working && groups.length === 1 ? shownEdit ?? edits[0] : undefined;
-  const showingInList = !!shownEdit && (!single || allForYou);
-  // With nothing to review, an edit opened on the timeline opens the list of every edit. Only an edit the editor has
-  // just opened does that. The same edit still open when its request moves between the conversation and the place
-  // above the message box, mounted anew, leaves the lists as they were.
-  const ownShowing = useRef(false);
-  const wasShowing = heldShowing ?? ownShowing;
-  useEffect(() => {
-    if (!hasForYou && showingInList && !wasShowing.current) setOpen("all");
-    wasShowing.current = showingInList;
-  }, [showingInList]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Under the tabs, an edit opened from somewhere else (the timeline, ⌘Z) shows the tab that holds it: Needs review for one
-  // that waits, with low risk edits included for one Scarlet didn't flag, Working for one sent back, Done for one
-  // decided. One opened from the list, stepped to or moved on to is in the tab shown already.
+  // An edit opened from somewhere else (the timeline, ⌘Z) shows the list that holds it: Needs review for one that
+  // waits, Working for one sent back, Done for one decided. One opened from the list, stepped to or moved on to is in
+  // the list shown already.
   const ownOpen = useRef<string>(undefined);
   const lastOpen = heldOpen ?? ownOpen;
+  const openPlace = openEdit ? place(openEdit) : undefined;
   useEffect(() => {
-    if (dock) return;
+    if (listLoaded === false && !openEdit && showing) return;
     const was = lastOpen.current;
     lastOpen.current = openId;
-    if (!hasForYou || !openEdit || openId === was) return;
-    const at = place(openEdit);
-    // A row still in Needs review only for the moment after it was decided is Working's or Done's.
-    const shown = tab === "you" ? at === "you" || (at === "optional" && optionalOpen) : at === tab;
-    if (shown) { if (at === "you") setOpen(o => o ?? "need"); }
-    else if (at) setOpen(at === "you" ? linger.lowRisk ? "all" : "need" : at === "optional" ? "all" : at);
-  }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The Needs review list closes only if there are no Needs review items at all.
-  useEffect(() => { if (open === "need" && !hasForYou) setOpen(undefined); }, [open, hasForYou]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (hasForYou && (dock || tab === "you")) {
-    for (const edit of edits) if (inYou(edit)) listedNeed.current.add(editKey(edit));
-    for (const edit of gone) if (inYou(edit)) listedNeed.current.add(editKey(edit));
-  }
-  // With nothing left in the video and nothing for the editor, the rejected edits' rows are all there is: they show
-  // without a click or a tab, so a request whose only edit was rejected still says so (2026-11-23).
-  const onlyRejected = !edits.length && gone.length > 0 && !hasForYou;
-  const showsList = hasForYou || open === "all" || onlyRejected || (!!single && !!shownEdit);
-  // The edits the sentence would name are said by their rows while the lists on screen have one for each of them.
-  // Low risk rows don't count: including them changes the list and nothing over it.
-  const rowsName = dock
-    ? (!hasForYou && open === "all")
-    : (hasForYou ? edits.every(e => e.beforeCut || e.marker || e.elsewhere || (tab === "you" ? inYou(e) : tab === "done" ? inDone(e) : place(e) === tab)) : open === "all");
-  const made = useMemo(() => {
-    if (working) return undefined;
-    const said = madeSentence(edits, lengthLabel, false, rowsName);
-    // A request that only flagged an edit another one made has made nothing to say.
-    return said.length ? said : undefined;
-  }, [working, edits, rowsName]);
-  // Edits that are one row have their requests under that row. Under the tabs a
-  // request whose row is under any of them is drawn there and nowhere else; with one list, every row it shows counts.
-  const listed = new Set(dock ? (dockHasTabs || showsList ? [...edits, ...gone].map(editKey) : []) : hasForYou ? rowOf.keys() : showsList ? [...edits, ...gone].map(editKey) : []);
-  const canSeeAll = open === "all" || edits.length > 0;
-  const soFar = !!working && !made;
-  const revealList = dock ? () => dock.requestReveal() : reveal;
-  const seeProps = { thread, actions, single, rows: groups.length + gone.length, count: groups.length, soFar, list, reveal: revealList };
-  const seeEvery = dock && dockHasTabs
-    ? (single && canSeeAll ? <EditResultLink {...seeProps} place="inline" />
-      : null)
-    : !hasForYou && canSeeAll && <EditResultLink {...seeProps} place="inline" />;
-  const seeTab = !dock && !hasForYou && canSeeAll && <EditResultLink {...seeProps} place="tab" />;
-
-  const ownsEdit = (e: Omit<ThreadEdit, "at">) =>
-    thread.changes.some(c => c.id === e.changeId) || e.previous.some(p => thread.changes.some(c => c.id === p.changeId));
-  // Build normalized rows for the fixed bottom review dock so every edit (and rejected edit) appears in order.
-  const dockEntries: DockEntry[] = [];
-  if (dock && (edits.length > 0 || gone.length > 0)) {
-    const openIdx = showing?.rejected ? -1 : showing ? edits.findIndex(e => matchesEdit(showing, e)) : -1;
-    const order = listPlaces(thread, edits, gone);
-    const groupRows = groups.map(({ members, continuousBroll }) => {
-      const shown = members.find(m => m.i === openIdx) ?? members.find(m => asksEditor(revising(m.edit))) ?? members.find(m => !!m.edit.check && !reviewed(m.edit) && !revising(m.edit)) ?? members[0]!;
-      const needsCount = members.filter(m => !!m.edit.check && !reviewed(m.edit) && !revising(m.edit)).length;
-      const allKept = members.every(m => reviewed(m.edit));
-      const unkeepRefs = allKept ? members.filter(m => !m.edit.marker && canUnkeep(m.edit)).map(m => m.edit) : [];
-      const groupEdits = members.map(m => m.edit);
-      const rowNests = members.flatMap(m => nests.filter(nest => nest.key === editKey(m.edit)));
-      const took = members.map(m => spent.get(editKey(m.edit))).find(Boolean);
-      const was = members.flatMap(m => m.edit.previous.map(editKey));
-      const stretch = {
-        start: Math.min(...groupEdits.map(e => e.range.start)),
-        end: Math.max(...groupEdits.map(e => e.range.end)),
-      };
-      return {
-        edit: shown.edit,
-        i: shown.i,
-        first: members[0]!.i,
-        places: members.length,
-        continuousBroll,
-        stretch,
-        maxVersion: Math.max(0, ...groupEdits.map(editVersion)),
-        needs: needsCount,
-        allKept,
-        unkeepRefs,
-        groupEdits,
-        rowNests,
-        took,
-        was,
-        firstKey: editKey(members[0]!.edit),
-      };
-    });
-    const firstOf = (idx: number) => groupRows[idx]?.first ?? Infinity;
-    const pushGone = (from: number, to: number) => {
-      for (const e of order.gone) {
-        const slot = order.slot(e);
-        if (slot <= from || slot > to) continue;
-        const at = (e as ThreadEdit).at ?? e.range.start;
-        const rawKey = editKey(e);
-        const on = !!showing && (matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing));
-        dockEntries.push({
-          key: `${thread.id}/${rawKey}`,
-          threadId: thread.id,
-          place: "done",
-          at,
-          isPass: false,
-          row: {
-            key: `${thread.id}/${rawKey}`,
-            rawKey,
-            threadId: thread.id,
-            id: `${thread.id}/${editKey(e.previous[0] ?? e)}`,
-            was: e.previous.map(w => `${thread.id}/${editKey(w)}`),
-            at,
-            displayAt: at,
-            mark: undefined,
-            hover: { threadId: thread.id, editKey: rawKey },
-            label: e.label,
-            n: 0,
-            decision: "Rejected",
-            value: "Rejected",
-            revised: false,
-            rejected: true,
-            skipped: false,
-            forYou: isForYou(e),
-            busy: false,
-            pending: false,
-            needs: false,
-            asks: false,
-            decided: false,
-            version: 0,
-            fresh: false,
-            title: undefined,
-            ariaLabel: `${clockLabel(at)} ${e.label}, rejected`,
-            on,
-            open: () => actions.openEdit(thread, e),
-            stepOpen: () => actions.openEdit(thread, e),
-            spent: spent.get(rawKey),
-            dataLogControl: "open-edit",
-            dataLogLabel: "Edit",
-            edit: e,
-            nests: nests.filter(nest => nest.key === rawKey),
-          },
-        });
+    if (!openEdit) return;
+    if (openId === was) {
+      if (tab !== "you" && (openPlace === "you" || openPlace === "optional")) {
+        setOpen(openPlace === "you" ? "need" : undefined);
       }
-    };
-    pushGone(-1, firstOf(0));
-    groupRows.forEach(({ edit, i, places, continuousBroll, stretch, maxVersion, needs: needCount, allKept, unkeepRefs, groupEdits, rowNests, took, was, firstKey }, atIdx) => {
-      const rawKey = firstKey;
-      const on = i === openIdx;
-      const isKept = places > 1 ? allKept : reviewed(edit);
-      const revisingNow = revising(edit), isRevising = !!revisingNow;
-      const busy = !!revisingNow && isWorking(revisingNow.state);
-      const statusWord = revisionWord(revisingNow, { rejecting: rejecting(edit), adding: adding(edit), nextQueuedId: actions.nextQueuedId });
-      const asksNow = asksEditor(revisingNow);
-      const version = continuousBroll ? maxVersion : editVersion(edit);
-      const decided = isKept && !isRevising;
-      const value = continuousBroll
-        ? "B-roll"
-        : ((edit.kind === "transition" ? editTransitionWord(edit, changeForEdit(thread, edit.changeId), timeline) : undefined) ?? editRowWord(edit));
-      const decision = decided ? (edit.marker ? "Done" : "Kept") : undefined;
-      const check = asksNow || (places > 1 ? needCount > 0 : !!edit.check && !isRevising);
-      const title = (edit.reason && edit.summary) || edit.label;
-      const revised = edit.check === REVISED_CHECK && !reviewed(edit) && !isRevising;
-      const at = continuousBroll ? stretch.start : ((edit as ThreadEdit).at ?? edit.range.start);
-      const displayAt = continuousBroll ? stretch.start : ((!isKept && !isRevising ? edit.reviewRange?.start : undefined) ?? at);
-      const rowTime = clockLabel(displayAt);
-      const checkTitle = revised || edit.reason ? undefined : edit.check;
-      const showUnkeep = decided && !edit.marker && unkeepRefs.length > 0;
-      const unkeepTip = edit.check || dockHasTabs || hasForYou ? "Move back to Needs review" : "Unkeep";
-      const entryPlace = placeOf.get(firstKey) ?? "optional";
-      const brollSection = (continuousBroll || edit.kind === "broll") && brollSections
-        ? brollSectionForEdit(brollSections, stretch)
-        : undefined;
-      dockEntries.push({
-        key: `${thread.id}/${rawKey}`,
-        threadId: thread.id,
-        place: entryPlace,
-        at,
-        isPass: false,
-        row: {
-          key: `${thread.id}/${rawKey}`,
-          rawKey,
-          threadId: thread.id,
-          id: `${thread.id}/${editKey(edit.previous[0] ?? edit)}`,
-          was: was.map(w => `${thread.id}/${w}`),
-          at,
-          displayAt,
-          mark: undefined,
-          hover: { threadId: thread.id, editKey: editKey(edit) },
-          label: title,
-          n: 0,
-          decision,
-          value,
-          word: statusWord,
-          revised,
-          rejected: false,
-          skipped: false,
-          forYou: isForYou(edit),
-          busy,
-          pending: isRevising,
-          needs: !asksNow && check && !isKept,
-          asks: asksNow,
-          decided,
-          version: places === 1 || continuousBroll ? version : 0,
-          fresh: false,
-          title: checkTitle,
-          ariaLabel: `${rowTime}: ${title}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : isKept ? (edit.marker ? ", done" : ", kept") : check ? ", check" : ""}`,
-          on,
-          open: () => actions.openEdit(thread, edit),
-          stepOpen: () => actions.openEdit(thread, edit),
-          ...(showUnkeep && {
-            unkeep: () => {
-              actions.lightMark();
-              unkeepEdits(projectId, thread.id, unkeepRefs);
-              recordUndo({ kind: "unkeep", word: "Unkeep", projectId, threadId: thread.id, refs: unkeepRefs, name: title });
-            },
-            unkeepTip,
-          }),
-          spent: took,
-          dataLogControl: "open-edit",
-          dataLogLabel: "Edit",
-          edit,
-          editKind: continuousBroll ? "broll" : edit.kind,
-          stretch,
-          brollSectionId: (continuousBroll || edit.kind === "broll") && brollSections ? (brollSection?.id ?? null) : undefined,
-          ...(continuousBroll && { continuousBroll: true }),
-          owns: ownsEdit(edit),
-          edits: groupEdits,
-          editOrder: { index: i + 1, of: edits.length },
-          nests: rowNests,
-        },
-      });
-      pushGone(firstOf(atIdx), firstOf(atIdx + 1));
-    });
+      return;
+    }
+    const at = openPlace;
+    const shown = tab === "you" ? at === "you" || at === "optional" : at === tab;
+    if (shown) { if (at === "you") setOpen(o => o ?? "need"); }
+    else if (at) setOpen(at === "you" ? "need" : at === "optional" ? undefined : at);
+  }, [openId, openPlace]); // eslint-disable-line react-hooks/exhaustive-deps
+  // There is no list of every edit to open: one left over from storage lets go, as they are listed under Safe edits.
+  if (tab === "you") {
+    for (const edit of edits) if (place(edit) === "you") listedNeed.current.add(editKey(edit));
+    for (const edit of gone) if (place(edit) === "you") listedNeed.current.add(editKey(edit));
   }
-  const singleOpen = !!single && ownsEdit(single) && !!shownEdit && !hasForYou && !dockHasTabs;
-  const totalCount = groups.length + gone.length;
-  useLayoutEffect(() => {
-    if (!dock) return;
-    if (!edits.length && !gone.length) { dock.report(thread.id); return; }
-    dock.report(thread.id, {
-      threadId: thread.id,
-      isPass: false,
-      hasCalls: false,
-      hasForYou,
-      need,
-      entries: dockEntries,
-      allOpen: !hasForYou && open === "all",
-      allLabel: totalCount === 2 ? "See both" : "See all",
-      soFar,
-      onCloseAll: () => setOpen(undefined),
-      onlyRejected,
-      singleOpen,
-      onCloseSingle: () => actions.stopShowing(),
-      listLoaded,
-      onRowHover: (_mark, hover) => actions.lightMark(undefined, hover),
+  // A request about an edit with a row is drawn under that row in the column and nowhere else.
+  const listed = new Set(rowOf.keys());
+  const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={list} /> : null));
+  const optional = countOf("optional");
+  const railRows: RailRow[] | undefined = !edits.length && !gone.length ? undefined : [
+    ...groups.map(({ members, continuousBroll }): RailRow => {
+      const rowEdits = members.map(m => m.edit);
+      const waiting = (e: Omit<ThreadEdit, "at">) => !!e.check && !reviewed(e) && !revising(e);
+      const asking = (e: Omit<ThreadEdit, "at">) => asksEditor(revising(e));
+      const openHere = showing?.rejected ? undefined : rowEdits.find(e => !!showing && matchesEdit(showing, e));
+      const shown = openHere ?? rowEdits.find(asking) ?? rowEdits.find(waiting) ?? rowEdits[0]!;
+      const key = editKey(rowEdits[0]!);
+      const rowNests = rowEdits.flatMap(e => nests.filter(n => n.key === editKey(e)));
+      const hasNeedNest = rowNests.some(n => !!n.needs);
+      const rowTabPlace = placeOf.get(editKey(rowEdits[0]!)) ?? "optional";
+      const on = !!openHere;
+      const isKept = rowEdits.every(e => reviewed(e));
+      const revisingNow = revising(shown) ?? rowEdits.map(revising).find(r => !!r && isWorking(r.state)) ?? rowEdits.map(revising).find(Boolean);
+      const isRevising = !!revisingNow;
+      const busy = !!revisingNow && isWorking(revisingNow.state);
+      const word = revisionWord(revisingNow, { rejecting: rowEdits.some(rejecting), adding: rowEdits.some(adding), nextQueuedId: actions.nextQueuedId });
+      const workingStatus = busy ? (handedOffAt(revisingNow) ?? word) : word;
+      const revisingTaskIds = [...new Set(rowEdits.flatMap(e => {
+        const r = revising(e);
+        return r && taskById.has(r.id) ? [r.id] : [];
+      }))];
+      const revisingTask = revisingNow ? taskById.get(revisingNow.id) : undefined;
+      const workingRunId = revisingTask ? (revisingTask.resumeRootId ?? revisingTask.id) : undefined;
+      const isCardAction = (!!revisingTask && (isAddRequest(revisingTask) || isRejectRequest(revisingTask))) || rowEdits.some(adding) || rowEdits.some(rejecting);
+      const liveEvents = busy && revisingTask ? activeTaskEvents[revisingTask.id] : undefined;
+      const liveStep = liveEvents?.length ? runNow(liveEvents) : undefined;
+      const asks = asksEditor(revisingNow);
+      const revised = shown.check === REVISED_CHECK && !reviewed(shown) && !isRevising;
+      const decided = isKept && !isRevising;
+      const decision = decided ? (shown.marker ? "Done" : "Kept") : undefined;
+      const needs = !asks && !isRevising && rowEdits.some(waiting);
+      const countsAsNeed = rowEdits.some(e => asksEditor(revising(e)) || (!!e.check && !reviewed(e) && !revising(e)));
+      const at = Math.min(...rowEdits.map(e => (e as ThreadEdit).at ?? e.range.start));
+      const displayAt = continuousBroll
+        ? at
+        : ((!reviewed(shown) && !isRevising ? shown.reviewRange?.start : undefined) ?? ((shown as ThreadEdit).at ?? shown.range.start));
+      const value = rowTabPlace === "done"
+        ? decision
+        : (continuousBroll ? "B-roll" : (shown.kind === "transition" ? editTransitionWord(shown, changeForEdit(thread, shown.changeId), timeline) : undefined) ?? editRowWord(shown));
+      const label = (shown.reason && shown.summary) || shown.label;
+      const checkTitle = revised || shown.reason ? undefined : shown.check;
+      const version = continuousBroll
+        ? Math.max(0, ...rowEdits.map(editVersion))
+        : (rowEdits.length === 1 ? editVersion(shown) : 0);
+      const spentText = rowEdits.map(e => spent.get(editKey(e))).find(Boolean);
+      const isAskingCurrent = !!askingRowKey && rowEdits.some(e => editKey(e) === askingRowKey);
+      const combinable = !shown.beforeCut && (shown as ThreadEdit).at === undefined && shown.kind !== "cut" && !shown.marker;
+      const stretch: TimeRange = {
+        start: Math.min(...rowEdits.map(e => e.range.start)),
+        end: Math.max(...rowEdits.map(e => e.range.end)),
+      };
+      const allClipIds = new Set<string>();
+      const allOverlayIds = new Set<string>();
+      for (const e of rowEdits) {
+        const sc = clipsBySpot.get(editKey(e));
+        if (!sc) continue;
+        for (const id of sc.clipIds) allClipIds.add(id);
+        for (const id of sc.overlayClipIds) allOverlayIds.add(id);
+      }
+      const brollSection = (continuousBroll || shown.kind === "broll") && brollSections
+        ? brollSectionForEdit(brollSections, stretch, [...allOverlayIds, ...allClipIds])
+        : undefined;
+      const railMembers: RailEditMember[] = rowEdits.map(e => ({
+        threadId: thread.id,
+        edit: e,
+        canUnkeep: !e.marker && canUnkeep(e),
+      }));
+      const shownChange = changeForEdit(thread, shown.changeId);
+      const rowTip = editRowTooltip(shown, {
+        change: shownChange,
+        timeline,
+        media,
+        fps,
+        places: rowEdits.length,
+        version,
+        status: word ?? decision,
+        by: modelAt(revisingNow),
+      });
+      const brollShotLabels = continuousBroll
+        ? [...new Set(rowEdits.map(e => ((e.reason && e.summary) || e.label).trim()).filter(Boolean))]
+        : [];
+      const brollTipMeta = continuousBroll
+        ? ["B-roll", stretch.end > stretch.start ? lengthLabel(stretch.end - stretch.start) : undefined, decided ? decision : undefined].filter(Boolean).join(" · ")
+        : undefined;
+      const brollTipDetail = continuousBroll && brollShotLabels.length > 1
+        ? (brollShotLabels.length <= 3 ? brollShotLabels.join("\n") : `${brollShotLabels[0]}\n${brollShotLabels[1]}\nand ${brollShotLabels.length - 2} more`)
+        : undefined;
+      const rowWas = [...new Set(rowEdits.flatMap(e => [editKey(e), ...e.previous.map(editKey)]).filter(k => k !== key))];
+      return {
+        key,
+        was: rowWas,
+        threadId: thread.id,
+        threadOrder,
+        at,
+        displayAt,
+        mark: displayAt,
+        hover: { threadId: thread.id, editKey: editKey(shown) },
+        place: rowTabPlace,
+        label,
+        rawLabel: shown.label,
+        editKind: continuousBroll ? "broll" : shown.kind,
+        stretch,
+        clipIds: allClipIds.size ? [...allClipIds] : undefined,
+        overlayClipIds: allOverlayIds.size ? [...allOverlayIds] : undefined,
+        brollSectionId: (continuousBroll || shown.kind === "broll") && brollSections ? (brollSection?.id ?? null) : undefined,
+        brollSectionRange: brollSection?.range,
+        ...(continuousBroll && { continuousBroll: true }),
+        combinable,
+        value,
+        word,
+        ...(workingStatus && { workingStatus }),
+        ...(revisingTaskIds.length > 0 && { workingTaskIds: revisingTaskIds }),
+        ...(workingRunId && { workingRunId }),
+        ...(isCardAction && { isCardAction: true }),
+        decision,
+        needs,
+        asks,
+        isAskingCurrent,
+        pending: isRevising,
+        busy,
+        revised,
+        decided,
+        rejected: false,
+        skipped: false,
+        countsAsNeed,
+        hasNeedNest,
+        isMarker: !!shown.marker,
+        on,
+        version,
+        spent: spentText,
+        tipText: rowTip.tip,
+        tipMeta: brollTipMeta ?? rowTip.meta,
+        tipDetail: liveStep ?? brollTipDetail ?? rowTip.detail ?? checkTitle,
+        logControl: "open-edit",
+        logLabel: "Edit",
+        open: () => actions.openEdit(thread, shown),
+        members: railMembers,
+        hadCheck: rowEdits.some(e => !!e.check),
+        nests: rowNests,
+        editRef: shown,
+      };
+    }),
+    ...gone.map((e): RailRow => {
+      const key = editKey(e);
+      const rowNests = nests.filter(n => n.key === key);
+      const on = !!showing && (matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing));
+      const goneTip = editRowTooltip(e, { change: changeForEdit(thread, e.changeId), timeline, media, fps });
+      return {
+        key,
+        was: e.previous.map(editKey),
+        threadId: thread.id,
+        threadOrder,
+        at: e.range.start,
+        displayAt: e.range.start,
+        mark: undefined,
+        hover: { threadId: thread.id, editKey: key },
+        place: "done",
+        label: e.label,
+        rawLabel: e.label,
+        combinable: false,
+        value: "Rejected",
+        word: undefined,
+        decision: "Rejected",
+        needs: false,
+        asks: false,
+        isAskingCurrent: false,
+        pending: false,
+        busy: false,
+        revised: false,
+        decided: false,
+        rejected: true,
+        skipped: false,
+        countsAsNeed: false,
+        hasNeedNest: rowNests.some(n => !!n.needs),
+        on,
+        version: 0,
+        tipText: goneTip.tip,
+        tipMeta: goneTip.meta,
+        tipDetail: goneTip.detail,
+        logControl: "open-edit",
+        logLabel: "Rejected edit",
+        open: () => actions.openEdit(thread, e),
+        members: [],
+        nests: rowNests,
+        editRef: e,
+      };
+    }),
+  ];
+  useEffect(() => {
+    rail.report(thread.id, !edits.length && !gone.length ? undefined : {
+      you: need, optional, working: countOf("working"), done: countOf("done"),
+      threadOrder, rows: railRows, edits, listLoaded,
     });
   });
-  useLayoutEffect(() => () => dock?.report(thread.id), [dock, thread.id]);
-
-  const showNeeded = () => {
-    setOpen(was => was === "all" || linger.lowRisk ? "all" : undefined);
-    if (flagged.length && !flagged.some(edit => !!actions.showing && matchesEdit(actions.showing, edit))) actions.openEdit(thread, flagged[0]!);
-  };
-  const isLeaving = (edit: Omit<ThreadEdit, "at">) => {
-    const h = held(edit);
-    return !!h?.leaving && (tab === "you" ? h.from === "you" || h.from === "optional" : tab === h.from);
-  };
-  const lingerKindOf = (edit: Omit<ThreadEdit, "at">): "working" | "done" | undefined => {
-    const h = held(edit);
-    const here = !!h && (tab === "you" ? h.from === "you" || h.from === "optional" : tab === h.from);
-    if (!here) return undefined;
-    const at = place(edit);
-    return at === "working" ? "working" : at === "done" ? "done" : undefined;
-  };
-  const rows = (label: string | undefined, only?: (e: Omit<ThreadEdit, "at">) => boolean, listKey?: string) =>
-    <ThreadEdits key={listKey} projectId={projectId} thread={thread} edits={edits} rejected={rejected} showing={actions.showing} only={only} label={label}
-      // Only rows leaving the list currently shown fade out: a row looked at under Working or Done meanwhile is where it belongs.
-      leaving={only && tab !== "working" ? isLeaving : undefined}
-      lingering={only && tab !== "working" ? lingerKindOf : undefined}
-      low={only && tab === "you" ? lowRow : undefined}
-      nextQueuedId={actions.nextQueuedId}
-      onPlay={ref => actions.openEdit(thread, ref)}
-      onHover={ref => actions.lightMark(undefined, ref && { threadId: thread.id, editKey: editKey(ref) })}
-      under={edit => nests.filter(nest => nest.key === editKey(edit)).map(nest => nest.node)} spent={edit => spent.get(editKey(edit))} />;
-  if (dock) {
-    return <div ref={host} className="simple-pass" role="group" aria-label="Edits">
-      {made && <Made parts={made} link={seeEvery} />}
-      <div className="simple-pass-line req-row">
-        {!made && seeEvery}
-        <span className="req-right">{aside}
-          {/* Undo these edits and File this thread have no place in the chat for now. What they reported still shows. */}
-          <ThreadAction projectId={projectId} thread={thread} edits={edits} onPlay={ref => actions.openEdit(thread, ref)} menuOnly menu={false} /></span>
-      </div>
-      {nests.filter(nest => !listed.has(nest.key)).map(nest => nest.node)}
-    </div>;
-  }
-  return <div ref={host} className="simple-pass" role="group" aria-label="Edits">
-    {made && <Made parts={made} link={seeEvery} />}
+  useEffect(() => () => { rail.report(thread.id); }, [rail, thread.id]);
+  // No line of counts under Scarlet's reply: the column lists and counts the edits (2026-11-28).
+  return <div className="simple-pass" role="group" aria-label="Edits" data-thread={thread.id}>
     <div className="simple-pass-line req-row">
-      {!made && seeEvery}
+      {seeEvery}
       <span className="req-right">{aside}
         {/* Undo these edits and File this thread have no place in the chat for now. What they reported still shows. */}
         <ThreadAction projectId={projectId} thread={thread} edits={edits} onPlay={ref => actions.openEdit(thread, ref)} menuOnly menu={false} /></span>
     </div>
-    {hasForYou && <ReviewListTabs need={need} working={countOf("working")} done={countOf("done")} list={list} reveal={reveal} showNeeded={showNeeded} />}
-    {seeTab}
-    {!hasForYou && showsList && rows(undefined)}
-    {hasForYou && tab === "you" && <>
-      {/* Over Needs review's rows, the edits Scarlet didn't flag are one line: a switch that includes them. */}
-      {lowLine && <LowRisk count={lowLine.count} on={optionalOpen} onToggle={low.toggle} leaving={lowLine.leaving} />}
-      {some(forYouList) ? rows("Edits that need you", forYouList, "you") : <p className="simple-review-empty">{EMPTY_TAB.you}</p>}
-    </>}
-    {hasForYou && tab === "working" && (countOf("working") > 0 ? rows("With Scarlet", e => place(e) === "working", "working")
-      : <p className="simple-review-empty">{EMPTY_TAB.working}</p>)}
-    {hasForYou && tab === "done" && (some(inDone) ? rows("Decided", inDone, "done")
-      : <p className="simple-review-empty">{EMPTY_TAB.done}</p>)}
     {nests.filter(nest => !listed.has(nest.key)).map(nest => nest.node)}
   </div>;
 }

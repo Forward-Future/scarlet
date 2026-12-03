@@ -38,7 +38,7 @@ beforeEach(() => {
   useMediaDragStore.getState().cancel();
   useAttachmentsStore.setState({ byProject: {}, mediaByProject: {} });
   usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1 });
-  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false, newLayout: true });
+  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -78,8 +78,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(newLayout: boolean) {
-  useUiStore.setState({ newLayout });
+async function mount() {
   await act(async () => {
     root.render(<MemoryRouter initialEntries={[`/p/${PRJ}?panel=media`]}><SimpleWorkspace /></MemoryRouter>);
   });
@@ -100,8 +99,8 @@ function pointer(target: EventTarget, type: string, clientX: number, clientY: nu
   target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY }));
 }
 
-it.each([true, false])("drags video, audio, and image assets from the Media shelf into the input box and sends them as context (newLayout=%s)", async (newLayout) => {
-  await mount(newLayout);
+it("drags video, audio, and image assets from the Media shelf into the input box and sends them as context", async () => {
+  await mount();
   const { drawer, dock } = wireLayoutRects();
 
   // Media drawer opens non-modally so chat and the input box stay reachable on the left.
@@ -217,7 +216,7 @@ it.each([true, false])("drags video, audio, and image assets from the Media shel
 });
 
 it("cancels a media drag on Escape without closing the Media drawer, and dismisses Media when clicking the stage or pressing Escape at rest", async () => {
-  await mount(true);
+  await mount();
   const { drawer, dock } = wireLayoutRects();
   const logo = data.media.find(m => m.kind === "image")!;
   const imageTile = drawer.querySelector<HTMLElement>(`[data-media-drag-id="${logo.id}"]`)!;
@@ -245,7 +244,7 @@ it("does not start dragging from inner action buttons or failed media cards", as
   data = { ...data, media: [...data.media, failed] };
   useProjectStore.setState({ current: data });
 
-  await mount(true);
+  await mount();
   const { drawer, dock } = wireLayoutRects();
 
   // Failed media card has no drag handle and dragging it does nothing.

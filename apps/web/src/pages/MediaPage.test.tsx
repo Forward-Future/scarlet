@@ -875,7 +875,7 @@ it("groups Raw files and Images, lets the whole row open Notes mode without stea
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <MediaDrawer openId="v1" notesMode hasCut cutDuration={16} onBackToEdit={onBackToEdit} onPlay={onPlay} onClose={vi.fn()}
+      <MediaDrawer openId="v1" hasCut cutDuration={16} onBackToEdit={onBackToEdit} onPlay={onPlay} onClose={vi.fn()}
         uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} />
     </MemoryRouter>));
     await act(async () => { await vi.dynamicImportSettled(); });

@@ -18,7 +18,6 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  useUiStore.setState({ newLayout: true });
 });
 
 afterEach(async () => {

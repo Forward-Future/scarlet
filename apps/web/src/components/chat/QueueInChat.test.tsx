@@ -343,8 +343,8 @@ it("says a run is up next when it comes first", async () => {
 it("keeps the pencil and remove buttons visible at rest alongside the play mark", async () => {
   const { readFileSync } = await import("node:fs");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-  const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
-  const css = `${simpleCss}\n${betaCss}`.replace(/\/\*[\s\S]*?\*\//g, "");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/../../pages/simple/simpleWorkspace.css`, "utf8");
+  const css = `${simpleCss}\n${workspaceCss}`.replace(/\/\*[\s\S]*?\*\//g, "");
 
   // No stylesheet rule should hide .queue-reword or .queue-remove at rest (including inside @media (hover: hover)).
   for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
@@ -353,9 +353,9 @@ it("keeps the pencil and remove buttons visible at rest alongside the play mark"
   }
 
   const sheet = document.createElement("style");
-  sheet.textContent = `${simpleCss}\n${betaCss}`;
+  sheet.textContent = `${simpleCss}\n${workspaceCss}`;
   document.head.append(sheet);
-  container.setAttribute("data-new-layout", "");
+  container.setAttribute("data-workspace", "");
   try {
     await show({ waits: "Waits for your calls", onStart: () => {}, onReword: () => {} });
     const row = container.querySelector<HTMLElement>(".queue-row")!;
@@ -365,7 +365,7 @@ it("keeps the pencil and remove buttons visible at rest alongside the play mark"
       expect(getComputedStyle(btn).opacity).not.toBe("0");
     }
   } finally {
-    container.removeAttribute("data-new-layout");
+    container.removeAttribute("data-workspace");
     sheet.remove();
   }
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadEdit } from "@scarlet/shared";
-import { LINGER_FADE_MS, LINGER_MS } from "./beta/reviewTabsBeta";
+import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
 import { ARRIVE_MS, RailStore, type RailRow } from "./railStore";
 
 function makeEdit(changeId: string, spot: number, label: string, start: number, end: number, extra: Partial<Omit<ThreadEdit, "at">> = {}): Omit<ThreadEdit, "at"> {

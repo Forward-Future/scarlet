@@ -29,7 +29,7 @@ describe("Workspace incoming question queue", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -384,8 +384,7 @@ describe("Workspace incoming question queue", () => {
     expect(askCount()).toBeUndefined();
   });
 
-  it("answers a waiting question when a time range is attached in Classic layout and stays pinned when questionAt arrives", async () => {
-    useUiStore.setState({ newLayout: false });
+  it("answers a waiting question when a time range is attached and stays pinned when questionAt arrives", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const base = { projectId: PRJ, kind: "edit" as const, agent: "claude" as const, createdBy: { type: "human" as const, name: "Editor" }, changeIds: [] };

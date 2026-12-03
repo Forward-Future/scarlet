@@ -1,24 +1,17 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { historyLineage } from "@scarlet/timeline";
-import { AimRow, AimWords } from "./AimRow";
-import { continuousBrollSections, editVersion, matchesEdit, threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, REVISED_CHECK, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
-import { useShownCut } from "../../stores/shownCut";
+import { threadRevision, isThreadDone, ADD_MESSAGE, REJECT_MESSAGE, ScarletApiError, type EditRef, type Task, type Thread, type ThreadEdit, type VersionSummary } from "@scarlet/shared";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { api, errorMessage } from "../../lib/client";
-import { asksEditor, editGroups, listPlaces, noEdits, pressAdd, revisionWord, useAdding, useCanUnkeep, useRejecting, useReviewed, useRevising, type ListedEdit } from "./threadEditState";
+import { pressAdd, useReviewed, useRevising, type ListedEdit } from "./threadEditState";
 import { clock as clockLabel } from "../../lib/format";
-import { editTransitionWord } from "../../lib/editDetail";
-import { editRowWord } from "../../lib/editKind";
-import { changeForEdit } from "../../lib/editRowTooltip";
-import { editKey, keepEdits, unkeepEdits } from "../../lib/keptEdits";
-import { isWorkingTask } from "../../lib/taskRun";
-import { beginPendingUndo, recordUndo } from "../../lib/undo";
+import { keepEdits } from "../../lib/keptEdits";
+import { beginPendingUndo } from "../../lib/undo";
 import { useProjectStore } from "../../stores/project";
 import { Dropdown, MenuItem } from "../shell/WorkspaceNavigation";
 import { Icon } from "../ui/primitives";
 import { blurOnPointerClick, useHotkeys } from "../../lib/hotkeys";
 import { ariaKeyShortcut, matchesShortcut, shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
-import { useKeepSelectedInView } from "../../lib/uiHooks";
 import { useAgentAvailability } from "../agent/AgentChip";
 import { inFullScreen } from "../../pages/simple/types";
 import type { AgentContext } from "../../stores/ui";
@@ -249,181 +242,6 @@ export function EditVersion({ n, title, hover }: { n: number; title?: string;
 /** The × a rejected edit's row leads with, where a kept one has its tick. */
 export function RejectedMark() {
   return <span className="simple-pass-tick is-rejected" role="img" aria-label="Rejected"><Icon name="x" size={10} /></span>;
-}
-
-/**
- * One list per thread, at its end, always current: a revision updates its edit's row in place and
- * new edits join the list. Every edit is listed, however many: the link that opens the list opens all of it.
- * It is a list of rows as a pass's is, each led by its edit's time.
- * A row plays its edit, whose details and decisions sit in its card on top of the timeline. Pressed again, the open row
- * plays its edit again. `under` is what sits directly under an edit's row: a request about that one edit that hasn't
- * left the chat. With `only`, the list is just the edits it picks, such as the ones that need the editor, each with
- * its time. `label` names such a list, and `leaving` picks the rows that are on their way out of it: decided or sent back a
- * moment ago, they fade before they go.
- */
-export function ThreadEdits({ projectId, thread, edits, rejected = noEdits, showing, onPlay, onHover, under, only, spent, nextQueuedId, label, leaving, lingering, low, inRail, askingKey }: {
-  projectId: string; thread: Thread; edits: ListedEdit[]; showing?: ThreadEdit;
-  /** Edits the editor rejected, which are out of the video: each keeps a row where it was, with a × and "Rejected". */
-  rejected?: ListedEdit[];
-  onPlay(ref: EditRef): void; onHover?(ref?: EditRef): void; under?(edit: ListedEdit): ReactNode[]; only?(edit: ListedEdit): boolean;
-  /** What the requests about an edit took, for the hover of the word its row ends on: their time and, when those show, tokens. */
-  spent?(edit: ListedEdit): string | undefined;
-  /** The queued request Scarlet will take up next, so its edit's row says "Up next" instead of "Queued". */
-  nextQueuedId?: string;
-  label?: string; leaving?(edit: ListedEdit): boolean;
-  /** Which new status a row is briefly showing in place before moving out of this list. */
-  lingering?(edit: ListedEdit): "working" | "done" | undefined;
-  /** The rows that are in Needs review's list only while low risk edits are included: they open into it and close out of it. */
-  low?(edit: ListedEdit): boolean;
-  /** Drawn inside the beta edits column: use Scarlet's hover tooltip instead of the system title tooltip. */
-  inRail?: boolean;
-  /** The row key of the edit whose question is currently shown over the message box, so it lights up. */
-  askingKey?: string;
-}) {
-  const reviewed = useReviewed(projectId, thread);
-  const canUnkeep = useCanUnkeep(projectId, thread);
-  const revising = useRevising(thread);
-  const rejecting = useRejecting(thread);
-  const adding = useAdding(thread);
-  const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
-  const { timeline } = useShownCut();
-  const media = useProjectStore(s => s.current?.media);
-  const brollSections = timeline ? continuousBrollSections(timeline, media) : undefined;
-  const list = useRef<HTMLOListElement>(null);
-  // A rejected edit that's open is its own row: the edit that took its place in the video's order isn't lit for it.
-  const open = showing?.rejected ? -1 : edits.findIndex(edit => !!showing && matchesEdit(showing, edit));
-  // An edit made in several places (or a continuous B-roll section) is one row. It stands for the place that's open,
-  // else the first one asking for a look, else the first.
-  const order = listPlaces(thread, edits, rejected);
-  const rows = editGroups(edits, brollSections).filter(({ members }) => !only || members.some(m => only(m.edit))).map(({ members, continuousBroll, stretch }) => {
-    const waiting = (m: { edit: ListedEdit }) => !!m.edit.check && !reviewed(m.edit) && !revising(m.edit);
-    // Scarlet stopped work on it to ask the editor something: it is their turn, so it is the place the row stands for.
-    const asking = (m: { edit: ListedEdit }) => asksEditor(revising(m.edit));
-    const relevant = only ? members.filter(m => only(m.edit)) : members;
-    const shown = members.find(m => m.i === open) ?? members.find(asking) ?? members.find(waiting) ?? relevant[0] ?? members[0]!;
-    return { ...shown, first: members[0]!.i, places: members.length, continuousBroll, stretch,
-      maxVersion: Math.max(0, ...members.map(m => editVersion(m.edit))),
-      needs: members.filter(waiting).length, allKept: relevant.every(m => reviewed(m.edit)),
-      unkeepRefs: relevant.filter(m => canUnkeep(m.edit)).map(m => m.edit),
-      nested: under ? members.flatMap(m => under(m.edit)) : [], took: spent ? members.flatMap(m => spent(m.edit) ?? [])[0] : undefined };
-  });
-  // A rejected edit keeps its place in the video's order, in the list of every edit and in Done.
-  const gone = only ? order.gone.filter(only) : order.gone;
-  /** The rejected rows between two rows of the list: the ones that stood after the edit at `from` and no later than the one at `to`. */
-  const goneBetween = (from: number, to: number) => gone.filter(e => order.slot(e) > from && order.slot(e) <= to);
-  const firstOf = (at: number) => rows[at]?.first ?? Infinity;
-  // ↑ ↓, Keep, tab switches, and rows arriving above can move the selected edit: always keep it in view.
-  const mode = label ?? (only ? "need" : "all");
-  let selectedKey: string | undefined;
-  let before = 0;
-  const scanGone = (from: number, to: number) => {
-    for (const e of goneBetween(from, to)) {
-      if (showing && (matchesEdit(showing, e) || matchesEdit(e, showing))) {
-        selectedKey = `${mode}:${before}:rejected:${editKey(e)}`;
-        return true;
-      }
-      before += 1;
-    }
-    return false;
-  };
-  if (!scanGone(-1, firstOf(0))) {
-    for (let at = 0; at < rows.length; at++) {
-      const { edit, i, nested } = rows[at]!;
-      if (i === open) { selectedKey = `${mode}:${before}:${editKey(edit)}`; break; }
-      before += 1 + nested.length;
-      if (scanGone(firstOf(at), firstOf(at + 1))) break;
-    }
-  }
-  useKeepSelectedInView(list, selectedKey);
-  if (!edits.length && !rejected.length) return null;
-  // A press shows it again: where it was on the timeline, with its note, over the video as it plays without it.
-  const goneAfter = (from: number, to: number) => goneBetween(from, to).map(e => {
-    // Lit for the edit it was, too, while that one is still on its card, leaving.
-    const on = !!showing && (matchesEdit(showing, e) || matchesEdit(e, showing));
-    const rowTime = clockLabel((e as ThreadEdit).at ?? e.range.start);
-    const lead = <span className="edit-row-time simple-pass-time">{rowTime}</span>;
-    return <li key={editKey(e)} className={leaving?.(e) ? "is-leaving" : undefined} data-lingering={lingering?.(e)}><button type="button" className={on ? "simple-edit is-rejected is-on" : "simple-edit is-rejected"} aria-current={on || undefined}
-      data-log-control="open-edit" data-log-label="Rejected edit" aria-label={`${e.label}, rejected`}
-      title={inRail ? undefined : e.label} data-row-tip={inRail ? e.label : undefined}
-      onClick={event => { blurOnPointerClick(event); onPlay(e); }}>
-      {lead}
-      <span className="simple-edit-title"><RejectedMark /><span className="simple-edit-words">{e.label}</span></span>
-      <span className="simple-edit-value">Rejected</span>
-    </button>
-      <AimRow on={on}>{lead}<AimWords text={e.label} /></AimRow></li>;
-  });
-  return <ol ref={list} className="simple-edits" aria-label={label ?? (only ? "Edits that need you" : "Edits in this thread")}>
-    {goneAfter(-1, firstOf(0))}
-    {rows.map(({ edit, i, places, continuousBroll, stretch, maxVersion, needs, allKept, unkeepRefs, nested, took }, at) => {
-      const on = i === open;
-      const isKept = places > 1 ? allKept : reviewed(edit);
-      // A revision on its way takes the edit off the editor's list until it comes back. Its row says so whether or not
-      // the editor had kept the edit: the edit they kept is on its way out (2026-11-10).
-      const revisingNow = revising(edit), isRevising = !!revisingNow;
-      // Scarlet is on that revision now, so the row's word moves. One waiting its turn sits still.
-      const busy = !!revisingNow && isWorkingTask(revisingNow.state);
-      const statusWord = revisionWord(revisingNow, { rejecting: rejecting(edit), adding: adding(edit), nextQueuedId });
-      // Scarlet stopped to ask the editor something about it: the row waits on them again, amber, and doesn't shimmer.
-      const asks = asksEditor(revisingNow);
-      const version = continuousBroll ? maxVersion : editVersion(edit);
-      const decided = isKept && !isRevising;
-      // In Needs review, a handled edit says how it was decided (Kept, or Done for a marker).
-      // Otherwise every edit ends on a consistent word for what it did (Cut, Audio, B-roll, Edit…).
-      const value = only && decided
-        ? (edit.marker ? "Done" : "Kept")
-        : ((edit.kind === "transition" ? editTransitionWord(edit, changeForEdit(thread, edit.changeId), timeline) : undefined) ?? editRowWord(edit));
-      const check = asks || (places > 1 ? needs > 0 : !!edit.check && !isRevising);
-      const title = (edit.reason && edit.summary) || edit.label;
-      // One that came back revised with no reason from Scarlet keeps its type tag beside v2 rather than replacing it.
-      const revised = edit.check === REVISED_CHECK && !reviewed(edit) && !isRevising;
-      const rowTime = clockLabel(continuousBroll && stretch ? stretch.start : (edit as ThreadEdit).at ?? edit.range.start);
-      const isAskingCurrent = !!askingKey && askingKey === editKey(edit);
-      // Every row leads with its time, amber while it asks for a look, as a pass's row does: once kept it asks no more.
-      const lead = <span className={asks || (check && !isKept) ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{rowTime}</span>;
-      const checkTitle = revised || edit.reason ? undefined : edit.check;
-      const isLeaving = !!leaving?.(edit);
-      const lingerKind = lingering?.(edit);
-      const workingState = isRevising && !asks ? (busy ? "busy" : "pending") : undefined;
-      const spinning = workingState === "busy" || (lingerKind === "working" && workingState === "pending" && !paused);
-      const showUnkeep = decided && !edit.marker && !isLeaving && !lingerKind && unkeepRefs.length > 0;
-      const unkeepTip = edit.check ? "Move back to Needs review" : only ? "Move back to safe edits" : "Unkeep";
-      return <Fragment key={editKey(edit)}><li className={[isLeaving && "is-leaving", showUnkeep && "has-unkeep"].filter(Boolean).join(" ") || undefined}
-        data-low-risk={low?.(edit) ? "" : undefined}
-        data-lingering={lingerKind}
-        data-working={workingState}
-        data-paused={workingState === "pending" && paused ? "" : undefined}><button type="button" aria-current={on || undefined} data-log-control="open-edit" data-log-label="Edit"
-        // Clicked, the row lets go of the focus (WebView2 leaves it there), or Space would press the row again and start
-        // the edit over, instead of playing the video.
-        className={["simple-edit", on && "is-on", asks && "is-asking", isAskingCurrent && "is-asking-current", !on && only && decided && "is-decided"].filter(Boolean).join(" ")} onClick={e => { blurOnPointerClick(e); onPlay(edit); }}
-        onPointerEnter={() => onHover?.(edit)} onPointerLeave={() => onHover?.()}
-        // Why an edit asks for a look is on its card, in Scarlet's sentence. Its row keeps to the amber time and says
-        // the reason on hover, as a pass's row does. In the edits column Scarlet's own hover tooltip shows the full line.
-        title={inRail ? undefined : checkTitle}
-        data-row-tip={inRail ? title : undefined}
-        data-row-detail={inRail && checkTitle && checkTitle !== title ? checkTitle : undefined}
-        aria-label={`${rowTime}: ${title}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : isKept ? (edit.marker ? ", done" : ", kept") : check ? ", check" : ""}`}>
-        {lead}
-        <span className="simple-edit-title">{decided && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}{spinning && <span className="simple-pass-spin" aria-hidden="true" />}<span className="simple-edit-words">{title}</span>{version > 0 && (places === 1 || continuousBroll) && <EditVersion n={version} hover={took} />}</span>
-        {/* What the row ends on says on hover what the requests about this edit took: their time and tokens, nothing else. */}
-        {/* While sent back, the row ends on its live status (Revising…, Up next, Queued, Needs your answer). Once revised,
-            v2 sits beside the title and the edit keeps its type tag on the right. */}
-        {value && !statusWord && <span className="simple-edit-value" title={took}>{value}</span>}
-        {statusWord && <span className={asks ? "simple-edit-check" : busy ? "simple-edit-check is-kept working-text" : "simple-edit-check is-kept"} title={took}>{statusWord}</span>}
-      </button>
-        {showUnkeep && <span className="simple-row-unkeep"
-          onPointerEnter={() => onHover?.(edit)} onPointerLeave={() => onHover?.()}>
-          <button type="button" className="simple-unkeep" data-log-control="unkeep-edit"
-            aria-label={`Unkeep ${title}`} title={unkeepTip}
-            onClick={e => {
-              blurOnPointerClick(e);
-              onHover?.();
-              unkeepEdits(projectId, thread.id, unkeepRefs);
-              recordUndo({ kind: "unkeep", word: "Unkeep", projectId, threadId: thread.id, refs: unkeepRefs, name: title });
-            }}>Unkeep</button>
-        </span>}
-        <AimRow on={on}>{lead}<AimWords text={title} />{version > 0 && places === 1 && <EditVersion n={version} />}</AimRow>{nested}</li>{goneAfter(firstOf(at), firstOf(at + 1))}</Fragment>;
-    })}
-  </ol>;
 }
 
 const histories = new WeakMap<VersionSummary[], { head: string | null; result: ReturnType<typeof historyLineage> }>();

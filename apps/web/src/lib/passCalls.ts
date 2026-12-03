@@ -64,34 +64,6 @@ export function reviewCalls(change: Change, cuts: ReadonlyArray<Pick<CutReview["
     .sort((a, b) => (a.askOrder ?? Infinity) - (b.askOrder ?? Infinity) || a.index - b.index);
 }
 
-const editAt = (e: ThreadEdit) => e.at ?? e.range.start;
-const rowAt = (row: readonly ThreadEdit[]) => Math.min(...row.map(editAt));
-
-type Stop<C> = { at: number; after: boolean; next: { edit: ThreadEdit } | { call: C } };
-
-/** The first stop past `from` in time order, wrapping to the earliest. A stop at `from` itself counts when it comes `after`. */
-function nextInTime<C>(stops: Stop<C>[], from: number) {
-  stops.sort((a, b) => a.at - b.at);
-  return (stops.find(n => n.at > from || (n.at === from && n.after)) ?? stops[0])?.next;
-}
-
-/** Where Keep goes from an edit on `rows[shown]` in a request's one list of every edit: the next row of the list in
- * time order, past the shown one and wrapping to earlier ones, with an edit that `still` waits or a call that does. A
- * row is one edit made in several places (or a moment), and goes by its first place that still waits. */
-export function keepGoesTo<C>(rows: readonly (readonly ThreadEdit[])[], shown: number, still: (e: ThreadEdit) => boolean,
-  calls: readonly { call: C; at: number }[]): { edit: ThreadEdit } | { call: C } | undefined {
-  const here = rows[shown];
-  if (!here?.length) return;
-  const from = rowAt(here);
-  return nextInTime([
-    ...rows.flatMap((row, i) => {
-      const edit = i === shown ? undefined : row.find(still);
-      return edit ? [{ at: rowAt(row), after: i > shown, next: { edit } }] : [];
-    }),
-    ...calls.map(c => ({ at: c.at, after: c.at >= from, next: { call: c.call } })),
-  ], from);
-}
-
 export type PassForYouItem<C, E extends Omit<ThreadEdit, "at"> = ThreadEdit> =
   | { kind: "call"; call: C; at: number; num?: number; waiting: boolean }
   | { kind: "edit"; edit: E; at: number; num?: number; waiting: boolean };

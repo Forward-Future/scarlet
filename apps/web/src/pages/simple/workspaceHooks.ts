@@ -7,11 +7,10 @@ import { deviceName } from "../../lib/deviceScope";
 import { buildWorkspaceSnapshot, captureFrameDataUrl, frameSourceAtPlayhead, loadRemoteSnapshot, saveRemoteSnapshot } from "../../lib/remoteSnapshot";
 import type { RailStore } from "./railStore";
 import { editKindWord } from "../../lib/editKind";
-import type { Moment } from "../../lib/editMoments";
 import { distinctClock, parseTimestamp } from "../../lib/format";
 import { focusRingTakesEscape, ignorePageShortcut, isComposing, isEditableTarget, matchesClearRangeKey } from "../../lib/hotkeys";
 import { matchesShortcut } from "../../stores/shortcuts";
-import { editKey, keepEdits } from "../../lib/keptEdits";
+import { editKey } from "../../lib/keptEdits";
 import { needNumbers } from "../../lib/needNumbers";
 import { savedChoices, type Call, type CutChoice } from "../../lib/passCalls";
 import type { Footage } from "../../lib/carriedCuts";
@@ -267,38 +266,6 @@ export function useProjectBookmark(placeOnCut: () => number | undefined, openNow
   }, []);
 }
 
-/** With a pass's full list open, playing straight through an unflagged moment keeps its edits automatically. */
-export function useWatchedMomentAutoKeep(
-  watching: boolean,
-  watchedMoments: readonly Moment<ThreadEdit>[],
-  projectId: string,
-  focusThreadId: string | undefined,
-  head: string | null,
-) {
-  const watchKeep = useRef({ watchedMoments, keep: (refs: ThreadEdit[]) => { if (focusThreadId) keepEdits(projectId, focusThreadId, refs, head ?? undefined); } });
-  watchKeep.current = { watchedMoments, keep: refs => { if (focusThreadId) keepEdits(projectId, focusThreadId, refs, head ?? undefined); } };
-  useEffect(() => {
-    if (!watching) return;
-    // Where the run of play now under way began. A seek, a skip or a pause starts a new one.
-    let from: number | undefined;
-    const done = new Set<string>();
-    return usePlayerStore.subscribe((now, was) => {
-      if (!now.playing) { from = undefined; return; }
-      if (!was.playing) from = Math.min(was.time, now.time);
-      else if (now.seeks !== was.seeks || now.time < was.time - 0.05 || now.time - was.time > 1.5) from = now.time;
-      else from ??= was.time;
-      const start = from;
-      // Play has to begin clearly before a moment to count: a card closed without a decision leaves the playhead on its
-      // cut's join, and playing on from there isn't watching the cut. Only the very start of the video has nothing before it.
-      const seen = watchKeep.current.watchedMoments.filter(m => !done.has(m.key) && (start <= m.start - 0.2 || start <= 0.05) && now.time >= m.end - 0.05);
-      if (!seen.length) return;
-      for (const m of seen) done.add(m.key);
-      appLog("review", "watched", { moments: seen.length, at: now.time });
-      watchKeep.current.keep(seen.flatMap(m => m.edits));
-    });
-  }, [watching]);
-}
-
 /** Handles workspace-level ⌘Z / Ctrl+Z for undoing Keeps and revisions when no text box or dialog owns it. */
 export function useUndoShortcut(workspaceActive: boolean, projectId: string, undoRef: RefObject<{ undo(): Promise<void> }>) {
   useEffect(() => {
@@ -487,9 +454,9 @@ export function useChatAutoFollow(
     if (!grew && pane.querySelector(SELECTED_REVISION_ROW)) return;
     pane.scrollTop = pane.scrollHeight;
   }, [chat, follow, threadCount, lastActivity, taskCount]);
-  // The fixed bottom lists dock and message box grow and shrink with what they hold, resizing the chat above them,
+  // The message box grows and shrinks with what it holds, resizing the chat above them,
   // and turns inside the chat grow as replies and edit summaries land. While a revision row in the chat is selected,
-  // keep that row in view; otherwise keep the latest message pinned to the bottom above the lists.
+  // keep that row in view; otherwise keep the latest message pinned to the bottom.
   useEffect(() => {
     const pane = chat.current;
     if (!pane) return;
@@ -505,7 +472,7 @@ export function useChatAutoFollow(
       lastClient = pane.clientHeight;
       lastScroll = pane.scrollHeight;
     };
-    // A layout shrink from the bottom dock mounting or content growing can fire a scroll event before ResizeObserver
+    // A layout shrink or content growing can fire a scroll event before ResizeObserver
     // runs; restore follow if the viewport or content size changed rather than the user scrolling up.
     const onScroll = () => {
       const resized = pane.clientHeight !== lastClient || pane.scrollHeight !== lastScroll;

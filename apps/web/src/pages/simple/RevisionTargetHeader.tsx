@@ -1,7 +1,7 @@
 import { isAddRequest, isRejectRequest, type Task, type ThreadEdit } from "@scarlet/shared";
-import { editKindWord } from "../../../lib/editKind";
-import { clock as clockLabel } from "../../../lib/format";
-import { letGo } from "../types";
+import { editKindWord } from "../../lib/editKind";
+import { clock as clockLabel } from "../../lib/format";
+import { letGo } from "./types";
 
 export interface RevisionTargetInfo {
   /** Short plain-English action label, e.g. "Revising graphic", "Revising cut", "Revising edit". */
@@ -57,7 +57,7 @@ export function fallbackRevisionTitle(
 
 /**
  * Compact single-line reply reference perched directly above a single-edit revision bubble (and queued
- * revision bubble) in the beta layout: just the edit's time and name. The whole line opens the edit, so it needs no
+ * revision bubble): just the edit's time and name. The whole line opens the edit, so it needs no
  * reply arrow or chevron, and the version (v2, v3…) is in its tooltip and accessible name only (2026-11-29).
  */
 export function RevisionTargetHeader({ target }: { target: RevisionTargetInfo }) {

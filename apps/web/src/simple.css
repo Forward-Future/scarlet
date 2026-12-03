@@ -68,9 +68,6 @@
 .simple-target + .composer-dock { border-top: 1px solid var(--color-line); padding-top: 12px; }
 .simple-pin:has(> .unit:not([hidden])) + .simple-target + .composer-dock { border-top: 0; padding-top: 9px; }
 
-.simple-decide { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 clamp(16px, 2vw, 28px) 16px; padding: 9px 10px 9px 14px;
-  border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-panel); font-size: 12.5px; color: var(--color-muted); }
-.simple-decide-text { flex: 1 1 14rem; min-width: 0; color: var(--color-fg); }
 .simple-workspace .composer-dock .composer-scope { display: none; }
 .simple-workspace .composer-dock .composer-context-row { display: none; }
 .simple-header .simple-back { flex: none; margin-left: -8px; }
@@ -133,7 +130,6 @@
 
 /* Names what the player is showing for screen readers. The card or strip under the picture already says it on screen. */
 .simple-on-video { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.simple-decide-text small { display: block; font-size: 11.5px; color: var(--color-dim); }
 
 /* The simple view's highlight and change dots, drawn over the classic timeline. */
 .simple-timeline-band { position: absolute; z-index: 1; top: var(--ruler-height); bottom: 0; min-width: 2px; pointer-events: none; border-radius: 3px;
@@ -233,7 +229,7 @@
 /* A single moment Scarlet asks the editor to check or answer about: amber, matching the check band. */
 .simple-timeline-cut.is-check { background: rgba(237, 194, 133, .85); }
 .simple-timeline-cut.is-check span { border-color: rgba(237, 194, 133, .6); background: rgba(12, 12, 12, .78); color: var(--color-warn); }
-/* Inline timeline jump pill inside Scarlet's question (both three-column panel and classic chat). */
+/* Inline timeline jump pill inside Scarlet's question on top of the message box. */
 .composer-ask-jump {
   display: inline-flex; align-items: center; gap: 3.5px; vertical-align: baseline;
   padding: 0 6.5px 0 5px;
@@ -327,7 +323,6 @@
 .simple-edits > li > * { grid-column: 1 / -1; }
 .simple-edit { display: grid; grid-template-columns: subgrid; align-items: center; justify-self: stretch; width: calc(100% + 16px); margin: 0 -8px; }
 /* A row is one line, so a long list reads at a glance. The open row reads in full, and its card has the whole note. */
-.simple-edit-title { grid-column: 2; display: flex; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
 .simple-edit-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .simple-edit.is-on .simple-edit-words { white-space: normal; }
 .simple-edit-value { grid-column: -2 / -1; justify-self: end; }
@@ -341,11 +336,11 @@
 .edit-version { flex: none; font-size: 12px; color: var(--color-dim); opacity: .65; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .edit-version.is-new { color: var(--color-muted); opacity: 1; }
 .edit-version[tabindex]:is(:hover, :focus-visible) { opacity: 1; }
-:is(.simple-pass-label, .simple-edit-title) > .edit-version { margin-left: 7px; order: 1; }
-:is(.simple-pass-label, .simple-edit-title):has(> .edit-version) { display: flex; align-items: baseline; justify-self: stretch; min-width: 0; }
-:is(.simple-pass-label, .simple-edit-title):has(> .edit-version) > :is(.simple-pass-words, .simple-edit-words) { flex: 1 1 auto; }
-:is(.simple-pass-label, .simple-edit-title):has(> .edit-version):has(> .simple-pass-more) > :is(.simple-pass-words, .simple-edit-words) { flex: 0 1 auto; }
-:is(.simple-pass-label, .simple-edit-title):has(> .edit-version) > .simple-pass-more { margin-right: auto; }
+.simple-pass-label > .edit-version { margin-left: 7px; order: 1; }
+.simple-pass-label:has(> .edit-version) { display: flex; align-items: baseline; justify-self: stretch; min-width: 0; }
+.simple-pass-label:has(> .edit-version) > :is(.simple-pass-words, .simple-edit-words) { flex: 1 1 auto; }
+.simple-pass-label:has(> .edit-version):has(> .simple-pass-more) > :is(.simple-pass-words, .simple-edit-words) { flex: 0 1 auto; }
+.simple-pass-label:has(> .edit-version) > .simple-pass-more { margin-right: auto; }
 
 .simple-action { display: flex; align-items: center; gap: 10px; margin-top: 4px; font-size: 12.5px; }
 .simple-action.is-done { color: var(--color-dim); }
@@ -619,55 +614,11 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .simple-pass-toggle { min-width: 0; padding: 0; border: 0; background: none; color: var(--color-fg); font: inherit; font-weight: 600; text-align: left;
   cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
   transition: text-decoration-color .12s ease; }
-.simple-pass-toggle[data-so-far] { color: #eae5da; }
 .simple-pass-toggle:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
 .simple-pass-toggle:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; border-radius: 3px; }
-/* Keep the review choices together above the list, including when its rows scroll in a pinned request. */
-.simple-review-tabs { display: flex; flex: none; align-items: baseline; gap: 18px; margin: 12px 0 12px; border-bottom: 1px solid var(--color-line); }
-.simple-review-tab { display: inline-flex; align-items: baseline; gap: 6px; min-height: 28px; margin-bottom: -1px; padding: 4px 0; border: 0;
-  border-bottom: 2px solid transparent; background: none; color: var(--color-muted); font: inherit; font-weight: 600;
-  line-height: 19px; white-space: nowrap; cursor: pointer; }
-.simple-review-tab:is(:hover, :focus-visible) { color: var(--color-fg); }
-.simple-review-tab[aria-pressed="true"] { border-bottom-color: var(--color-fg); color: var(--color-fg); }
-.simple-review-tab[aria-pressed="true"]:has(.simple-review-tab-count) { border-bottom-color: var(--color-warn); }
-.simple-review-tab-count { color: var(--color-warn); font-variant-numeric: tabular-nums; }
-/* Working's and Done's counts are quiet: only what waits on the editor is amber. */
-.simple-review-tab-tally { color: var(--color-muted); font-variant-numeric: tabular-nums; }
-/* Subtle tier divider in the bottom dock. */
-.simple-review-dock .review-tier-sep { margin: 7px 8px 4px; padding-top: 7px; border-top: 1px solid var(--color-line);
-  font-size: 11.5px; font-weight: 500; color: var(--color-dim); font-variant-numeric: tabular-nums; list-style: none; }
-.simple-review-dock .review-tier-sep.is-first { margin-top: 2px; padding-top: 2px; border-top: 0; }
-.simple-review-dock .review-tier-sep-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
-/* "Keep N safe edits" is a quiet checkmark action at rest; a soft rounded box appears on hover or focus. */
-.simple-review-dock .review-tier-sep .review-head-keep { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; margin-right: -7px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--color-muted); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer;
-  transition: background-color .12s ease, color .12s ease; }
-.simple-review-dock .review-tier-sep .review-head-keep:is(:hover, :focus-visible) { background: rgb(255 255 255 / 9%); color: var(--color-fg); }
-.simple-review-dock .review-tier-sep .review-head-keep svg { flex: none; }
-.simple-review-dock .simple-pass-list > li[data-low-risk]:not([data-lingering]) > button:not(.is-on) { color: var(--color-muted); }
-.simple-review-dock .simple-pass-list > li[data-low-risk]:not([data-lingering]) > button:not(.is-on) :is(.simple-pass-time, .simple-pass-value) { color: var(--color-dim); }
-.simple-review-dock .simple-pass-list > li[data-flash] > button { background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }
-/* Over Needs review's rows, one quiet line for the edits Scarlet didn't flag: a small switch and their count, which
-   includes them in Needs review's list. */
-.simple-low-risk { display: flex; flex: none; align-items: center; gap: 8px; min-height: 28px; margin: 0 0 4px; color: var(--color-muted); font-size: 12.5px; }
-.simple-low-risk-toggle { display: inline-flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 0; border: 0; background: none;
-  color: inherit; font: inherit; text-align: left; cursor: pointer; transition: color .18s ease; }
-.simple-low-risk-toggle:is(:hover, :focus-visible, [aria-checked="true"]) { color: var(--color-fg); }
-.simple-low-risk-toggle:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; border-radius: 6px; }
-.simple-low-risk-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.simple-low-risk-switch { position: relative; flex: none; width: 24px; height: 14px; border-radius: 7px; background: var(--color-line);
-  transition: background-color .18s ease; }
-.simple-low-risk-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%;
-  background: var(--color-muted); transition: transform .26s cubic-bezier(.3, 1.3, .5, 1), background-color .2s ease; }
-.simple-low-risk-toggle:hover .simple-low-risk-switch { background: #444; }
-.simple-low-risk-toggle[aria-checked="true"] .simple-low-risk-switch { background: var(--color-hi); }
-.simple-low-risk-toggle[aria-checked="true"] .simple-low-risk-switch::after { transform: translateX(10px); background: var(--color-bg); }
 /* While low risk rows open and close, the list keeps the editor's row still itself (`useLowRiskFold`), the same in
    every webview: the browser's own scroll anchoring, where there is one, stays out of it. */
 .simple-pass-list, .simple-edits { overflow-anchor: none; }
-@media (prefers-reduced-motion: reduce) {
-  .simple-low-risk-toggle, .simple-low-risk-switch, .simple-low-risk-switch::after { transition: none; }
-}
 .simple-review-empty { box-sizing: border-box; margin: 0; padding: 8px 0; color: var(--color-muted); font-size: 12.5px; }
 /* Match the tallest tab's height below Needs review / Working / Done so switching tabs keeps the heading and tabs still. */
 .simple-pass[data-review-pad] > :is(.simple-pass-list, .simple-edits, .simple-review-empty) { min-height: var(--review-body-height); }
@@ -850,31 +801,11 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .unit > .unit-msg { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 0 calc(-1 * var(--chat-gutter, 18px)); padding: 8px var(--chat-gutter, 18px);
   border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); background: rgba(255, 255, 255, .04); }
 .unit > .req { padding-top: 6px; }
-/* A press on a request's band picks it: its edits are the ones on the timeline, and the band is deep violet, its words
-   brighter, with a brighter violet rule at its left. Pressed again it lets go. */
-.unit > .unit-msg.is-markable { cursor: pointer; }
-.unit > .unit-msg.is-markable:hover { background: rgba(255, 255, 255, .06); }
-.unit > .unit-msg.is-marked, .unit > .unit-msg.is-marked:hover { background: #2a2236; border-color: #3a3048; box-shadow: inset 3px 0 0 #b48ae6; }
-.unit > .unit-msg.is-marked p { color: var(--color-fg); }
-/* The arrow at the band's left folds the request to its heading, on one line, and opens it again. It points down while
-   the request is open. What is under the band is only out of sight: Scarlet's work there goes on being read. */
-.unit-fold { flex: none; align-self: flex-start; display: inline-grid; place-items: center; width: 16px; height: 19px; margin: 0 -4px 0 -5px; padding: 0; border: 0;
-  background: none; color: var(--color-dim); cursor: pointer; }
-.unit-fold:is(:hover, :focus-visible) { color: var(--color-fg); }
-.unit-fold svg { transform: rotate(90deg); transition: transform .14s ease; }
-.unit.is-collapsed .unit-fold svg { transform: none; }
-.unit.is-collapsed > :not(.unit-msg) { display: none; }
-.unit.is-collapsed > .unit-msg p, .simple-pin .unit.is-collapsed > .unit-msg p { -webkit-line-clamp: 1; }
 /* A request's heading is one line, the rest on hover, so a few requests don't fill the chat. The one Scarlet is on
    and the one the editor picked keep two. */
-.unit > .unit-msg:not(.is-live, .is-marked) p, .simple-pin .unit > .unit-msg:not(.is-live, .is-marked) p { -webkit-line-clamp: 1; }
+.unit > .unit-msg:not(.is-live) p, .simple-pin .unit > .unit-msg:not(.is-live) p { -webkit-line-clamp: 1; }
 /* Folded requests next to each other sit together as one list: no gap, one rule between them. An open request keeps
    its space. */
-.simple-chat > .simple-turn:has(> .unit.is-collapsed:last-child) + .simple-turn:has(> .unit.is-collapsed:first-child) { margin-top: -16px; }
-.simple-turn > .unit.is-collapsed + .unit.is-collapsed { margin-top: -12px; }
-.simple-chat > .simple-turn:has(> .unit.is-collapsed:last-child) + .simple-turn > .unit.is-collapsed:first-child > .unit-msg,
-.simple-turn > .unit.is-collapsed + .unit.is-collapsed > .unit-msg { border-top: 0; }
-@media (prefers-reduced-motion: reduce) { .unit-fold svg { transition: none; } }
 /* Where the request stands: a dot while Scarlet asks, a word once it stopped early or left a suggestion. */
 .unit-state { flex: none; align-self: center; display: inline-flex; align-items: center; font-size: 12.5px; line-height: 19px; color: var(--color-muted); white-space: nowrap; }
 .unit-state:empty { display: none; }
@@ -882,18 +813,14 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 /* What needs the editor, listed under the band, takes the dot's place. A word for how the run ended stays, before it: with calls or edits still waiting, the
    action under them ("Resume") would otherwise have nothing that says the run stopped. Folded, that list is out of
    sight (it is still there, so this would match it): the band keeps the dot for a question, beside its own count. */
-.unit:not(.is-collapsed):is(:has(.simple-review-tab-count), [data-has-need]) > .unit-msg > .unit-state:has(> .unit-dot) { display: none; }
-/* A folded request says on its band what waits on the editor under it: Needs review, as its tab reads, and how many. */
-.unit-need { flex: none; align-self: baseline; font-size: 12.5px; line-height: 19px; color: var(--color-muted); white-space: nowrap; }
-.unit-need-count { margin-left: 6px; color: var(--color-warn); font-variant-numeric: tabular-nums; }
 /* The active request's action follows its metrics. */
 .unit-stop { flex: none; align-self: center; font-size: 12.5px; line-height: 19px; }
 .unit-state:not(:empty) + .unit-stop { margin-left: -2px; }
 .unit-actions { flex: none; align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; height: 19px; }
 /* Pause (or Resume) and Stop: an icon each, muted until the pointer rests on it, when its name shows at once. */
-:is(.unit-stop-edit, .unit-pause-edit) { display: inline-grid; place-items: center; width: 20px; height: 19px; padding: 0; border: 0; background: none; color: var(--color-muted);
+.unit-stop-edit { display: inline-grid; place-items: center; width: 20px; height: 19px; padding: 0; border: 0; background: none; color: var(--color-muted);
   cursor: pointer; }
-:is(.unit-stop-edit, .unit-pause-edit):is(:hover, :focus-visible) { color: var(--color-fg); }
+.unit-stop-edit:is(:hover, :focus-visible) { color: var(--color-fg); }
 /* A control's name, over it with no delay, fixed to the window so the pinned request's scrolling box doesn't clip it.
    Every hover note is drawn on this one surface: the panel's colour, a line round it, 6px corners and this shadow
    (.tokens-tip, .review-rail-tip, .picture-mark-tip, .media-transcription-tip, .update-hint). A short name keeps to one
@@ -991,9 +918,6 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .simple-pin :is(.unit, .req, .simple-pass):has(.simple-pass-list, .simple-edits, .simple-review-empty) { display: flex; flex-direction: column; min-height: 0; }
 .simple-pin :is(.simple-pass-list, .simple-edits) { max-height: none; overflow-y: auto; }
 .simple-pin .simple-pass[data-review-pad] > :is(.simple-pass-list, .simple-edits, .simple-review-empty) { min-height: 0; flex: 0 1 var(--review-body-height); }
-/* Folded there, the block is its heading alone. The layout above makes a block with a list a column so the list can
-   scroll, and would keep it showing: the fold comes after it and outranks it. */
-.simple-pin .unit.is-collapsed > :not(.unit-msg) { display: none; }
 /* A row's fill reaches 8px past the list either side; a list that scrolls keeps that room inside itself, so no row is cut off or scrolls sideways. */
 .simple-pin .simple-edits { margin-inline: -8px; padding-inline: 8px; }
 /* Fixed above the message box, the band's own top rule would double the spot's. */
@@ -1007,62 +931,6 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .simple-pin:has(> .unit:not([hidden])) + .composer-dock { border-top: 0; padding-top: 9px; }
 /* Fixed here, a long message keeps to two lines so the spot holds its place. Its title carries the rest. */
 .simple-pin .unit-msg p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-
-/* The fixed bottom edit lists dock (Needs review, Working, Done, See all): stays pinned above the message box while
-   new messages flow above it in .simple-chat. Fits compactly to short lists and scrolls internally when long. */
-.simple-review-dock {
-  --chat-gutter: 18px;
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: 48%;
-  display: flex;
-  flex-direction: column;
-  padding: 0 18px 4px;
-  border-top: 1px solid var(--color-line);
-  background: var(--color-panel);
-}
-.simple-review-dock > .simple-pass {
-  flex: 0 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-}
-.simple-review-dock .simple-review-tabs { margin: 8px 0 8px; }
-.simple-review-dock .simple-low-risk { flex: none; }
-.simple-review-dock :is(.simple-pass-list, .simple-edits) {
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: none;
-  overflow-y: auto;
-  margin: 0 -8px 4px;
-  border-top: 0;
-}
-.simple-review-dock .simple-pass-list.is-moment {
-  max-height: none;
-  overflow: visible;
-  margin: 0 0 2px 46px;
-  padding-left: 4px;
-  border-top: 0;
-  border-left: 1px solid var(--color-line);
-}
-.simple-review-dock .simple-pass-list.has-hours .simple-pass-list.is-moment { margin-left: 60px; }
-.simple-review-dock .simple-pass-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.simple-review-dock .simple-pass-list > li > button.is-on .simple-pass-label { white-space: normal; }
-.simple-review-dock .simple-pass-label:has(> .edit-version),
-.simple-review-dock .simple-pass-label:has(> .simple-pass-more) { display: flex; align-items: baseline; }
-.simple-review-dock .simple-pass-label > :is(.simple-pass-tick, .simple-pass-spin, .edit-version, .simple-pass-more) { flex: none; }
-.simple-review-dock .simple-pass[data-review-pad] > :is(.simple-pass-list, .simple-edits, .simple-review-empty) {
-  min-height: 0;
-  flex: 0 1 var(--review-body-height);
-}
-.simple-review-dock .simple-pass-line { flex-wrap: wrap; align-items: baseline; gap: 0 12px; min-height: 24px; padding: 0; }
-.simple-review-dock .simple-error { margin: 2px 0 6px; }
-.simple-review-dock + .composer-dock,
-.simple-review-dock + .simple-target + .composer-dock { border-top: 0; padding-top: 9px; }
 
 .req { min-width: 0; font-size: 12.5px; }
 .req-row { display: flex; align-items: center; gap: 7px; min-height: 28px; font-variant-numeric: tabular-nums; }
@@ -1156,15 +1024,10 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req .simple-pass-line { flex-wrap: wrap; align-items: baseline; gap: 0 12px; min-height: 26px; padding: 0; }
 /* While Scarlet still works, the line under its steps ("See 5 edits so far") stands clear of the step above it and
    of the message box below. */
-.req .simple-pass:not(:has(.simple-made)) > .simple-pass-line { margin: 12px 0 10px; }
+.req .simple-pass > .simple-pass-line { margin: 12px 0 10px; }
 /* With nothing to open or report, the row isn't there. */
 .req .simple-pass-line:not(:has(button, .simple-pass-ok, .run-tokens, .simple-action)) { display: none; }
-/* What the request changed: one sentence in the chat's own type, its figures in bold, and after it on the same line
-   the link to the result. A long sentence wraps and the link follows its last word. */
-.simple-made-line { margin: 2px 0 3px; font-size: 13px; line-height: 1.5; color: var(--color-muted); overflow-wrap: anywhere; }
-.simple-made b { font-weight: 600; color: var(--color-fg); font-variant-numeric: tabular-nums; }
 /* The gap is the sentence's own, at its end: a link that wraps to the next line starts at the margin, not 9px in. */
-.simple-made-line > .simple-made { margin-right: 9px; }
 .req .simple-pass-ok, .req .simple-pass-line > .simple-link { flex: none; white-space: nowrap; }
 .req .simple-pass .req-right { gap: 6px; }
 /* A row is one line. Its title carries the whole note, and the card on the timeline shows it in full. The open row
@@ -1188,7 +1051,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .simple-pass-list.is-moment > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
 .simple-pass-list.is-moment > li > button { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
 .simple-pass-list > li > button.is-decided :is(.simple-pass-label, .simple-pass-time, .simple-pass-value),
-.simple-edit.is-decided :is(.simple-edit-title, .simple-edit-value) { color: var(--color-dim); }
+.simple-edit.is-decided .simple-edit-value { color: var(--color-dim); }
 /* Hovering or focusing a kept row reveals Unkeep in place of Kept on the row's right edge. */
 :is(.simple-pass-list, .simple-edits) > li.has-unkeep { position: relative; }
 .simple-row-unkeep {
@@ -1208,10 +1071,10 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
   opacity: 0; pointer-events: none;
 }
 /* Give long labels breathing room before Unkeep so they truncate cleanly with an ellipsis instead of overlapping. */
-:is(.simple-pass-list, .simple-edits) > li.has-unkeep:not(.is-leaving):is(:hover, :focus-within) > button > :is(.simple-pass-label, .simple-edit-title) {
+:is(.simple-pass-list, .simple-edits) > li.has-unkeep:not(.is-leaving):is(:hover, :focus-within) > button > .simple-pass-label {
   padding-right: 32px;
 }
-:is(.simple-pass-list, .simple-edits) > li.has-unkeep:not(.is-leaving):is(:hover, :focus-within) > button:not(:has(> :is(.simple-pass-value, .simple-edit-value))) > :is(.simple-pass-label, .simple-edit-title) {
+:is(.simple-pass-list, .simple-edits) > li.has-unkeep:not(.is-leaving):is(:hover, :focus-within) > button:not(:has(> :is(.simple-pass-value, .simple-edit-value))) > .simple-pass-label {
   padding-right: 62px;
 }
 .simple-unkeep {
@@ -1260,7 +1123,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
    it took. Nothing is left of it to open, so its row doesn't light under the pointer. */
 .simple-pass-tick.is-rejected { color: var(--color-dim); }
 .simple-pass-list > li > button.is-rejected :is(.simple-pass-label, .simple-pass-time, .simple-pass-value),
-.simple-edit.is-rejected :is(.simple-edit-title, .edit-row-time, .simple-edit-value) { color: var(--color-dim); }
+.simple-edit.is-rejected :is(.edit-row-time, .simple-edit-value) { color: var(--color-dim); }
 /* A cut or edit sent back whose request stopped to ask the editor something waits on them again: its row is as bright
    as one that waits, its number amber, and its word says so in amber and holds still. A call's row can't be pressed
    while it is sent back, and isn't dimmed for that here. */
@@ -1269,37 +1132,24 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req .simple-edits { margin: 0 0 6px; padding-top: 0; border-top: 0; }
 .simple-action.is-menu { margin: 0; gap: 6px; font-size: 12px; color: var(--color-dim); }
 
-/* The requests waiting their turn: a tray on top of the message box, in running order. It opens upward. */
-.queue-tray { min-width: 0; margin-bottom: calc(-1 * var(--model-row-gap, 9px)); padding: 2px 4px; border: 1px solid var(--color-line); border-bottom: 0;
-  border-radius: 10px 10px 0 0; background: rgba(255, 255, 255, .03); font-size: 12.5px; color: var(--color-muted); }
-.queue-tray + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
-.queue-head, .queue-row, .queue-editing-status { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 30px; padding: 0 4px 0 6px; border: 0; border-radius: 6px;
+/* The requests waiting their turn, in the chat, in running order. */
+.queue-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 30px; padding: 0 4px 0 6px; border: 0; border-radius: 6px;
   background: none; color: inherit; font: inherit; text-align: left; }
-button.queue-head { cursor: pointer; }
-button.queue-head:hover { color: var(--color-fg); }
-/* The heading fills the tray from edge to edge, so the keyboard's ring sits inside it, as on a list's row. */
-.queue-head:focus-visible { outline-offset: -2px; }
-.queue-tray.is-open .queue-head, .queue-footer .queue-head[aria-expanded] { justify-content: space-between; }
 .queue-footer { display: flex; align-items: center; gap: 4px; padding-right: 4px; }
-.queue-footer :is(.queue-head, .queue-row) { gap: 4px; }
+.queue-footer .queue-row { gap: 4px; }
 .queue-editing-action { flex: none; display: inline-flex; align-items: center; justify-content: end; gap: 7px; min-width: 82px; min-height: 30px;
   padding: 0 4px; border: 0; background: none; color: var(--color-muted); font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer; }
 .queue-editing-action:is(:hover, :focus-visible) { color: var(--color-fg); }
 .queue-editing-action[aria-disabled="true"] { opacity: .55; cursor: default; }
 .queue-next { flex: none; width: 30px; color: var(--color-dim); }
 .queue-next.is-waiting { width: auto; white-space: nowrap; }
-.queue-next.is-waiting, .queue-waits, .queue-paused { color: var(--color-warn); }
+.queue-next.is-waiting, .queue-paused { color: var(--color-warn); }
 /* On a line too tight for all of it, the tag and the words give way together, each cut short with an ellipsis, so the
-   words keep a share beside a long tag. Next, or what the request waits for, stays whole, and nothing pushes the count,
-   the chevron, the pencil or the × out of the tray. */
+   words keep a share beside a long tag. Next, or what the request waits for, stays whole, and nothing pushes
+   the pencil or the × out of the row. */
 .queue-target { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; border: 1px solid var(--color-line); border-radius: 4px;
   font-size: 11.5px; line-height: 17px; white-space: nowrap; }
 .queue-text { flex: 1 1 6em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-count { flex: none; color: var(--color-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.queue-chevron { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; color: var(--color-dim); transform: rotate(90deg); }
-.queue-tray.is-open .queue-chevron { transform: rotate(-90deg); }
-/* A long queue scrolls inside the tray, so it never pushes the message box out of the window. */
-.queue-list { max-height: min(40vh, 248px); overflow-y: auto; margin: 0 -4px 2px; padding: 2px 4px 3px; border-bottom: 1px solid var(--color-line); }
 .queue-row:hover, .queue-row:focus-within { background: var(--color-raised); color: var(--color-fg); }
 .queue-remove, .queue-reword, .queue-start { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none;
   color: var(--color-dim); cursor: pointer; }

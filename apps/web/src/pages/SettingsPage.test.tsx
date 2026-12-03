@@ -631,13 +631,11 @@ it("says on Models what is true signed in or not: no models until Claude Code or
   }
 });
 
-it("offers Classic workspace layout on General and omits the removed dictation review setting", async () => {
+it("omits the removed dictation review and workspace layout settings", async () => {
   await open("/settings");
   expect(el.textContent).not.toContain("Review dictation before sending");
   expect(el.querySelector(".dictation-settings")).toBeNull();
-  const classicToggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Classic workspace layout"]')!;
-  expect(classicToggle).not.toBeNull();
-  expect(classicToggle.getAttribute("aria-checked")).toBe("false");
+  expect(el.textContent).not.toContain("Classic workspace layout");
 });
 
 it("hides Alpha features in Advanced once every alpha feature has graduated", async () => {

@@ -13,10 +13,9 @@ import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
-import { SimpleWorkspace } from "../../pages/SimpleWorkspace";
-import { WORKING_HIGHLIGHT_MS } from "../../pages/simple/Workspace";
-import { LINGER_FADE_MS, LINGER_MS } from "../../pages/simple/beta/reviewTabsBeta";
-import { WorkspaceLayoutSettings } from "./WorkspaceLayoutSettings";
+import { SimpleWorkspace } from "../SimpleWorkspace";
+import { WORKING_HIGHLIGHT_MS } from "./Workspace";
+import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
 
 function stubMedia() {
   Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
@@ -24,7 +23,7 @@ function stubMedia() {
   Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
 }
 
-describe("WorkspaceLayoutSettings and beta layout toggle", () => {
+describe("the workspace and its column of edits", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const oldUi = useUiStore.getState();
@@ -34,7 +33,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -50,43 +49,11 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.unstubAllGlobals();
   });
 
-  it("uses the new workspace layout by default, toggles classic layout on/off in Settings, and persists to localStorage", async () => {
-    expect(useUiStore.getState().newLayout).toBe(true);
-    await act(async () => root.render(<WorkspaceLayoutSettings />));
-    expect(container.querySelector('section[aria-label="Workspace layout"]')?.textContent).toContain("Classic workspace layout");
-    const toggle = container.querySelector<HTMLButtonElement>('button[role="switch"]')!;
-    expect(toggle.getAttribute("aria-label")).toBe("Classic workspace layout");
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(localStorage.getItem("scarlet.newLayout")).toBeNull();
-
-    // Turning on Classic workspace layout switches to the previous two-column layout and persists across restarts.
-    await act(async () => toggle.click());
-    expect(useUiStore.getState().newLayout).toBe(false);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(localStorage.getItem("scarlet.newLayout")).toBe("0");
-    vi.resetModules();
-    const { useUiStore: relaunchedClassic } = await import("../../stores/ui");
-    expect(relaunchedClassic.getState().newLayout).toBe(false);
-
-    // An earlier beta opt-in ("1") also stays on the default three-column layout.
-    localStorage.setItem("scarlet.newLayout", "1");
-    vi.resetModules();
-    const { useUiStore: relaunchedLegacyOptIn } = await import("../../stores/ui");
-    expect(relaunchedLegacyOptIn.getState().newLayout).toBe(true);
-    localStorage.setItem("scarlet.newLayout", "0");
-
-    // Turning Classic workspace layout back off restores the default layout and clears the override.
-    await act(async () => toggle.click());
-    expect(useUiStore.getState().newLayout).toBe(true);
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(localStorage.getItem("scarlet.newLayout")).toBeNull();
-  });
-
-  it("renders the three-column workspace by default and switches live to the classic two-column layout", async () => {
+  it("renders the chat, the column of edits and the player side by side", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const asking = Task.parse({
-      id: "task_beta_ask",
+      id: "task_ask",
       projectId: PRJ,
       kind: "edit",
       agent: "claude",
@@ -134,7 +101,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => {});
 
     // Default: three-column layout with bubbles, question panel, and unified Priority list.
-    expect(container.querySelector("[data-new-layout]")).not.toBeNull();
+    expect(container.querySelector("[data-workspace]")).not.toBeNull();
     expect(container.querySelector(".review-rail")).not.toBeNull();
     expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review2");
     expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
@@ -160,15 +127,15 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const footSections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(footSections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
     expect(footSections.every(b => b.disabled && b.classList.contains("is-none") && b.getAttribute("aria-expanded") === "false")).toBe(true);
-    expect(footSections[0]!.matches("[data-new-layout] .review-sec-body + .review-sec")).toBe(false);
-    expect(footSections[1]!.matches("[data-new-layout] .review-sec-body + .review-sec")).toBe(true);
+    expect(footSections[0]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(false);
+    expect(footSections[1]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(true);
     const { readFileSync } = await import("node:fs");
-    const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-head-keep\s*\{[^}]*border-radius:\s*6px;[^}]*background:\s*transparent;/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-head-keep:is\(:hover,\s*:focus-visible\)\s*\{[^}]*background:\s*rgb\(255 255 255 \/ 9%\)/);
+    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-head-keep\s*\{[^}]*border-radius:\s*6px;[^}]*background:\s*transparent;/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-head-keep:is\(:hover,\s*:focus-visible\)\s*\{[^}]*background:\s*rgb\(255 255 255 \/ 9%\)/);
     // Keep the amber timestamp pill unclipped inside the composer's overflow-hidden aim line.
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
     expect(container.querySelector("#simple-chat .simple-need-link")).toBeNull();
     expect(container.querySelector(".review-rail-list .edit-badge")).toBeNull();
     expect(container.querySelector(".review-rail-list .edit-row-time")?.textContent).toMatch(/^\d+:\d\d$/);
@@ -183,19 +150,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector("#simple-chat .unit-msg.is-marked")).toBeNull();
     // No pinned overlay sits between the scrollable chat and composer in desktop 3-column mode.
     expect(container.querySelector(".simple-pin")).toBeNull();
-
-    // Switch to classic two-column layout: switches live without review rail or data-new-layout.
-    await act(async () => useUiStore.getState().setNewLayout(false));
-    await act(async () => {});
-    expect(container.querySelector("[data-new-layout]")).toBeNull();
-    expect(container.querySelector(".review-rail")).toBeNull();
-    expect(container.querySelector(".composer-ask")).toBeNull();
-
-    // Switch back to the default three-column layout: returns immediately.
-    await act(async () => useUiStore.getState().setNewLayout(true));
-    await act(async () => {});
-    expect(container.querySelector("[data-new-layout]")).not.toBeNull();
-    expect(container.querySelector(".review-rail")).not.toBeNull();
   });
 
   it("leads from “Answer Scarlet first” under a queued request to Scarlet’s question while the message box is on an open edit", async () => {
@@ -253,14 +207,14 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".edit-card")).not.toBeNull();
   });
 
-  it("covers beta pass polish: kept edit lingers in place before smoothly moving to Done, low-risk auto-unfolds, working card shows Stop, paused queue drops Up next, and question names its edit", async () => {
+  it("covers the polish pass: kept edit lingers in place before smoothly moving to Done, low-risk auto-unfolds, working card shows Stop, paused queue drops Up next, and question names its edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
     const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
       .find(t => t.changes.some(c => c.id === change.id))!.id;
     const revisingTask = Task.parse({
-      id: "task_beta_revise",
+      id: "task_revise",
       projectId: PRJ,
       kind: "edit",
       agent: "claude",
@@ -272,7 +226,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       createdAt: "2026-11-24T10:01:00.000Z",
     });
     const askingEditTask = Task.parse({
-      id: "task_beta_ask_edit",
+      id: "task_ask_edit",
       projectId: PRJ,
       kind: "edit",
       agent: "claude",
@@ -285,7 +239,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       createdAt: "2026-11-24T10:02:00.000Z",
     });
     const queuedTask = Task.parse({
-      id: "task_beta_queued",
+      id: "task_queued",
       projectId: PRJ,
       kind: "edit",
       agent: "claude",
@@ -309,7 +263,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     const cancelSpy = vi.fn().mockResolvedValue(undefined);
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({
       current: data,
       status: "ready",
@@ -424,7 +378,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -508,7 +462,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -605,14 +559,14 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     }
   });
 
-  it("always shows full text in beta editor bubbles and Scarlet replies without collapsing while leaving Classic layout unchanged", async () => {
+  it("always shows full text in the editor's bubbles and Scarlet's replies without collapsing", async () => {
     const db = buildDb(true);
     const project = db.projects.find(p => p.id === PRJ)!;
     const now = new Date().toISOString();
     const baseTask = db.tasks.find(t => t.id === "task_chat_direct")!;
     const answeredTask = {
       ...baseTask,
-      id: "task_answered_beta",
+      id: "task_answered",
       state: "running" as const,
       createdAt: now,
       startedAt: now,
@@ -625,7 +579,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     };
     const queuedTask = {
       ...baseTask,
-      id: "task_queued_beta",
+      id: "task_queued",
       state: "queued" as const,
       createdAt: now,
       startedAt: undefined,
@@ -638,7 +592,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     };
     const inlineReplyTask = {
       ...baseTask,
-      id: "task_inline_reply_beta",
+      id: "task_inline_reply",
       state: "done" as const,
       createdAt: now,
       startedAt: now,
@@ -660,15 +614,15 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), inlineReplyTask, answeredTask, queuedTask],
       taskEvents: {
         ...db.taskEvents,
-        task_answered_beta: [
-          { id: "ev_q_beta", taskId: "task_answered_beta", at: now, type: "question", text: "How much coverage?" },
-          { id: "ev_a_beta", taskId: "task_answered_beta", at: now, type: "answer", text: "Cover at least two thirds of each spoken passage so the visual stays anchored to the story." },
+        task_answered: [
+          { id: "ev_q", taskId: "task_answered", at: now, type: "question", text: "How much coverage?" },
+          { id: "ev_a", taskId: "task_answered", at: now, type: "answer", text: "Cover at least two thirds of each spoken passage so the visual stays anchored to the story." },
         ],
       },
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -685,7 +639,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const { readFileSync } = await import("node:fs");
     const css = [
       readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8"),
-      readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8"),
+      readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8"),
     ].join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
     const foldsAt = (el: Element) => {
       let best: { lines: number | undefined; weight: number } | undefined;
@@ -706,7 +660,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Both Scarlet reply shapes in the beta chat (.req-said:not(.req-lead) > .req-say.said and .simple-msg.from-scarlet .said)
+    // Both Scarlet reply shapes in the chat (.req-said:not(.req-lead) > .req-say.said and .simple-msg.from-scarlet .said)
     // show in full without clamping (2026-12-01), while Scarlet's opening lead sentence (.req-lead) still folds at 3 lines.
     const scarletClosing = container.querySelector<HTMLElement>(".simple-msg.from-scarlet .said")!;
     const scarletReq = container.querySelector<HTMLElement>(".req-said:not(.req-lead) > .req-say.said:not(.is-yours)")!;
@@ -717,14 +671,10 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect([foldsAt(scarletClosing), foldsAt(scarletReq), foldsAt(scarletLead)]).toEqual([undefined, undefined, 3]);
     expect([scarletClosing.getAttribute("aria-expanded"), scarletReq.getAttribute("aria-expanded")]).toEqual([null, null]);
 
-    // Every editor text bubble shape in the beta layout shows its full text without clamping (finished, live, collapsed, loose, answer, and queued).
+    // Every editor text bubble shape shows its full text without clamping (finished, live, loose, answer, and queued).
     const requestBubbles = [...container.querySelectorAll<HTMLElement>(".unit-msg .unit-bubble > p")];
     expect(requestBubbles.length).toBeGreaterThan(0);
     for (const bubble of requestBubbles) expect(foldsAt(bubble)).toBeUndefined();
-    const firstUnit = container.querySelector<HTMLElement>(".unit")!;
-    firstUnit.classList.add("is-collapsed");
-    expect(foldsAt(firstUnit.querySelector(".unit-bubble > p")!)).toBeUndefined();
-    firstUnit.classList.remove("is-collapsed");
     const looseBubble = container.querySelector<HTMLElement>(".simple-turn > .simple-msg.from-you p")!;
     expect(looseBubble).not.toBeNull();
     expect(foldsAt(looseBubble)).toBeUndefined();
@@ -734,26 +684,12 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const queueBubble = container.querySelector<HTMLElement>(".queue-bubble")!;
     expect(queueBubble).not.toBeNull();
     expect(foldsAt(queueBubble)).toBeUndefined();
-
-    // Turning off the beta layout leaves Scarlet's replies and legacy editor bands at their legacy clamp.
-    await act(async () => useUiStore.getState().setNewLayout(false));
-    await act(async () => {});
-    const legacyReply = container.querySelector<HTMLElement>(".simple-msg.from-scarlet .said, .req-say.said:not(.is-yours)")!;
-    expect(foldsAt(legacyReply)).toBe(2);
-    const legacyUser = container.querySelector<HTMLElement>(".unit > .unit-msg p")!;
-    expect(foldsAt(legacyUser)).toBe(2);
-    const legacyUnit = legacyUser.closest<HTMLElement>(".unit")!;
-    legacyUnit.classList.add("is-collapsed");
-    expect(foldsAt(legacyUser)).toBe(1);
-    legacyUnit.classList.remove("is-collapsed");
   });
 
-  it("omits the fold arrow in the beta layout and anchors finished token usage stats to the message bubble instead of the top-left corner", async () => {
+  it("anchors finished token usage stats to the message bubble instead of the top-left corner", async () => {
     const db = buildDb(true);
     const project = db.projects.find(p => p.id === PRJ)!;
     const doneTask = db.tasks.find(t => t.id === "task_chat_direct")!;
-    // Even if a request was collapsed in the default layout, the beta layout renders no fold arrow and keeps turns open.
-    localStorage.setItem(`scarlet.collapsedRequests.v1:${PRJ}`, JSON.stringify([doneTask.id]));
     const data: ProjectData = {
       id: PRJ,
       project,
@@ -782,7 +718,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true, showRunTokens: true }, true);
+    useUiStore.setState({ ...oldUi, showRunTokens: true }, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -798,10 +734,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
-
-    // No fold arrows and no collapsed turns in the beta layout.
-    expect(container.querySelectorAll("#simple-chat .unit-fold")).toHaveLength(0);
-    expect(container.querySelectorAll("#simple-chat .unit.is-collapsed")).toHaveLength(0);
 
     // Quiet metrics sit inside .unit-bubble (not inside display:none .unit-meta) so hover opens and anchors to the bubble.
     const unit = container.querySelector<HTMLElement>(`.unit[data-run="${doneTask.id}"]`)!;
@@ -842,11 +774,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     } finally {
       vi.useRealTimers();
     }
-
-    // Switching back to the default layout keeps its fold arrow intact.
-    await act(async () => useUiStore.getState().setNewLayout(false));
-    await act(async () => {});
-    expect(container.querySelector("#simple-chat .unit-fold")).not.toBeNull();
   });
 
   it("unifies lists across requests by video time and combines cross-request edits touching the same graphic clip", async () => {
@@ -922,7 +849,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1001,7 +928,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (3)");
   });
 
-  it("closes the card and shows the timeline without the rejected edit in the beta layout, also from a safe edit", async () => {
+  it("closes the card and shows the timeline without the rejected edit, also from a safe edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -1046,12 +973,12 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     let ver = 0;
     const rejectEdits = vi.fn(async (_threadId: string, _head: string, edits: { spot: number }[]) => {
       for (const e of edits) rejectedSpots.add(e.spot);
-      const nextVer = `ver_beta_reject_${++ver}`;
+      const nextVer = `ver_reject_${++ver}`;
       data = { ...data, project: { ...data.project, head: nextVer }, timeline: data.timeline && { ...data.timeline, version: nextVer } };
       useProjectStore.setState({ current: data });
       return nextVer;
     });
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({
       current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined),
       rejectEdits: rejectEdits as never, createTask: vi.fn(),
@@ -1157,7 +1084,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: "empty-preview", delivery: "empty-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1186,7 +1113,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(sections.every(b => !b.querySelector("svg"))).toBe(true);
   });
 
-  it("never flashes stale saved edits in the beta rail or default dock while threadEdits loads on project open", async () => {
+  it("never flashes stale saved edits while threadEdits loads on project open", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const data: ProjectData = {
@@ -1213,38 +1140,30 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
     vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
 
-    for (const beta of [true, false]) {
-      const pending: Array<() => void> = [];
-      vi.spyOn(api, "threadEdits").mockImplementation(() => new Promise(resolve => {
-        pending.push(() => resolve({ version: project.head!, edits: [] }));
-      }));
-      useUiStore.setState({ ...oldUi, newLayout: beta }, true);
-      useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    const pending: Array<() => void> = [];
+    vi.spyOn(api, "threadEdits").mockImplementation(() => new Promise(resolve => {
+      pending.push(() => resolve({ version: project.head!, edits: [] }));
+    }));
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
 
-      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-      // Engine reads are still in flight: neither layout may flash raw saved edits in the list.
-      expect(pending.length).toBeGreaterThan(0);
-      expect(container.querySelectorAll(".review-rail-list button.simple-edit, .review-rail-list ol > li > button")).toHaveLength(0);
-      expect(container.querySelectorAll(".simple-review-dock .simple-pass-list > li > button")).toHaveLength(0);
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    // Engine reads are still in flight: no raw saved edits may flash in the list.
+    expect(pending.length).toBeGreaterThan(0);
+    expect(container.querySelectorAll(".review-rail-list button.simple-edit, .review-rail-list ol > li > button")).toHaveLength(0);
 
-      // Once the engine responds with zero live edits, the list stays clean with zero transient rows.
-      await act(async () => { pending.forEach(done => done()); });
-      expect(container.querySelectorAll(".review-rail-list button.simple-edit, .review-rail-list ol > li > button")).toHaveLength(0);
-      expect(container.querySelectorAll(".simple-review-dock .simple-pass-list > li > button")).toHaveLength(0);
-
-      await act(async () => root.unmount());
-      root = createRoot(container);
-    }
+    // Once the engine responds with zero live edits, the list stays clean with zero transient rows.
+    await act(async () => { pending.forEach(done => done()); });
+    expect(container.querySelectorAll(".review-rail-list button.simple-edit, .review-rail-list ol > li > button")).toHaveLength(0);
   });
 
-  it("keeps Working and Done headers pinned outside their scrollable bodies in the beta rail", async () => {
+  it("keeps Working and Done headers pinned outside their scrollable bodies", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
     const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
       .find(t => t.changes.some(c => c.id === change.id))!.id;
     const workingTask = Task.parse({
-      id: "task_beta_working_sticky",
+      id: "task_working_sticky",
       projectId: PRJ,
       kind: "edit",
       agent: "claude",
@@ -1268,7 +1187,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1310,15 +1229,15 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
 
     // CSS keeps the footer non-scrolling, pins both headers (flex: none), and scrolls each section body independently.
     const { readFileSync } = await import("node:fs");
-    const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
-    const footRule = /\[data-new-layout\]\s+\.review-rail-foot\s*\{([^}]*)\}/.exec(betaCss)?.[1] ?? "";
+    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
+    const footRule = /\[data-workspace\]\s+\.review-rail-foot\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
     expect(footRule).toMatch(/display:\s*flex/);
     expect(footRule).toMatch(/flex-direction:\s*column/);
     expect(footRule).toMatch(/overflow:\s*hidden/);
     expect(footRule).not.toMatch(/overflow-y:\s*auto/);
-    const secRule = /\[data-new-layout\]\s+\.review-sec\s*\{([^}]*)\}/.exec(betaCss)?.[1] ?? "";
+    const secRule = /\[data-workspace\]\s+\.review-sec\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
     expect(secRule).toMatch(/flex:\s*none/);
-    const bodyRule = /\[data-new-layout\]\s+\.review-sec-body\s*\{([^}]*)\}/.exec(betaCss)?.[1] ?? "";
+    const bodyRule = /\[data-workspace\]\s+\.review-sec-body\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
     expect(bodyRule).toMatch(/overflow-y:\s*auto/);
     expect(bodyRule).toMatch(/min-height:\s*0/);
   });
@@ -1343,7 +1262,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1446,30 +1365,30 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       vi.useRealTimers();
     }
 
-    // CSS lights up lingering kept check marks in --color-ok and turns beta working/lingering timestamps into spinners while keeping status words visible.
+    // CSS lights up lingering kept check marks in --color-ok and turns working/lingering timestamps into spinners while keeping status words visible.
     const { readFileSync } = await import("node:fs");
     const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
+    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
     expect(simpleCss).toMatch(/li\[data-lingering="done"\]\s+\.simple-pass-tick:not\(\.is-rejected\)\s*\{[^}]*color:\s*var\(--color-ok\)/);
     expect(simpleCss).toMatch(/\.simple-pass-spin\s*\{[^}]*border-radius:\s*50%/);
-    expect(betaCss).toContain(':not([data-lingering="working"]) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { display: none; }');
-    expect(betaCss).toContain('[data-lingering="working"][data-working="pending"]:not([data-paused])');
+    expect(workspaceCss).toContain(':not([data-lingering="working"]) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { display: none; }');
+    expect(workspaceCss).toContain('[data-lingering="working"][data-working="pending"]:not([data-paused])');
   });
 
-  it("aligns version numbers into one vertical column across rows in both default and beta review lists", async () => {
+  it("aligns version numbers into one vertical column across rows in the edits lists", async () => {
     const { readFileSync } = await import("node:fs");
     const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
+    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
     // Shared subgrid tracks keep the right-hand tag column uniform across rows (e.g. B-roll, Overlay, Edit, Graphic).
     expect(simpleCss).toMatch(/\.simple-pass-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
     expect(simpleCss).toMatch(/\.simple-pass-list\s*>\s*li\s*>\s*button\s*\{[^}]*grid-template-columns:\s*subgrid;/);
     expect(simpleCss).toMatch(/\.simple-pass-value,\s*\.simple-edit-value\s*\{[^}]*justify-self:\s*end;/);
     expect(simpleCss).toMatch(/\.simple-edit-check,\s*\.simple-pass-check\s*\{[^}]*justify-self:\s*end;/);
     // Title text expands to fill the title track so every row's v2/v3 lands on the same vertical line.
-    expect(simpleCss).toMatch(/:is\(\.simple-pass-label,\s*\.simple-edit-title\):has\(>\s*\.edit-version\)\s*>\s*:is\(\.simple-pass-words,\s*\.simple-edit-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-rail-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-rail-list\s+\.simple-pass-list\.simple-edits\s*\{[^}]*grid-template-columns:\s*subgrid;/);
-    expect(betaCss).toMatch(/\[data-new-layout\]\s+\.review-rail\s+:is\(\.simple-edit-title,\s*\.simple-pass-label\):has\(>\s*\.edit-version\):not\(:has\(>\s*\.simple-pass-more\)\)\s*>\s*:is\(\.simple-edit-words,\s*\.simple-pass-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
+    expect(simpleCss).toMatch(/\.simple-pass-label:has\(>\s*\.edit-version\)\s*>\s*:is\(\.simple-pass-words,\s*\.simple-edit-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s+\.simple-pass-list\.simple-edits\s*\{[^}]*grid-template-columns:\s*subgrid;/);
+    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail\s+\.simple-pass-label:has\(>\s*\.edit-version\):not\(:has\(>\s*\.simple-pass-more\)\)\s*>\s*:is\(\.simple-edit-words,\s*\.simple-pass-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
     // Version numbers use a subtler tone than trailing kind tags so titles and tags lead visually.
     expect(simpleCss).toMatch(/\.edit-version\s*\{[^}]*color:\s*var\(--color-dim\);[^}]*opacity:\s*\.65;/);
     expect(simpleCss).toMatch(/\.edit-version\.is-new\s*\{[^}]*color:\s*var\(--color-muted\);[^}]*opacity:\s*1;/);
@@ -1514,7 +1433,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1560,7 +1479,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(keepSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps single-edit revisions visible in chronological order in the beta chat with target headers while queued, working, and done", async () => {
+  it("keeps single-edit revisions visible in chronological order in the chat with target headers while queued, working, and done", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const ownerChange = db.changes.find(c => c.id === "chg_approved_2")!;
@@ -1642,7 +1561,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1825,7 +1744,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1874,7 +1793,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(queuedTarget.getAttribute("title")).toContain("(v2)");
   });
 
-  it("puts a whole-video request's Stop on its working line in the beta chat, as a revision bubble's is", async () => {
+  it("puts a whole-video request's Stop on its working line in the chat, as a revision bubble's is", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const data: ProjectData = {
@@ -1891,7 +1810,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     const cancelTask = vi.fn().mockResolvedValue(undefined);
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -1951,7 +1870,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
     } as unknown as MediaQueryList));
     useHostsStore.setState({ hosts: db.hosts });
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     const createTask = vi.fn().mockImplementation(async () => undefined);
     useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), createTask });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
@@ -2087,198 +2006,194 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     }
 
     const { readFileSync } = await import("node:fs");
-    const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
-    expect(betaCss).toContain('.review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: background-color .3s ease; }');
+    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
+    expect(workspaceCss).toContain('.review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: background-color .3s ease; }');
   });
 
   it("matches Keep, Revise (paused Queued), and engine Reject look and linger behavior across Needs review and safe edits in both layouts", async () => {
     const { readFileSync } = await import("node:fs");
     const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const betaCss = readFileSync(`${import.meta.dirname}/../../pages/simple/beta/beta.css`, "utf8");
+    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
     const styleEl = document.createElement("style");
-    styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-ok: rgb(126, 212, 179); --color-bad: rgb(255, 160, 156); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${betaCss}`;
+    styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-ok: rgb(126, 212, 179); --color-bad: rgb(255, 160, 156); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${workspaceCss}`;
     document.head.appendChild(styleEl);
 
     try {
-      for (const newLayout of [true, false]) {
-        const db = buildDb();
-        const project = db.projects.find(p => p.id === PRJ)!;
-        const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-        const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-          .find(t => t.changes.some(c => c.id === change.id))!.id;
-        const baseEdits = [
-          { changeId: change.id, spot: 0, label: "Flagged keep", kind: "cut" as const, range: { start: 1, end: 2 }, previous: [], check: "Check A." },
-          { changeId: change.id, spot: 1, label: "Flagged revise", kind: "zoom" as const, range: { start: 4, end: 6 }, previous: [], check: "Check B." },
-          { changeId: change.id, spot: 2, label: "Flagged reject", kind: "cut" as const, range: { start: 8, end: 9 }, previous: [], check: "Check C." },
-          { changeId: change.id, spot: 3, label: "Safe keep", kind: "overlay" as const, range: { start: 2, end: 5 }, previous: [] },
-          { changeId: change.id, spot: 4, label: "Safe revise", kind: "audio" as const, range: { start: 6, end: 10 }, previous: [] },
-          { changeId: change.id, spot: 5, label: "Safe reject", kind: "cut" as const, range: { start: 11, end: 12 }, previous: [] },
-        ];
-        let liveEdits: typeof baseEdits | Array<(typeof baseEdits)[number] | { changeId: string; spot: number; label: string; range: { start: number; end: number }; previous: { changeId: string; spot: number }[]; rejected: true; wasCheck?: boolean }> = [...baseEdits];
-        let currentHead = project.head!;
-        let currentData: ProjectData = {
-          id: PRJ,
-          project: { ...project, head: currentHead, editingPaused: true },
-          timeline: { ...db.timelines[project.head!]!, version: currentHead },
-          media: project.media,
-          changes: db.changes,
-          notes: db.notes,
-          renders: db.renders,
-          tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
-          taskEvents: db.taskEvents,
-          versions: db.versions[PRJ]!,
-          fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-        };
+      const db = buildDb();
+      const project = db.projects.find(p => p.id === PRJ)!;
+      const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+      const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
+        .find(t => t.changes.some(c => c.id === change.id))!.id;
+      const baseEdits = [
+        { changeId: change.id, spot: 0, label: "Flagged keep", kind: "cut" as const, range: { start: 1, end: 2 }, previous: [], check: "Check A." },
+        { changeId: change.id, spot: 1, label: "Flagged revise", kind: "zoom" as const, range: { start: 4, end: 6 }, previous: [], check: "Check B." },
+        { changeId: change.id, spot: 2, label: "Flagged reject", kind: "cut" as const, range: { start: 8, end: 9 }, previous: [], check: "Check C." },
+        { changeId: change.id, spot: 3, label: "Safe keep", kind: "overlay" as const, range: { start: 2, end: 5 }, previous: [] },
+        { changeId: change.id, spot: 4, label: "Safe revise", kind: "audio" as const, range: { start: 6, end: 10 }, previous: [] },
+        { changeId: change.id, spot: 5, label: "Safe reject", kind: "cut" as const, range: { start: 11, end: 12 }, previous: [] },
+      ];
+      let liveEdits: typeof baseEdits | Array<(typeof baseEdits)[number] | { changeId: string; spot: number; label: string; range: { start: number; end: number }; previous: { changeId: string; spot: number }[]; rejected: true; wasCheck?: boolean }> = [...baseEdits];
+      let currentHead = project.head!;
+      let currentData: ProjectData = {
+        id: PRJ,
+        project: { ...project, head: currentHead, editingPaused: true },
+        timeline: { ...db.timelines[project.head!]!, version: currentHead },
+        media: project.media,
+        changes: db.changes,
+        notes: db.notes,
+        renders: db.renders,
+        tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+        taskEvents: db.taskEvents,
+        versions: db.versions[PRJ]!,
+        fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+      };
 
-        vi.restoreAllMocks();
-        localStorage.clear();
-        vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-          matches: false, media: query, onchange: null,
-          addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-        } as unknown as MediaQueryList));
-        useUiStore.setState({ ...oldUi, newLayout }, true);
-        useProjectStore.setState({
-          current: currentData,
-          status: "ready",
-          load: vi.fn(),
-          refreshHead: vi.fn(),
-          loadTaskEvents: vi.fn().mockResolvedValue(undefined),
+      vi.restoreAllMocks();
+      localStorage.clear();
+      vi.spyOn(window, "matchMedia").mockImplementation(query => ({
+        matches: false, media: query, onchange: null,
+        addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+      } as unknown as MediaQueryList));
+      useUiStore.setState(oldUi, true);
+      useProjectStore.setState({
+        current: currentData,
+        status: "ready",
+        load: vi.fn(),
+        refreshHead: vi.fn(),
+        loadTaskEvents: vi.fn().mockResolvedValue(undefined),
+      });
+      vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+      vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+      vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+      vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+      vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+      vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+      vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+      vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+      vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+      vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+      vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+      vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
+        version: currentHead,
+        edits: threadId === ownerThreadId ? (liveEdits as never) : [],
+      }));
+
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+
+      // Safe edits starts folded; unfold it so safe rows are on screen.
+      const toggle = container.querySelector<HTMLButtonElement>(".review-tier-toggle");
+      expect(toggle).not.toBeNull();
+      await act(async () => toggle!.click());
+      await act(async () => {});
+
+      vi.useFakeTimers();
+      try {
+        // 1) Keep one flagged edit and one safe edit.
+        const { keepEdits } = await import("../../lib/keptEdits");
+        await act(async () => {
+          keepEdits(PRJ, ownerThreadId, [baseEdits[0]!], currentHead);
+          keepEdits(PRJ, ownerThreadId, [baseEdits[3]!], currentHead);
         });
-        vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-        vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-        vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-        vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-        vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-        vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-        vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-        vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-        vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-        vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-        vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-        vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-          version: currentHead,
-          edits: threadId === ownerThreadId ? (liveEdits as never) : [],
-        }));
-
-        await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
         await act(async () => {});
 
-        // In the three-column layout Safe edits starts folded; unfold it so safe rows are on screen.
-        if (newLayout) {
-          const toggle = container.querySelector<HTMLButtonElement>(".review-tier-toggle");
-          expect(toggle).not.toBeNull();
-          await act(async () => toggle!.click());
-          await act(async () => {});
-        }
+        // 2) Revise one flagged edit and one safe edit (while paused -> Queued), AND
+        // 3) Reject one flagged edit and one safe edit via engine put-back (head updates -> /thread-edits refetches!).
+        const now = new Date().toISOString();
+        const baseTask = db.tasks.find(t => t.id === "task_done") ?? db.tasks[0]!;
+        currentHead = `${project.head!}_after_reject`;
+        liveEdits = [
+          baseEdits[0]!,
+          baseEdits[1]!,
+          { changeId: "chg_rej_flagged", spot: 0, label: "Flagged reject", range: { start: 8, end: 9 }, previous: [{ changeId: change.id, spot: 2 }], rejected: true, wasCheck: true },
+          baseEdits[3]!,
+          baseEdits[4]!,
+          { changeId: "chg_rej_safe", spot: 0, label: "Safe reject", range: { start: 11, end: 12 }, previous: [{ changeId: change.id, spot: 5 }], rejected: true },
+        ];
+        currentData = {
+          ...currentData,
+          project: { ...currentData.project, head: currentHead, editingPaused: true },
+          timeline: { ...currentData.timeline!, version: currentHead },
+          tasks: [
+            ...currentData.tasks,
+            Task.parse({
+              ...baseTask, id: "task_rev_flagged", kind: "edit", state: "queued",
+              createdAt: now, startedAt: undefined, finishedAt: undefined, summary: null, changeIds: [],
+              instruction: "Tighten", context: { changeId: change.id, editIndex: 1, threadId: ownerThreadId, message: "Tighten" },
+            }),
+            Task.parse({
+              ...baseTask, id: "task_rev_safe", kind: "edit", state: "queued",
+              createdAt: now, startedAt: undefined, finishedAt: undefined, summary: null, changeIds: [],
+              instruction: "Softer", context: { changeId: change.id, editIndex: 4, threadId: ownerThreadId, message: "Softer" },
+            }),
+          ],
+        };
+        await act(async () => { useProjectStore.setState({ current: currentData }); });
+        await act(async () => {});
+        await act(async () => {});
 
-        vi.useFakeTimers();
-        try {
-          // 1) Keep one flagged edit and one safe edit.
-          const { keepEdits } = await import("../../lib/keptEdits");
-          await act(async () => {
-            keepEdits(PRJ, ownerThreadId, [baseEdits[0]!], currentHead);
-            keepEdits(PRJ, ownerThreadId, [baseEdits[3]!], currentHead);
-          });
-          await act(async () => {});
+        const listRoot = container.querySelector<HTMLElement>(".review-rail-list")!;
+        // Divider never displays "(0)" while all remaining safe edits are lingering.
+        expect(listRoot.querySelector(".review-tier-sep")?.textContent?.trim()).toBe("Safe edits");
+        // No legacy circle .edit-badge anywhere.
+        expect(listRoot.querySelector(".edit-badge")).toBeNull();
 
-          // 2) Revise one flagged edit and one safe edit (while paused -> Queued), AND
-          // 3) Reject one flagged edit and one safe edit via engine put-back (head updates -> /thread-edits refetches!).
-          const now = new Date().toISOString();
-          const baseTask = db.tasks.find(t => t.id === "task_done") ?? db.tasks[0]!;
-          currentHead = `${project.head!}_after_reject`;
-          liveEdits = [
-            baseEdits[0]!,
-            baseEdits[1]!,
-            { changeId: "chg_rej_flagged", spot: 0, label: "Flagged reject", range: { start: 8, end: 9 }, previous: [{ changeId: change.id, spot: 2 }], rejected: true, wasCheck: true },
-            baseEdits[3]!,
-            baseEdits[4]!,
-            { changeId: "chg_rej_safe", spot: 0, label: "Safe reject", range: { start: 11, end: 12 }, previous: [{ changeId: change.id, spot: 5 }], rejected: true },
-          ];
-          currentData = {
-            ...currentData,
-            project: { ...currentData.project, head: currentHead, editingPaused: true },
-            timeline: { ...currentData.timeline!, version: currentHead },
-            tasks: [
-              ...currentData.tasks,
-              Task.parse({
-                ...baseTask, id: "task_rev_flagged", kind: "edit", state: "queued",
-                createdAt: now, startedAt: undefined, finishedAt: undefined, summary: null, changeIds: [],
-                instruction: "Tighten", context: { changeId: change.id, editIndex: 1, threadId: ownerThreadId, message: "Tighten" },
-              }),
-              Task.parse({
-                ...baseTask, id: "task_rev_safe", kind: "edit", state: "queued",
-                createdAt: now, startedAt: undefined, finishedAt: undefined, summary: null, changeIds: [],
-                instruction: "Softer", context: { changeId: change.id, editIndex: 4, threadId: ownerThreadId, message: "Softer" },
-              }),
-            ],
+        const rowOf = (label: string) => [...listRoot.querySelectorAll<HTMLLIElement>("li")]
+          .find(li => li.textContent?.includes(label))!;
+        const inspect = (label: string) => {
+          const li = rowOf(label);
+          expect(li, `missing lingering row ${label}`).toBeTruthy();
+          const btn = li.querySelector<HTMLButtonElement>("button")!;
+          const words = li.querySelector<HTMLElement>(".simple-edit-words, .simple-pass-words")!;
+          const tick = li.querySelector<HTMLElement>(".simple-pass-tick");
+          const time = li.querySelector<HTMLElement>(".simple-pass-time, .edit-row-time");
+          const trail = li.querySelector<HTMLElement>(".simple-edit-check, .simple-pass-check, .simple-edit-value, .simple-pass-value");
+          return {
+            lingering: li.dataset.lingering,
+            working: li.dataset.working,
+            paused: li.hasAttribute("data-paused"),
+            hasTime: !!time?.textContent?.trim(),
+            tickClass: tick?.className ?? null,
+            tickColor: tick ? getComputedStyle(tick).color : null,
+            btnColor: getComputedStyle(btn).color,
+            wordsColor: getComputedStyle(words).color,
+            trailColor: trail ? getComputedStyle(trail).color : null,
           };
-          await act(async () => { useProjectStore.setState({ current: currentData }); });
-          await act(async () => {});
-          await act(async () => {});
+        };
 
-          const listRoot = container.querySelector<HTMLElement>(newLayout ? ".review-rail-list" : ".simple-review-dock")!;
-          // Divider never displays "(0)" while all remaining safe edits are lingering.
-          expect(listRoot.querySelector(".review-tier-sep")?.textContent?.trim()).toBe("Safe edits");
-          // No legacy circle .edit-badge anywhere in either layout.
-          expect(listRoot.querySelector(".edit-badge")).toBeNull();
+        // Keep looks identical in Needs review and Safe edits.
+        expect(inspect("Safe keep")).toEqual(inspect("Flagged keep"));
+        expect(inspect("Safe keep").lingering).toBe("done");
+        expect(inspect("Safe keep").tickColor).toBe("rgb(126, 212, 179)");
 
-          const rowOf = (label: string) => [...listRoot.querySelectorAll<HTMLLIElement>("li")]
-            .find(li => li.textContent?.includes(label))!;
-          const inspect = (label: string) => {
-            const li = rowOf(label);
-            expect(li, `missing lingering row ${label} (newLayout=${newLayout})`).toBeTruthy();
-            const btn = li.querySelector<HTMLButtonElement>("button")!;
-            const words = li.querySelector<HTMLElement>(".simple-edit-words, .simple-pass-words")!;
-            const tick = li.querySelector<HTMLElement>(".simple-pass-tick");
-            const time = li.querySelector<HTMLElement>(".simple-pass-time, .edit-row-time");
-            const trail = li.querySelector<HTMLElement>(".simple-edit-check, .simple-pass-check, .simple-edit-value, .simple-pass-value");
-            return {
-              lingering: li.dataset.lingering,
-              working: li.dataset.working,
-              paused: li.hasAttribute("data-paused"),
-              hasTime: !!time?.textContent?.trim(),
-              tickClass: tick?.className ?? null,
-              tickColor: tick ? getComputedStyle(tick).color : null,
-              btnColor: getComputedStyle(btn).color,
-              wordsColor: getComputedStyle(words).color,
-              trailColor: trail ? getComputedStyle(trail).color : null,
-            };
-          };
+        // Revise (paused / Queued) looks identical in Needs review and Safe edits (bright white title).
+        expect(inspect("Safe revise")).toEqual(inspect("Flagged revise"));
+        expect(inspect("Safe revise").lingering).toBe("working");
+        expect(inspect("Safe revise").btnColor).toBe("rgb(241, 241, 241)");
 
-          // Keep looks identical in Needs review and Safe edits.
-          expect(inspect("Safe keep")).toEqual(inspect("Flagged keep"));
-          expect(inspect("Safe keep").lingering).toBe("done");
-          expect(inspect("Safe keep").tickColor).toBe("rgb(126, 212, 179)");
+        // Reject (engine put-back after refetch) lingers and looks identical in Needs review and Safe edits.
+        expect(inspect("Safe reject")).toEqual(inspect("Flagged reject"));
+        expect(inspect("Safe reject")).toMatchObject({
+          lingering: "done",
+          hasTime: true,
+          tickClass: "simple-pass-tick is-rejected",
+          tickColor: "rgb(255, 160, 156)",
+          trailColor: "rgb(146, 146, 146)",
+        });
 
-          // Revise (paused / Queued) looks identical in Needs review and Safe edits (bright white title).
-          expect(inspect("Safe revise")).toEqual(inspect("Flagged revise"));
-          expect(inspect("Safe revise").lingering).toBe("working");
-          expect(inspect("Safe revise").btnColor).toBe("rgb(241, 241, 241)");
-
-          // Reject (engine put-back after refetch) lingers and looks identical in Needs review and Safe edits.
-          expect(inspect("Safe reject")).toEqual(inspect("Flagged reject"));
-          expect(inspect("Safe reject")).toMatchObject({
-            lingering: "done",
-            hasTime: true,
-            tickClass: "simple-pass-tick is-rejected",
-            tickColor: "rgb(255, 160, 156)",
-            trailColor: "rgb(146, 146, 146)",
-          });
-
-          // All 6 rows enter their fade-out phase together after LINGER_MS and leave cleanly after LINGER_FADE_MS.
-          await act(async () => { vi.advanceTimersByTime(LINGER_MS); });
-          for (const label of ["Flagged keep", "Flagged revise", "Flagged reject", "Safe keep", "Safe revise", "Safe reject"]) {
-            expect(rowOf(label).classList.contains("is-leaving")).toBe(true);
-          }
-          await act(async () => { vi.advanceTimersByTime(LINGER_FADE_MS); });
-          for (const label of ["Flagged keep", "Flagged revise", "Flagged reject", "Safe keep", "Safe revise", "Safe reject"]) {
-            expect(rowOf(label)).toBeUndefined();
-          }
-        } finally {
-          vi.useRealTimers();
+        // All 6 rows enter their fade-out phase together after LINGER_MS and leave cleanly after LINGER_FADE_MS.
+        await act(async () => { vi.advanceTimersByTime(LINGER_MS); });
+        for (const label of ["Flagged keep", "Flagged revise", "Flagged reject", "Safe keep", "Safe revise", "Safe reject"]) {
+          expect(rowOf(label).classList.contains("is-leaving")).toBe(true);
         }
-        await act(async () => root.render(<></>));
+        await act(async () => { vi.advanceTimersByTime(LINGER_FADE_MS); });
+        for (const label of ["Flagged keep", "Flagged revise", "Flagged reject", "Safe keep", "Safe revise", "Safe reject"]) {
+          expect(rowOf(label)).toBeUndefined();
+        }
+      } finally {
+        vi.useRealTimers();
       }
+      await act(async () => root.render(<></>));
     } finally {
       styleEl.remove();
     }
@@ -2306,7 +2221,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     const keptWrap = { changeId: change.id, spot: 3, label: "Kept wrap", range: { start: 9, end: 11 }, previous: [] };
     const { keepEdits } = await import("../../lib/keptEdits");
     keepEdits(PRJ, ownerThreadId, [keptWrap], project.head!);
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -2469,7 +2384,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     };
     const prevHosts = useHostsStore.getState();
     useHostsStore.setState({ hosts: db.hosts });
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -2640,7 +2555,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     const prevHosts = useHostsStore.getState();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useHostsStore.setState({ hosts: db.hosts });
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
@@ -2728,7 +2643,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     }
   });
 
-  it.each([false, true])("shows an inline jump pill on finished chat replies in the beta layout, jumps/unfolds on click, spotlights and cycles multi-edit replies, and skips question-only replies (shared thread: %s)", async sharedThread => {
+  it.each([false, true])("shows an inline jump pill on finished chat replies, jumps/unfolds on click, spotlights and cycles multi-edit replies, and skips question-only replies (shared thread: %s)", async sharedThread => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -2810,7 +2725,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -2889,11 +2804,6 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(container.querySelector(".edit-card")).toBeNull();
     expect(lowBody.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
     expect(multiPill.classList.contains("is-active")).toBe(false);
-
-    // Switching back to Classic layout hides the beta inline jump pills.
-    await act(async () => useUiStore.getState().setNewLayout(false));
-    await act(async () => {});
-    expect(container.querySelectorAll(".reply-jump-pill")).toHaveLength(0);
   });
 
   it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {
@@ -2949,7 +2859,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       useProjectStore.setState({ current: data });
       return { note: { id: "note_spot_1", projectId: PRJ, version: project.head!, time: 7, end: 9, clipIds: [], text: "0:07 – 0:09 cut this", author: { type: "human" as const, name: "Editor" }, state: "in_progress" as const, createdAt: "2026-12-01T10:01:00.000Z", updatedAt: "2026-12-01T10:01:00.000Z" }, task: createdSpotTask };
     });
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useHostsStore.setState({ hosts: db.hosts });
     useProjectStore.setState({
       current: data,
@@ -3131,7 +3041,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
       return createdWholeTask;
     });
     const saveChoices = vi.spyOn(api, "saveCutChoices").mockResolvedValue({ change: passChange } as never);
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useHostsStore.setState({ hosts: db.hosts });
     useProjectStore.setState({
       current: data,
@@ -3327,7 +3237,7 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     };
     const previewSpy = vi.spyOn(player, "previewRange").mockImplementation(() => () => {});
     const pauseSpy = vi.spyOn(player, "pause");
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
     vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
     vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
@@ -3418,20 +3328,5 @@ describe("WorkspaceLayoutSettings and beta layout toggle", () => {
     expect(band()?.textContent).toBe("Question");
     expect(trail.classList.contains("is-active")).toBe(true);
     expect(previewSpy).toHaveBeenLastCalledWith({ start: 38, end: 49 }, expect.any(Number), undefined, false);
-
-    // Classic layout also makes inline timestamps clickable on waiting questions in chat.
-    await act(async () => {
-      useProjectStore.setState(s => ({
-        current: s.current ? { ...s.current, tasks: [editThreadTask, ask1] } : null,
-      }));
-      useUiStore.getState().setNewLayout(false);
-    });
-    await act(async () => {});
-    const classicJump = container.querySelector<HTMLButtonElement>(".simple-chat .composer-ask-jump")!;
-    expect(classicJump?.textContent).toBe("2:35–2:36");
-    await act(async () => classicJump.click());
-    await act(async () => {});
-    expect(band()?.classList.contains("is-check")).toBe(true);
-    expect(band()?.textContent).toBe("Question");
   });
 });

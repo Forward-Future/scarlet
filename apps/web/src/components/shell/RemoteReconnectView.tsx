@@ -2,7 +2,6 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { clock as clockLabel, relTime } from "../../lib/format";
 import type { RemoteProjectSnapshot } from "../../lib/remoteSnapshot";
-import { useUiStore } from "../../stores/ui";
 import { Icon } from "../ui/primitives";
 import "./remote-reconnect.css";
 
@@ -89,8 +88,8 @@ function detailFor(status: RemoteReconnectStatus, host: string, hasRemembered: b
   }
 }
 
-function RememberedWorkspace({ snapshot, beta }: { snapshot: RemoteProjectSnapshot | null; beta: boolean }) {
-  const chatWidth = savedWidth("scarlet.simpleChatWidth", beta ? 340 : 400, 320, 520);
+function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | null }) {
+  const chatWidth = savedWidth("scarlet.simpleChatWidth", 340, 320, 520);
   const reviewWidth = savedWidth("scarlet.simpleReviewWidth", 340, 220, 460);
   const hasFull = !!snapshot?.full;
   const duration = snapshot?.duration ?? 0;
@@ -158,59 +157,57 @@ function RememberedWorkspace({ snapshot, beta }: { snapshot: RemoteProjectSnapsh
         </div>
       </div>
 
-      {/* Edits column (3-column default layout) */}
-      {beta && (
-        <div className="rr-edits" style={{ width: reviewWidth }}>
-          <div className="rr-head">
-            <span>Needs review</span>
-            {(snapshot?.needsCount ?? 0) > 0 && <span className="rr-edits-count">{snapshot!.needsCount}</span>}
-          </div>
-          <div className="rr-edits-scroll">
-            {hasFull ? (
-              <>
-                {snapshot.needsRows.length > 0 && (
-                  <ol className="rr-edit-list">
-                    {snapshot.needsRows.map(row => (
-                      <li key={row.key} className="rr-edit-row">
-                        <span className={row.needs ? "rr-edit-time is-need" : "rr-edit-time"}>{row.time}</span>
-                        <span className="rr-edit-label">{row.label}</span>
-                        {row.value && <span className="rr-edit-val">{row.value}</span>}
-                      </li>
-                    ))}
-                  </ol>
-                )}
-                {snapshot.safeCount > 0 && (
-                  <div className={snapshot.needsRows.length === 0 ? "rr-edits-sep is-first" : "rr-edits-sep"}>
-                    <span>Safe edits ({snapshot.safeCount})</span>
-                    <span>Keep {snapshot.safeCount} safe {snapshot.safeCount === 1 ? "edit" : "edits"}</span>
-                  </div>
-                )}
-                {snapshot.needsRows.length === 0 && snapshot.safeCount === 0 ? (
-                  <p className="rr-empty">
-                    {snapshot.doneCount > 0 || snapshot.workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}
-                  </p>
-                ) : (
-                  <p className="rr-edits-end">That’s everything for now</p>
-                )}
-              </>
-            ) : (
-              <div>
-                <div className="rr-skel-row"><i /><span style={{ width: "78%" }} /></div>
-                <div className="rr-skel-row"><i /><span style={{ width: "64%" }} /></div>
-                <div className="rr-skel-row"><i /><span style={{ width: "72%" }} /></div>
-              </div>
-            )}
-          </div>
-          <div className="rr-edits-foot">
-            <div className={snapshot?.workingCount ? "rr-sec" : "rr-sec is-none"}>
-              <span>Working</span><b>{snapshot?.workingCount ?? 0}</b>
+      {/* Edits column */}
+      <div className="rr-edits" style={{ width: reviewWidth }}>
+        <div className="rr-head">
+          <span>Needs review</span>
+          {(snapshot?.needsCount ?? 0) > 0 && <span className="rr-edits-count">{snapshot!.needsCount}</span>}
+        </div>
+        <div className="rr-edits-scroll">
+          {hasFull ? (
+            <>
+              {snapshot.needsRows.length > 0 && (
+                <ol className="rr-edit-list">
+                  {snapshot.needsRows.map(row => (
+                    <li key={row.key} className="rr-edit-row">
+                      <span className={row.needs ? "rr-edit-time is-need" : "rr-edit-time"}>{row.time}</span>
+                      <span className="rr-edit-label">{row.label}</span>
+                      {row.value && <span className="rr-edit-val">{row.value}</span>}
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {snapshot.safeCount > 0 && (
+                <div className={snapshot.needsRows.length === 0 ? "rr-edits-sep is-first" : "rr-edits-sep"}>
+                  <span>Safe edits ({snapshot.safeCount})</span>
+                  <span>Keep {snapshot.safeCount} safe {snapshot.safeCount === 1 ? "edit" : "edits"}</span>
+                </div>
+              )}
+              {snapshot.needsRows.length === 0 && snapshot.safeCount === 0 ? (
+                <p className="rr-empty">
+                  {snapshot.doneCount > 0 || snapshot.workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}
+                </p>
+              ) : (
+                <p className="rr-edits-end">That’s everything for now</p>
+              )}
+            </>
+          ) : (
+            <div>
+              <div className="rr-skel-row"><i /><span style={{ width: "78%" }} /></div>
+              <div className="rr-skel-row"><i /><span style={{ width: "64%" }} /></div>
+              <div className="rr-skel-row"><i /><span style={{ width: "72%" }} /></div>
             </div>
-            <div className={snapshot?.doneCount ? "rr-sec" : "rr-sec is-none"}>
-              <span>Done</span><b>{snapshot?.doneCount ?? 0}</b>
-            </div>
+          )}
+        </div>
+        <div className="rr-edits-foot">
+          <div className={snapshot?.workingCount ? "rr-sec" : "rr-sec is-none"}>
+            <span>Working</span><b>{snapshot?.workingCount ?? 0}</b>
+          </div>
+          <div className={snapshot?.doneCount ? "rr-sec" : "rr-sec is-none"}>
+            <span>Done</span><b>{snapshot?.doneCount ?? 0}</b>
           </div>
         </div>
-      )}
+      </div>
 
       {/* Player & Timeline column */}
       <div className="rr-stage">
@@ -284,7 +281,6 @@ export function RemoteReconnectView({
   onSignIn,
   onGoToProjects,
 }: RemoteReconnectViewProps) {
-  const beta = useUiStore(s => s.newLayout);
   const [since] = useState(() => waitingSince ?? Date.now());
   const [slow, setSlow] = useState(() => Date.now() - since >= CARD_AFTER_MS);
   useEffect(() => {
@@ -308,7 +304,7 @@ export function RemoteReconnectView({
     <main className="remote-reconnect" aria-busy={activeSpin || undefined}>
       {/* On macOS the window has no title bar of its own: keep the top 54px draggable. */}
       <div className="remote-reconnect-drag" data-tauri-drag-region="deep" aria-hidden="true" />
-      <RememberedWorkspace snapshot={snapshot} beta={beta} />
+      <RememberedWorkspace snapshot={snapshot} />
       {(status !== "connecting" || slow) && <>
         <div className="remote-reconnect-scrim" aria-hidden="true" />
         <div className="remote-reconnect-center">

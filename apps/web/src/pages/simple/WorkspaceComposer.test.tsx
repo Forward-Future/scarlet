@@ -2,19 +2,19 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDb, PRJ } from "../../../lib/mock/fixtures";
-import { api } from "../../../lib/client";
-import * as markedFrame from "../../../lib/markedFrame";
-import { buildThreads } from "../../../lib/threads";
-import { useAttachmentsStore, type PendingAttachment } from "../../../stores/attachments";
-import { useHostsStore } from "../../../stores/hosts";
-import { usePictureMarksStore } from "../../../stores/pictureMarks";
-import { usePlayerStore } from "../../../stores/player";
-import { useProjectStore, type ProjectData } from "../../../stores/project";
-import { insertInDraft, markedRangeOf, useUiStore, withMarkedRange, type MarkedRange } from "../../../stores/ui";
-import * as mic from "../../../components/agent/MicButton";
-import { Composer } from "./ComposerBeta";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildDb, PRJ } from "../../lib/mock/fixtures";
+import { api } from "../../lib/client";
+import * as markedFrame from "../../lib/markedFrame";
+import { buildThreads } from "../../lib/threads";
+import { useAttachmentsStore, type PendingAttachment } from "../../stores/attachments";
+import { useHostsStore } from "../../stores/hosts";
+import { usePictureMarksStore } from "../../stores/pictureMarks";
+import { usePlayerStore } from "../../stores/player";
+import { useProjectStore, type ProjectData } from "../../stores/project";
+import { insertInDraft, markedRangeOf, useUiStore, withMarkedRange, type MarkedRange } from "../../stores/ui";
+import * as mic from "../../components/agent/MicButton";
+import { Composer } from "../../components/agent/Composer";
 
 const stores = [useProjectStore.getState(), useUiStore.getState(), usePlayerStore.getState(), useHostsStore.getState()] as const;
 const db = buildDb();
@@ -101,7 +101,7 @@ it("prevents Esc from bubbling unhandled when clearing a transcript range in an 
   }
 });
 
-it("refuses twenty attached files plus a marked frame in the beta composer before uploading the frame", async () => {
+it("refuses twenty attached files plus a marked frame before uploading the frame", async () => {
   const frameSpy = vi.spyOn(markedFrame, "markedFramePicture").mockResolvedValue(new Blob(["png"], { type: "image/png" }));
   const upload = vi.spyOn(api, "uploadAttachment");
   const createTask = vi.fn();

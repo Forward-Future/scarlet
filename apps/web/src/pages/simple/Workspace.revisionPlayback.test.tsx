@@ -58,7 +58,7 @@ describe("sending a revision while paused does not auto-play the video", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMediaWithState();
     localStorage.clear();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     usePlayerStore.setState({ ...oldPlayer, time: 0, duration: 0, playing: false, rate: 1, shuttleRate: 0 }, true);
     vi.spyOn(window, "matchMedia").mockImplementation(query => ({
       matches: false, media: query, onchange: null,
@@ -85,8 +85,7 @@ describe("sending a revision while paused does not auto-play the video", () => {
     vi.unstubAllGlobals();
   });
 
-  function setupProject(opts?: { newLayout?: boolean }) {
-    if (opts?.newLayout !== undefined) useUiStore.setState({ newLayout: opts.newLayout });
+  function setupProject() {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -175,42 +174,6 @@ describe("sending a revision while paused does not auto-play the video", () => {
     expect(playSpy).not.toHaveBeenCalled();
     expect(player.isPlaying()).toBe(false);
     expect(Math.abs(usePlayerStore.getState().time - pausedAt)).toBeLessThanOrEqual(1);
-  });
-
-  it("still plays the next edit in classic layout when hitting Enter on a revision while the video is actively playing", async () => {
-    const { project, change, thread, createTask } = setupProject({ newLayout: false });
-    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-      version: project.head!,
-      edits: threadId === thread.id ? [
-        { changeId: change.id, spot: 0, label: "Opening title", range: { start: 20, end: 24 }, kind: "graphic", previous: [], check: "Check timing" },
-        { changeId: change.id, spot: 1, label: "Closing title", range: { start: 80, end: 84 }, kind: "graphic", previous: [], check: "Check contrast" },
-      ] : [],
-    }));
-
-    const playSpy = vi.spyOn(player, "play");
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    const firstRow = [...container.querySelectorAll<HTMLButtonElement>(".simple-pass-list button, .simple-edit")]
-      .find(b => b.textContent?.includes("Opening title"))!;
-    await act(async () => firstRow.click());
-    await act(async () => {});
-
-    // Ensure video is actively playing when the revision is submitted.
-    await act(async () => { player.play(); });
-    expect(player.isPlaying()).toBe(true);
-    playSpy.mockClear();
-
-    await act(async () => { useUiStore.getState().setAgentDraft("Make it bigger"); });
-    await act(async () => {});
-    await act(async () => { submitByEnter(container); });
-    await act(async () => {});
-    await act(async () => {});
-
-    expect(createTask).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".edit-card")?.textContent).toContain("Check contrast");
-    expect(playSpy).toHaveBeenCalled();
-    expect(player.isPlaying()).toBe(true);
   });
 
   it("closes the card and stays paused when revising an applied cut while paused in the three-column layout", async () => {
@@ -398,41 +361,6 @@ describe("sending a revision while paused does not auto-play the video", () => {
     expect(createTask).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".edit-card")).toBeNull();
     expect(container.querySelector(".composer-aim-row")).toBeNull();
-    expect(playSpy).not.toHaveBeenCalled();
-    expect(player.isPlaying()).toBe(false);
-  });
-
-  it("keeps the video paused in the classic two-column layout too when revising while paused", async () => {
-    const { project, change, thread, createTask } = setupProject({ newLayout: false });
-    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-      version: project.head!,
-      edits: threadId === thread.id ? [
-        { changeId: change.id, spot: 0, label: "Opening title", range: { start: 20, end: 24 }, kind: "graphic", previous: [], check: "Check timing" },
-        { changeId: change.id, spot: 1, label: "Closing title", range: { start: 80, end: 84 }, kind: "graphic", previous: [], check: "Check contrast" },
-      ] : [],
-    }));
-
-    const playSpy = vi.spyOn(player, "play");
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    const firstRow = [...container.querySelectorAll<HTMLButtonElement>(".simple-pass-list button, .simple-edit")]
-      .find(b => b.textContent?.includes("Opening title"))!;
-    expect(firstRow).toBeTruthy();
-    await act(async () => firstRow.click());
-    await act(async () => {});
-
-    await act(async () => { player.pause(); });
-    playSpy.mockClear();
-
-    await act(async () => { useUiStore.getState().setAgentDraft("Make it bigger"); });
-    await act(async () => {});
-    await act(async () => { submitByEnter(container); });
-    await act(async () => {});
-    await act(async () => {});
-
-    expect(createTask).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".edit-card")?.textContent).toContain("Check contrast");
     expect(playSpy).not.toHaveBeenCalled();
     expect(player.isPlaying()).toBe(false);
   });

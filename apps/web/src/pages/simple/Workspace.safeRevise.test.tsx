@@ -29,7 +29,7 @@ describe("a revision sent from a safe edit", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    useUiStore.setState({ ...oldUi, newLayout: true }, true);
+    useUiStore.setState(oldUi, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
