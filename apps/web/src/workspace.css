@@ -838,7 +838,10 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .picture-mark-number { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
 /* Above the picture, in a row of its own: nothing of it covers the video. Outside Notes mode this top row moves the
    window as the columns beside it do: flush with the top edge (54px) while keeping its controls in the same spot. */
-.stage-topbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; margin-bottom: 8px; }
+.stage-topbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 8px; }
+.stage-topbar-start { flex: 1 1 0; min-width: max-content; display: flex; align-items: center; justify-content: flex-start; }
+.stage-topbar-center { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; }
+.stage-topbar-end { flex: 1 1 0; min-width: max-content; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .stage-topbar .picture-mark-anchor { margin-bottom: 0; }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]):has(> .stage-topbar) { padding-top: 0; }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]) > .stage-topbar {
@@ -1007,6 +1010,49 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .version-shape-label { font-size: 11px; color: var(--color-muted); line-height: 1.2; }
 .version-shape-size { font-size: 10.5px; color: var(--color-dim); margin-top: 2px; }
 
+/* Quiet centered project title and clean-list info dropdown over the video player. */
+.project-info { position: relative; z-index: 8; max-width: 100%; min-width: 0; }
+.project-info-trigger { display: inline-flex; align-items: center; gap: 7px; height: 34px; max-width: 100%; min-width: 0;
+  padding: 0 9px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--color-fg);
+  font-size: 13px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
+.project-info-trigger:hover { background: rgb(255 255 255 / 6%); }
+.project-info-trigger[aria-expanded="true"] { background: rgb(255 255 255 / 8%); border-color: rgb(255 255 255 / 14%); }
+.project-info-trigger:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
+.project-info-name { min-width: 0; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-info-sep { flex: none; color: rgb(255 255 255 / 24%); font-size: 12px; }
+.project-info-device { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 140px; font-size: 12px; color: var(--color-muted); }
+.project-info-device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-info-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-dim); }
+.project-info-dot.is-ok { background: var(--color-ok); }
+.project-info-dot.is-bad { background: var(--color-bad); }
+.project-info-chev { flex: none; display: inline-flex; color: var(--color-dim); transition: transform 140ms ease, color 120ms ease; }
+.project-info-trigger:hover .project-info-chev,
+.project-info-trigger[aria-expanded="true"] .project-info-chev { color: var(--color-muted); }
+.project-info-chev.is-open { transform: rotate(180deg); }
+
+.project-info-menu { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+  width: 244px; max-width: calc(100vw - 32px); padding: 6px; border-radius: 10px;
+  background: var(--color-panel); border: 1px solid var(--color-line);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 55%); font-size: 13px; text-align: left; z-index: 50; }
+.project-info-menu-head { padding: 6px 8px 8px; }
+.project-info-menu-title { font-size: 13px; font-weight: 600; color: var(--color-fg); line-height: 1.3;
+  letter-spacing: -.01em; overflow-wrap: anywhere; }
+.project-info-menu-device { display: flex; align-items: center; gap: 6px; margin-top: 3px;
+  font-size: 11.5px; color: var(--color-muted); line-height: 1.3; }
+.project-info-menu-sep { margin: 4px 2px; border-top: 1px solid var(--color-line); }
+.project-info-kv { margin: 0; padding: 5px 8px 6px; display: flex; flex-direction: column; gap: 6px; }
+.project-info-kv-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 1.3; }
+.project-info-kv-row dt { flex: none; color: var(--color-dim); }
+.project-info-kv-row dd { margin: 0; min-width: 0; color: var(--color-fg); text-align: right;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-info-style { font-family: var(--font-mono); font-size: 11.5px; }
+.project-info-action { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  border: 0; border-radius: 6px; background: none; color: var(--color-fg); font-size: 12.5px;
+  text-align: left; cursor: pointer; transition: background-color 100ms ease; }
+.project-info-action svg { flex: none; color: var(--color-muted); }
+.project-info-action:hover, .project-info-action:focus-visible { background: var(--color-raised); }
+.project-info-action:focus-visible { outline: 1px solid var(--color-focus); outline-offset: -1px; }
+
 /* Quiet empty-state card in chat for a fresh alternate version. */
 .simple-version-empty { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--color-line);
   background: rgb(255 255 255 / 2.5%); color: var(--color-muted); font-size: 12.5px; line-height: 1.5; }
@@ -1014,5 +1060,6 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .simple-version-empty-meta { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--color-dim); }
 .simple-version-empty p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
+  .project-info-trigger, .project-info-chev, .project-info-action,
   .version-pill, .version-pill-chev, .version-help-btn, .version-row-actions, .version-shape-card { transition: none; }
 }

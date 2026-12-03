@@ -1,0 +1,259 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { LinkedDevicesView, StyleGuideRecord } from "@scarlet/shared";
+import { buildDb } from "../../lib/mock/fixtures";
+import { useProjectStore } from "../../stores/project";
+import { useStyleGuidesStore } from "../../stores/styleGuides";
+import { useUiStore } from "../../stores/ui";
+
+const mocks = vi.hoisted(() => ({
+  activeDevice: "",
+  devicesView: null as LinkedDevicesView | null,
+}));
+
+vi.mock("../../lib/client", async () => {
+  const actual = await vi.importActual<typeof import("../../lib/client")>("../../lib/client");
+  return {
+    ...actual,
+    get activeDevice() { return mocks.activeDevice; },
+  };
+});
+
+vi.mock("../../lib/linkedDevices", async () => {
+  const actual = await vi.importActual<typeof import("../../lib/linkedDevices")>("../../lib/linkedDevices");
+  return {
+    ...actual,
+    useDeviceList: () => ({ view: mocks.devicesView, peers: [], refresh: vi.fn(), error: "" }),
+  };
+});
+
+import { describeProjectComputer, ProjectInfoPill } from "./ProjectInfoPill";
+
+let root: Root;
+let el: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.activeDevice = "";
+  mocks.devicesView = null;
+  useUiStore.setState({ projectSettingsOpen: false, wsStatus: "open" });
+  useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
+  el = document.createElement("div");
+  document.body.appendChild(el);
+  root = createRoot(el);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  el.remove();
+  useProjectStore.setState({ current: null });
+  vi.restoreAllMocks();
+});
+
+async function click(target: Element) {
+  await act(async () => {
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+function seedProject(overrides?: {
+  name?: string;
+  settings?: Partial<ReturnType<typeof buildDb>["projects"][0]["settings"]>;
+  media?: ReturnType<typeof buildDb>["projects"][0]["media"];
+  styleGuide?: ReturnType<typeof buildDb>["projects"][0]["styleGuide"];
+}) {
+  const db = buildDb();
+  const base = db.projects[0]!;
+  const project = {
+    ...base,
+    name: overrides?.name ?? "Cryptography Emergency",
+    settings: { ...base.settings, aspect: "16:9" as const, width: 1920, height: 1080, fps: 30, ...overrides?.settings },
+    styleGuide: overrides?.styleGuide,
+  };
+  useProjectStore.setState({
+    current: {
+      id: project.id,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: overrides?.media ?? base.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks,
+      taskEvents: db.taskEvents,
+    },
+  });
+}
+
+it("shows the project name without device chrome on a single computer, opens the clean-list dropdown, and opens Project settings", async () => {
+  const db = buildDb();
+  const sizedMedia = [
+    { ...db.projects[0]!.media[0]!, fingerprintStamp: { size: 3 * 1024 ** 3, mtimeMs: 1, ctimeMs: 1 } },
+    { ...db.projects[0]!.media[1]!, fingerprintStamp: { size: 512 * 1024 ** 2, mtimeMs: 1, ctimeMs: 1 } },
+    // Generated graphic must not inflate the user media file count.
+    { id: "med_gfx", kind: "graphic" as const, name: "title.html", path: "graphics/title.html" },
+  ];
+  seedProject({ media: sizedMedia });
+  useStyleGuidesStore.setState({
+    styleGuides: [{
+      id: "sg_1",
+      name: "matt-talking-head",
+      isDefault: true,
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+    } as StyleGuideRecord],
+  });
+
+  await act(async () => { root.render(<ProjectInfoPill />); });
+
+  const container = el.querySelector<HTMLElement>(".project-info")!;
+  expect(container.getAttribute("data-tauri-drag-region")).toBe("false");
+
+  const trigger = el.querySelector<HTMLButtonElement>(".project-info-trigger")!;
+  expect(trigger.textContent).toContain("Cryptography Emergency");
+  expect(trigger.querySelector(".project-info-device")).toBeNull();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(trigger.title).toBe("Project info");
+  expect(el.querySelector(".project-info-menu")).toBeNull();
+
+  await click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(trigger.title).toBe("");
+
+  const menu = el.querySelector<HTMLElement>('.project-info-menu[role="menu"]')!;
+  expect(menu).not.toBeNull();
+  expect(menu.querySelector(".project-info-menu-title")?.textContent).toBe("Cryptography Emergency");
+  expect(menu.querySelector(".project-info-menu-device")?.textContent).toBe("On this computer");
+
+  const rows = [...menu.querySelectorAll(".project-info-kv-row")].map(r => [
+    r.querySelector("dt")?.textContent,
+    r.querySelector("dd")?.textContent,
+  ]);
+  expect(rows).toEqual([
+    ["Format", "1080p · 30 fps"],
+    ["Media", "2 files · 3.50 GB"],
+    ["Style", "@matt-talking-head"],
+  ]);
+
+  const settingsBtn = menu.querySelector<HTMLButtonElement>(".project-info-action")!;
+  expect(settingsBtn.textContent).toContain("Project settings");
+  await click(settingsBtn);
+
+  expect(useUiStore.getState().projectSettingsOpen).toBe(true);
+  expect(el.querySelector(".project-info-menu")).toBeNull();
+});
+
+it("closes on Escape (restoring trigger focus) and on outside mousedown", async () => {
+  seedProject({ media: [], settings: { width: 3840, height: 2160, fps: 23.976 } });
+  await act(async () => { root.render(<ProjectInfoPill />); });
+
+  const trigger = el.querySelector<HTMLButtonElement>(".project-info-trigger")!;
+  await click(trigger);
+  const menu = el.querySelector(".project-info-menu")!;
+  const rows = [...menu.querySelectorAll(".project-info-kv-row")].map(r => [
+    r.querySelector("dt")?.textContent,
+    r.querySelector("dd")?.textContent,
+  ]);
+  expect(rows).toEqual([
+    ["Format", "4K · 23.976 fps"],
+    ["Media", "No files"],
+  ]);
+
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(el.querySelector(".project-info-menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  await click(trigger);
+  expect(el.querySelector(".project-info-menu")).not.toBeNull();
+  await act(async () => {
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  });
+  expect(el.querySelector(".project-info-menu")).toBeNull();
+});
+
+it("shows the computer badge on the trigger and status dot for linked computers (both local and remote)", async () => {
+  const studioId = "22222222-2222-4222-8222-222222222222";
+  mocks.devicesView = {
+    state: "on",
+    device: { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" },
+    peers: [{ id: studioId, name: "Mac Studio", online: true }],
+  };
+  seedProject();
+
+  // Local project when another computer is linked
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  expect(el.querySelector(".project-info-device-name")?.textContent).toBe("MacBook Pro");
+  expect(el.querySelector(".project-info-trigger .project-info-dot.is-ok")).not.toBeNull();
+  await click(el.querySelector(".project-info-trigger")!);
+  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On MacBook Pro · This computer");
+  await click(el.querySelector(".project-info-trigger")!);
+
+  // Remote project hosted on Mac Studio (online)
+  mocks.activeDevice = studioId;
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  expect(el.querySelector(".project-info-device-name")?.textContent).toBe("Mac Studio");
+  expect(el.querySelector(".project-info-trigger .project-info-dot.is-ok")).not.toBeNull();
+  await click(el.querySelector(".project-info-trigger")!);
+  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On Mac Studio");
+
+  // Remote project when Mac Studio goes offline
+  mocks.devicesView = {
+    ...mocks.devicesView,
+    peers: [{ id: studioId, name: "Mac Studio", online: false }],
+  };
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  expect(el.querySelector(".project-info-trigger .project-info-dot.is-bad")).not.toBeNull();
+  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On Mac Studio · Offline");
+});
+
+it("resolves computer display cleanly across edge states", () => {
+  expect(describeProjectComputer({ activeDevice: "", devices: null, wsStatus: "open" })).toEqual({
+    menu: { text: "On this computer", tone: "dim" },
+  });
+  expect(describeProjectComputer({
+    activeDevice: "",
+    devices: { state: "off", device: { id: "a", name: "Studio Mac" }, peers: [] },
+    wsStatus: "open",
+  })).toEqual({
+    menu: { text: "On Studio Mac", tone: "dim" },
+  });
+  expect(describeProjectComputer({
+    activeDevice: "99999999-9999-4999-8999-999999999999",
+    devices: null,
+    wsStatus: "closed",
+  })).toEqual({
+    pill: { name: "Linked device", tone: "bad" },
+    menu: { text: "On Linked device · Offline", tone: "bad" },
+  });
+});
+
+it("prefers the project's own style over the default style and formats custom aspect sizes", async () => {
+  seedProject({
+    settings: { aspect: "custom", width: 1440, height: 1080, fps: 25 },
+    styleGuide: { name: "Brand guide.pdf", savedAt: "2026-12-01T00:00:00Z" },
+  });
+  useStyleGuidesStore.setState({
+    styleGuides: [{
+      id: "sg_1",
+      name: "default-look",
+      isDefault: true,
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+    } as StyleGuideRecord],
+  });
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  await click(el.querySelector(".project-info-trigger")!);
+  const rows = [...el.querySelectorAll(".project-info-kv-row")].map(r => [
+    r.querySelector("dt")?.textContent,
+    r.querySelector("dd")?.textContent,
+  ]);
+  expect(rows).toEqual([
+    ["Format", "1440×1080 · 25 fps"],
+    ["Media", "3 files"],
+    ["Style", "Brand guide.pdf"],
+  ]);
+});
