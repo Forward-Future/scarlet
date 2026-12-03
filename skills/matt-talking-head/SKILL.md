@@ -22,7 +22,7 @@ Keep the delivery meant for the viewer. If the wording of two takes is the same 
 
 Never keep muttered or off-energy dialogue — a line said low, under my breath, or much quieter than the speech around it, whether I am cueing an edit, thinking out loud, or trailing into a note to the editor. Cut it, and if a full-voice take of those words exists earlier or later in the recording, splice in the full-voice take instead (reordering if needed) rather than settling for a muttered one in forward order.
 
-When two identical words side by side could be a stumble or could both belong, and the delivery doesn't make it clear, bring it to me for review with the full phrase and the word you would remove. The same goes for a rephrase or a restart: when you can't tell whether I meant it, stage its cut for my review instead of keeping it.
+Keep deliberate repetition for emphasis — including rhetorical questions (“But why? Why…”), callbacks, and restating a point to land it — without flagging it for review. When two identical words side by side could be an accidental stumble or could both belong, and the delivery doesn’t make it clear, bring it to me for review with the full phrase and the word you would remove. Only stage a rephrase or a restart for my review when it genuinely looks like an accidental stumble rather than deliberate emphasis.
 
 ## Notes to the editor
 

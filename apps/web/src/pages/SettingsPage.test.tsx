@@ -230,15 +230,16 @@ it("picks how much Scarlet checks with the editor on General, saved as it is cho
   expect(card.querySelector("h2")?.textContent).toBe("Checking with you");
   expect(card.querySelector("label")?.textContent).toBe("Ask me to check");
   const pick = card.querySelector<HTMLElement>("#check-in")!;
-  // Balanced until the editor says otherwise, and the line under it says which kinds of cut that step brings them.
+  // Balanced until the editor says otherwise, and the line under it says which kinds of cut and repeat that step brings them (never a quota).
   expect(pick.textContent).toBe("Balanced");
-  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, or that leaves out a take saying something the kept one doesn’t, and about one in four of the lines you said twice that it left in. The cuts are already in the video and wait in Needs review until you keep them.");
+  expect(card.querySelector(".transcription-status")?.textContent).toBe("Scarlet asks you about a cut that still sounds wrong once it has listened, a cut that leaves out a take saying something the kept one doesn’t, or a repeated line it genuinely can’t tell was accidental rather than meant for emphasis. The cuts are already in the video and wait in Needs review until you keep them.");
   expect((await openOptions(pick)).map(option => option.textContent)).toEqual(["Less", "Balanced", "More"]);
   await act(async () => pick.click());
   await selectOption(pick, "More");
   expect(save).toHaveBeenCalledExactlyOnceWith({ checkIn: "more" });
   expect(pick.textContent).toBe("More");
-  expect(card.querySelector(".transcription-status")?.textContent).toContain("or that picked between takes on taste, and about half of the lines you said twice");
+  expect(card.querySelector(".transcription-status")?.textContent).toContain("a cut that picked between takes on taste, or a repeated line you might want to tighten on taste");
+  expect(card.querySelector(".transcription-status")?.textContent).not.toMatch(/one in (four|ten)|about half/);
 });
 
 it("turns off saving a pass's cuts as it goes in Checking with you, and learning checks in Learnings, each saved as it is switched", async () => {
