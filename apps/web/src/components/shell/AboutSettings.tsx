@@ -55,9 +55,9 @@ export function AboutSettings() {
               </div>
             </details>
           </section>
-          <ModelCredit />
         </div>
       </div>
+      <ModelCredit />
     </section>
   );
 }
@@ -100,12 +100,15 @@ function TelemetrySwitch() {
 function ModelCredit() {
   const [error, setError] = useState("");
   const url = "https://desertant.com";
-  return <div className="about-credit">
-    Filler-word detection uses <a className="underline" href={url} onClick={e => {
-      e.preventDefault();
-      setError("");
-      void desktop.openUrl(url).catch(e => setError(errorMessage(e)));
-    }}>Uhm by Desert Ant Labs</a>.
+  return <details className="about-credits">
+    <summary>Credits<Icon name="chevron" size={11} /></summary>
+    <p>
+      Filler-word detection uses <a className="underline" href={url} onClick={e => {
+        e.preventDefault();
+        setError("");
+        void desktop.openUrl(url).catch(e => setError(errorMessage(e)));
+      }}>Uhm by Desert Ant Labs</a>.
+    </p>
     <InlineError>{error}</InlineError>
-  </div>;
+  </details>;
 }

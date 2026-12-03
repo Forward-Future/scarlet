@@ -822,9 +822,23 @@
 .about-disclosure[open] > summary svg { transform: rotate(90deg); }
 .about-telemetry-details { display: grid; gap: 10px; margin-top: 14px; }
 .about-telemetry-details code { font-size: 11px; }
-.about-credit { margin: 12px 2px 0; font-size: 12px; line-height: 1.5; color: var(--color-dim); }
-.about-credit a { color: var(--color-muted); text-underline-offset: 2px; }
-.about-credit a:hover { color: var(--color-fg); }
+.about-credits { padding-inline: 2px; font-size: 12px; line-height: 1.5; color: var(--color-dim); }
+.about-credits > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  color: var(--color-dim);
+  list-style: none;
+  cursor: pointer;
+}
+.about-credits > summary::-webkit-details-marker { display: none; }
+.about-credits > summary:hover, .about-credits[open] > summary { color: var(--color-muted); }
+.about-credits > summary svg { flex: none; }
+.about-credits[open] > summary svg { transform: rotate(90deg); }
+.about-credits > p { margin-top: 6px; }
+.about-credits a { color: var(--color-muted); text-underline-offset: 2px; }
+.about-credits a:hover { color: var(--color-fg); }
 @media (max-width: 680px) {
   .about-content { grid-template-columns: minmax(0, 1fr); }
 }
