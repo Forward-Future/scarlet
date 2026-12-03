@@ -48,7 +48,7 @@ import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
-import { DOUBLED_SOUND, doubledSoundText, layeredSoundFound, OPS_DOC, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, layeredSoundFound, OPS_DOC, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
@@ -336,7 +336,9 @@ ${OPS_DOC}`,
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
-      const notes = [insetNote, dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
+      const fast = result.isError ? [] : fastReleases(ops ?? timeline);
+      const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
+        dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
         layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.

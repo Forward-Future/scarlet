@@ -109,7 +109,7 @@ Clip fields:
 - blendMode (media/color): normal | screen | multiply | overlay | add.
 - transform: replaces whole transform. x/y canvas fractions from center, scale 1 fits cropped source, rotation deg CW, cropLeft/Right/Top/Bottom source fractions, cornerRadius 0–0.5, flipX/flipY mirror, borderWidth (0–40) + borderColor, shadow (true or {blur, offsetX, offsetY, opacity, color}). keyframes: [{time, transform?, mask?, ease}] animate x/y/scale/rotation/crops & mask (ease: linear | easeIn/Out/InOut | hold | cubicIn/Out/InOut | expoIn/Out/InOut | [x1,y1,x2,y2]). Animated crop trims edges in place; for full-frame zooms/pans use timeline_framing.
 - mask: alpha mask across stacked video tracks (mask:null removes). Shapes: linear {progress 0..1, angle deg}, circle {centerX, centerY, radius 0..2}, rect {x, y, width, height, cornerRadius 0..0.5}; plus feather 0..0.5, invert bool.
-- effects: [{type, params, enabled}] (replaces array). Video: spotBlur {left, top, right, bottom (0–1, or x/y/width/height), sigma, mode?, blockSize?, cornerRadius?}, pixelate {blockSize, box?, cornerRadius?}, flip {horizontal?, vertical?}, vignette {amount}, grain {amount}, videoDenoise {amount}, color {exposure (-3..3), brightness (-1..1), contrast/saturation (0..3), gamma (0.1..10), warmth/tint/shadows/highlights/blacks/whites (-1..1), kelvin (1000..40000)}, whiteBalance {warmth, tint, kelvin}, shadowsHighlights {shadows, highlights, blacks, whites}, exposure {exposure, black}, colorBalance {rs/gs/bs/rm/gm/bm/rh/gh/bh or shadows/midtones/highlights [r,g,b], preserveLightness}, lut {file (.cube/.3dl), interp; lut_create makes a look's file from plain settings}, fromLog {curve (S-Log3, S-Log2, S-Log, Apple Log, V-Log, C-Log3, C-Log2, C-Log, N-Log, F-Log2, F-Log, LogC, LogC4, D-Log), gamut (S-Gamut3.Cine, S-Gamut3, V-Gamut, Cinema Gamut, Rec.2020, Rec.709, ARRI Wide Gamut 3/4, D-Gamut; default the curve's usual one)} (camera Log to normal colour, drawn before the clip's other effects; a file that names its curve is converted without it, so add it for Log footage whose file doesn't say, or { enabled: false } to keep a clip flat), blur {sigma}, sharpen {amount}. Audio: denoise {amount dB (default 12), noiseFloor dBFS (~6–10 dB above roomToneDbfs)}, deesser {intensity, max, frequency}, declick {window, overlap, threshold}, pan {value -1..1}, reverb {mix, decay, delay}, expander {thresholdDb, rangeDb (default -12), ratio, attack, release}, eq {highpass, lowpass, bands [{frequency, gain, width}]}, compressor {thresholdDb, ratio, attack, release, makeupDb}, limiter {limitDb, attack, release}, loudnorm {i LUFS (default -14), tp dBTP (default -1), lra}, voiceCleanup {mix 0–1 (default 0.67)} (speech-model noise/room separation; put voiceCleanup on only when the editor asked for it, in their words or in a skill of theirs; never on your own initiative). Left out, a value takes its default; your skill says which.
+- effects: [{type, params, enabled}] (replaces array). Video: spotBlur {left, top, right, bottom (0–1, or x/y/width/height), sigma, mode?, blockSize?, cornerRadius?}, pixelate {blockSize, box?, cornerRadius?}, flip {horizontal?, vertical?}, vignette {amount}, grain {amount}, videoDenoise {amount}, color {exposure (-3..3), brightness (-1..1), contrast/saturation (0..3), gamma (0.1..10), warmth/tint/shadows/highlights/blacks/whites (-1..1), kelvin (1000..40000)}, whiteBalance {warmth, tint, kelvin}, shadowsHighlights {shadows, highlights, blacks, whites}, exposure {exposure, black}, colorBalance {rs/gs/bs/rm/gm/bm/rh/gh/bh or shadows/midtones/highlights [r,g,b], preserveLightness}, lut {file (.cube/.3dl), interp; lut_create makes a look's file from plain settings}, fromLog {curve (S-Log3, S-Log2, S-Log, Apple Log, V-Log, C-Log3, C-Log2, C-Log, N-Log, F-Log2, F-Log, LogC, LogC4, D-Log), gamut (S-Gamut3.Cine, S-Gamut3, V-Gamut, Cinema Gamut, Rec.2020, Rec.709, ARRI Wide Gamut 3/4, D-Gamut; default the curve's usual one)} (camera Log to normal colour, drawn before the clip's other effects; a file that names its curve is converted without it, so add it for Log footage whose file doesn't say, or { enabled: false } to keep a clip flat), blur {sigma}, sharpen {amount}. Audio: denoise {amount dB (default 12), noiseFloor dBFS (~6–10 dB above roomToneDbfs)}, deesser {intensity, max, frequency: each 0–1, never Hz}, declick {window, overlap, threshold}, pan {value -1..1}, reverb {mix, decay, delay ms}, expander {thresholdDb, rangeDb (default -12), ratio, attack ms, release ms}, eq {highpass, lowpass, bands [{frequency, gain, width}]}, compressor {thresholdDb, ratio, attack ms (default 20), release ms (default 250), makeupDb}, limiter {limitDb, attack ms, release ms}, loudnorm {i LUFS (default -14), tp dBTP (default -1), lra}, voiceCleanup {mix 0–1 (default 0.67)} (speech-model noise/room separation; put voiceCleanup on only when the editor asked for it, in their words or in a skill of theirs; never on your own initiative). Left out, a value takes its default; your skill says which.
 - A later video track composites on top of an earlier one. A caption clip can carry a title or label.`;
 
 /** Validate a list of ops and return readable errors instead of throwing. */
@@ -138,6 +138,31 @@ function withEffectDefaults<T>(value: T, key?: string): T {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withEffectDefaults(v, k)])) as T;
 }
+
+/** A release shorter than one cycle of a low voice (ms): the level follows the sound wave itself, which distorts it. */
+const FAST_RELEASE_MS = 10;
+const RELEASE_EFFECTS: ReadonlySet<unknown> = new Set(["compressor", "expander", "limiter"]);
+
+/**
+ * The dynamics effects an edit sets with a release under FAST_RELEASE_MS. A pass wrote a compressor's and a gate's times
+ * in seconds (0.15 for 150 ms), and the voice played harsh and crackly through the whole video (2026-12-03). The edit is
+ * saved as asked; the model is told.
+ */
+export function fastReleases(value: unknown, key?: string): Array<{ type: string; release: number }> {
+  if (Array.isArray(value)) {
+    if (key !== "effects" && key !== "audioEffects") return value.flatMap(item => fastReleases(item));
+    return (value as Array<{ type: string; enabled?: boolean; params?: { release?: unknown } } | null>).flatMap(effect => {
+      const release = effect?.params?.release;
+      return effect && effect.enabled !== false && RELEASE_EFFECTS.has(effect.type) && typeof release === "number" && release < FAST_RELEASE_MS
+        ? [{ type: effect.type, release }] : [];
+    });
+  }
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([k, v]) => fastReleases(v, k));
+}
+
+/** What the model reads beside an edit that set one. */
+export const FAST_RELEASE = `fastRelease (attack and release are in milliseconds; a release under ${FAST_RELEASE_MS} ms follows the sound wave itself and distorts a voice, so one meant in seconds needs setting again)`;
 
 export function validateOps(ops: unknown): { ok: true; ops: ProposedOp[] } | { ok: false; error: string } {
   if (!Array.isArray(ops)) return { ok: false, error: "ops must be an array of op objects" };
