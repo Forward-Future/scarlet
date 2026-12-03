@@ -717,7 +717,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  max-width: 260px;
+  max-width: 300px;
 }
 .about-updates [role="status"] { flex-basis: 100%; color: var(--color-muted); text-align: end; overflow-wrap: anywhere; }
 .about-updates [role="status"]:empty { position: absolute; }

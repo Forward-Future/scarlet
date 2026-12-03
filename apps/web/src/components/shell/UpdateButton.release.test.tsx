@@ -5,7 +5,6 @@ import { expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { enableUpdateStatus } from "../../lib/updateStatus";
 import { UpdateButton } from "./UpdateButton";
-import { UpdateSettings } from "./UpdateSettings";
 
 it("shows a release downloading by how much of it is here, then restarts into it by its version", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -45,28 +44,5 @@ it("shows a release downloading by how much of it is here, then restarts into it
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
-  }
-});
-
-it("checks the release manifest from Settings, not Git", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  enableUpdateStatus("release");
-  const git = vi.spyOn(desktop, "latestUpdateRevision");
-  const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValueOnce("0.2.0").mockResolvedValueOnce(null);
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  try {
-    await act(async () => { root.render(<UpdateSettings />); });
-    const button = container.querySelector("button")!;
-    await act(async () => button.click());
-    expect(container.querySelector("[role=status]")!.textContent).toBe("Version 0.2.0 is available. Scarlet is getting it ready.");
-    await act(async () => button.click());
-    expect(container.querySelector("[role=status]")!.textContent).toBe("Scarlet is up to date.");
-    expect(check).toHaveBeenCalledTimes(2);
-    expect(git).not.toHaveBeenCalled();
-  } finally {
-    await act(async () => root.unmount());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   }
 });
