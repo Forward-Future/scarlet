@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, Skill, skillExtends, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, commandGuides, savedLearningIds, Skill, skillExtends, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -157,8 +157,10 @@ export function skillHistory(ctx: Ctx, skillId: string) {
     if (v.author?.type === "agent" && v.createdAt) {
       const after = before?.createdAt ?? "";
       const task = saves.filter(t => t.createdAt && t.createdAt > after && t.createdAt <= v.createdAt!).at(-1);
-      const learning = task?.context.learningId ? ctx.repos.learnings.get(task.context.learningId) : undefined;
-      if (learning) return { ...v, note: learning.rule, from: "learning" as const };
+      // A save of several rules is noted with the rules it carried.
+      const carried = task ? task.resultLearningIds ?? savedLearningIds(task) : [];
+      const rules = carried.flatMap(id => ctx.repos.learnings.get(id)?.rule ?? []);
+      if (rules.length) return { ...v, note: rules.join(" "), from: "learning" as const };
       if (task) return { ...v, note: task.instruction, from: "request" as const };
     }
     if (!before) return { ...v, note: v.author?.type === "scarlet" ? "Came with Scarlet" : "First version" };

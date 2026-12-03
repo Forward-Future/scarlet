@@ -43,7 +43,9 @@ describe("request kinds", () => {
 
   it("names exactly the side-check kinds the engine claims in their own slots", () => {
     expect(TaskKind.options.filter(kind => isSideCheck({ kind }))).toEqual([...SIDE_CHECK_KINDS].sort((a, b) => TaskKind.options.indexOf(a) - TaskKind.options.indexOf(b)));
-    expect(isSideCheck({ kind: "skill_edit" })).toBe(false);
+    // A skill's revision waits behind no edit of the editor's: it runs in the check slots too.
+    expect(isSideCheck({ kind: "skill_edit" })).toBe(true);
+    expect(isSideCheck({ kind: "style_guide_edit" })).toBe(false);
   });
 
   it("keeps every side check, skill and style-guide edit and retired B-roll run out of the conversation", () => {

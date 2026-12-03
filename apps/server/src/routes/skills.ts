@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -98,15 +98,19 @@ export function skillRoutes(ctx: Ctx) {
       const content = reviseSkillContent(skill, body);
       // A lost response may be sent again.
       if (task.resultSkillId && skill.content === content) return skill;
-      if (task.context.learningId) {
+      let carried: string[] | undefined;
+      const rules = savedLearningIds(task);
+      if (rules.length) {
         if (task.resultSkillId) throw conflict("learning_already_saved", "This task has already saved the approved rule.");
-        const learning = requireLearning(projectId, task.context.learningId);
-        if (learning.state !== "saving" || learning.skillId !== skill.id) throw conflict("learning_settled", "This rule is no longer approved for this skill.");
-        requireApprovedLearningEdit(skill, body, learning);
+        const approved = rules.map(id => requireLearning(projectId, id)).filter(l => l.state === "saving" && l.skillId === skill.id);
+        if (!approved.length) throw conflict("learning_settled", "This rule is no longer approved for this skill.");
+        const saving = requireApprovedLearningEdit(skill, body, approved);
+        // A save of several rules says which it carried. The rest go back to the editor when it ends.
+        if (rules.length > 1) carried = saving.map(l => l.id);
       }
       const saved = updateSkill(ctx, c.var.user, skill, { description: body.description, content },
         { author: { type: "agent", id: task.agent, name: task.agent, model: task.model } });
-      saveTask(ctx, { ...task, resultSkillId: saved.id });
+      saveTask(ctx, { ...task, resultSkillId: saved.id, ...(carried && { resultLearningIds: carried }) });
       return saved;
     }, "immediate")();
     return c.json({ skill });

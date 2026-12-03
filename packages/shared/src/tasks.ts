@@ -135,6 +135,11 @@ export const Task = z.object({
       learnVideoIds: z.array(Id).max(12).optional(),
       /** The learning this skill edit saves, when the editor approved one. */
       learningId: Id.optional(),
+      /**
+       * Every learning this skill edit saves, `learningId` first, when the editor approved several for the skill before
+       * its save began: they are saved in one revision rather than one after another. Absent for one.
+       */
+      learningIds: z.array(Id).min(2).max(20).optional(),
       /** The request a learning_check task reads. A rule it offers is that request's. */
       checksTaskId: Id.optional(),
       /** A learning_check started as the editor finished deciding what that request left them, to read their decisions. */
@@ -194,6 +199,8 @@ export const Task = z.object({
   hostId: Id.nullable().default(null),
   /** The skill a skill_from_change task produced, or a skill_edit task revised. */
   resultSkillId: Id.optional(),
+  /** The approved rules a skill_edit task's save carried, when it saved several: one it left out goes back to the editor. */
+  resultLearningIds: z.array(Id).max(20).optional(),
   /** The style guide a style_guide_edit task updated. */
   resultStyleGuideId: Id.optional(),
   /** The Learn session a learn_from_video task updated. */
@@ -391,6 +398,12 @@ export function learnSessionTarget(task: Task, projectId: string) {
   return { learnSessionId: task.context.learnSessionId, hostId: task.hostId };
 }
 
+/** The learnings a skill edit saves: the rules the editor approved that it works into the skill. */
+export function savedLearningIds(task: Pick<Task, "kind" | "context">): string[] {
+  if (!isSkillEdit(task)) return [];
+  return task.context.learningIds ?? (task.context.learningId ? [task.context.learningId] : []);
+}
+
 /** A request to revise a skill. It isn't about the project it runs in. */
 export function isSkillEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "skill_edit";
@@ -453,14 +466,15 @@ export function isAsideTask(task: Pick<Task, "kind">): boolean {
  * an area check, a listen check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
  * so they never wait behind the requests they serve. A running edit waits on its area checks and its hand-offs, and
  * sharing its slots left it holding one while its checks queued for the rest (20 checks on 2 slots took 12 minutes,
- * 2026-11-20). A skill edit rewrites a skill and isn't one.
+ * 2026-11-20). A skill edit runs in them too: it edits no video and stays out of the queue, and in a request's slot a
+ * rule the editor approved waited behind their edits before it began (90 s on 2026-12-03).
  */
 export function isSideCheck(task: Pick<Task, "kind">): boolean {
-  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isHandOff(task);
+  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isHandOff(task) || isSkillEdit(task);
 }
 
 /** The kinds `isSideCheck` names, for the engine's claim query. */
-export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "hand_off"] as const satisfies readonly TaskKind[];
+export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
 
 /**
  * Side checks a host runs at once per runtime, beside its `maxParallel` requests: twice as many, up to 12. Each looks at

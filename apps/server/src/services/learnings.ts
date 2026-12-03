@@ -1,4 +1,4 @@
-import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, type ApproveLearningRequest, type Learning, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
+import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, savedLearningIds, type ApproveLearningRequest, type Learning, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { stripFrontmatter, type LearningCheckContext } from "@scarlet/mcp/prompt";
 import { clock, newId } from "@scarlet/timeline";
@@ -324,15 +324,22 @@ function isTrimmedQuote(quote: string[], slice: string[]): boolean {
   return true;
 }
 
-/** A learning can insert the approved wording and remove or trim passages the editor saw. The agent chooses where it fits.
- * Compare prose tokens to allow Markdown emphasis, list markers, spacing and line wrapping around those edits. */
-export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft, learning: Learning): void {
+/**
+ * A learning can insert the approved wording and remove or trim passages the editor saw. The agent chooses where it fits.
+ * Compare prose tokens to allow Markdown emphasis, list markers, spacing and line wrapping around those edits. A save of
+ * several approved rules carries those whose wording it holds, each with the passages it was shown to replace, and gives
+ * back the ones it carries; at least one must be among them.
+ */
+export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft, approved: Learning[]): Learning[] {
   const tokens = (value: string): string[] => plain(value.replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+[.)]|>)[ \t]+/gm, ""))
     .match(/[\p{L}\p{M}\p{N}]+|[^\s]/gu) ?? [];
   const at = (source: string[], index: number, passage: string[]) =>
     index + passage.length <= source.length && passage.every((word, j) => source[index + j] === word);
-  const quotes = (learning.replaces ?? []).map(tokens).filter(q => q.length).sort((a, b) => b.length - a.length);
-  const rule = tokens(learning.rule);
+  const revisedText = tokens(draft.instructions);
+  const holds = (rule: string[]) => rule.length > 0 && revisedText.some((_, i) => at(revisedText, i, rule));
+  const carried = approved.filter(learning => holds(tokens(learning.rule)));
+  const quotes = carried.flatMap(learning => learning.replaces ?? []).map(tokens).filter(q => q.length).sort((a, b) => b.length - a.length);
+  const rules = carried.map(learning => tokens(learning.rule));
 
   function matchesWithoutRule(fixed: string[][], quotedSpans: string[][], revised: string[]): boolean {
     const memo = new Map<string, boolean>();
@@ -375,7 +382,7 @@ export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft,
   }
 
   // Every unquoted token must survive verbatim; each approved quotation may be kept, removed, or trimmed in place.
-  function matches(original: string[], revised: string[], insertRule: boolean): boolean {
+  function matches(original: string[], revised: string[], insertRules: string[][]): boolean {
     const spans: Array<[number, number]> = [];
     for (let i = 0; i < original.length; i++) {
       const quoted = quotes.find(passage => at(original, i, passage));
@@ -395,26 +402,27 @@ export function requireApprovedLearningEdit(skill: Skill, draft: TaskSkillDraft,
     }
     fixed.push(original.slice(cursor));
 
-    if (!insertRule) return matchesWithoutRule(fixed, quotedSpans, revised);
-
-    let hasRule = false;
-    for (let i = 0; i <= revised.length - rule.length; i++) {
-      if (!at(revised, i, rule)) continue;
-      hasRule = true;
-      const ends = [i + rule.length];
-      // A sentence can share an existing full stop, or supply one for a rule the editor typed without punctuation.
-      if (rule.at(-1) === ".") ends.push(i + rule.length - 1);
-      else if (revised[i + rule.length] === ".") ends.push(i + rule.length + 1);
-      for (const end of ends) {
-        const withoutRule = revised.slice(0, i).concat(revised.slice(end));
-        if (matchesWithoutRule(fixed, quotedSpans, withoutRule)) return true;
+    // Each rule is taken out where it was put in, or left where the skill said it already, before the rest is compared.
+    const withoutRules = (text: string[], k: number): boolean => {
+      if (k === insertRules.length) return matchesWithoutRule(fixed, quotedSpans, text);
+      const rule = insertRules[k]!;
+      for (let i = 0; i <= text.length - rule.length; i++) {
+        if (!at(text, i, rule)) continue;
+        const ends = [i + rule.length];
+        // A sentence can share an existing full stop, or supply one for a rule the editor typed without punctuation.
+        if (rule.at(-1) === ".") ends.push(i + rule.length - 1);
+        else if (text[i + rule.length] === ".") ends.push(i + rule.length + 1);
+        for (const end of ends) {
+          if (withoutRules(text.slice(0, i).concat(text.slice(end)), k + 1)) return true;
+        }
       }
-    }
-    return hasRule && matchesWithoutRule(fixed, quotedSpans, revised);
+      return withoutRules(text, k + 1);
+    };
+    return withoutRules(revised, 0);
   }
 
-  if (rule.length && matches(tokens(skill.description), tokens(draft.description), false)
-      && matches(tokens(stripFrontmatter(skill.content)), tokens(draft.instructions), true)) return;
+  if (rules.length && matches(tokens(skill.description), tokens(draft.description), [])
+      && matches(tokens(stripFrontmatter(skill.content)), revisedText, rules)) return carried;
   throw conflict("unapproved_skill_rewrite",
     "Save the rule in the editor’s approved wording, keeping the rest of the skill except for approved quotations (which may be removed or trimmed). Save it with edits, so everything you don’t name stays word for word as it is. If another passage must change, quote it in your closing message for the editor to approve. If the rule needs different wording, ask the editor to reword it in Learnings.");
 }
@@ -614,16 +622,28 @@ export function approveLearning(ctx: Ctx, learning: Learning, user: User, body: 
  * What the agent revising the skill is told: the rule, the editor's words it came from, what in the skill they were
  * shown it would replace, and why the last save changed nothing when they approved again after reading it.
  */
-function learningInstruction(ctx: Ctx, learning: Learning): string {
-  const project = ctx.repos.projects.header(learning.projectId);
-  return [
-    `Work this standing rule into the skill: “${learning.rule}”`,
+function learningInstruction(ctx: Ctx, learnings: Learning[]): string {
+  const project = ctx.repos.projects.header(learnings[0]!.projectId);
+  const where = project ? ` “${project.name}”` : "";
+  const shown = (learning: Learning) => learning.replaces?.length
+    ? `They have approved saving the rule to this skill, shown that it replaces what the skill says here:\n${learning.replaces.map(q => `- “${q}”`).join("\n")}`
+    : "They have approved saving the rule to this skill, shown nothing in it that the rule would replace.";
+  const again = (learning: Learning) => learning.approvedAfter
+    ? [`The last attempt to save it changed nothing and said: “${learning.approvedAfter}” They read that and approved again.`] : [];
+  const [learning] = learnings;
+  if (learnings.length === 1) return [
+    `Work this standing rule into the skill: “${learning!.rule}”`,
     "",
-    `It comes from a request the editor made while editing${project ? ` “${project.name}”` : ""}. They said: “${learning.said}”`,
-    learning.replaces?.length
-      ? `They have approved saving the rule to this skill, shown that it replaces what the skill says here:\n${learning.replaces.map(q => `- “${q}”`).join("\n")}`
-      : "They have approved saving the rule to this skill, shown nothing in it that the rule would replace.",
-    ...(learning.approvedAfter ? ["", `The last attempt to save it changed nothing and said: “${learning.approvedAfter}” They read that and approved again.`] : []),
+    `It comes from a request the editor made while editing${where}. They said: “${learning!.said}”`,
+    shown(learning!),
+    ...(learning!.approvedAfter ? ["", ...again(learning!)] : []),
+  ].join("\n");
+  // Rules approved for the skill while none of them had begun saving are saved in one revision, not one after another.
+  return [
+    `Work these ${learnings.length} standing rules into the skill in one save. Each comes from a request the editor made while editing${where}.`,
+    ...learnings.flatMap((l, i) => ["", `## Rule ${i + 1}: “${l.rule}”`, "", `They said: “${l.said}”`, shown(l), ...again(l)]),
+    "",
+    "Save every rule that fits as approved. One that can't be saved without changing something they weren't shown, or that the skill already says, stays out of the save: say why in your closing words, quoting the passage, and it goes back to them beside the rule.",
   ].join("\n");
 }
 
@@ -634,27 +654,42 @@ function requestRun(ctx: Ctx, learning: Learning): RunChoice {
   return { agent, model: asked?.agent === agent ? asked.model : undefined };
 }
 
-/** Start the oldest approved learning for this skill, unless the skill is being revised already. */
+/** At most this many approved rules go in one save. */
+const RULES_PER_SAVE = 10;
+
+/**
+ * Start saving the oldest approved learning for this skill, unless the skill is being revised already. The others
+ * approved for it in the same project, by the same editor on the same model, go in the same save: saved one after
+ * another, each rule waited for every save ahead of it (2026-12-03).
+ */
 function startNextSave(ctx: Ctx, skillId: string): void {
   const running = latestSkillEdit(ctx, skillId);
   if (running && !FINISHED_TASK.has(running.state)) return;
-  const [next] = ctx.repos.learnings.select("state = 'saving' AND json_extract(json, '$.skillId') = ? AND json_extract(json, '$.editTaskId') IS NULL",
+  const waiting = ctx.repos.learnings.select("state = 'saving' AND json_extract(json, '$.skillId') = ? AND json_extract(json, '$.editTaskId') IS NULL",
     [skillId], "created_at ASC, rowid ASC");
+  const [next] = waiting;
   if (!next) return;
   if (!ctx.repos.skills.get(skillId) || !ctx.repos.projects.header(next.projectId) || !next.approvedBy) {
     save(ctx, { ...next, state: "suggested", error: "The skill or the project is gone." });
     return startNextSave(ctx, skillId);
   }
+  const choice = JSON.stringify(next.runWith ?? null);
+  const batch = waiting.filter(l => l.projectId === next.projectId && l.approvedBy && sameActor(l.approvedBy, next.approvedBy!)
+    && JSON.stringify(l.runWith ?? null) === choice).slice(0, RULES_PER_SAVE);
   const run = next.runWith ?? requestRun(ctx, next);
   const task = createTask(ctx, {
     projectId: next.projectId, kind: "skill_edit", agent: run.agent ?? ctx.settings().defaultAgent,
     model: run.model, effort: run.effort, fast: run.fast, serviceTier: run.serviceTier,
-    instruction: learningInstruction(ctx, next), context: { skillId, learningId: next.id },
-    // The save is authorized for whoever approved the rule.
+    instruction: learningInstruction(ctx, batch),
+    context: { skillId, learningId: next.id, ...(batch.length > 1 && { learningIds: batch.map(l => l.id) }) },
+    // The save is authorized for whoever approved the rules.
     createdBy: next.approvedBy,
   });
-  save(ctx, { ...next, editTaskId: task.id });
+  for (const learning of batch) save(ctx, { ...learning, editTaskId: task.id });
 }
+
+const sameActor = (a: NonNullable<Learning["approvedBy"]>, b: NonNullable<Learning["approvedBy"]>) =>
+  a.type === b.type && (a.id ?? a.name) === (b.id ?? b.name);
 
 /**
  * A skill edit ended. The learning it was saving is saved once the run saved the skill, however the run ended, or goes
@@ -663,16 +698,19 @@ function startNextSave(ctx: Ctx, skillId: string): void {
  */
 export function skillEditEnded(ctx: Ctx, task: Task): void {
   if (!isSkillEdit(task) || !task.context.skillId || !FINISHED_TASK.has(task.state)) return;
-  const learning = task.context.learningId ? ctx.repos.learnings.get(task.context.learningId) : null;
-  const saving = learning?.editTaskId ? ctx.repos.tasks.get(learning.editTaskId) : null;
-  if (learning && sameRun(task, saving ?? undefined)) {
-    if (task.resultSkillId) {
+  // A save of several rules carried the ones it names. One saved before that was recorded carried them all.
+  const carried = task.resultLearningIds && new Set(task.resultLearningIds);
+  for (const id of savedLearningIds(task)) {
+    const learning = ctx.repos.learnings.get(id);
+    const saving = learning?.editTaskId ? ctx.repos.tasks.get(learning.editTaskId) : null;
+    if (!learning || !sameRun(task, saving ?? undefined)) continue;
+    if (task.resultSkillId && (!carried || carried.has(id))) {
       if (learning.state === "saving" || learning.state === "suggested") {
         save(ctx, { ...learning, state: "saved", error: undefined });
         ctx.log(`[learning] ${learning.id} saved by ${task.id}`);
       }
     } else if (learning.state === "saving") {
-      const why = task.state === "done" ? task.summary?.trim() || "Scarlet left the skill as it is."
+      const why = task.state === "done" ? task.summary?.trim() || (task.resultSkillId ? "Scarlet saved the other rules and left this one out." : "Scarlet left the skill as it is.")
         : task.state === "cancelled" ? "Saving was stopped." : task.interrupted ? "Saving was interrupted." : task.error?.trim() || "Scarlet couldn’t save it.";
       save(ctx, { ...learning, state: "suggested", error: why });
       ctx.log(`[learning] ${learning.id} not saved by ${task.id} (${task.state})`);
