@@ -346,7 +346,7 @@ function CloseIcon() {
 }
 
 export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions"
-  | "laptop" | "mac-mini" | "mac-studio" | "server";
+  | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 const iconPaths: Record<IconName, ReactNode> = {
   scissors: <><circle cx="4" cy="4" r="2" /><circle cx="4" cy="12" r="2" /><path d="M5.4 5.4 8 8m5.3-5.3-7.9 7.9m4.4-.7 3.5 3.5" /></>,
@@ -391,10 +391,19 @@ const iconPaths: Record<IconName, ReactNode> = {
   image: <><rect x="2" y="2" width="12" height="12" rx="2" /><path d="m3 12 4-4 2 2 2-3 3 4" /><circle cx="5.5" cy="5.5" r=".6" /></>,
   arrow: <path d="M3 8h10m-5-5 5 5-5 5" />,
   monitor: <><rect x="1.5" y="2.5" width="13" height="9" rx="1.5" /><path d="M8 12v2m-3 0h6" /></>,
-  laptop: <><rect x="3" y="2.5" width="10" height="8" rx="1" /><path d="m3 10.5-2 2.75h14l-2-2.75" /></>,
-  "mac-mini": <><rect x="1.5" y="5.5" width="13" height="5" rx="1.5" /><path d="M11.5 8h.05" /></>,
-  "mac-studio": <><rect x="1.5" y="3.5" width="13" height="9" rx="1.5" /><path d="M4 9.5h.8m2 0h.8m3 0h1.5" /></>,
+  laptop: <><rect x="2.5" y="2" width="11" height="8.5" rx="1" />
+    <path d="M2.5 10.5h11l2 2.5c0 .6-.6 1-1.3 1H1.8C1.1 14 .5 13.6.5 13z" fill="currentColor" stroke="none" /></>,
+  "desktop-pc": <><path d="M9 4H1v6.8h8M5 11v2m-2 0h4" />
+    <rect x="10.6" y="1.7" width="4.5" height="12.6" rx=".9" /><path d="M12.6 4h.5m-.3 7.6h.05" /></>,
+  "all-in-one": <><rect x="1" y="1.8" width="14" height="9.3" rx="1.2" /><path d="M1.5 8.8h13M7.3 11.3l-.6 2.4h2.6l-.6-2.4M5.6 14h4.8" /></>,
+  "mac-mini": <><rect x="1" y="5.2" width="14" height="5.4" rx="2" fill="currentColor" fillOpacity=".14" />
+    <path d="M3.7 8h1.1m6.8 0h.1m-7.5 4h7.6" /></>,
+  "mac-studio": <><path d="m1.2 4.8 3-2.1h8.1l2.5 1.7v7.3l-2.9 1.8H2.7c-.9 0-1.5-.6-1.5-1.4z" fill="currentColor" fillOpacity=".16" />
+    <path d="M1.8 5.1h9.9l2.7-1.5m-2.6 1.6v7.7M3.7 10.1h.5m1.9 0h.5m1.7 0h1.4" strokeWidth="1.1" /></>,
+  "mac-pro": <><path d="M4.5 3V1.2m7 1.8V1.2M4.5 13v1.7m7-1.7v1.7" /><rect x="3" y="3" width="10" height="10" rx=".9" />
+    <path d="M5.4 5.9h.1m2.4 0H8m2.4 0h.1m-4 2.2h.1m2.4 0h.1m-3.7 2.2h.1m2.4 0H8m2.4 0h.1" /></>,
   server: <><rect x="2" y="2" width="12" height="5" rx="1.25" /><rect x="2" y="9" width="12" height="5" rx="1.25" /><path d="M4.5 4.5h.1m-.1 7h.1" /></>,
+  "computer-chip": <><rect x="3.7" y="3.7" width="8.6" height="8.6" rx="1.5" /><path d="M6 1.3v2m4-2v2M6 12.7v2m4-2v2M1.3 6h2m-2 4h2m9.4-4h2m-2 4h2" /></>,
   review: <><rect x="2" y="2" width="12" height="12" rx="2" /><path d="m5 8 2 2 4-4" /></>,
   help: <path d="M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM6 6.5a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.5M8 12h.01" />,
   // A frame split down the middle, its earlier half filled: the footage as it was before an edit.

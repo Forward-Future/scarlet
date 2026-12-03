@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { LinkedDevicesView } from "@scarlet/shared";
+import { computerKinds, type LinkedDevicesView } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,10 +80,20 @@ describe("LinkedDevicesSettings", () => {
     await show({ state: "on", device: { ...device, name: "Field kit", kind: "laptop" }, peers: [
       { ...studio, name: "Color suite", kind: "mac-studio", online: false },
       { id: "mini", name: "Mira’s Mac mini", online: true },
+      { id: "imac", name: "Editing iMac", online: true },
+      { id: "tower", name: "Mira’s Mac Pro", online: true },
       { id: "unknown", name: "Bay 2", online: true },
     ] });
     expect([...el.querySelectorAll(".linked-setting-row strong .computer-icon")].map(icon => icon.getAttribute("title")))
-      .toEqual(["Laptop", "Mac Studio", "Mac mini", "Computer"]);
+      .toEqual(["Laptop", "Mac Studio", "Mac mini", "All-in-one desktop", "Mac Pro", "Computer"]);
+  });
+
+  it("draws a different shape for every hardware type and for an unidentified computer", async () => {
+    await show({ state: "on", device: { ...device, name: "Field kit" },
+      peers: computerKinds.map(kind => ({ id: kind, name: "Edit bay", kind, online: true })) });
+    const drawings = [...el.querySelectorAll(".linked-setting-row strong svg")].map(svg => svg.innerHTML);
+    expect(drawings).toHaveLength(computerKinds.length + 1);
+    expect(new Set(drawings).size).toBe(drawings.length);
   });
 
   it("asks before removing a computer, and signs out in one press", async () => {

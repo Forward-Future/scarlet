@@ -117,7 +117,7 @@ async function paired() {
 }
 
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
-  expect(["12\r\n10\r\n", "31", "7", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "server", undefined]);
+  expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
   const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };
   expect(Hello.parse(legacy)).toEqual(legacy);
   expect(Hello.parse({ ...legacy, kind: "future-hardware" })).toEqual(legacy);
@@ -416,7 +416,7 @@ it("clears previously linked computers on sign-out so signing back in on one com
   expect(await laptop.links.catalogs()).toEqual([]);
 }, 60000);
 
-it("waits for a signed-in computer's link startup before rejecting an immediate remote project request", async () => {
+it.each([null, "desktop"])("opens a remote project at startup and refreshes its cached computer type (%s)", async savedKind => {
   const account = new Account();
   account.approve = true;
   const studio = await machine("Mac Studio", account, "editor", "mac-studio");
@@ -430,8 +430,7 @@ it("waits for a signed-in computer's link startup before rejecting an immediate 
   // Simulate restarting the local laptop engine while signed in: the same Tailscale node comes back up and a remote
   // project request arrives immediately before the constructor's background `start()` finishes initializing `this.net`.
   const laptopNode = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
-  // A link saved before hardware types existed learns the type automatically at startup.
-  laptop.ctx.db.prepare("UPDATE device_peers SET kind=NULL WHERE id=?").run(studio.links.id);
+  laptop.ctx.db.prepare("UPDATE device_peers SET kind=? WHERE id=?").run(savedKind, studio.links.id);
   const restartedLinks = new DeviceLinks(laptop.ctx, laptop.links.localPort, {
     name: "MacBook Pro", kind: "laptop",
     net: () => laptopNode,

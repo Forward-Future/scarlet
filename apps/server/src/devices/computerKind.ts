@@ -11,7 +11,8 @@ export function chassisKind(types: string): ComputerKind | undefined {
   for (const type of types.trim().split(/\s+/).map(Number)) {
     if ([8, 9, 10, 14, 31, 32].includes(type)) return "laptop";
     if ([23, 28, 29].includes(type)) return "server";
-    if ([3, 4, 5, 6, 7, 13, 15, 35].includes(type)) return "desktop";
+    if (type === 13) return "all-in-one";
+    if ([3, 4, 5, 6, 7, 15, 35].includes(type)) return "desktop";
   }
   return undefined;
 }

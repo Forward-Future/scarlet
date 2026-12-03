@@ -35,6 +35,7 @@ interface PeerHealth {
   nextProbeAt: number;
   reconnecting: boolean;
   supportsPing: boolean;
+  receivedIdentity: boolean;
   catalogFetchedAt: number;
   lastSeenSavedAt: number;
 }
@@ -206,7 +207,7 @@ export class DeviceLinks {
   private healthFor(node: string): PeerHealth {
     let h = this.health.get(node);
     if (!h) {
-      h = { lastConfirmedAt: 0, ips: [], failures: 0, nextProbeAt: 0, reconnecting: false, supportsPing: true, catalogFetchedAt: 0, lastSeenSavedAt: 0 };
+      h = { lastConfirmedAt: 0, ips: [], failures: 0, nextProbeAt: 0, reconnecting: false, supportsPing: true, receivedIdentity: false, catalogFetchedAt: 0, lastSeenSavedAt: 0 };
       this.health.set(node, h);
     }
     return h;
@@ -543,10 +544,10 @@ export class DeviceLinks {
       if (!peer.online) continue;
       const row = this.rowByNode(peer.id);
       if (row?.removed) continue;
-      // A peer saved by an older build can share its hardware the next time it comes online.
-      if (!row || (!row.kind && !prevOnline.get(peer.id))) void this.greet(peer);
-      if (!row) continue;
       const h = this.healthFor(peer.id);
+      // Refresh the saved type once per session. A newer Scarlet may recognize a more specific enclosure.
+      if (!row || (!h.receivedIdentity && !prevOnline.get(peer.id))) void this.greet(peer);
+      if (!row) continue;
       // Tailscale just saw a previously offline computer come back: clear backoff and verify immediately.
       if (!prevOnline.get(peer.id) && this.unreachable.has(peer.id)) {
         this.unreachable.delete(peer.id);
@@ -643,6 +644,7 @@ export class DeviceLinks {
         ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=coalesce(excluded.kind,device_peers.kind),
           seen=excluded.seen WHERE node=excluded.node AND removed=0`).run(hello.id, node, hello.name, hello.kind ?? null, Date.now());
     })();
+    this.healthFor(node).receivedIdentity = true;
   }
 
   private resolveIps(node: string): string[] {
