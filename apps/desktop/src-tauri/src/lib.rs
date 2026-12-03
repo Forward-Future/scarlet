@@ -94,7 +94,7 @@ fn run_panic_hook_once(log_panic: impl FnOnce(), previous: impl FnOnce()) {
     previous();
 }
 
-/// Write a panic to the log before the default hook prints it. A release build aborts on a panic, so this is
+/// Write a panic to the log before the default hook prints it. A release build has no terminal, so this is
 /// the only place one is written down.
 fn log_panics() {
     let previous = std::panic::take_hook();
@@ -402,5 +402,16 @@ mod tests {
         );
         assert_eq!(log_calls.get(), 2);
         assert_eq!(prev_calls.get(), 2);
+    }
+
+    /// wry answers WebKit's requests inside an Objective-C `@catch`, for a request the page has already cancelled.
+    /// The catch only holds while Rust unwinds: with `panic = "abort"` the exception aborts the app instead.
+    #[test]
+    fn release_build_unwinds_so_a_cancelled_request_cannot_crash_scarlet() {
+        let manifest = include_str!("../Cargo.toml");
+        let release = manifest.split("[profile.release]").nth(1).expect("no release profile");
+        let release = release.split("\n[").next().unwrap_or(release);
+        let aborts = release.lines().map(|line| line.split('#').next().unwrap_or("").replace(' ', "")).any(|line| line == "panic=\"abort\"");
+        assert!(!aborts, "the release profile aborts on a panic");
     }
 }

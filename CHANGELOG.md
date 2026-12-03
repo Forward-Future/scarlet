@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## December 2, 2026
+
+- Scarlet no longer quits suddenly when you leave a page or click while the video is still loading.
+
 ## December 1, 2026
 
 - Signed-out or expired Claude Code, Codex, and Gemini sessions now fail right away with a plain sign-in message, switch straight to showing Sign in, and stop retrying audio or video helper checks while unavailable.
