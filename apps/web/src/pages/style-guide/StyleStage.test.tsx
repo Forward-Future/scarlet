@@ -98,7 +98,9 @@ it("shows the graphics over one list of the style's transitions, sounds and colo
   expect(rules("Warm studio")).toEqual(["Keep skin natural."]);
   expect(hint()).toBe("To add or change anything, ask Scarlet in the chat or drop a file.");
   expect(container.querySelectorAll('[role="tab"], input, select, textarea')).toHaveLength(0);
-  expect([...container.querySelectorAll("button")].every(b => b.classList.contains("sg-item-main") || b.getAttribute("aria-label")?.startsWith("Remove "))).toBe(true);
+  expect([...container.querySelectorAll("button")].every(
+    b => b.classList.contains("sg-item-main") || b.classList.contains("sg-backdrop-btn") || b.getAttribute("aria-label")?.startsWith("Remove "),
+  )).toBe(true);
 });
 
 it("says where a style's transitions, sounds and color look come from when it has none", async () => {

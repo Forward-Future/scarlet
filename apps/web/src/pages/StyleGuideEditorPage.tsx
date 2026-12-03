@@ -25,6 +25,7 @@ import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
 import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
+import { PreviewBackdropMedia } from "./style-guide/PreviewBackdropMedia";
 import { StyleRulesPreview } from "./style-guide/StyleRulesPreview";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
 import { StyleStage } from "./style-guide/StyleStage";
@@ -780,6 +781,10 @@ export function StyleGuideEditorPage() {
                 onRenderPreview={() => void send("Render a 16:9 visual preview sheet from this style's rules.")}
                 onViewRules={() => setRulesOpen(true)}
               />
+            ) : guide?.previewBackdrop ? (
+              <div className="style-guide-preview-frame is-backdrop">
+                <PreviewBackdropMedia guide={guide} interactive />
+              </div>
             ) : (
               <div className="style-guide-preview-frame is-empty">
                 <span className="style-guide-preview-placeholder-title">Live preview</span>

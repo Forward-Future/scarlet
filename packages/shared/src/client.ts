@@ -31,11 +31,13 @@ import type {
   EditStyleGuideRequest,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
+  SetStyleGuidePreviewBackdropRequest,
   StyleGuideAsset,
   StyleGuideFromGraphicRequest,
   StyleGuideGraphicKind,
   StyleGuidePreviewRenderRequest,
   StyleGuidePreviewRenderResponse,
+  StyleGuidePreviewSourceProject,
   StyleGuideRecord,
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
@@ -953,6 +955,50 @@ export class ScarletClient extends ClientTransport {
   }
   styleGuidePreviewUrl(styleGuideId: string, updatedAt?: string) {
     return this.fileUrl(`/style-guides/${apiPathId(styleGuideId)}/preview`, updatedAt ? { v: updatedAt } : undefined);
+  }
+  styleGuidePreviewSources() {
+    return this.get<{ projects: StyleGuidePreviewSourceProject[] }>("/style-guides/preview-sources");
+  }
+  setStyleGuidePreviewBackdrop(
+    styleGuideId: string,
+    input: Blob | SetStyleGuidePreviewBackdropRequest,
+    name?: string,
+  ) {
+    const path = `/style-guides/${apiPathId(styleGuideId)}/preview-backdrop`;
+    if (!(input instanceof Blob)) {
+      return this.post<{ styleGuide: StyleGuideRecord }>(path, input);
+    }
+    const fd = new FormData();
+    fd.append("file", input, name ?? (typeof File !== "undefined" && input instanceof File ? input.name : "preview"));
+    return this.post<{ styleGuide: StyleGuideRecord }>(path, fd);
+  }
+  clearStyleGuidePreviewBackdrop(styleGuideId: string) {
+    return this.delete<{ styleGuide: StyleGuideRecord }>(`/style-guides/${apiPathId(styleGuideId)}/preview-backdrop`);
+  }
+  styleGuidePreviewBackdropUrl(styleGuideId: string, variant: "video" | "poster" = "poster", updatedAt?: string) {
+    return this.fileUrl(
+      `/style-guides/${apiPathId(styleGuideId)}/preview-backdrop`,
+      { variant, ...(updatedAt && { v: updatedAt }) },
+    );
+  }
+  saveTaskStyleGuidePreviewBackdrop(
+    projectId: string,
+    taskId: string,
+    body: {
+      styleGuideId: string;
+      hostId: string;
+      action: "set" | "clear";
+      projectId?: string;
+      mediaId?: string;
+      assetId?: string;
+      time?: number;
+      mode?: "video" | "image";
+    },
+  ) {
+    return this.post<{ styleGuide: StyleGuideRecord }>(
+      `/projects/${apiPathId(projectId)}/tasks/${apiPathId(taskId)}/style-guide-preview-backdrop`,
+      body,
+    );
   }
 
   // Learnings: rules picked up from requests, waiting for the editor

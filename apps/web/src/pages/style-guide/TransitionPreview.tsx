@@ -3,6 +3,7 @@ import { BUILT_IN_STYLE_SOUNDS, dbToLinearGain, type StyleGuideRecord, type Styl
 import { api } from "../../lib/client";
 import { isHtmlGraphic, isVideoGraphic } from "./GraphicPreview";
 import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
+import { PreviewBackdropMedia } from "./PreviewBackdropMedia";
 
 const TYPE_LABEL: Record<StyleGuideTransitionType, string> = {
   dissolve: "Dissolve",
@@ -194,11 +195,10 @@ export function TransitionPreview({ transition, phase, guide }: { transition: St
   return (
     <div className="sg-ab-stage" role="img" aria-label={`${transition.name}, from clip A to clip B`}>
       <div className="sg-ab-clip is-a" style={styles.a}>
-        <div className="sg-ab-scene-a">
-          <div className="sg-ab-silhouette" />
-          <div className="sg-ab-desk" />
-        </div>
-        <span className="sg-ab-tag">Clip A · Studio Cam</span>
+        <PreviewBackdropMedia guide={guide} />
+        <span className="sg-ab-tag">
+          {guide?.previewBackdrop ? `Clip A · ${guide.previewBackdrop.name}` : "Clip A · Studio Cam"}
+        </span>
       </div>
       <div className="sg-ab-clip is-b" style={styles.b}>
         <div className="sg-ab-scene-b">

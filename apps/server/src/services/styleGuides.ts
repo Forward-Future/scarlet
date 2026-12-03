@@ -4,14 +4,15 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
-import { ChromeNotFound, findChrome, renderGraphicStill } from "@scarlet/render";
+import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { ChromeNotFound, findChrome, logConversionOf, renderGraphicStill, resolveMediaFileAsync } from "@scarlet/render";
 import {
   dbToLinearGain,
   findBuiltInStyleSound,
   parseStyleGuideDefinitionJson,
   serializeStyleGuideDefinition,
   slugifyStyleGuideName,
+  StyleGuidePreviewBackdrop,
   StyleGuideRecord,
   synthesizeBuiltInSfxWav,
   isAsideTask,
@@ -21,6 +22,7 @@ import {
   type CreateStyleGuideRequest,
   type ImportStyleGuideMediaRequest,
   type ImportStyleGuideSoundRequest,
+  type SetStyleGuidePreviewBackdropRequest,
   type Skill,
   type StyleGuideAsset,
   type StyleGuideColorLook,
@@ -29,6 +31,8 @@ import {
   type StyleGuideGraphicKind,
   type StyleGuidePreviewRenderRequest,
   type StyleGuidePreviewRenderResponse,
+  type StyleGuidePreviewSourceClip,
+  type StyleGuidePreviewSourceProject,
   type StyleGuideSound,
   type StyleGuideTransition,
   type Task,
@@ -146,7 +150,11 @@ export function updateStyleGuide(
   ctx: Ctx,
   user: User | null,
   existing: StyleGuideRecord,
-  body: UpdateStyleGuideRequest & { assets?: StyleGuideAsset[]; preview?: StyleGuideRecord["preview"] },
+  body: UpdateStyleGuideRequest & {
+    assets?: StyleGuideAsset[];
+    preview?: StyleGuideRecord["preview"];
+    previewBackdrop?: StyleGuideRecord["previewBackdrop"] | null;
+  },
   extra: { author?: Author } = {},
 ): StyleGuideRecord {
   const nextName = body.name ?? existing.name;
@@ -164,6 +172,11 @@ export function updateStyleGuide(
     : body.captionStyle !== undefined
       ? body.captionStyle
       : existing.captionStyle;
+  const nextPreviewBackdrop = body.previewBackdrop === null
+    ? undefined
+    : body.previewBackdrop !== undefined
+      ? body.previewBackdrop
+      : existing.previewBackdrop;
   const nextAssets = body.assets !== undefined ? body.assets : existing.assets;
   const nextGraphics = body.graphics !== undefined
     ? backfillGraphicsFromAssets(body.graphics, nextAssets)
@@ -177,6 +190,7 @@ export function updateStyleGuide(
     isDefault: nextDefault,
     assets: nextAssets,
     preview: body.preview !== undefined ? body.preview : existing.preview,
+    previewBackdrop: nextPreviewBackdrop,
     transitions: body.transitions !== undefined ? body.transitions : existing.transitions,
     graphics: nextGraphics,
     sounds: body.sounds !== undefined ? body.sounds : existing.sounds,
@@ -1666,4 +1680,311 @@ export async function importStyleGuideDefinition(
 
   ctx.log(`[style-guides] definition imported as a new guide, ${styleGuide.id}`);
   return { imported: true, styleGuide };
+}
+
+// ---------------------------------------------------------------------------
+// Design preview background (uploaded photo/video or clip from an existing project)
+// ---------------------------------------------------------------------------
+
+export const MAX_PREVIEW_BACKDROP_UPLOAD_BYTES = 500 * 1024 * 1024;
+const PREVIEW_BACKDROP_POSTER_WIDTH = 1280;
+const PREVIEW_BACKDROP_VIDEO_HEIGHT = 720;
+const PREVIEW_BACKDROP_CLIP_SECONDS = 10;
+
+function suggestedPreviewTime(duration?: number): number {
+  if (!duration || !Number.isFinite(duration) || duration <= 0.5) return 0;
+  if (duration >= 12) return Math.round(Math.min(8, duration * 0.2) * 10) / 10;
+  return Math.round(Math.min(2, duration * 0.25) * 10) / 10;
+}
+
+export function styleGuidePreviewBackdropPath(ctx: Ctx, guideId: string, variant: "video" | "poster"): string {
+  return join(ctx.paths.styleGuideBackdrop(guideId), variant === "video" ? "clip.mp4" : "poster.jpg");
+}
+
+/**
+ * List non-deleted projects and their available video/image clips so the editor (or Scarlet in Style chat)
+ * can pick an existing video to use behind the design preview.
+ */
+export async function listStyleGuidePreviewSources(ctx: Ctx): Promise<StyleGuidePreviewSourceProject[]> {
+  const rows = ctx.db
+    .prepare("SELECT id, name, updated_at FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC")
+    .all() as Array<{ id: string; name: string; updated_at: string | null }>;
+
+  const projects: StyleGuidePreviewSourceProject[] = [];
+  for (const row of rows) {
+    const mediaList = ctx.repos.projects.listMedia(row.id);
+    const candidates = mediaList.filter(m => m.kind === "video" || m.kind === "image");
+    if (!candidates.length) continue;
+
+    const clips: StyleGuidePreviewSourceClip[] = [];
+    for (const m of candidates) {
+      const resolved = await resolveMediaFileAsync(ctx.paths.media(row.id), m);
+      if (!resolved) continue;
+      const info = await stat(resolved).catch(() => null);
+      if (!info?.isFile()) continue;
+      clips.push({
+        mediaId: m.id,
+        name: m.name,
+        kind: m.kind === "video" ? "video" : "image",
+        ...(m.duration !== undefined && m.duration > 0 ? { duration: m.duration } : {}),
+        ...(m.width && m.width > 0 ? { width: m.width } : {}),
+        ...(m.height && m.height > 0 ? { height: m.height } : {}),
+        suggestedTime: m.kind === "video" ? suggestedPreviewTime(m.duration) : 0,
+      });
+    }
+    if (!clips.length) continue;
+    clips.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "video" ? -1 : 1;
+      return (b.duration ?? 0) - (a.duration ?? 0);
+    });
+    projects.push({
+      projectId: row.id,
+      projectName: row.name,
+      ...(row.updated_at ? { updatedAt: row.updated_at } : {}),
+      clips,
+    });
+  }
+  return projects;
+}
+
+export type PreviewBackdropInput =
+  | { kind: "upload"; name: string; data: AsyncIterable<Uint8Array>; mime?: string; time?: number; mode?: "video" | "image" }
+  | { kind: "request"; body: SetStyleGuidePreviewBackdropRequest };
+
+export async function setStyleGuidePreviewBackdrop(
+  ctx: Ctx,
+  user: User | null,
+  guideId: string,
+  input: PreviewBackdropInput,
+  opts: { signal?: AbortSignal; author?: Author } = {},
+): Promise<StyleGuideRecord> {
+  const signal = opts.signal;
+  const existing = ctx.repos.styleGuides.get(guideId);
+  if (!existing) throw notFound(`style guide ${guideId}`);
+
+  const started = Date.now();
+  let tempUploadPath: string | undefined;
+  let sourcePath = "";
+  let displayName = "Preview footage";
+  let sourceProjectId: string | undefined;
+  let sourceProjectName: string | undefined;
+  let sourceMediaId: string | undefined;
+  let requestedTime: number | undefined;
+  let requestedMode: "video" | "image" | undefined;
+  let knownColor: MediaAsset["color"] | undefined;
+  let knownWidth: number | undefined;
+  let knownHeight: number | undefined;
+  let knownDuration: number | undefined;
+
+  try {
+    if (input.kind === "upload") {
+      requestedTime = input.time;
+      requestedMode = input.mode;
+      const safeName = attachmentName(input.name || "preview");
+      displayName = safeName;
+      await mkdir(ctx.paths.tmp, { recursive: true, mode: 0o700 });
+      tempUploadPath = join(ctx.paths.tmp, `sg-backdrop-${randomUUID()}${extname(safeName) || ".bin"}`);
+      const uploadData = input.data;
+      let size = 0;
+      async function* counted() {
+        for await (const chunk of uploadData) {
+          size += chunk.byteLength;
+          if (size > MAX_PREVIEW_BACKDROP_UPLOAD_BYTES) {
+            throw new HttpError(
+              413,
+              "attachment_too_large",
+              `A preview file can be up to ${MAX_PREVIEW_BACKDROP_UPLOAD_BYTES / 1024 / 1024} MB.`,
+            );
+          }
+          yield chunk;
+        }
+      }
+      await writeFile(tempUploadPath, counted(), { flag: "wx", mode: 0o600, signal });
+      if (size === 0) throw badRequest("empty_file", "The uploaded preview file is empty.");
+      sourcePath = tempUploadPath;
+    } else {
+      const body = input.body;
+      requestedTime = body.time;
+      requestedMode = body.mode;
+      if (body.path) {
+        const info = isAbsolute(body.path) ? await stat(body.path).catch(() => null) : null;
+        if (!info?.isFile()) throw notFound("preview file");
+        sourcePath = body.path;
+        displayName = basename(body.path);
+      } else if (body.assetId) {
+        const found = await findStyleGuideAsset(ctx, guideId, body.assetId);
+        if (!found) throw notFound("style guide asset");
+        sourcePath = found.path;
+        displayName = found.asset.name;
+      } else if (body.mediaId) {
+        const media = ctx.repos.projects.getMedia(body.mediaId);
+        if (!media || (body.projectId && media.projectId !== body.projectId)) {
+          throw notFound("project media");
+        }
+        if (media.kind === "audio") {
+          throw badRequest("not_visual_media", "Choose a video or image clip for the design preview.");
+        }
+        const resolved = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
+        const info = resolved ? await stat(resolved).catch(() => null) : null;
+        if (!resolved || !info?.isFile()) {
+          throw notFound("source media file");
+        }
+        const project = ctx.repos.projects.get(media.projectId);
+        sourcePath = resolved;
+        displayName = media.name;
+        sourceProjectId = media.projectId;
+        sourceProjectName = project?.name;
+        sourceMediaId = media.id;
+        knownColor = media.color;
+        knownWidth = media.width;
+        knownHeight = media.height;
+        knownDuration = media.duration;
+      } else {
+        const sources = await listStyleGuidePreviewSources(ctx);
+        const chosenProject = body.projectId
+          ? sources.find(p => p.projectId === body.projectId)
+          : sources.find(p => p.clips.some(c => c.kind === "video")) ?? sources[0];
+        const chosenClip = chosenProject?.clips[0];
+        if (!chosenProject || !chosenClip) {
+          throw badRequest(
+            "no_existing_video",
+            body.projectId
+              ? "That project has no available video or image footage to use in the preview."
+              : "No existing project videos were found yet. Upload an image or video, or add footage to a project first.",
+          );
+        }
+        const media = ctx.repos.projects.getMedia(chosenClip.mediaId);
+        const resolved = media ? await resolveMediaFileAsync(ctx.paths.media(chosenProject.projectId), media) : undefined;
+        if (!media || !resolved) throw notFound("source media file");
+        sourcePath = resolved;
+        displayName = media.name;
+        sourceProjectId = chosenProject.projectId;
+        sourceProjectName = chosenProject.projectName;
+        sourceMediaId = media.id;
+        knownColor = media.color;
+        knownWidth = media.width;
+        knownHeight = media.height;
+        knownDuration = media.duration;
+      }
+    }
+
+    const probed = await ctx.render.probeMedia(sourcePath, signal).catch((error: unknown) => {
+      if (signal?.aborted) throw error;
+      throw badRequest("unreadable_preview_media", "Choose a valid image or video file for the design preview.");
+    });
+    if (probed.kind === "audio") {
+      throw badRequest("not_visual_media", "Choose an image or video file for the design preview.");
+    }
+
+    const duration = probed.duration > 0 ? probed.duration : (knownDuration ?? 0);
+    const width = probed.width && probed.width > 0 ? probed.width : (knownWidth && knownWidth > 0 ? knownWidth : PREVIEW_BACKDROP_POSTER_WIDTH);
+    const height = probed.height && probed.height > 0 ? probed.height : (knownHeight && knownHeight > 0 ? knownHeight : PREVIEW_BACKDROP_VIDEO_HEIGHT);
+    const isVideoSource = probed.kind === "video" && duration > 0.25;
+    const still = !isVideoSource;
+    const startTime = still
+      ? 0
+      : requestedTime !== undefined
+        ? Math.min(Math.max(0, requestedTime), Math.max(0, duration - 0.1))
+        : suggestedPreviewTime(duration);
+    const color = probed.color ?? knownColor;
+    const hdr = color?.hdr;
+    const log = still ? undefined : logConversionOf(color);
+
+    const backdropDir = ctx.paths.styleGuideBackdrop(guideId);
+    const staging = `${backdropDir}.${randomUUID()}`;
+    await mkdir(staging, { recursive: true, mode: 0o700 });
+    let swapped = false;
+
+    try {
+      const posterWidth = Math.min(PREVIEW_BACKDROP_POSTER_WIDTH, Math.max(16, width));
+      const posterJpeg = await ctx.render.extractFrame(sourcePath, startTime, {
+        width: posterWidth,
+        hdr,
+        log,
+        still,
+        signal,
+      }).catch((error: unknown) => {
+        if (signal?.aborted) throw error;
+        throw badRequest("unreadable_preview_media", "Couldn't read a picture from that file. Try another image or video.");
+      });
+      await writeFile(join(staging, "poster.jpg"), posterJpeg, { mode: 0o600, signal });
+
+      let finalKind: "image" | "video" = "image";
+      let clipDuration: number | undefined;
+      const wantVideo = isVideoSource && requestedMode !== "image";
+      if (wantVideo) {
+        const clipLen = Math.min(duration, PREVIEW_BACKDROP_CLIP_SECONDS);
+        let clipStart = startTime;
+        let clipEnd = Math.min(duration, clipStart + clipLen);
+        if (clipEnd - clipStart < Math.min(1.5, clipLen)) {
+          clipEnd = duration;
+          clipStart = Math.max(0, clipEnd - clipLen);
+        }
+        const clipPath = join(staging, "clip.mp4");
+        try {
+          await ctx.render.makeProxy(sourcePath, clipPath, {
+            height: Math.min(PREVIEW_BACKDROP_VIDEO_HEIGHT, Math.max(2, height)),
+            range: { start: clipStart, end: clipEnd },
+            hwaccel: ctx.settings().render.hwaccel,
+            signal,
+          });
+          const clipInfo = await stat(clipPath).catch(() => null);
+          if (clipInfo?.isFile() && clipInfo.size > 0) {
+            finalKind = "video";
+            clipDuration = Math.max(0.1, Math.round((clipEnd - clipStart) * 1000) / 1000);
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          ctx.log(`[style-guides] ${guideId}: preview video loop couldn't be encoded, using still frame instead: ${clip(errorMessage(error))}`);
+          await rm(clipPath, { force: true }).catch(() => undefined);
+        }
+      }
+
+      await mkdir(dirname(backdropDir), { recursive: true, mode: 0o700 });
+      await swapInFolder(staging, backdropDir, line => ctx.log(`[style-guides] ${guideId} backdrop: ${line}`));
+      swapped = true;
+
+      const meta = StyleGuidePreviewBackdrop.parse({
+        kind: finalKind,
+        name: displayName.slice(0, 255),
+        width,
+        height,
+        ...(clipDuration !== undefined ? { duration: clipDuration } : {}),
+        ...(sourceProjectId ? { sourceProjectId } : {}),
+        ...(sourceProjectName ? { sourceProjectName: sourceProjectName.slice(0, 255) } : {}),
+        ...(sourceMediaId ? { sourceMediaId } : {}),
+        ...(!still ? { sourceTime: Math.round(startTime * 100) / 100 } : {}),
+        updatedAt: now(),
+      });
+
+      const saved = ctx.db.transaction(() => {
+        const current = ctx.repos.styleGuides.get(guideId);
+        if (!current) throw notFound(`style guide ${guideId}`);
+        return updateStyleGuide(ctx, user, current, { previewBackdrop: meta }, { author: opts.author });
+      }, "immediate")();
+
+      ctx.log(`[style-guides] ${guideId}: preview backdrop saved (${meta.kind}, ${meta.width}x${meta.height}) in ${humanDuration(Date.now() - started)}`);
+      return saved;
+    } finally {
+      if (!swapped) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } finally {
+    if (tempUploadPath) await rm(tempUploadPath, { force: true }).catch(() => undefined);
+  }
+}
+
+export function clearStyleGuidePreviewBackdrop(
+  ctx: Ctx,
+  user: User | null,
+  guideId: string,
+  extra: { author?: Author } = {},
+): StyleGuideRecord {
+  const existing = ctx.repos.styleGuides.get(guideId);
+  if (!existing) throw notFound(`style guide ${guideId}`);
+  const saved = updateStyleGuide(ctx, user, existing, { previewBackdrop: null }, extra);
+  const folder = ctx.paths.styleGuideBackdrop(guideId);
+  ctx.db.afterCommit(() => {
+    void rm(folder, { recursive: true, force: true }).catch(() => undefined);
+  });
+  return saved;
 }

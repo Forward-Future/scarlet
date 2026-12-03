@@ -10,6 +10,7 @@ describe("the editing tools inventory", () => {
       "style_guide_update",
       "style_guide_preview_render",
       "style_guide_preview_get",
+      "style_guide_preview_backdrop",
     ]);
     expect(new Set(all).size).toBe(all.length);
     expect(SCARLET_TOOL_NAMES).toEqual(all.filter(name => !authoringOnly.has(name)));

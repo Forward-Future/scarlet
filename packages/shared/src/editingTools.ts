@@ -15,7 +15,7 @@ export const EDITING_TOOL_GROUPS = [
   { title: "Requests and skills", description: "Inspect and manage tasks, queue, workspace status, project settings, media, learnings, skills, styles and preferences, report progress, ask editorial questions and hand work off to task models.",
     tools: ["scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit"] },
   { title: "Motion graphics", description: "Draw graphics from web pages, capture pages and take clips of videos from the web, and read the files and styles the editor gave.",
-    tools: ["graphic_render", "graphic_get", "web_capture", "web_video", "style_guide_save", "style_guide_get", "style_guide_sound_import", "style_guide_media_import", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "attachment_read"] },
+    tools: ["graphic_render", "graphic_get", "web_capture", "web_video", "style_guide_save", "style_guide_get", "style_guide_sound_import", "style_guide_media_import", "style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read"] },
   { title: "Frame inspection", description: "Examine a source frame or several moments from an edit together.",
     tools: ["media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area"] },
   { title: "Edit comparison", description: "Listen to source audio and watch video, or have a model that hears or watches do it for one that can't, and compare both sides of a suggested edit.",
@@ -33,6 +33,7 @@ const AUTHORING_ONLY_TOOLS = new Set<ScarletToolName>([
   "style_guide_update",
   "style_guide_preview_render",
   "style_guide_preview_get",
+  "style_guide_preview_backdrop",
 ]);
 export const SCARLET_TOOL_NAMES = EDITING_TOOL_GROUPS.flatMap(g => [...g.tools] as ScarletToolName[])
   .filter(name => !AUTHORING_ONLY_TOOLS.has(name));

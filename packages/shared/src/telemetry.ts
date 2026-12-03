@@ -143,6 +143,8 @@ const FEATURES = [
   ["DELETE", "/style-guides/:styleGuideId", "style_guide.delete"],
   ["POST", "/style-guides/:styleGuideId/assets", "style_guide.asset_add"],
   ["DELETE", "/style-guides/:styleGuideId/assets/:assetId", "style_guide.asset_delete"],
+  ["POST", "/style-guides/:styleGuideId/preview-backdrop", "style_guide.preview_backdrop_set"],
+  ["DELETE", "/style-guides/:styleGuideId/preview-backdrop", "style_guide.preview_backdrop_clear"],
 
   ["POST", "/transitions/import", "transition.import"],
   ["DELETE", "/transitions/:packId", "transition.delete"],

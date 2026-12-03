@@ -1170,6 +1170,95 @@ export class MockClient implements ScarletApi {
     const query = updatedAt ? `?v=${encodeURIComponent(updatedAt)}` : "";
     return this.fileUrl(`/style-guides/${encodeURIComponent(styleGuideId)}/preview${query}`);
   }
+  async styleGuidePreviewSources(): Promise<{ projects: import("@scarlet/shared").StyleGuidePreviewSourceProject[] }> {
+    this.requireAuth();
+    const projects = Object.values(this.store.db.projects)
+      .map(p => ({
+        projectId: p.id,
+        projectName: p.name,
+        updatedAt: p.updatedAt,
+        clips: p.media
+          .filter(m => m.kind === "video" || m.kind === "image")
+          .map(m => ({
+            mediaId: m.id,
+            name: m.name,
+            kind: (m.kind === "video" ? "video" : "image") as "video" | "image",
+            duration: m.duration,
+            width: m.width,
+            height: m.height,
+            suggestedTime: m.kind === "video" && m.duration ? Math.min(2, Math.round(m.duration * 0.2 * 10) / 10) : 0,
+          })),
+      }))
+      .filter(p => p.clips.length > 0);
+    return this.latency({ projects }, 60);
+  }
+  async setStyleGuidePreviewBackdrop(
+    styleGuideId: string,
+    input: Blob | import("@scarlet/shared").SetStyleGuidePreviewBackdropRequest,
+    name?: string,
+  ): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
+    this.requireAuth();
+    const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
+    if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
+    const ts = new Date().toISOString();
+    let label = name ?? "Preview footage";
+    let kind: "image" | "video" = "image";
+    let sourceProjectId: string | undefined;
+    let sourceProjectName: string | undefined;
+    let sourceMediaId: string | undefined;
+    let sourceTime: number | undefined;
+    if (input instanceof Blob) {
+      label = name ?? (typeof File !== "undefined" && input instanceof File ? input.name : "preview.png");
+      kind = input.type.startsWith("video/") ? "video" : "image";
+    } else if (input.path) {
+      label = input.path.split(/[\\/]/).pop() || "preview";
+      kind = /\.(?:mp4|mov|webm|mkv|m4v)$/i.test(label) && input.mode !== "image" ? "video" : "image";
+    } else {
+      const allProjects = Object.values(this.store.db.projects);
+      const proj = input.projectId ? allProjects.find(p => p.id === input.projectId) : allProjects[0];
+      const clip = input.mediaId
+        ? proj?.media.find(m => m.id === input.mediaId) ?? allProjects.flatMap(p => p.media).find(m => m.id === input.mediaId)
+        : proj?.media.find(m => m.kind === "video" || m.kind === "image");
+      if (clip) {
+        const owner = allProjects.find(p => p.media.some(m => m.id === clip.id));
+        label = clip.name;
+        kind = clip.kind === "video" && input.mode !== "image" ? "video" : "image";
+        sourceProjectId = owner?.id;
+        sourceProjectName = owner?.name;
+        sourceMediaId = clip.id;
+        sourceTime = input.time ?? 0;
+      }
+    }
+    guide.previewBackdrop = {
+      kind,
+      name: label,
+      width: 1280,
+      height: 720,
+      ...(kind === "video" ? { duration: 10 } : {}),
+      ...(sourceProjectId ? { sourceProjectId } : {}),
+      ...(sourceProjectName ? { sourceProjectName } : {}),
+      ...(sourceMediaId ? { sourceMediaId } : {}),
+      ...(sourceTime !== undefined ? { sourceTime } : {}),
+      updatedAt: ts,
+    };
+    guide.updatedAt = ts;
+    this.store.emit({ type: "style_guide.updated", styleGuide: { ...guide } });
+    return this.latency({ styleGuide: { ...guide } }, 100);
+  }
+  async clearStyleGuidePreviewBackdrop(styleGuideId: string): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
+    this.requireAuth();
+    const guide = this.store.db.styleGuides.find(g => g.id === styleGuideId);
+    if (!guide) throw new ScarletApiError(404, "not_found", "style not found");
+    guide.previewBackdrop = undefined;
+    guide.updatedAt = new Date().toISOString();
+    this.store.emit({ type: "style_guide.updated", styleGuide: { ...guide } });
+    return this.latency({ styleGuide: { ...guide } }, 80);
+  }
+  styleGuidePreviewBackdropUrl(styleGuideId: string, variant: "video" | "poster" = "poster", updatedAt?: string) {
+    const params = new URLSearchParams({ variant });
+    if (updatedAt) params.set("v", updatedAt);
+    return this.fileUrl(`/style-guides/${encodeURIComponent(styleGuideId)}/preview-backdrop?${params.toString()}`);
+  }
   async localModelStatus() { return { state: "ready" as const }; }
   async settings(): Promise<{ settings: ServerSettings; transcriptionAvailable: boolean; transcriptionIssue?: string }> {
     this.requireAuth();

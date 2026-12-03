@@ -443,5 +443,41 @@ export function registerGraphics(deps: GraphicsDeps) {
         return { content };
       },
     );
+
+    tool(
+      "style_guide_preview_backdrop",
+      "Manage the real background footage (image or looping video clip) shown behind graphics, transitions, and color look previews on this style's design stage. " +
+        "Use action=\"list_videos\" to see existing Scarlet projects and their videos. " +
+        "Use action=\"set\" to set the design preview background from an existing project video (pass projectId and/or mediaId, or omit both to grab from the most recent project video), or from an image/video attached to this style (pass assetId), optionally specifying time (seconds) and mode (\"video\" or \"image\"). " +
+        "Use action=\"clear\" to reset back to the default studio backdrop.",
+      {
+        action: z.enum(["list_videos", "set", "clear"]).describe("list_videos: list existing project videos; set: set custom preview footage; clear: reset to default studio backdrop"),
+        projectId: z.string().min(1).optional().describe("Existing project id when action is \"set\" (optional; defaults to most recent project with video)"),
+        mediaId: z.string().min(1).optional().describe("Existing project media id when action is \"set\""),
+        assetId: z.string().min(1).optional().describe("Image or video asset id attached to this style guide when action is \"set\""),
+        time: z.number().nonnegative().max(86400).optional().describe("Start time in seconds for a video clip or frame"),
+        mode: z.enum(["video", "image"]).optional().describe("\"video\" for a looping preview clip (default for videos) or \"image\" for a still frame"),
+      },
+      async ({ action, projectId, mediaId, assetId, time, mode }) => {
+        if (action === "list_videos") {
+          const { projects } = await client.styleGuidePreviewSources();
+          return json({ projects });
+        }
+        const { styleGuide } = await client.saveTaskStyleGuidePreviewBackdrop(deps.projectId, taskId, {
+          styleGuideId: editingGuide.styleGuideId,
+          hostId: editingGuide.hostId,
+          action,
+          ...(projectId && { projectId }),
+          ...(mediaId && { mediaId }),
+          ...(assetId && { assetId }),
+          ...(time !== undefined && { time }),
+          ...(mode && { mode }),
+        });
+        return json({
+          styleGuideId: styleGuide.id,
+          previewBackdrop: styleGuide.previewBackdrop ?? null,
+        });
+      },
+    );
   }
 }
