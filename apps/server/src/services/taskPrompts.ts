@@ -11,7 +11,7 @@ import { learningCheckContext } from "./learnings.js";
 import { assistantSkills } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
-import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits } from "./styleGuides.js";
+import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { handOffTypes, requestOf } from "./taskModels.js";
 import { answerHandoffInstruction, recoveryInstruction, savedChanges, sinceStoppedInstruction } from "./taskRecap.js";
@@ -73,6 +73,9 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
         assets: styleGuideAssetPaths(ctx, editGuideRecord),
         attachedIds: c.attachments?.map(a => a.id),
         hasPreview: Boolean(editGuideRecord.preview),
+        ...(editGuideRecord.previewBackdrop && {
+          previewBackdropPosterPath: styleGuidePreviewBackdropPath(ctx, editGuideRecord.id, "poster"),
+        }),
         earlier: styleGuideEdits(ctx, editGuideRecord.id)
           .filter(t => t.id !== task.id && (!task.createdAt || !t.createdAt || t.createdAt < task.createdAt))
           .slice(-6)

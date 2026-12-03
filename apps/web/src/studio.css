@@ -2035,6 +2035,10 @@
   position: absolute;
   top: 12px;
   left: 12px;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 3px 8px;
   border-radius: 6px;
   background: rgba(12, 12, 14, 0.72);
@@ -2043,6 +2047,247 @@
   font-size: 11px;
   font-family: var(--font-mono);
   pointer-events: none;
+  z-index: 2;
+}
+.sg-backdrop-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.sg-backdrop-bar-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sg-backdrop-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 6px 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  min-height: 34px;
+}
+.sg-backdrop-status {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--color-dim);
+}
+.sg-backdrop-thumb {
+  width: 28px;
+  height: 16px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  background: #0b0b0b;
+  flex: none;
+  display: inline-flex;
+}
+.sg-backdrop-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sg-backdrop-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-fg);
+}
+.sg-backdrop-label.is-default {
+  font-weight: 400;
+  color: var(--color-muted);
+}
+.sg-backdrop-meta {
+  flex: none;
+  font-family: var(--font-time);
+  font-size: 11px;
+  color: var(--color-dim);
+}
+.sg-backdrop-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.sg-backdrop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+.sg-backdrop-btn:hover:not(:disabled),
+.sg-backdrop-btn:focus-visible:not(:disabled) {
+  background: var(--color-raised);
+  color: var(--color-fg);
+}
+.sg-backdrop-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sg-backdrop-btn.is-reset {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+  color: var(--color-dim);
+}
+.sg-backdrop-btn.is-reset:hover:not(:disabled) {
+  color: var(--color-fg);
+}
+.sg-backdrop-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sg-backdrop-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sg-backdrop-picker-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-muted);
+  flex: none;
+  min-width: 52px;
+}
+.sg-backdrop-clip-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.sg-backdrop-clip-card {
+  flex: none;
+  width: 124px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background: var(--color-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.sg-backdrop-clip-card:hover:not(:disabled),
+.sg-backdrop-clip-card.is-active {
+  border-color: var(--color-fg);
+  background: var(--color-raised);
+}
+.sg-backdrop-clip-card img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 5px;
+  object-fit: cover;
+  background: #0b0b0b;
+  display: block;
+}
+.sg-backdrop-clip-name {
+  font-size: 11px;
+  color: var(--color-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sg-backdrop-picker-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  border: 1px solid var(--color-line);
+  background: #0b0b0b;
+  overflow: hidden;
+}
+.sg-backdrop-picker-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sg-backdrop-picker-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sg-backdrop-scrubber {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sg-backdrop-scrubber input[type="range"] {
+  flex: 1;
+  accent-color: var(--color-fg);
+  cursor: pointer;
+}
+.sg-backdrop-time {
+  font-family: var(--font-time);
+  font-size: 12px;
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.sg-backdrop-mode {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--color-line);
+  background: var(--color-bg);
+  gap: 2px;
+}
+.sg-backdrop-mode-btn {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.sg-backdrop-mode-btn:hover:not(:disabled) {
+  color: var(--color-fg);
+}
+.sg-backdrop-mode-btn.is-active {
+  background: var(--color-raised);
+  color: var(--color-fg);
+}
+.sg-backdrop-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
 }
 .sg-ab-tag.is-left { left: 12px; right: auto; }
 .sg-ab-tag.is-right { left: auto; right: 12px; }
@@ -2452,6 +2697,10 @@
   gap: 6px;
   padding: 24px;
   text-align: center;
+}
+.style-guide-preview-frame.is-backdrop {
+  position: relative;
+  background: #0c0c0d;
 }
 .style-guide-preview-frame.is-rules {
   align-items: stretch;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { dbToLinearGain, type StyleGuideGraphic, type StyleGuideGraphicKind, type StyleGuideRecord } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { HtmlGraphicPreview } from "./HtmlGraphicPreview";
+import { PreviewBackdropMedia } from "./PreviewBackdropMedia";
 
 const VIDEO_EXT = /\.(?:mp4|mov|webm|mkv|m4v|avi|mts|mxf)$/i;
 
@@ -125,12 +126,7 @@ export function GraphicPreview({
       role="img"
       aria-label={`${graphic.name} preview`}
     >
-      {!opaqueBackdrop && (
-        <div className="sg-ab-scene-a" aria-hidden="true">
-          <div className="sg-ab-silhouette" />
-          <div className="sg-ab-desk" />
-        </div>
-      )}
+      {!opaqueBackdrop && <PreviewBackdropMedia guide={guide} />}
       {isVideo && mediaUrl && !videoFailed ? (
         <video
           ref={videoRef}

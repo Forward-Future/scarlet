@@ -184,15 +184,72 @@ export function colorLookReadouts(look: StyleGuideColorLook): Array<{ key: strin
   }));
 }
 
-/** A reference frame as shot and with the look on it, either side of a line the editor can drag. */
-export function ColorLookPreview({ look }: { look: StyleGuideColorLook }) {
+function drawCoverImage(ctx: CanvasRenderingContext2D, img: HTMLImageElement, w: number, h: number) {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) {
+    drawReferenceScene(ctx, w, h);
+    return;
+  }
+  const scale = Math.max(w / iw, h / ih);
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = (iw - sw) / 2;
+  const sy = (ih - sh) / 2;
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+}
+
+/** A reference frame (or the editor's custom preview footage) as shot and with the look on it, either side of a draggable line. */
+export function ColorLookPreview({ look, backdropUrl }: { look: StyleGuideColorLook; backdropUrl?: string }) {
   const adj = look.adjustments;
   const [split, setSplit] = useState(50);
   const [dragging, setDragging] = useState(false);
+  const [backdropImage, setBackdropImage] = useState<HTMLImageElement | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const afterCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    if (!backdropUrl) {
+      setBackdropImage(null);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | undefined;
+
+    const loadImage = (src: string, useCors: boolean) => {
+      const img = new Image();
+      if (useCors) img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (!cancelled) setBackdropImage(img);
+      };
+      img.onerror = () => {
+        if (!cancelled) setBackdropImage(null);
+      };
+      img.src = src;
+    };
+
+    if (typeof fetch === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      fetch(backdropUrl)
+        .then(res => (res.ok ? res.blob() : Promise.reject(new Error("backdrop fetch failed"))))
+        .then(blob => {
+          if (cancelled) return;
+          objectUrl = URL.createObjectURL(blob);
+          loadImage(objectUrl, false);
+        })
+        .catch(() => {
+          if (!cancelled) loadImage(backdropUrl, true);
+        });
+    } else {
+      loadImage(backdropUrl, true);
+    }
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [backdropUrl]);
 
   useEffect(() => {
     const before = beforeCanvasRef.current;
@@ -207,10 +264,20 @@ export function ColorLookPreview({ look }: { look: StyleGuideColorLook }) {
       return;
     }
     if (!bCtx || !aCtx) return;
-    drawReferenceScene(bCtx, before.width, before.height);
-    const base = bCtx.getImageData(0, 0, before.width, before.height);
+    let base: ImageData;
+    try {
+      if (backdropImage && typeof bCtx.drawImage === "function") {
+        drawCoverImage(bCtx, backdropImage, before.width, before.height);
+      } else {
+        drawReferenceScene(bCtx, before.width, before.height);
+      }
+      base = bCtx.getImageData(0, 0, before.width, before.height);
+    } catch {
+      drawReferenceScene(bCtx, before.width, before.height);
+      base = bCtx.getImageData(0, 0, before.width, before.height);
+    }
     aCtx.putImageData(applyAdjustmentsToImageData(base, adj), 0, 0);
-  }, [adj]);
+  }, [adj, backdropImage]);
 
   const updateSplitFromClientX = (clientX: number) => {
     const rect = stageRef.current?.getBoundingClientRect();

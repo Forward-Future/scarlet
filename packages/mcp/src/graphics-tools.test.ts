@@ -401,7 +401,7 @@ describe("attachment_read", () => {
 
 describe("style guide authoring tools", () => {
   it("are offered only to the running style_guide_edit task the session was launched for", async () => {
-    const authoring = ["style_guide_update", "style_guide_preview_render", "style_guide_preview_get"];
+    const authoring = ["style_guide_update", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop"];
     const has = async (ctx: Partial<ScarletMcpContext>) => {
       const names = await tools(await connect(ctx));
       return authoring.filter(n => names.includes(n));
@@ -481,5 +481,63 @@ describe("style guide authoring tools", () => {
     const r = await call(c, "style_guide_preview_get");
     expect(texts(r)).toEqual([JSON.stringify({ width: 640, height: 360, updatedAt: "2026-11-26T10:00:00.000Z" }), "<p>sheet</p>"]);
     expect(images(r)).toEqual(["SRC"]);
+  });
+
+  it("lists existing project videos and sets or clears the design preview background", async () => {
+    routes["GET /style-guides/preview-sources"] = () => ({
+      projects: [{
+        projectId: "prj_recent",
+        projectName: "Recent Interview",
+        clips: [{ mediaId: "med_cam", name: "A-cam.mp4", kind: "video", duration: 42, suggestedTime: 8 }],
+      }],
+    });
+    routes["POST /projects/prj_1/tasks/tsk_sg/style-guide-preview-backdrop"] = init => {
+      const b = JSON.parse(String(init?.body));
+      return {
+        styleGuide: StyleGuideRecord.parse({
+          id: "sg_studio",
+          name: "studio-look",
+          ...(b.action === "set" && {
+            previewBackdrop: {
+              kind: b.mode === "image" ? "image" : "video",
+              name: "A-cam.mp4",
+              width: 1280,
+              height: 720,
+              ...(b.mode !== "image" && { duration: 10 }),
+              sourceProjectId: b.projectId ?? "prj_recent",
+              sourceMediaId: b.mediaId ?? "med_cam",
+              sourceTime: b.time ?? 8,
+              updatedAt: "2026-12-02T12:00:00.000Z",
+            },
+          }),
+        }),
+      };
+    };
+
+    const c = await connect({ task: editTask(), taskId: "tsk_sg" });
+    const listed = firstJson(await call(c, "style_guide_preview_backdrop", { action: "list_videos" }));
+    expect(listed.projects).toHaveLength(1);
+    expect(listed.projects[0]).toMatchObject({ projectId: "prj_recent", projectName: "Recent Interview" });
+
+    const setRes = firstJson(await call(c, "style_guide_preview_backdrop", {
+      action: "set",
+      projectId: "prj_recent",
+      mediaId: "med_cam",
+      time: 12,
+      mode: "video",
+    }));
+    expect(body(sentTo("POST /projects/prj_1/tasks/tsk_sg/style-guide-preview-backdrop")[0]!)).toEqual({
+      styleGuideId: "sg_studio",
+      hostId: "host_1",
+      action: "set",
+      projectId: "prj_recent",
+      mediaId: "med_cam",
+      time: 12,
+      mode: "video",
+    });
+    expect(setRes.previewBackdrop).toMatchObject({ kind: "video", name: "A-cam.mp4", sourceTime: 12 });
+
+    const cleared = firstJson(await call(c, "style_guide_preview_backdrop", { action: "clear" }));
+    expect(cleared.previewBackdrop).toBeNull();
   });
 });

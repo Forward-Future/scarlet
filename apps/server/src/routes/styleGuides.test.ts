@@ -865,4 +865,136 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     const body2 = await imp2.json() as { media: { id: string } };
     expect(body2.media.id).toBe(body1.media.id);
   });
+
+  it("uploads custom preview footage, pulls from an existing project video, supports task updates, and resets cleanly", async () => {
+    const createRes = await api("POST", "/style-guides", { name: "backdrop-kit" });
+    const { styleGuide: guide } = await createRes.json() as { styleGuide: StyleGuideRecord };
+
+    // Before anything is set, GET returns 404.
+    expect((await api("GET", `/style-guides/${guide.id}/preview-backdrop`)).status).toBe(404);
+
+    // 1. Upload an image via multipart form data.
+    const sampleFrame = readFileSync(join(process.cwd(), "..", "web", "public", "sample-frame.jpg"));
+    const fd = new FormData();
+    fd.append("file", new Blob([sampleFrame], { type: "image/jpeg" }), "studio-still.jpg");
+    const uploadRes = await api("POST", `/style-guides/${guide.id}/preview-backdrop`, fd);
+    expect(uploadRes.status).toBe(200);
+    const { styleGuide: afterUpload } = await uploadRes.json() as { styleGuide: StyleGuideRecord };
+    expect(afterUpload.previewBackdrop).toMatchObject({
+      kind: "image",
+      name: "studio-still.jpg",
+    });
+    expect(afterUpload.previewBackdrop!.width).toBeGreaterThan(0);
+    expect(afterUpload.previewBackdrop!.height).toBeGreaterThan(0);
+
+    const posterRes = await api("GET", `/style-guides/${guide.id}/preview-backdrop?variant=poster`);
+    expect(posterRes.status).toBe(200);
+    expect(posterRes.headers.get("content-type")).toBe("image/jpeg");
+    expect((await posterRes.arrayBuffer()).byteLength).toBeGreaterThan(20);
+
+    // 2. Reject non-visual files cleanly.
+    const badFd = new FormData();
+    badFd.append("file", new Blob(["not an image"], { type: "text/plain" }), "notes.txt");
+    const badRes = await api("POST", `/style-guides/${guide.id}/preview-backdrop`, badFd);
+    expect(badRes.status).toBe(400);
+
+    // 3. Seed an existing project with a real video file and list preview sources.
+    const sampleMp4 = join(process.cwd(), "..", "web", "public", "sample.mp4");
+    const mediaDir = workspace.ctx.paths.media(project.id);
+    mkdirSync(mediaDir, { recursive: true });
+    const destClip = join(mediaDir, "interview-cam.mp4");
+    writeFileSync(destClip, readFileSync(sampleMp4));
+    const mediaAsset: MediaAsset = {
+      id: "med_interview",
+      projectId: project.id,
+      kind: "video",
+      name: "interview-cam.mp4",
+      path: "interview-cam.mp4",
+      duration: 20,
+      width: 640,
+      height: 360,
+      fps: 30,
+      hasAudio: true,
+      hash: "h_interview",
+      status: "ready",
+      createdAt: new Date().toISOString(),
+    };
+    workspace.ctx.repos.projects.putMedia(project.id, mediaAsset, "ready");
+
+    const sourcesRes = await api("GET", "/style-guides/preview-sources");
+    expect(sourcesRes.status).toBe(200);
+    const { projects } = await sourcesRes.json() as {
+      projects: Array<{ projectId: string; projectName: string; clips: Array<{ mediaId: string; name: string; kind: string; suggestedTime: number }> }>;
+    };
+    expect(projects).toHaveLength(1);
+    expect(projects[0]).toMatchObject({ projectId: project.id, projectName: "Style Guides Test" });
+    expect(projects[0]!.clips[0]).toMatchObject({ mediaId: "med_interview", name: "interview-cam.mp4", kind: "video" });
+
+    // 4. Pull a looping video clip from that existing project video.
+    const fromVideoRes = await api("POST", `/style-guides/${guide.id}/preview-backdrop`, {
+      projectId: project.id,
+      mediaId: "med_interview",
+      time: 2,
+      mode: "video",
+    });
+    expect(fromVideoRes.status).toBe(200);
+    const { styleGuide: afterVideo } = await fromVideoRes.json() as { styleGuide: StyleGuideRecord };
+    expect(afterVideo.previewBackdrop).toMatchObject({
+      kind: "video",
+      name: "interview-cam.mp4",
+      sourceProjectId: project.id,
+      sourceProjectName: "Style Guides Test",
+      sourceMediaId: "med_interview",
+      sourceTime: 2,
+    });
+    expect(afterVideo.previewBackdrop!.duration).toBeGreaterThan(0);
+
+    const videoRes = await api("GET", `/style-guides/${guide.id}/preview-backdrop?variant=video`);
+    expect(videoRes.status).toBe(200);
+    expect(videoRes.headers.get("content-type")).toBe("video/mp4");
+    expect((await videoRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+
+    // 5. Authorized style_guide_edit task can auto-grab from existing video (omitting projectId/mediaId) and clear it.
+    const editStart = await api("POST", `/style-guides/${guide.id}/edit`, { prompt: "get from existing video for the preview" });
+    expect(editStart.status).toBe(201);
+    const { task: editTask } = await editStart.json() as { task: Task };
+    const startedAt = "2026-12-02T12:00:00.000Z";
+    const claimed = { ...editTask, state: "running" as const, hostId: "host_1", startedAt };
+    saveTask(workspace.ctx, claimed);
+
+    const taskPromptText = await prompt(claimed);
+    expect(taskPromptText).toContain("style_guide_preview_backdrop");
+    expect(taskPromptText).toContain("Design preview background:");
+
+    const taskSetRes = await api(
+      "POST",
+      `/projects/${claimed.projectId}/tasks/${claimed.id}/style-guide-preview-backdrop`,
+      { styleGuideId: guide.id, hostId: "host_1", action: "set", mode: "image", time: 3 },
+      { [TASK_HEADER]: claimed.id, [ATTEMPT_HEADER]: startedAt },
+    );
+    expect(taskSetRes.status).toBe(200);
+    const { styleGuide: afterTaskSet } = await taskSetRes.json() as { styleGuide: StyleGuideRecord };
+    expect(afterTaskSet.previewBackdrop).toMatchObject({
+      kind: "image",
+      name: "interview-cam.mp4",
+      sourceMediaId: "med_interview",
+      sourceTime: 3,
+    });
+
+    // Wrong hostId is forbidden.
+    const badHost = await api(
+      "POST",
+      `/projects/${claimed.projectId}/tasks/${claimed.id}/style-guide-preview-backdrop`,
+      { styleGuideId: guide.id, hostId: "wrong_host", action: "clear" },
+      { [TASK_HEADER]: claimed.id, [ATTEMPT_HEADER]: startedAt },
+    );
+    expect(badHost.status).toBe(403);
+
+    // 6. Reset clears metadata and removes files on disk.
+    const delRes = await api("DELETE", `/style-guides/${guide.id}/preview-backdrop`);
+    expect(delRes.status).toBe(200);
+    const { styleGuide: afterReset } = await delRes.json() as { styleGuide: StyleGuideRecord };
+    expect(afterReset.previewBackdrop).toBeUndefined();
+    expect((await api("GET", `/style-guides/${guide.id}/preview-backdrop`)).status).toBe(404);
+  });
 });

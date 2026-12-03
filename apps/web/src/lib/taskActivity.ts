@@ -85,6 +85,7 @@ const toolActivity: Record<string, string> = {
   style_guide_update: "Saving the style",
   style_guide_preview_render: "Drawing a style preview",
   style_guide_preview_get: "Reading the style preview",
+  style_guide_preview_backdrop: "Updating the preview footage",
   attachment_read: "Reading an attached file",
   export_otio: "Exporting the video for Resolve",
   task_question: "Asking you a question",

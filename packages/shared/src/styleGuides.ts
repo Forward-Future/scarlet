@@ -30,6 +30,53 @@ export const StyleGuidePreview = z.object({
 });
 export type StyleGuidePreview = z.infer<typeof StyleGuidePreview>;
 
+/** Custom footage (uploaded image/video or clip from an existing Scarlet project) used behind design previews. */
+export const StyleGuidePreviewBackdrop = z.object({
+  kind: z.enum(["image", "video"]),
+  name: z.string().trim().min(1).max(255),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  duration: z.number().positive().optional(),
+  sourceProjectId: Id.optional(),
+  sourceProjectName: z.string().trim().max(255).optional(),
+  sourceMediaId: Id.optional(),
+  sourceTime: z.number().nonnegative().optional(),
+  updatedAt: z.string().datetime(),
+});
+export type StyleGuidePreviewBackdrop = z.infer<typeof StyleGuidePreviewBackdrop>;
+
+/** One available clip from an existing Scarlet project that can be used in the design preview. */
+export const StyleGuidePreviewSourceClip = z.object({
+  mediaId: Id,
+  name: z.string().min(1),
+  kind: z.enum(["video", "image"]),
+  duration: z.number().nonnegative().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  suggestedTime: z.number().nonnegative(),
+});
+export type StyleGuidePreviewSourceClip = z.infer<typeof StyleGuidePreviewSourceClip>;
+
+/** An existing Scarlet project and its available clips for the design preview picker. */
+export const StyleGuidePreviewSourceProject = z.object({
+  projectId: Id,
+  projectName: z.string(),
+  updatedAt: z.string().optional(),
+  clips: z.array(StyleGuidePreviewSourceClip),
+});
+export type StyleGuidePreviewSourceProject = z.infer<typeof StyleGuidePreviewSourceProject>;
+
+/** JSON request to set a style guide's design preview background from disk, an existing project video, or a style asset. */
+export const SetStyleGuidePreviewBackdropRequest = z.object({
+  path: z.string().min(1).max(4096).optional(),
+  projectId: Id.optional(),
+  mediaId: Id.optional(),
+  assetId: Id.optional(),
+  time: z.number().nonnegative().max(86400).optional(),
+  mode: z.enum(["video", "image"]).optional(),
+});
+export type SetStyleGuidePreviewBackdropRequest = z.infer<typeof SetStyleGuidePreviewBackdropRequest>;
+
 export const StyleGuideGraphicKind = z.enum(["graphic", "overlay", "sting", "intro", "outro"]);
 export type StyleGuideGraphicKind = z.infer<typeof StyleGuideGraphicKind>;
 
@@ -148,6 +195,8 @@ export const StyleGuideRecord = z.object({
   isDefault: z.boolean().default(false),
   assets: z.array(StyleGuideAsset).default([]),
   preview: StyleGuidePreview.optional(),
+  /** Optional custom footage (uploaded image/video or clip from an existing project) shown behind graphics, transitions, and color look previews. */
+  previewBackdrop: StyleGuidePreviewBackdrop.optional(),
   /** Preferred clip transitions and optional paired sounds or sting graphics. */
   transitions: z.array(StyleGuideTransition).default([]),
   /** Reusable visual graphics, overlays, stings, intros and outros. */

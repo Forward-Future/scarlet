@@ -78,6 +78,7 @@ const STYLE_GUIDE_EDIT_TOOLS: ReadonlySet<string> = new Set([
   "style_guide_update",
   "style_guide_preview_render",
   "style_guide_preview_get",
+  "style_guide_preview_backdrop",
 ]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);

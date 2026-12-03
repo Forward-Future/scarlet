@@ -4,6 +4,7 @@ import { ConfirmDialog, Icon, InlineError, type IconName } from "../../component
 import { api, errorMessage } from "../../lib/client";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 import { GRAPHIC_KIND_LABEL, GraphicPreview, isVideoGraphic } from "./GraphicPreview";
+import { PreviewBackdropBar } from "./PreviewBackdropBar";
 import type { StyleSoundPlayer } from "./stageAudio";
 import { soundLabelFor, TransitionPreview, transitionKind, useTransitionPlayback } from "./TransitionPreview";
 
@@ -27,6 +28,7 @@ const KEEP_SELECTION_SELECTOR = [
   ".sg-color-stage",
   ".sg-graphic-stage",
   ".sg-ab-stage",
+  ".sg-backdrop-bar-wrap",
   ".sg-stage-search",
   "dialog",
   '[role="menu"]',
@@ -320,6 +322,24 @@ export function StyleStage({
   const playingSound = Boolean(soundRow && player.playingId === soundRow);
   const hasSelection = Boolean(playback.transition || shownGraphic || showingLook || playingSound);
   const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
+  const backdropPosterUrl = guide?.previewBackdrop
+    ? api.styleGuidePreviewBackdropUrl(guide.id, "poster", guide.previewBackdrop.updatedAt)
+    : undefined;
+
+  const handleBackdropChanged = (updated: StyleGuideRecord, changed: "set" | "clear") => {
+    onGuideUpdated(updated);
+    // When setting custom footage while on the static overview, jump straight into a preview that shows it in action.
+    if (changed === "set" && !playback.transition && !shownGraphic && !showingLook) {
+      const overlayGraphic = updated.graphics.find(g => g.hasAlpha !== false && g.kind !== "intro" && g.kind !== "outro");
+      if (overlayGraphic) {
+        setShownGraphicId(overlayGraphic.id);
+      } else if (updated.colorLook) {
+        setLookShown(true);
+      } else if (updated.transitions[0]) {
+        playTransition(updated.transitions[0]);
+      }
+    }
+  };
 
   const clearSelectionRef = useRef<() => void>(() => {});
   clearSelectionRef.current = () => {
@@ -518,8 +538,15 @@ export function StyleStage({
           : shownGraphic && guide
             ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
             : showingLook
-              ? <ColorLookPreview look={look} />
+              ? <ColorLookPreview look={look} backdropUrl={backdropPosterUrl} />
               : graphics}
+        {guide && (
+          <PreviewBackdropBar
+            guide={guide}
+            disabled={locked}
+            onBackdropChanged={handleBackdropChanged}
+          />
+        )}
         {guide?.description && <p className="style-guide-preview-caption">{guide.description}</p>}
       </div>
 

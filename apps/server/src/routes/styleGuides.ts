@@ -10,6 +10,7 @@ import {
   EditStyleGuideRequest,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
+  SetStyleGuidePreviewBackdropRequest,
   StyleGuideFromGraphicRequest,
   StyleGuidePreviewRenderRequest,
   TaskStyleGuideDraft,
@@ -26,6 +27,7 @@ import { actorFor, agentName, logActivity, quote } from "../services/activity.js
 import { MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
 import {
   builtInStyleSoundWav,
+  clearStyleGuidePreviewBackdrop,
   createStyleGuide,
   createStyleGuideFromGraphic,
   deleteStyleGuide,
@@ -36,13 +38,17 @@ import {
   importStyleGuideMediaToProject,
   importStyleGuideSoundToProject,
   latestStyleGuideEdit,
+  listStyleGuidePreviewSources,
   listStyleGuides,
+  MAX_PREVIEW_BACKDROP_UPLOAD_BYTES,
   readStyleGuideAssetDocument,
   renderStyleGuidePreview,
   resolveActiveStyleGuides,
   saveStyleGuideAsset,
+  setStyleGuidePreviewBackdrop,
   styleGuideEdits,
   styleGuideGraphicThumbnail,
+  styleGuidePreviewBackdropPath,
   styleGuidePreviewImagePath,
   styleGuidePreviewSource,
   updateStyleGuide,
@@ -65,6 +71,10 @@ export function styleGuideRoutes(ctx: Ctx) {
     const projectId = c.req.query("projectId") || undefined;
     const taskId = c.req.query("taskId") || undefined;
     return c.json({ styleGuides: resolveActiveStyleGuides(ctx, { projectId, taskId }) });
+  });
+
+  r.get("/style-guides/preview-sources", async (c) => {
+    return c.json({ projects: await listStyleGuidePreviewSources(ctx) });
   });
 
   r.post("/style-guides", async (c) => {
@@ -301,6 +311,49 @@ export function styleGuideRoutes(ctx: Ctx) {
     return c.json({ styleGuide });
   });
 
+  // Save or clear a style guide's custom design preview background from an authorized style_guide_edit task.
+  r.post("/projects/:id/tasks/:taskId/style-guide-preview-backdrop", async (c) => {
+    const body = await jsonBody(c, z.object({
+      styleGuideId: z.string(),
+      hostId: z.string(),
+      action: z.enum(["set", "clear"]),
+      projectId: z.string().min(1).optional(),
+      mediaId: z.string().min(1).optional(),
+      assetId: z.string().min(1).optional(),
+      time: z.number().nonnegative().max(86400).optional(),
+      mode: z.enum(["video", "image"]).optional(),
+    }).strict());
+    const projectId = c.req.param("id");
+    const task = ctx.repos.tasks.get(c.req.param("taskId"));
+    if (!task || task.projectId !== projectId) throw notFound("style guide task");
+    const target = styleGuideEditTarget(task, projectId);
+    if (!target || task.createdBy.id !== c.var.user.id || target.styleGuideId !== body.styleGuideId || target.hostId !== body.hostId) {
+      throw forbidden("This task is not authorized to change this style guide.");
+    }
+    requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
+    const author = { type: "agent" as const, id: task.agent, name: task.agent, model: task.model };
+    const styleGuide = body.action === "clear"
+      ? ctx.db.transaction(() => clearStyleGuidePreviewBackdrop(ctx, c.var.user, target.styleGuideId, { author }), "immediate")()
+      : await setStyleGuidePreviewBackdrop(
+          ctx,
+          c.var.user,
+          target.styleGuideId,
+          {
+            kind: "request",
+            body: {
+              ...(body.projectId && { projectId: body.projectId }),
+              ...(body.mediaId && { mediaId: body.mediaId }),
+              ...(body.assetId && { assetId: body.assetId }),
+              ...(body.time !== undefined && { time: body.time }),
+              ...(body.mode && { mode: body.mode }),
+            },
+          },
+          { signal: AbortSignal.any([ctx.shutdown, c.req.raw.signal]), author },
+        );
+    saveTask(ctx, { ...task, resultStyleGuideId: styleGuide.id });
+    return c.json({ styleGuide });
+  });
+
   // Import a built-in starter SFX or style guide sound effect into a project's media library.
   r.post("/projects/:id/media/from-style-sound", async (c) => {
     const projectId = c.req.param("id");
@@ -455,6 +508,75 @@ export function styleGuideRoutes(ctx: Ctx) {
   r.get("/style-guides/:styleGuideId/preview/source", async (c) => {
     const id = c.req.param("styleGuideId");
     return c.json(await styleGuidePreviewSource(ctx, id, AbortSignal.any([ctx.shutdown, c.req.raw.signal])));
+  });
+
+  // -- custom design preview background (photo/video or existing project clip) --
+
+  r.post("/style-guides/:styleGuideId/preview-backdrop", async (c) => {
+    const id = c.req.param("styleGuideId");
+    requireStyleGuide(id);
+    const signal = AbortSignal.any([ctx.shutdown, c.req.raw.signal]);
+    const tooLarge = () => new HttpError(
+      413,
+      "attachment_too_large",
+      `A preview file can be up to ${MAX_PREVIEW_BACKDROP_UPLOAD_BYTES / 1024 / 1024} MB.`,
+    );
+
+    if (c.req.header("content-type")?.startsWith("application/json")) {
+      const body = await jsonBody(c, SetStyleGuidePreviewBackdropRequest);
+      const styleGuide = await setStyleGuidePreviewBackdrop(ctx, c.var.user, id, { kind: "request", body }, { signal });
+      return c.json({ styleGuide });
+    }
+
+    if (Number(c.req.header("content-length")) > MAX_PREVIEW_BACKDROP_UPLOAD_BYTES + 64 * 1024) throw tooLarge();
+    try {
+      for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: MAX_PREVIEW_BACKDROP_UPLOAD_BYTES, maxParts: 8 })) {
+        if (part.name !== "file" || !part.isFile) continue;
+        const styleGuide = await setStyleGuidePreviewBackdrop(
+          ctx,
+          c.var.user,
+          id,
+          { kind: "upload", name: part.filename || "preview", data: part, mime: part.mediaType },
+          { signal },
+        );
+        return c.json({ styleGuide });
+      }
+    } catch (error) {
+      multipartError(error, { tooLarge, invalid: () => badRequest("bad_upload", "Incomplete or invalid upload. Please try again.") });
+    }
+    throw badRequest("missing_file", "multipart field `file` is required");
+  });
+
+  r.get("/style-guides/:styleGuideId/preview-backdrop", async (c) => {
+    const id = c.req.param("styleGuideId");
+    const guide = requireStyleGuide(id);
+    if (!guide.previewBackdrop) throw notFound("style guide preview background");
+    const requested = c.req.query("variant");
+    const wantVideo = requested === "video" || (requested !== "poster" && guide.previewBackdrop.kind === "video");
+    const primaryVariant = wantVideo ? "video" : "poster";
+    let filePath = styleGuidePreviewBackdropPath(ctx, id, primaryVariant);
+    let contentType = primaryVariant === "video" ? "video/mp4" : "image/jpeg";
+    let info = await stat(filePath).catch(() => null);
+    if (!info?.isFile() && primaryVariant === "video") {
+      filePath = styleGuidePreviewBackdropPath(ctx, id, "poster");
+      contentType = "image/jpeg";
+      info = await stat(filePath).catch(() => null);
+    }
+    if (!info?.isFile()) throw notFound("style guide preview background");
+    return serveOriginal(c.req.raw, filePath, {
+      contentType,
+      cacheControl: "private, no-cache",
+    });
+  });
+
+  r.delete("/style-guides/:styleGuideId/preview-backdrop", (c) => {
+    const id = c.req.param("styleGuideId");
+    requireStyleGuide(id);
+    const styleGuide = ctx.db.transaction(
+      () => clearStyleGuidePreviewBackdrop(ctx, c.var.user, id),
+      "immediate",
+    )();
+    return c.json({ styleGuide });
   });
 
   return r;

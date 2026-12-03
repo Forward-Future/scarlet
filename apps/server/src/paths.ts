@@ -105,6 +105,9 @@ export class Paths {
   styleGuidePreview(id: string) {
     return join(this.styleGuideDir(id), "preview");
   }
+  styleGuideBackdrop(id: string) {
+    return join(this.styleGuideDir(id), "backdrop");
+  }
   get tmp() {
     return join(this.root, "tmp");
   }

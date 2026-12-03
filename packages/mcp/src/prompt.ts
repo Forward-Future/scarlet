@@ -92,6 +92,7 @@ export interface PromptContext {
     assets: Array<StyleGuideAsset & { path: string }>;
     attachedIds?: string[];
     hasPreview: boolean;
+    previewBackdropPosterPath?: string;
     earlier?: Array<{ asked: string; replied?: string }>;
   };
   /** What a learning_check task reads. Such a task edits no video, so its prompt is about the request alone. */
@@ -286,7 +287,7 @@ function libraryStyleGuidesSection(guides: NonNullable<PromptContext["librarySty
 
 /** Prompt for designing or updating a library style in chat (with attached files and live stage). */
 function buildStyleGuideEditPrompt(ctx: PromptContext, edit: NonNullable<PromptContext["editStyleGuide"]>): string {
-  const { guide, assets, attachedIds, hasPreview, earlier } = edit;
+  const { guide, assets, attachedIds, hasPreview, previewBackdropPosterPath, earlier } = edit;
   const attachedSet = new Set(attachedIds ?? []);
   const newFiles = assets.filter(a => attachedSet.has(a.id));
   const existingFiles = assets.filter(a => !attachedSet.has(a.id));
@@ -349,7 +350,7 @@ The editor is building a unified style named \`@${guide.name}\` shown beside thi
 
 ## What to do
 
-Make the style say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts), which are reusable graphics, stings, overlays, intros, outros or sounds to save in the list, and which are references or settings to apply. A document that defines several parts of a style gives every part it defines. Whenever the style's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This style has a Graphics preview already, which the editor may like as it is." : "This style has no Graphics preview yet."}
+Make the style say what the editor asks, in their words and in the files they attached. Read those files (\`attachment_read\` with styleGuideId="${guide.id}"): the editor's words say which are brand assets to embed (logos, fonts), which are reusable graphics, stings, overlays, intros, outros or sounds to save in the list, and which are references or settings to apply. A document that defines several parts of a style gives every part it defines. Whenever the style's graphics change, or it has none yet, its Graphics preview shows the new look in action: a chapter title, a callout box, a lower third and a caption sample. ${hasPreview ? "This style has a Graphics preview already, which the editor may like as it is." : "This style has no Graphics preview yet."} If the editor asks to use their own footage or get a clip/frame from an existing video in the design preview, use \`style_guide_preview_backdrop\` (list existing project videos with action="list_videos", set from an existing video or an attached image/video with action="set", or reset with action="clear").
 
 Built-in starter sound effects a style can use or pair with a transition:
 ${starterSfxList}
@@ -364,6 +365,11 @@ End with one or two short, plain sentences telling the editor what you created o
       `Current reusable graphics:\n${currentGraphics}`,
       `Current sounds:\n${currentSounds}`,
       `Current color look:\n${currentColorLook}`,
+      ...(guide.previewBackdrop
+        ? [
+            `Design preview background: "${guide.previewBackdrop.name}" (${guide.previewBackdrop.kind}, ${guide.previewBackdrop.width}×${guide.previewBackdrop.height}${guide.previewBackdrop.sourceProjectName ? `, from project "${guide.previewBackdrop.sourceProjectName}"` : ""}${guide.previewBackdrop.sourceTime !== undefined ? ` at ${guide.previewBackdrop.sourceTime}s` : ""}${previewBackdropPosterPath ? `, poster at ${previewBackdropPosterPath}` : ""})`,
+          ]
+        : []),
       ...(newFiles.length ? ["Files attached to this message:\n" + newFiles.map(formatAsset).join("\n")] : []),
       ...(existingFiles.length ? ["Earlier files on this style:\n" + existingFiles.map(formatAsset).join("\n")] : []),
     ].join("\n\n"),
