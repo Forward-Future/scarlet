@@ -1,5 +1,5 @@
 import type { User } from "@scarlet/shared";
-import { adjustCut, adjustEdit, clipEnd, cutAdjustBounds, diffTimelines, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, bulkSweepOnly, clipEnd, cutAdjustBounds, diffTimelines, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
@@ -135,7 +135,15 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       const spots = new Set(edits.map(e => e.spot));
       // The footage a built video left out is the change's too, a cut of its own on each row after the named edits:
       // while those stand, the named edits aren't every edit, and taking the change out would put their footage back.
-      const everyEdit = !!named?.length && named.length === spots.size && [...spots].every(spot => spot < named.length) && !change.leftOut?.joins.length;
+      let everyEdit = !!named?.length && named.length === spots.size && [...spots].every(spot => spot < named.length) && !change.leftOut?.joins.length;
+      // Legacy whole-video sweeps stored many timelineEdits but display as one collapsed edit at spot 0; rejecting
+      // spot 0 takes out the entire sweep cleanly via planRevert.
+      if (!everyEdit && !!named && named.length >= 3 && spots.size === 1 && spots.has(0) && !change.leftOut?.joins.length
+          && !change.flags?.length && !named.some(e => !!e.check || !!e.replaces)) {
+        const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
+        const after = ctx.repos.versions.get(projectId, version)?.timeline;
+        if (before && after && bulkSweepOnly(before, after)) everyEdit = true;
+      }
       return { change, version, edits, everyEdit };
     });
     let reverted = false;

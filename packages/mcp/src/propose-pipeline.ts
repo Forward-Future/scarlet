@@ -8,6 +8,7 @@ import {
 } from "@scarlet/shared";
 import {
   applyOps,
+  bulkSweepOnly,
   clipById,
   cutSliverLimit,
   describeDiff,
@@ -78,6 +79,9 @@ const PICTURE_FROM_SOUND_NEXT = "Each recording in pictureFromSound has pictures
  */
 const ONE_EDIT_NEXT = "This save only puts pictures in time with their own sound, so the editor's list has it as one edit, named by `description`, " +
   "over the stretch it moves, with the first reason, check and replaces you gave: timelineEdits above is that row, in place of the ones you listed.";
+
+const SWEEP_ONE_EDIT_NEXT = "This save is a uniform whole-video sweep across multiple clips, so the editor's list has it as one edit, named by `description`, " +
+  "spanning from the first affected clip to the last: timelineEdits above is that single row, in place of the ones you listed.";
 
 
 /**
@@ -379,9 +383,13 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const uneven = before && made && !notApplied ? unevenPictures(before, made) : [];
     const stepped = before && made && !notApplied ? await readProject().then(({ project }) => outOfStep(before, made, project.media, 0.5 / project.settings.fps))
       .catch(withoutOnce("failed to check whether this edit keeps its recordings in step", [])) : [];
-    // The engine saves a picture-sync-only edit as one row, whatever rows the model listed: it is told so.
-    const asOneEdit = author.type === "agent" && before && made && body.timelineEdits?.length
+    // The engine saves a picture-sync-only edit or uniform whole-video sweep as one row, whatever rows the model listed: it is told so.
+    const asSyncOneEdit = author.type === "agent" && before && made && body.timelineEdits?.length
       ? await readProject().then(({ project }) => !!pictureSyncOnly(before, made, 0.5 / project.settings.fps)).catch(() => false) : false;
+    const asSweepOneEdit = !asSyncOneEdit && author.type === "agent" && before && made
+      && (body.timelineEdits?.length ?? 0) > 1 && change.timelineEdits?.length === 1
+      && !!bulkSweepOnly(before, made);
+    const oneEditNext = asSyncOneEdit ? ONE_EDIT_NEXT : asSweepOneEdit ? SWEEP_ONE_EDIT_NEXT : undefined;
     // The checks after the save don't wait on each other, and the editor hears of the change meanwhile. Each keeps what
     // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
     const checked = made && !notApplied ? made : undefined;
@@ -453,7 +461,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
-      ...(asOneEdit && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext: ONE_EDIT_NEXT }),
+      ...(oneEditNext && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext }),
       ...(metCut.length && { metCut: metCut.slice(0, 20), metCutNext: MET_CUT_NEXT }),
       ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
       // Named once ahead of the list, as timeline_framing does: among a hundred framings, the few with text under a cover were read past.

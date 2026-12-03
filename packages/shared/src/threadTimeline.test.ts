@@ -1658,3 +1658,44 @@ it("names a cut saved without a summary by what came out, not by why it was made
     ["Shortened a pause", "Kept a short beat between parts of the same thought."],
     ["Cut the false start ‘so the’", "Kept the completed line."]]);
 });
+
+it("collapses an existing multi-spot whole-video SFX removal sweep into one Audio edit row", () => {
+  const sfxTrack = {
+    ...makeTrack("audio", "SFX", "a_sfx"),
+    clips: [
+      makeMediaClip("sfx_pf", 0, 0.24, 1, { id: "sfx_1" }),
+      makeMediaClip("sfx_ms", 0, 0.28, 4.2, { id: "sfx_2" }),
+      makeMediaClip("sfx_pf", 0, 0.24, 18.5, { id: "sfx_3" }),
+      makeMediaClip("sfx_wipe", 0, 0.4, 25, { id: "sfx_wipe" }),
+    ],
+  };
+  const v1 = { ...earlier, version: "v1", tracks: [...earlier.tracks, sfxTrack] };
+  const v2 = { ...v1, version: "v2", tracks: v1.tracks.map(t => t.id === "a_sfx" ? { ...t, clips: t.clips.filter(c => c.id === "sfx_wipe") } : t) };
+  const read = (version: string) => version === "v1" ? v1 : version === "v2" ? v2 : undefined;
+  const media = [{ id: "sfx_pf", kind: "audio" as const }, { id: "sfx_ms", kind: "audio" as const }, { id: "sfx_wipe", kind: "audio" as const }];
+  const sweep = {
+    ...change,
+    id: "chg_sfx_sweep",
+    fromVersion: "v1",
+    toVersion: "v2",
+    description: "Removed all 3 paper-flip and marker-swipe sound effects, keeping only the wipe swoosh",
+    ops: [{ op: "removeClip", clipId: "sfx_1" }, { op: "removeClip", clipId: "sfx_2" }, { op: "removeClip", clipId: "sfx_3" }],
+    timelineEdits: [
+      { label: "Removed paper-flip SFX on NSA card", range: { start: 1, end: 1.24 }, reason: "You asked to remove all sound effects except wipes." },
+      { label: "Removed marker-swipe SFX on NSA card", range: { start: 4.2, end: 4.48 }, reason: "You asked to remove all sound effects except wipes." },
+      { label: "Removed paper-flip SFX on Elon card", range: { start: 18.5, end: 18.74 }, reason: "You asked to remove all sound effects except wipes." },
+    ],
+  };
+  const tree = [{ version: "v1", parent: null }, { version: "v2", parent: "v1" }];
+  const projected = threadTimeline(thread([sweep]), v2, tree, read, 30, media, [sweep]);
+  expect(projected).toHaveLength(1);
+  expect(projected[0]).toMatchObject({
+    changeId: "chg_sfx_sweep",
+    spot: 0,
+    label: "Removed all 3 paper-flip and marker-swipe sound effects, keeping only the wipe swoosh",
+    kind: "audio",
+    range: { start: 1, end: 18.74 },
+  });
+  // Client-side fallback without timeline read also collapses consistently.
+  expect(threadEditList(thread([sweep]), media, [sweep])).toHaveLength(1);
+});

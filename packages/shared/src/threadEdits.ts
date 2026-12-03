@@ -2,7 +2,7 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { appliedReviewChange, cutKindRow, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
@@ -265,6 +265,38 @@ function namedEdits(change: Change, readCuts: () => ReturnType<typeof dialogueEd
   if (cuts && change.ops?.length === change.cutReasons?.length) return cuts.map(({ label, range, check, summary, reason }) => ({ label, range, check, summary, reason }));
 }
 
+/**
+ * Collapse an already-saved multi-spot whole-video sweep (for example, a pre-existing change that logged 30 individual
+ * sound-effect removals in `timelineEdits`) into one single edit row at spot 0, provided no individual spot was
+ * flagged, partially reviewed, or individually replaced.
+ */
+function collapsedSweepNamed(
+  change: Change,
+  named: Change["timelineEdits"],
+  sides: { before: Timeline; after: Timeline } | undefined,
+  allChanges: readonly Change[],
+): Change["timelineEdits"] {
+  if (!named || named.length < 3) return named;
+  if (change.flags?.length || change.leftOut?.joins.length) return named;
+  if (named.some(e => !!e.check || !!e.replaces)) return named;
+  const keptSpots = new Set((change.kept ?? []).map(k => k.spot));
+  if (keptSpots.size > 0 && !(keptSpots.size === 1 && keptSpots.has(0)) && keptSpots.size < named.length) return named;
+  const hasLaterSpotReplace = allChanges.some(other => other.id !== change.id && other.state === "approved"
+    && !!other.timelineEdits?.some(e => e.replaces?.changeId === change.id && e.replaces.spot > 0));
+  if (hasLaterSpotReplace) return named;
+  const sweep = sides
+    ? bulkSweepOnly(sides.before, sides.after)
+    : bulkSweepFromOps(change.ops, named.map(e => e.range));
+  if (!sweep) return named;
+  const title = change.description.trim().replace(/\s+/g, " ").slice(0, 180) || named[0]!.label;
+  const reason = change.reason ?? named.find(e => e.reason)?.reason;
+  return [{
+    label: title,
+    range: { start: sweep.start, end: sweep.end },
+    ...(reason && { reason }),
+  }];
+}
+
 /** Approval validates the selected diff spots in timeline order. Keep their applied ranges and spot indices. */
 function approvedNotes(change: Change, applied: Change) {
   if (applied === change || !change.timelineEdits?.length) return;
@@ -484,7 +516,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     if (change.state !== "approved" || !visible(appliedVersion)) continue;
     const applied = appliedReviewChange(change);
     const dialogue = !change.approvedSpots && !change.appliedReview ? dialogueEdits(change) : undefined;
-    const named = namedEdits(change, () => dialogue);
+    const rawNamed = namedEdits(change, () => dialogue);
     // A save of the whole video has no steps to read. What it took out and put back is read from the versions either side.
     // A change that built the video from the pieces to keep never had the rest on its timeline. The engine read what
     // it left out between them once it was applied, with a version that plays it.
@@ -493,16 +525,17 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     // What a save took out doesn't depend on how Scarlet made it or on its naming its edits: one model names every
     // cut, another saves the video with one sentence about it, another trims and moves clips step by step. A save
     // nothing else reads is read from the versions either side of it (2026-11-23).
-    const unnamed = !named && !dialogue && !change.approvedSpots && !change.appliedReview;
+    const unnamed = !rawNamed && !dialogue && !change.approvedSpots && !change.appliedReview;
     // A first cut saved whole names no edits: every stretch of the recording it left out is one of its cuts, and they
     // are all it did. Listed as one row for the whole video, Matt's 28-minute recording cut to 15 showed none of its
     // 104 cuts and the request said 20 s had come out (2026-11-23).
     const whole = unnamed && !rippled && !!change.firstCut && !change.ops?.length;
-    const rawBuilt = (named || unnamed) && !rippled && change.leftOut?.version && change.leftOut.joins.length
+    const rawBuilt = (rawNamed || unnamed) && !rippled && change.leftOut?.version && change.leftOut.joins.length
       ? { version: change.leftOut.version, joins: change.leftOut.joins } : undefined;
     // A save of the whole video has no steps to read. What it took out and put back is read from the versions either side.
-    const saved = (named || unnamed) && !rippled && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
+    const saved = (rawNamed || unnamed) && !rippled && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
     const sides = saved?.before && saved.after ? { before: saved.before, after: saved.after } : undefined;
+    const named = collapsedSweepNamed(change, rawNamed, sides, projectChanges ?? thread.changes);
     const beforeDur = sides ? timelineDuration(sides.before) : 0;
     const afterDur = sides ? timelineDuration(sides.after) : 0;
     const builtExcerpt = !!rawBuilt && !!sides && isExcerptRebuild(change, beforeDur, afterDur, rawBuilt.joins, named);
