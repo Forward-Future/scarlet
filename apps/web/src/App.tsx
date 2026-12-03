@@ -3,6 +3,7 @@ import { listenForFileDrops } from "./lib/dropTargets";
 import type { DesktopPlatform } from "./lib/desktop";
 import { changesComputer, projectDevice } from "./lib/deviceScope";
 import { rememberProject, captureProjectPlace } from "./lib/updatePlace";
+import { useReleaseFieldOnOutsidePress } from "./lib/uiHooks";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Route, RouterProvider, useLocation, useParams } from "react-router-dom";
 import { AppShell } from "./components/shell/AppShell";
 import { BootSplash } from "./components/shell/BootSplash";
@@ -74,6 +75,7 @@ router.subscribe(({ location }) => {
 
 export function App({ platform }: { platform: DesktopPlatform }) {
   useEffect(() => listenForFileDrops(platform), [platform]);
+  useReleaseFieldOnOutsidePress();
   useEffect(() => {
     // Control+, everywhere; Cmd+, too on macOS.
     const mac = platform === "macos";

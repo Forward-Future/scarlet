@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { appLog } from "./appLog";
 import { IS_DESKTOP } from "./client";
 import { dropTargets, fileDropZone, isFileDragActive, setFileDragActive, subscribeFileDrag } from "./dropTargets";
-import { isComposing, isInEditableElement } from "./hotkeys";
+import { isComposing, isInEditableElement, isTextEntry, releaseTextField } from "./hotkeys";
 import { useUiStore } from "../stores/ui";
 
 /** Measures whether clamped text overflows its box and manages click-to-expand state. */
@@ -93,6 +93,37 @@ export function useFloatingPosition(
     place();
     return () => cancelAnimationFrame(frame);
   }, [open, anchorRef, panelRef, rightOffset, clampTop]);
+}
+
+/**
+ * A press outside the text field that has the caret takes the caret out of it, so Space plays the video again. A
+ * control that keeps the caret where it is on purpose says so by preventing its mousedown, as the skills list does.
+ */
+export function useReleaseFieldOnOutsidePress() {
+  useEffect(() => {
+    let pressed = false;
+    // Captured: a control that stops its press from bubbling still counts.
+    const down = (e: PointerEvent) => { pressed = e.isPrimary && e.button === 0 && isTextEntry(document.activeElement); };
+    const mouse = (e: MouseEvent) => {
+      if (!pressed) return;
+      pressed = false;
+      if (e.button === 0 && !e.defaultPrevented) releaseTextField(e.target);
+    };
+    // A press that prevented its pointerdown never sends a mousedown: it lets go as it ends, before its own release runs.
+    const up = (e: PointerEvent) => {
+      if (!pressed) return;
+      pressed = false;
+      releaseTextField(e.target);
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("mousedown", mouse);
+    window.addEventListener("pointerup", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("mousedown", mouse);
+      window.removeEventListener("pointerup", up, true);
+    };
+  }, []);
 }
 
 /** Prevents window unload / update restart while `active` is true. */
