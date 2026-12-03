@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SourceCacheStatus } from "@scarlet/shared";
 import type { AudioStreamInfo, AudioTrackSelection, MediaAsset } from "@scarlet/timeline";
-import { api, errorMessage, IS_DESKTOP } from "../lib/client";
+import { activeDevice, api, errorMessage, IS_DESKTOP } from "../lib/client";
 import { failureReason } from "../lib/threads";
 import { desktop } from "../lib/desktop";
 import { ACCEPTED_MEDIA, canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
@@ -14,6 +14,8 @@ import { useProjectStore } from "../stores/project";
 import { ImportTranscriptionNotice, RetranscribeCorner, TranscriptLine, useImportTranscription } from "../components/media/TranscriptionAction";
 import { UploadList, type useUploader } from "../components/media/UploadDropzone";
 import { ImportProgress, preparationStep } from "../components/media/ImportProgress";
+import { SendProgress } from "../components/media/SendProgress";
+import { useFileSends } from "../lib/linkedDevices";
 import { MediaStatusLine } from "../components/media/MediaStatusLine";
 import { cacheLabel, cachePercent, useSourceCaches } from "../components/media/sourceCaches";
 import { useMediaProcessing } from "../components/media/useMediaProcessing";
@@ -172,6 +174,8 @@ export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, on
   const fileInput = useRef<HTMLInputElement>(null);
   // A file being copied in holds the picker until it is in. A link can download for minutes, and more files can wait behind it.
   const adding = picking || (!!localImport && !isLink(localImport.path));
+  // On another computer’s project, the files this one is still sending to it.
+  const sends = useFileSends(!!activeDevice).filter(s => s.projectId === current?.id && s.destination === activeDevice);
   const caches = useSourceCaches();
   const [cacheError, setCacheError] = useState("");
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
@@ -424,10 +428,11 @@ export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, on
           <ImportProgress localImport={localImport} />
         </div>
       )}
+      {sends.map(send => <div key={send.id} className="card mb-3 px-3 py-2.5"><SendProgress send={send} /></div>)}
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (
-        !localImport && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
+        !localImport && !sends.length && <div className="media-empty"><EmptyState icon="upload" title="No media yet" body={`Drop files here (${MEDIA_FORMATS}), or add footage later.`} action={
           <button type="button" className="btn-primary" aria-describedby="media-file-types" disabled={adding} onClick={addFiles}>
             <Icon name="upload" /> Choose files
           </button>

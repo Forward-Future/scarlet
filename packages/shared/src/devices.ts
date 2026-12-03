@@ -57,6 +57,24 @@ export interface LinkedDevicesView {
   peers: LinkedComputer[];
 }
 
+/** Files on their way from this computer into a project on another one. It is gone from the list once they are all in. */
+export interface FileSend {
+  id: string;
+  projectId: string;
+  destination: string;
+  /** Waiting: the other computer can't be reached, and it carries on by itself once it can. */
+  state: "sending" | "paused" | "waiting" | "failed";
+  /** The file on its way now, its place among them all, and how many those are. */
+  name: string;
+  file: number;
+  files: number;
+  sent: number;
+  total: number;
+  /** Bytes a second, once there is a figure. */
+  rate?: number;
+  error?: string;
+}
+
 export interface ProjectMove {
   id: string;
   projectId: string;

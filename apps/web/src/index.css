@@ -394,6 +394,10 @@ input[type="range"] {
 .project-review .reconnect-note { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
 .project-review .reconnect .btn-quiet { margin-left: -8px; }
 .project-move { padding: 6px 12px; font-size: 12px; }
+.file-send { max-width: 520px; padding: 8px 12px 12px; }
+.card > .file-send { max-width: none; padding: 0; }
+.file-send-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; font-size: 13px; }
+.file-send-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .linked-computers { margin: -6px 20px 14px; }
 .linked-setting-row { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
 .linked-setting-row small { display: block; color: var(--color-muted); font-size: 12px; }

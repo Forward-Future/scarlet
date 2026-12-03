@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
+import { createReadStream } from "node:fs";
+import { open } from "node:fs/promises";
+import { basename, isAbsolute } from "node:path";
+import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import type { FileSend } from "@scarlet/shared";
+import { engineIsAlive } from "../context.js";
+import { badRequest, HttpError, notFound } from "../errors.js";
+import { DeviceId, readReply } from "./transport.js";
+import { Id } from "./files.js";
+import { type DeviceLinks, jsonRequest } from "./links.js";
+
+const RETRY_MS = 5_000;
+const isLink = (source: string) => /^https?:\/\//i.test(source);
+
+async function regularFile(file: string) {
+  if (!isAbsolute(file)) throw badRequest("file_path", "Choose a file on this device.");
+  // Opened, not only looked at: a file macOS keeps from Scarlet can be listed but not read.
+  const handle = await open(file).catch(() => { throw badRequest("file_path", `“${basename(file)}” can’t be read on this computer.`); });
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw badRequest("file_path", "Choose a regular file.");
+    return info;
+  } finally { await handle.close(); }
+}
+
+/** A file on this computer as the upload another computer's engine takes, read only as fast as it is sent. */
+export async function fileUpload(file: string, { name = basename(file), signal, onChunk }: {
+  name?: string; signal?: AbortSignal; onChunk?(bytes: number, size: number): void | Promise<void>;
+} = {}): Promise<RequestInit> {
+  const { size } = await regularFile(file);
+  const boundary = "Scarlet-" + randomUUID();
+  const start = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name.replace(/["\r\n]/g, "_")}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
+  const end = Buffer.from(`\r\n--${boundary}--\r\n`);
+  const body = Readable.toWeb(Readable.from((async function* () {
+    yield start;
+    let read = 0;
+    for await (const chunk of createReadStream(file, { signal })) {
+      read += chunk.length;
+      await onChunk?.(chunk.length, size);
+      yield chunk;
+    }
+    // Fewer bytes than promised would leave the other computer waiting for the rest.
+    if (read !== size) throw new Error("The file changed while it was being sent.");
+    yield end;
+  })())) as ReadableStream<Uint8Array>;
+  return { method: "POST", body, signal, headers: { "content-type": "multipart/form-data; boundary=" + boundary,
+    "content-length": String(start.length + size + end.length) } };
+}
+
+interface Item { source: string; importId: string; size: number; done?: boolean; error?: string }
+interface Saved { id: string; projectId: string; destination: string; paused: boolean; items: Item[] }
+interface Job extends Saved {
+  controller: AbortController;
+  bell: EventEmitter;
+  running: boolean;
+  waiting: boolean;
+  at: number;
+  /** Bytes of the file on its way that have left this computer. */
+  current: number;
+  rate?: number;
+  sample: { at: number; bytes: number };
+}
+
+/**
+ * Files chosen here for a project on another of the editor's computers. The engine sends them, so they carry on while
+ * the window goes elsewhere, and pick up after Scarlet restarts or the other computer was out of reach. A file cut off
+ * part-way starts again; one that arrived isn't sent twice (`importId`).
+ */
+export class FileSends {
+  private jobs = new Map<string, Job>();
+  constructor(private links: DeviceLinks) {
+    const { db, shutdown } = links.ctx;
+    db.exec("CREATE TABLE IF NOT EXISTS linked_sends (id TEXT PRIMARY KEY, job TEXT NOT NULL, worker INTEGER)");
+    const timer = setInterval(() => this.recover(), 15_000);
+    timer.unref();
+    shutdown.addEventListener("abort", () => {
+      clearInterval(timer);
+      for (const job of this.jobs.values()) job.controller.abort();
+      // The next engine takes them up at once.
+      db.prepare("UPDATE linked_sends SET worker=NULL WHERE worker=?").run(process.pid);
+    }, { once: true });
+    this.recover();
+  }
+  private get db() { return this.links.ctx.db; }
+
+  list(): FileSend[] {
+    return [...this.jobs.values()].map(job => {
+      const { id, projectId, destination, items } = job;
+      const item = items[job.at] ?? items.at(-1)!;
+      const failed = items.filter(i => i.error);
+      const state = job.paused ? "paused" : !job.running ? "failed" : job.waiting ? "waiting" : "sending";
+      return { id, projectId, destination, state, name: isLink(item.source) ? item.source : basename(item.source),
+        file: Math.min(job.at + 1, items.length), files: items.length,
+        sent: items.reduce((sum, i) => sum + (i.done ? i.size : 0), job.current),
+        total: items.reduce((sum, i) => sum + i.size, 0),
+        ...(state === "sending" && job.rate && { rate: job.rate }),
+        ...(failed.length && { error: failed.map(i => `${isLink(i.source) ? i.source : basename(i.source)}: ${i.error}`).join(" · ") }) };
+    });
+  }
+
+  async start(destination: string, projectId: string, sources: string[]) {
+    Id.parse(projectId); DeviceId.parse(destination);
+    if (!this.links.peers().some(p => p.id === destination)) throw notFound("Linked computer");
+    const items = await Promise.all(sources.map(async (source): Promise<Item> =>
+      ({ source, importId: randomUUID(), size: isLink(source) ? 0 : (await regularFile(source)).size })));
+    const saved: Saved = { id: randomUUID(), projectId, destination, paused: false, items };
+    this.db.prepare("INSERT INTO linked_sends(id,job,worker) VALUES(?,?,?)").run(saved.id, JSON.stringify(saved), process.pid);
+    this.adopt(saved);
+    return { sends: this.list() };
+  }
+
+  pause(id: string, paused: boolean) {
+    const job = this.jobs.get(id);
+    if (!job) throw notFound("Transfer");
+    job.paused = paused;
+    job.rate = undefined;
+    job.sample = { at: Date.now(), bytes: 0 };
+    this.save(job);
+    if (!paused) {
+      job.bell.emit("resume");
+      if (!job.running) void this.run(job);
+    }
+    return { sends: this.list() };
+  }
+
+  /** Stop sending. Files that arrived stay in the project, and the one on its way is dropped there. */
+  cancel(id: string) {
+    const job = this.jobs.get(id);
+    job?.controller.abort();
+    this.forget(id);
+    return { sends: this.list() };
+  }
+
+  private forget(id: string) {
+    this.jobs.delete(id);
+    this.db.prepare("DELETE FROM linked_sends WHERE id=?").run(id);
+  }
+  private save({ id, projectId, destination, paused, items }: Job) {
+    this.db.prepare("UPDATE linked_sends SET job=? WHERE id=?").run(JSON.stringify({ id, projectId, destination, paused, items } satisfies Saved), id);
+  }
+  private adopt(saved: Saved) {
+    const job: Job = { ...saved, controller: new AbortController(), bell: new EventEmitter(), running: false, waiting: false,
+      at: 0, current: 0, sample: { at: Date.now(), bytes: 0 } };
+    this.jobs.set(job.id, job);
+    void this.run(job);
+  }
+
+  /** Take up what an engine that has gone was sending. */
+  recover() {
+    if (this.links.ctx.shutdown.aborted || !this.links.signedIn()) return;
+    for (const row of this.db.prepare("SELECT * FROM linked_sends").all() as { id: string; job: string; worker: number | null }[]) {
+      if (this.jobs.has(row.id) || (row.worker && engineIsAlive(this.links.ctx, row.worker))) continue;
+      const claimed = this.db.prepare("UPDATE linked_sends SET worker=? WHERE id=? AND worker IS ?").run(process.pid, row.id, row.worker);
+      if (claimed.changes) this.adopt(JSON.parse(row.job) as Saved);
+    }
+  }
+
+  private async resumed(job: Job, signal: AbortSignal) {
+    while (job.paused) await once(job.bell, "resume", { signal });
+  }
+
+  private async run(job: Job) {
+    const { signal } = job.controller;
+    job.running = true;
+    for (const item of job.items) delete item.error;
+    try {
+      for (job.at = 0; job.at < job.items.length; job.at++) {
+        const item = job.items[job.at]!;
+        while (!item.done && !item.error) {
+          await this.resumed(job, signal);
+          signal.throwIfAborted();
+          try {
+            await this.send(job, item);
+            item.done = true;
+            this.links.invalidateCatalog(job.destination);
+          } catch (error) {
+            signal.throwIfAborted();
+            // The project or that computer is gone, so there is nowhere to send the rest.
+            if (error instanceof HttpError && error.status === 404) { this.forget(job.id); return; }
+            // Out of reach, asleep or restarting: the file goes again once it answers.
+            if (!(error instanceof HttpError) || [502, 503, 504].includes(error.status)) {
+              job.current = 0;
+              job.rate = undefined;
+              job.waiting = true;
+              await delay(RETRY_MS, undefined, { signal, ref: false });
+            } else item.error = error.message;
+          } finally {
+            job.current = 0;
+            job.rate = undefined;
+          }
+          if (!signal.aborted) this.save(job);
+        }
+      }
+      if (job.items.every(i => i.done)) this.forget(job.id);
+    } catch (error) {
+      if (!signal.aborted) this.links.ctx.log("[devices] send: " + (error as Error).message);
+    } finally { job.running = false; }
+  }
+
+  private async send(job: Job, item: Item) {
+    // Ends with this try, so a read held by a pause doesn't outlive the connection it was for.
+    const attempt = new AbortController();
+    const signal = AbortSignal.any([job.controller.signal, attempt.signal]);
+    const link = isLink(item.source);
+    job.sample = { at: Date.now(), bytes: 0 };
+    try {
+      const init = link ? { ...jsonRequest({ url: item.source, importId: item.importId }), signal }
+        : await fileUpload(item.source, { signal, onChunk: async (bytes, size) => {
+          // Nothing more is read while paused: the other computer holds what it has and waits for the rest.
+          await this.resumed(job, signal);
+          job.current = Math.min(size, job.current + bytes);
+          job.sample.bytes += bytes;
+          const now = Date.now(), seconds = (now - job.sample.at) / 1000;
+          if (seconds < 1) return;
+          const rate = job.sample.bytes / seconds;
+          job.rate = job.rate ? job.rate * 0.8 + rate * 0.2 : rate;
+          job.sample = { at: now, bytes: 0 };
+          job.waiting = false;
+        } });
+      await readReply(await this.links.request(job.destination,
+        `/api/projects/${job.projectId}/media${link ? "/import" : "?importId=" + item.importId}`, init, { skipOfflineMark: true }));
+      job.waiting = false;
+    } finally { attempt.abort(); }
+  }
+}
