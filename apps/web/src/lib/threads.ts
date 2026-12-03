@@ -313,7 +313,7 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
       const available = (aboutOne || t === thread.tasks.at(-1)) && !thread.active && !thread.question && !t.retryTaskId && recovery;
       out.push({ kind: "system", at: t.finishedAt ?? t.createdAt ?? "",
         text: failureText(t, hasEdit), tone: stopped || taskWasStopped(t) ? "warn" : "bad",
-        action: available ? { taskId: t.id, label: recovery === "resume" ? "Resume agent" : "Retry edit" } : undefined });
+        action: available ? { taskId: t.id, label: recovery === "resume" && !t.connectionLost ? "Resume agent" : "Retry edit" } : undefined });
     }
     for (let i = start; i < out.length; i++) out[i]!.taskId = t.id;
   }

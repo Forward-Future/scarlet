@@ -9,7 +9,7 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
+import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
 import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
@@ -18,7 +18,7 @@ import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
-import { continueWhenReady, interruptTask, retryTask } from "../services/taskRecovery.js";
+import { continueWhenReady, finishRun, interruptTask, retryTask } from "../services/taskRecovery.js";
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { handOffTypes } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -448,7 +448,7 @@ export function taskRoutes(ctx: Ctx) {
     const updated = ctx.db.transaction(() => {
       const task = requireTask(id);
       if (body.ifStartedAt && (task.startedAt !== body.ifStartedAt || !["claimed", "running"].includes(task.state))) return task;
-      return completeTask(ctx, task, body);
+      return finishRun(ctx, task, body);
     }, "immediate")();
     return c.json({ task: updated });
   });

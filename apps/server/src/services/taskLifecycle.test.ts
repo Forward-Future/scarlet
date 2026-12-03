@@ -596,3 +596,38 @@ it("cancels and suppresses learning checks when the chosen assistant is broken o
   expect(get(check1!.id).state).toBe("cancelled");
   expect(get(check2!.id).state).toBe("cancelled");
 });
+
+it("tries a request again by itself when its connection drops, then leaves it to the editor's Retry", async () => {
+  const notice = "There was a network issue connecting to the server, please try again.";
+  const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });
+  let task = await request("Show the price dropping", "gemini");
+  for (let drop = 0; drop < 3; drop++) {
+    saveTask(app.ctx, { ...get(task.id), session: { agent: "gemini", id: "session-1" } });
+    // agy ends the turn as if it were done, and says the connection dropped as the last line of the model's words.
+    const ended = (await end(task, { state: "done", summary: `Designing the chart.\n⚠ ${notice}` })).body.task;
+    // The host is told to keep the session the next attempt carries on in.
+    expect(ended).toMatchObject({ state: "failed", connectionLost: true, error: notice, sessionCarriesOn: true });
+    const next = get(ended.retryTaskId!);
+    expect(next).toMatchObject({ state: "queued", session: { agent: "gemini", id: "session-1" } });
+    expect(next.connectionLost).toBeUndefined();
+    // It waits a little first.
+    expect(Date.parse(next.retryAfter!)).toBeGreaterThan(Date.now());
+    expect(await claim(next.id)).toBeNull();
+    saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
+    task = (await claim(next.id))!;
+    expect((await prompt(task.id)).instruction).toMatch(/^Your connection dropped/);
+  }
+  // Still no connection: it has failed, and the editor can retry it.
+  const failed = (await end(task, { state: "failed", error: "Couldn’t reach Gemini: check your internet connection, then try again." })).body.task;
+  expect(failed).toMatchObject({ state: "failed", connectionLost: true });
+  expect(failed.retryTaskId).toBeUndefined();
+  const retried = (await api<{ task: Task }>("POST", `/tasks/${failed.id}/retry`, {})).body.task;
+  expect(retried.retryAfter).toBeUndefined();
+  await end((await claim(retried.id))!, { state: "done", summary: "Added the chart." });
+
+  // Words about a network issue are only words, and a failure that trying again wouldn't fix isn't tried again.
+  const done = await request("Trim the outro", "gemini");
+  expect((await end(done, { state: "done", summary: "Cut the part about a network issue." })).body.task.state).toBe("done");
+  const signedOut = await request("Trim the intro", "gemini");
+  expect((await end(signedOut, { state: "failed", error: "Not signed in to Gemini." })).body.task.retryTaskId).toBeUndefined();
+});

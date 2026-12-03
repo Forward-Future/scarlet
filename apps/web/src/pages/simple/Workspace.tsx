@@ -3008,6 +3008,8 @@ export function Workspace() {
     }
     // Waiting on the editor, or held while its words are in the message box to change: said as before.
     if (waitFor(task) || (task.rewordingUntil && Date.parse(task.rewordingUntil) > queueNow)) return undefined;
+    // Its connection dropped, and Scarlet tries it again by itself after a moment.
+    if (task.retryAfter) return { word: "Reconnecting…", line: "Connection lost. Trying again…" };
     return queueNow < startingUntil(task) ? { word: "Starting…", line: "Starting…" }
       : { word: "Waiting for an agent", line: "Waiting for an agent to be free" };
   };
