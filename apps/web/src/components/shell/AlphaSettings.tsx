@@ -6,13 +6,16 @@ import { Chip, InlineError, SectionTitle, Toggle } from "../ui/primitives";
 
 /**
  * Settings → Advanced → Alpha features: early features available to opt into directly from Advanced settings.
- * Every switch defaults to off so default behavior stays untouched until turned on.
+ * Every switch defaults to off so default behavior stays untouched until turned on. Hidden when no alpha features
+ * are active.
  */
 export function AlphaSettings() {
   const features = useUiStore(s => s.alphaFeatures);
   const setAlphaFeatures = useUiStore(s => s.setAlphaFeatures);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  if (ALPHA_FEATURES.length === 0) return null;
 
   async function toggle(id: AlphaFeatureId, enabled: boolean) {
     const previous = features;

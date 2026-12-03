@@ -640,24 +640,14 @@ it("offers Classic workspace layout on General and omits the removed dictation r
   expect(classicToggle.getAttribute("aria-checked")).toBe("false");
 });
 
-it("shows Alpha features directly in Advanced (including on public builds) and omits graduated Video versions", async () => {
+it("hides Alpha features in Advanced once every alpha feature has graduated", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
-  useUiStore.setState({ alphaFeatures: { transitions: false } });
-  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
-    settings: { ...settings, ...patch, alphaFeatures: { ...settings.alphaFeatures, ...(patch.alphaFeatures ?? {}) } },
-  }));
+  useUiStore.setState({ alphaFeatures: {} });
 
-  // Alpha features is directly visible in Settings → Advanced with every switch off by default.
   await open("/settings#advanced");
-  const alphaCard = el.querySelector("#alpha");
-  expect(alphaCard).not.toBeNull();
-  const txToggle = alphaCard!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Expanded transitions & packs"]')!;
-  expect(txToggle.getAttribute("aria-checked")).toBe("false");
-  expect(alphaCard!.querySelector('[role="switch"][aria-label="Video versions"]')).toBeNull();
-
-  await act(async () => txToggle.click());
-  expect(save).toHaveBeenCalledWith({ alphaFeatures: { transitions: true } });
-  expect(useUiStore.getState().alphaFeatures.transitions).toBe(true);
+  expect(el.querySelector("#alpha")).toBeNull();
+  expect(el.querySelector('[role="switch"][aria-label="Expanded transitions & packs"]')).toBeNull();
+  expect(el.querySelector('[role="switch"][aria-label="Video versions"]')).toBeNull();
 });
 
 it("saves the Imported footage storage setting on Media and updates its description", async () => {

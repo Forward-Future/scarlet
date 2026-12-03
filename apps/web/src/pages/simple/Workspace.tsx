@@ -177,7 +177,6 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
   // The rule a line in the chat opened Learnings at.
   const [learnFocus, setLearnFocus] = useState<string>();
   const [panel, setPanel] = useState<Panel>(() => (search.get("panel") === "media" ? "media" : null));
-  const alphaTransitions = useUiStore(s => s.alphaFeatures.transitions);
   // The cut, edit or call that was open when Scarlet last closed arrives the same way, as ?open=, and is read once too.
   const [reopen, setReopen] = useState(() => search.get("open") ?? undefined);
   useEffect(() => {
@@ -4192,7 +4191,7 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
-          {panel === "transitions" && alphaTransitions && <TransitionsPanel onClose={() => setPanel(null)} />}
+          {panel === "transitions" && <TransitionsPanel onClose={() => setPanel(null)} />}
           {/* A pause of caching isn't said here: the editor chose it, and the menu's Resume caching row says it. */}
           {(importFailed || menuError) && <div className="simple-banner" role="status">
             <span>{menuError || "Some files need attention."}</span>

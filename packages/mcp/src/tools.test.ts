@@ -771,6 +771,41 @@ describe("timeline_transition", () => {
       expect(proposed()[1]!.ops[0]!.patch).toEqual({ transitionIn: null });
     } finally { await c.close(); }
   });
+
+  it("supports the graduated pro styles and imported transition packs directly without an alpha flag", async () => {
+    mock.state.extra = (req, res) => req.method === "GET" && req.path === "/transitions"
+      && reply(res, {
+        packs: [{
+          id: "txp_burn",
+          name: "35mm film burn",
+          fileName: "35mm-film_burn.mp4",
+          path: "txp_burn.mp4",
+          mode: "screen",
+          duration: 0.6,
+          hasAlpha: false,
+          createdAt: "2026-12-03T00:00:00.000Z",
+        }],
+      });
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      for (const [type, expectedDir] of [
+        ["zoom", "in"],
+        ["blur", "left"],
+        ["light", "left"],
+        ["burn", "left"],
+        ["wipe", "left"],
+        ["spin", "left"],
+      ] as const) {
+        await ok(c, "timeline_transition", { joins: [{ clipId: second.id }], type, reason: `Use ${type} transition.` });
+        expect(proposed().at(-1)!.ops[0]!.patch).toMatchObject({ transitionIn: { type, direction: expectedDir } });
+      }
+      await ok(c, "timeline_transition", { joins: [{ clipId: second.id }], packName: "35mm film burn", reason: "Bridge sections with the imported film burn pack." });
+      expect(proposed().at(-1)!.ops[0]!.patch).toEqual({
+        transitionIn: { type: "pack", duration: 0.6, direction: "left", packId: "txp_burn", packName: "35mm film burn", packMode: "screen" },
+      });
+    } finally { await c.close(); }
+  });
 });
 
 describe("timeline_crossfade_audio", () => {

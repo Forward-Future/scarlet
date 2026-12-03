@@ -3,10 +3,13 @@ import { existsSync, fstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createProject } from "@scarlet/timeline";
 import type { TransitionPack } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { taskPrompt } from "../services/taskPrompts.js";
+import { createTask } from "../services/tasks.js";
 import { deleteTransitionPack, importTransitionPack, listTransitionPacks } from "../services/transitions.js";
 
 describe("transition packs API", () => {
@@ -99,6 +102,20 @@ describe("transition packs API", () => {
       headers: { Authorization: `Bearer ${token}` },
     })).json()) as { packs: TransitionPack[] };
     expect(after.packs.map(p => p.id)).toEqual([mattePack.id]);
+
+    // Imported transition packs are automatically included in edit prompts without any alpha toggle.
+    const project = scarlet.ctx.repos.projects.insert(createProject("Prompt pack check"));
+    const task = createTask(scarlet.ctx, {
+      projectId: project.id,
+      kind: "edit",
+      agent: "claude",
+      instruction: "Use my wipe transition at 0:05",
+      context: {},
+      createdBy: { type: "human", name: "Editor" },
+    });
+    const prompt = taskPrompt(scarlet.ctx, task).systemPrompt;
+    expect(prompt).toContain("# Imported transition packs");
+    expect(prompt).toContain(`"${mattePack.name}" (packId: ${mattePack.id}`);
   });
 });
 

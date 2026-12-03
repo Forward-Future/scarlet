@@ -164,3 +164,13 @@ it("falls back to a working whisper-cli on PATH when a dev checkout only has a z
     await devApp.ctx.close();
   }
 });
+
+it("loads cleanly and strips retired alpha feature switches saved by earlier builds", async () => {
+  app.ctx.db.prepare("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?)").run(
+    JSON.stringify({ alphaFeatures: { transitions: true, versions: true } }),
+  );
+  const res = await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as { settings: ServerSettings };
+  expect(body.settings.alphaFeatures).toEqual({});
+});
