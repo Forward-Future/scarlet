@@ -31,9 +31,9 @@ export function useDeviceList(catalog = false) {
   const refresh=useCallback(()=>setRevision(n=>n+1),[]);
   useEffect(()=>{
     if(!devicesAvailable) return;
-    let live=true, busy=false;
+    let live=true, busy=false, queued=false;
     async function load() {
-      if (busy) return;
+      if (busy) { queued=true; return; }
       busy=true;
       try {
         const v=await deviceCall<LinkedDevicesView>("");
@@ -45,7 +45,10 @@ export function useDeviceList(catalog = false) {
         }
         if(live) setError("");
       } catch(e) { if(live) setError(errorMessage(e)); }
-      finally { busy=false; }
+      finally {
+        busy=false;
+        if (queued && live) { queued=false; void load(); }
+      }
     }
     void load();
     const timer=window.setInterval(load,catalog?8000:5000);

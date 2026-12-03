@@ -387,3 +387,22 @@ it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hija
   expect(studio.links.id).not.toBe(oldId);
 }, 60000);
 
+it("clears previously linked computers on sign-out so signing back in on one computer does not resurface them", async () => {
+  const { studio, laptop, account } = await paired();
+  await studio.client.createProject({ name: "Studio interview" });
+  expect((await laptop.links.catalogs())[0]).toMatchObject({ online: true, projects: [{ name: "Studio interview" }] });
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, projects: 1 }]);
+
+  // Sign out on laptop: previously linked peers and their cached catalogs are cleared immediately.
+  expect(await laptop.links.signOut()).toMatchObject({ state: "off", peers: [] });
+  expect(laptop.links.peers()).toEqual([]);
+  expect(await laptop.links.catalogs()).toEqual([]);
+
+  // Later signing back in on just this one computer (no other computer in the account) stays single-device.
+  const studioNet = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+  studioNet.signedIn = false;
+  expect(await laptop.links.signIn()).toMatchObject({ state: "on", peers: [] });
+  expect(laptop.links.peers()).toEqual([]);
+  expect(await laptop.links.catalogs()).toEqual([]);
+}, 60000);
+
