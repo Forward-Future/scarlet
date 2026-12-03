@@ -3435,11 +3435,29 @@
 
 /* Settings › Kits, and the review of one before it comes in. */
 .kit-page { display: grid; gap: 20px; }
+.kit-head { display: flex; align-items: center; gap: 12px; padding: 18px 20px; }
+.kit-head > div { flex: 1; min-width: 0; }
+.kit-head h2 { font-size: 15px; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; }
+.kit-head p { margin-top: 3px; font-size: 12px; color: var(--color-muted); }
+.kit-head > button { flex: none; }
+.kit-said, .kit-theirs { font-size: 13px; color: var(--color-muted); }
+.kit-said svg { display: inline; }
+.kit-page p .btn-quiet { padding: 2px 4px; font-size: inherit; color: var(--color-fg); }
+.kit-looks { display: flex; flex-wrap: wrap; gap: 12px; height: 115px; padding: 20px 20px 0; overflow: hidden; }
+.kit-picture { display: grid; place-items: center; width: 168px; height: 95px; overflow: hidden; border-radius: 8px; background: var(--color-bg); color: var(--color-dim); }
+.kit-picture > :is(img, video) { width: 100%; height: 100%; object-fit: cover; }
+.kit-picture > .style-specimen { zoom: .5; }
+.kit-choices { max-height: 380px; overflow-y: auto; padding: 0 12px; }
+.kit-choices ul { padding: 8px 0; border-top: 1px solid var(--color-seam); }
+.kit-choices label { display: grid; grid-template-columns: 15px minmax(0, 190px) minmax(0, 1fr); align-items: center; gap: 12px; padding: 7px 8px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.kit-choices label:hover { background: rgb(255 255 255 / 4%); }
+.kit-choices label:not(:has(:checked)) { color: var(--color-muted); }
+.kit-choices input { width: 15px; height: 15px; accent-color: var(--color-hi); }
+.kit-choices span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kit-about { font-size: 12px; color: var(--color-muted); }
 .kit-heading { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; font-weight: 500; }
 .kit-heading span { font-size: 12px; font-weight: 400; color: var(--color-dim); }
-.kit-list li + li, .kit-list ul + details { border-top: 1px solid var(--color-seam); }
-.kit-list summary { padding: 10px 14px; font-size: 12.5px; color: var(--color-muted); cursor: pointer; }
-.kit-list summary:hover { color: var(--color-fg); }
+.kit-list li + li { border-top: 1px solid var(--color-seam); }
 .kit-row { display: flex; align-items: center; gap: 12px; padding: 9px 14px; }
 .kit-row input { flex: none; width: 15px; height: 15px; accent-color: var(--color-hi); }
 .kit-row-words { display: grid; flex: 1; min-width: 0; }
@@ -3449,6 +3467,3 @@
 .kit-row > .preference-select { flex: none; }
 .kit-preset { display: grid; gap: 6px; margin-bottom: 10px; font-size: 12px; }
 .kit-diff { max-height: 260px; overflow-y: auto; padding: 10px 14px 10px 22px; border-top: 1px solid var(--color-seam); background: var(--color-bg); font: 12px/1.6 var(--font-mono); }
-.kit-save { position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px; padding: 12px 0; background: var(--color-bg); }
-.kit-save .field { flex: 1; min-width: 0; }
-.kit-done { display: flex; align-items: center; gap: 8px; }

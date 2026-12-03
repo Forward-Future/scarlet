@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Settings › Kits is much simpler: pictures of your looks, one line on what goes in your kit, and Save. Press Change to choose what goes in.
 - In Settings › Shortcuts, presets now sit right above the list of keys, and the note describing each preset’s keys is gone.
 - Each of your styles in Settings › Styles has a ⋯ menu at its top right to edit or delete it.
 - The update button in Settings › About now always matches the one at the top right: both show how far along an update is, and either one restarts into it when it’s ready.
