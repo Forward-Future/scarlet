@@ -515,5 +515,6 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       expect(topPeaks[f], `frame ${f} top scrolling row missing`).toBeGreaterThan(38);
       expect(bottomPeaks[f], `frame ${f} bottom scrolling row missing`).toBeGreaterThan(38);
     }
-  }, 60_000);
+    // 60 frames at 4K take 34 to 50 s on a CI Mac, and longer on a busy one.
+  }, 180_000);
 });
