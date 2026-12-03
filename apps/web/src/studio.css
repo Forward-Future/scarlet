@@ -1034,6 +1034,15 @@
   border-color: var(--color-muted);
   background: var(--color-raised);
 }
+/* A style's ⋯ menu lies over its picture, so it shows as a project's does in the library's grid: while the pointer or
+   the keyboard is on the card, or its menu is open. */
+.style-guide-entry { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+.style-guide-actions { position: absolute; z-index: 5; top: 8px; right: 8px; background: var(--color-panel); border-radius: 6px; }
+@media (hover: hover) {
+  .style-guide-actions { opacity: 0; transition: opacity .12s ease; }
+  .style-guide-entry:is(:hover, :focus-within) .style-guide-actions,
+  .style-guide-actions:has([aria-expanded="true"]) { opacity: 1; }
+}
 .style-guide-thumb {
   aspect-ratio: 16 / 9;
   width: 100%;

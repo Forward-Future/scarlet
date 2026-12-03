@@ -6,8 +6,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Each of your styles in Settings › Styles has a ⋯ menu at its top right to edit or delete it.
 - The update button in Settings › About now always matches the one at the top right: both show how far along an update is, and either one restarts into it when it’s ready.
 - The Classic workspace layout switch is gone from Settings › General: Scarlet now always shows the chat, your edits and the player side by side.
+- Starting a project on another computer opens it right away while your files are sent, and Media and the Projects list show how far they are, how long is left, and Pause and Cancel.
 - Expanded transitions & packs are now on for everyone — no Alpha switch needed: open Transitions from the ⋯ menu to preview built-in styles (including zoom, blur, light leak, film burn, wipe, and spin) on your footage, import custom video transition packs, and use them in chat.
 - Zooming the timeline in and out is smooth: its pictures and sound move with the zoom instead of flashing dark while new ones load.
 - A project on another computer stays open and connected while you’re in Settings, and no longer says Reconnecting each time it opens, only when that computer is slow to answer or can’t be reached.

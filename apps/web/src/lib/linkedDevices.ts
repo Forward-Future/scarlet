@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import type { DeviceIdentity, DeviceProjects, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DeviceIdentity, DeviceProjects, FileSend, LinkedDevicesView, ProjectMove } from "@scarlet/shared";
 import { errorMessage, IS_DESKTOP, IS_MOCK, localApi, loggedFetch } from "./client";
 import { rememberDevice, rememberedDevice } from "./deviceScope";
 
@@ -145,6 +145,37 @@ export function useDeviceList(catalog = false) {
     return ()=>{ live=false; clearInterval(timer); window.removeEventListener("scarlet:device-change",load); };
   },[catalog,revision,fastPoll]);
   return {view,peers,refresh,error};
+}
+/** Files this computer is sending to projects on the others. `arrived` is called when some are in, or were cancelled. */
+export function useFileSends(on = true, arrived?: () => void) {
+  const [sends, setSends] = useState<FileSend[]>([]);
+  const told = useRef(arrived);
+  told.current = arrived;
+  useEffect(() => {
+    if (!devicesAvailable || !on) return;
+    let live = true, timer = 0, ids: string[] = [];
+    const read = async () => {
+      clearTimeout(timer);
+      const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r.sends, () => undefined);
+      if (!live) return;
+      clearTimeout(timer);
+      if (next) {
+        setSends(next);
+        if (ids.some(id => !next.some(s => s.id === id))) told.current?.();
+        ids = next.map(s => s.id);
+      }
+      timer = window.setTimeout(read, ids.length ? 600 : 5000);
+    };
+    void read();
+    window.addEventListener("scarlet:file-sends", read);
+    return () => { live = false; clearTimeout(timer); window.removeEventListener("scarlet:file-sends", read); };
+  }, [on]);
+  return sends;
+}
+/** Start, pause, carry on with or cancel a send. Every place that shows them looks again at once. */
+export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown) {
+  try { await deviceCall("/sends" + (id && "/" + id), method, body); }
+  finally { window.dispatchEvent(new Event("scarlet:file-sends")); }
 }
 export function useProjectMoves(sources: string[], completed:()=>void) {
   const [moves,setMoves]=useState<(ProjectMove & {source:string})[]>([]);
