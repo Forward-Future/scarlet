@@ -26,12 +26,11 @@ function quoted(passages: string[]): string {
 }
 
 /**
- * Learnings: rules Scarlet picked up from what the editor asked for or decided, each waiting for their call. A rule
- * reads as it would in the skill, with the words it came from under it, or one line on the decisions it came from that
- * unfolds into them, each time opening its cut or edit; then what the skill already says that it would replace.
- * The editor picks the skill, Revise lets them reword the rule in place, then Approve has Scarlet revise that skill
- * around it and × declines it. Nothing is saved without Approve. The list opens under the header from the menu and
- * closes on Esc or a press outside it.
+ * Learnings: rules Scarlet picked up from what the editor asked for or decided, each waiting for their call. Each row
+ * shows the rule itself (clicked directly to reword in place) over one quiet footer with the target skill, a folded
+ * details toggle (holding what the editor said or decided and any skill passages the rule replaces), Approve, and ×.
+ * Nothing is saved without Approve. The list opens wider under the header from the menu and closes on Esc or a press
+ * outside it.
  */
 export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): void;
   /** The rule to bring into view as the list opens: Review on the line under the request it came from opened it. */
@@ -81,7 +80,7 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
   }, []);
 
   return <div ref={panel} className="learn-panel" role="dialog" aria-label="Learnings" tabIndex={-1} data-shortcut-overlay>
-    <h2 className="mt-2.5 mb-0.5 text-[13px] font-semibold tracking-[-.01em] text-fg">Learnings</h2>
+    <h2 className="learn-heading">Learnings</h2>
     {list.length > 0 && skillsError !== null && <p className="learn-problem" role="alert">Couldn’t load skills.{skillsError && ` ${skillsError}`}{" "}
       <button type="button" className="simple-link" onClick={() => void loadSkills()}>Retry</button></p>}
     {list.length ? <ol className="learn-list">{list.map(l => <LearningRow key={l.id} learning={l} rewording={rewording} focused={l.id === focus} onOpenDecision={onOpenDecision} />)}</ol>
@@ -92,35 +91,11 @@ export function LearningsPanel({ onClose, focus, onOpenDecision }: { onClose(): 
 
 const DECIDED = { kept: "Kept", rejected: "Rejected", revised: "Revised" } as const;
 
-/**
- * Where "You said:" goes for a rule learned from what the editor decided: one line in the check's words ("From 4 cuts
- * you rejected") that unfolds into those decisions, each its time, its summary and what the editor did, and folds
- * again. A time in this video is a link that opens its cut or edit on the timeline; one from another video is plain.
- */
-function LearnedFrom({ learning, onOpen }: { learning: Learning; onOpen?(decision: LearningDecision): void }) {
-  const [open, setOpen] = useState(false);
-  const from = learning.learnedFrom!;
-  const summary = `From ${from.decisions.length} ${from.what}`;
-  return <>
-    <button type="button" className="learn-from" aria-expanded={open} onClick={() => setOpen(o => !o)}>
-      {summary}<Icon name="chevron" size={10} />
-    </button>
-    {open && <ol className="learn-decisions" aria-label={summary}>{from.decisions.map(d => {
-      const here = d.projectId === learning.projectId && !!onOpen;
-      const at = d.time !== undefined ? clock(d.time) : "";
-      return <li key={d.id} className="learn-decision">
-        {at && (here ? <button type="button" className="learn-decision-time" title={`Open ${d.label} at ${at}`} onClick={() => onOpen!(d)}>{at}</button>
-          : <span className="learn-decision-time" title={d.projectId === learning.projectId ? undefined : "In another video"}>{at}</span>)}
-        <span className="learn-decision-what">{d.label}{d.note && ` (“${d.note}”)`} · {DECIDED[d.decision]}</span>
-      </li>;
-    })}</ol>}
-  </>;
-}
-
 function LearningRow({ learning, rewording, focused, onOpenDecision }: { learning: Learning; rewording: { current: (() => void) | null }; focused?: boolean;
   onOpenDecision?(decision: LearningDecision): void }) {
   const skills = useSkillsStore(s => s.skills);
   const [skillId, setSkillId] = useState(learning.skillId);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const saving = learning.state === "saving";
@@ -131,14 +106,15 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     .map(s => ({ value: s.id, label: s.name }));
   const chosen = options.some(o => o.value === skillId) ? skillId : learning.skillId;
 
-  // Revise turns the rule into a line the editor rewords in place. Enter or a press elsewhere keeps the new wording,
-  // Esc puts it back. The new wording shows at once and is saved behind it; Approve and × wait for that save, so the
-  // skill gets the rule as the editor last wrote it.
+  // Clicking the rule turns it into a line the editor rewords in place. Enter or a press elsewhere keeps the new
+  // wording, Esc puts it back. The new wording shows at once and is saved behind it; Approve and × wait for that save,
+  // so the skill gets the rule as the editor last wrote it.
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(learning.rule);
   const [rewritten, setRewritten] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const reviseButton = useRef<HTMLButtonElement>(null);
+  const ruleEl = useRef<HTMLParagraphElement>(null);
+  const returnFocus = useRef(false);
   const revised = useRef<Promise<boolean>>(Promise.resolve(true));
   const now = useRef({ editing, draft, rule: learning.rule });
   now.current = { editing: now.current.editing, draft, rule: learning.rule };
@@ -166,8 +142,9 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     revised.current = attempt;
     void attempt.then(ok => { if (!ok && revised.current === attempt) revised.current = Promise.resolve(true); });
   }
-  cancel.current = () => { finish(false); reviseButton.current?.focus(); };
+  cancel.current = () => { returnFocus.current = true; finish(false); };
   function startRewording() {
+    if (saving || busy) return;
     now.current.editing = true;
     rewording.current = takeEsc;
     setDraft(d => error ? d : learning.rule);
@@ -175,9 +152,15 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   }
   useEffect(() => {
     const el = field.current;
-    if (!editing || !el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
+    if (editing && el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+      return;
+    }
+    if (!editing && returnFocus.current) {
+      returnFocus.current = false;
+      ruleEl.current?.focus();
+    }
   }, [editing]);
   // The line grows with the rule as it would wrap, so nothing under it moves while the editor types.
   useLayoutEffect(() => {
@@ -201,9 +184,19 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     finally { setBusy(false); }
   }
   const problem = error || learning.error;
+  const from = learning.learnedFrom?.decisions.length ? learning.learnedFrom : undefined;
   // What it replaces was quoted from the skill it was offered for. Sent to another skill, it replaces none of that.
-  const replaces = chosen === learning.skillId && learning.replaces?.length ? quoted(learning.replaces) : "";
+  const replacesList = chosen === learning.skillId && learning.replaces?.length ? learning.replaces : [];
+  const replaces = replacesList.length ? quoted(replacesList) : "";
   const skillName = options.find(o => o.value === chosen)?.label;
+  const hasSaid = !from && learning.said.trim().length > 0;
+  const hasDetails = !!from || hasSaid || replacesList.length > 0;
+  const detailsLabel = from
+    ? `From ${from.decisions.length} ${from.what}`
+    : replacesList.length
+      ? `Replaces ${replacesList.length === 1 ? "1 line" : `${replacesList.length} lines`}`
+      : "Details";
+  const canEdit = !saving && !busy;
 
   return <li className="learn-item" data-learning={learning.id} aria-current={focused || undefined} aria-busy={saving || undefined}>
     {editing ? <textarea ref={field} className="learn-rule learn-rule-edit" aria-label="Rule" rows={1} maxLength={280} spellCheck value={draft}
@@ -211,26 +204,30 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
       onKeyDown={e => {
         if (e.key !== "Enter" || isComposing(e)) return;
         e.preventDefault();
-        // Leaving the line keeps what was written.
-        reviseButton.current?.focus();
+        returnFocus.current = true;
+        finish(true);
       }}
       onBlur={() => finish(true)} />
-      : <p className="learn-rule">{rewritten ?? learning.rule}</p>}
-    {learning.learnedFrom?.decisions.length ? <LearnedFrom learning={learning} onOpen={onOpenDecision} />
-      : <p className="learn-said" title={learning.said}>You said: “{learning.said}”</p>}
-    {replaces && <p className="learn-replaces" title={`Replaces ${replaces}`}><span className="learn-replaces-label">Replaces</span> {replaces}</p>}
+      : <p ref={ruleEl} className="learn-rule" role={canEdit ? "button" : undefined} tabIndex={canEdit ? 0 : undefined}
+          title={canEdit ? "Click to edit" : undefined}
+          onClick={canEdit ? startRewording : undefined}
+          onKeyDown={canEdit ? e => {
+            if ((e.key === "Enter" || e.key === " ") && !isComposing(e)) { e.preventDefault(); startRewording(); }
+          } : undefined}>{rewritten ?? learning.rule}</p>}
     {problem && !saving && <p className="learn-problem" role={error ? "alert" : undefined}>{error ? problem : `Not saved. ${problem}`}</p>}
     <div className="learn-actions">
-      <span className="learn-to">Save to</span>
-      {/* A narrow panel cuts the skill's name short, so the whole name is on hover. */}
-      <PreferenceSelect compact label="Skill to save this to" options={options} value={chosen} valueLabel={skillName ?? "Choose a skill"} title={skillName}
-        disabled={saving || busy} onChange={setSkillId} />
-      {/* The decisions keep together at the right, on the name's line or, where it is too narrow for both, under it. */}
+      <div className="learn-meta">
+        {/* A narrow panel cuts the skill's name short, so the whole name is on hover. */}
+        <PreferenceSelect compact label="Skill to save this to" options={options} value={chosen} valueLabel={skillName ?? "Choose a skill"} title={skillName}
+          disabled={saving || busy} onChange={setSkillId} />
+        {hasDetails && <>
+          <span className="learn-sep" aria-hidden="true">·</span>
+          <button type="button" className="learn-from" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(o => !o)}>
+            {detailsLabel}<Icon name="chevron" size={10} />
+          </button>
+        </>}
+      </div>
       <span className="learn-decide">{saving ? <span className="learn-saving working-text" role="status">Saving…</span> : <>
-        {/* Pressed while the rule is being reworded, Revise keeps the new wording. It holds the focus on the line until then. */}
-        <button ref={reviseButton} type="button" className="btn-quiet learn-revise" aria-pressed={editing} disabled={busy}
-          onMouseDown={e => { if (now.current.editing) e.preventDefault(); }}
-          onClick={() => editing ? reviseButton.current?.focus() : startRewording()}>Revise</button>
         {/* A skill that was deleted since isn't on offer: the dropdown asks for one, and Approve waits for it. */}
         <button type="button" className="btn-primary" disabled={busy || !options.some(o => o.value === chosen)}
           onClick={() => void decide(async () => {
@@ -240,5 +237,18 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
           onClick={() => void decide(async () => { await revised.current; await store().declineLearning(learning.id); })}><Icon name="x" size={12} /></button>
       </>}</span>
     </div>
+    {detailsOpen && hasDetails && <div className="learn-details">
+      {from && <ol className="learn-decisions" aria-label={`From ${from.decisions.length} ${from.what}`}>{from.decisions.map(d => {
+        const here = d.projectId === learning.projectId && !!onOpenDecision;
+        const at = d.time !== undefined ? clock(d.time) : "";
+        return <li key={d.id} className="learn-decision">
+          {at && (here ? <button type="button" className="learn-decision-time" title={`Open ${d.label} at ${at}`} onClick={() => onOpenDecision!(d)}>{at}</button>
+            : <span className="learn-decision-time" title={d.projectId === learning.projectId ? undefined : "In another video"}>{at}</span>)}
+          <span className="learn-decision-what">{d.label}{d.note && ` (“${d.note}”)`} · {DECIDED[d.decision]}</span>
+        </li>;
+      })}</ol>}
+      {hasSaid && <p className="learn-said" title={learning.said}><span className="learn-detail-label">You said:</span> “{learning.said}”</p>}
+      {replaces && <p className="learn-replaces" title={`Replaces ${replaces}`}><span className="learn-replaces-label">Replaces:</span> {replaces}</p>}
+    </div>}
   </li>;
 }

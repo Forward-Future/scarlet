@@ -12,6 +12,7 @@ import {
   ImportStyleGuideSoundRequest,
   SetStyleGuidePreviewBackdropRequest,
   StyleGuideFromGraphicRequest,
+  StyleGuideGraphic,
   StyleGuidePreviewRenderRequest,
   TaskStyleGuideDraft,
   UpdateStyleGuideRequest,
@@ -22,7 +23,7 @@ import { resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { serveOriginal } from "../files.js";
+import { contentTypeFor, serveOriginal } from "../files.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, mimeFor } from "../services/graphics.js";
 import {
@@ -290,6 +291,17 @@ export function styleGuideRoutes(ctx: Ctx) {
       }
       requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
       const guide = requireStyleGuide(target.styleGuideId);
+      const resolvedGraphics = body.graphics?.map(item => {
+        const existing = guide.graphics.find(g => g.id === item.id);
+        const merged = !item.assetId && !item.html?.trim() && existing
+          ? { ...item, ...(existing.assetId && { assetId: existing.assetId }), ...(existing.html && { html: existing.html }) }
+          : item;
+        const parsed = StyleGuideGraphic.safeParse(merged);
+        if (!parsed.success) {
+          throw badRequest("invalid_graphic", `Graphic "${item.name}" (${item.id}) needs an attached file (assetId) or HTML source (html).`);
+        }
+        return parsed.data;
+      });
       const saved = updateStyleGuide(
         ctx,
         c.var.user,
@@ -299,7 +311,7 @@ export function styleGuideRoutes(ctx: Ctx) {
           ...(body.instructions !== undefined && { instructions: body.instructions }),
           ...(body.captionStyle !== undefined && { captionStyle: body.captionStyle }),
           ...(body.transitions !== undefined && { transitions: body.transitions }),
-          ...(body.graphics !== undefined && { graphics: body.graphics }),
+          ...(resolvedGraphics !== undefined && { graphics: resolvedGraphics }),
           ...(body.sounds !== undefined && { sounds: body.sounds }),
           ...(body.colorLook !== undefined && { colorLook: body.colorLook }),
         },
@@ -429,7 +441,9 @@ export function styleGuideRoutes(ctx: Ctx) {
     requireStyleGuide(id);
     const found = await findStyleGuideAsset(ctx, id, c.req.param("assetId"));
     if (!found) throw notFound("style guide asset");
-    const contentType = found.asset.mime ?? "application/octet-stream";
+    const contentType = found.asset.mime && found.asset.mime !== "application/octet-stream"
+      ? found.asset.mime
+      : contentTypeFor(found.path);
     const active = /^image\/svg\+xml|^text\/html/i.test(contentType);
     return serveOriginal(c.req.raw, found.path, {
       contentType,

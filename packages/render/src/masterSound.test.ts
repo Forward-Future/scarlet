@@ -88,4 +88,96 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const file = await renderProgramAudio(project, { ...timeline, audioEffects: [{ type: "loudnorm", params: {}, enabled: true }] }, cache, { mediaRoot: dir });
     expect((await samples(file)).length / SR).toBeCloseTo(5.1, 1);
   }, 60_000);
+
+  it("measures track-level loudnorm once across the track without master audioEffects", async () => {
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.effects = [{ type: "loudnorm", params: { i: -16 }, enabled: true }];
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 6, 0)];
+    const { worst, error, exported } = await compare("track-loudnorm", timeline, 3, 5);
+    expect(worst).toBeLessThan(0.25);
+    expect(error).toBeLessThan(-30);
+    // One steady gain across the whole track: loud and quiet halves keep their original level ratio.
+    expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
+
+    // Track effects are pre-fader, so turning clip volume down still lowers the output instead of being undone.
+    const lowered = emptyTimeline(project.id);
+    lowered.tracks[1]!.effects = [{ type: "loudnorm", params: { i: -16 }, enabled: true }];
+    lowered.tracks[1]!.clips = [makeMediaClip("tone", 0, 6, 0, { volume: 0.25 })];
+    const cache = path.join(dir, "cache-track-loudnorm-lowered");
+    await fs.mkdir(cache, { recursive: true });
+    const quiet = await samples(await renderProgramAudio(project, lowered, cache, { mediaRoot: dir }));
+    expect(level(exported, 0.5 * SR, 2.5 * SR) - level(quiet, 0.5 * SR, 2.5 * SR)).toBeCloseTo(12, 0);
+  }, 60_000);
+
+  it("measures clip-level loudnorm across the full clip even when playback slices its quiet half", async () => {
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 6, 0, {
+      effects: [{ type: "loudnorm", params: { i: -16 }, enabled: true }],
+    })];
+    const { worst, error, exported } = await compare("clip-loudnorm", timeline, 3, 5);
+    expect(worst).toBeLessThan(0.25);
+    expect(error).toBeLessThan(-30);
+    expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
+  }, 60_000);
+
+  it("does not blast quiet crossfade slivers at jump-cut segment boundaries with track loudnorm", async () => {
+    // Each 1 s clip has -60 dB room-tone noise on its first/last 0.12 s and a -16 dB speech-level tone in the middle.
+    // Twenty clips with 2-frame (66.7 ms) overlapping crossfades force sectionMixes (>16 clips) to split right through
+    // a crossfade overlap, isolating a 66.7 ms room-tone sliver at the segment boundary.
+    const speech = path.join(dir, "speech-with-roomtone.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i",
+      `aevalsrc='if(between(t,0.12,0.88),0.15*sin(2*PI*300*t),0.001*sin(2*PI*1200*t+3*sin(2*PI*73*t)))':s=${SR}:d=1`, "-ac", "1", speech]);
+    const cutProject: Project = {
+      ...project,
+      media: [...project.media, { id: "speech", kind: "audio", name: "speech.wav", path: speech, duration: 1, hasAudio: true }],
+    };
+    const fade = 2 / 30;
+    const step = 1 - fade;
+    const timeline = emptyTimeline(cutProject.id);
+    timeline.tracks[1]!.effects = [{ type: "loudnorm", params: { i: -14, lra: 11, tp: -1 }, enabled: true }];
+    timeline.tracks[1]!.clips = Array.from({ length: 20 }, (_, i) =>
+      makeMediaClip("speech", 0, 1, i * step, {
+        audioFadeIn: i > 0 ? fade : 0,
+        audioFadeOut: i < 19 ? fade : 0,
+      }));
+    const withLimiter: Timeline = { ...timeline, audioEffects: [{ type: "limiter", params: { limitDb: -1 }, enabled: true }] };
+    const cache = path.join(dir, "cache-jump-cuts");
+    await fs.mkdir(cache, { recursive: true });
+    const exported = await samples(await renderProgramAudio(cutProject, withLimiter, cache, { mediaRoot: dir }));
+
+    // Every jump-cut crossfade must stay at quiet room-tone level — never pumped into a whoosh/pop burst.
+    for (let i = 1; i < 20; i++) {
+      const cutStart = Math.round((i * step) * SR);
+      const cutEnd = Math.round((i * step + fade) * SR);
+      let peak = 0;
+      for (let s = cutStart; s < cutEnd && s < exported.length; s++) peak = Math.max(peak, Math.abs(exported[s]!));
+      expect(peak, `jump cut #${i} at ${(i * step).toFixed(3)}s`).toBeLessThan(0.02);
+    }
+
+    // Playback segment straddling the 10 s boundary must also stay clean and match the export.
+    const played = path.join(dir, "jump-cut-section.mp4");
+    const segStart = 8, segEnd = 12;
+    await renderPlaybackSegment(cutProject, withLimiter, { start: segStart, end: segEnd }, cache, played, { mediaRoot: dir, hwaccel: "none", height: 90 });
+    const section = await samples(played);
+    const span = exported.subarray(segStart * SR, segEnd * SR);
+    expect(section.length).toBe(span.length);
+    const win = SR / 50;
+    let worst = 0;
+    for (let i = 0; i + win <= span.length; i += win) {
+      // Compare audible windows (above -50 dB) so codec quantization of room tone doesn't dominate.
+      if (level(span, i, i + win) > -50) worst = Math.max(worst, Math.abs(level(section, i, i + win) - level(span, i, i + win)));
+    }
+    expect(worst).toBeLessThan(0.25);
+  }, 60_000);
+
+  it("resolves track loudnorm before master loudnorm so playback and export agree", async () => {
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.effects = [{ type: "loudnorm", params: { i: -20 }, enabled: true }];
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 6, 0)];
+    const combined: Timeline = { ...timeline, audioEffects: [{ type: "loudnorm", params: { i: -14 }, enabled: true }] };
+    const { worst, error, exported } = await compare("track-and-master-loudnorm", combined, 3, 5);
+    expect(worst).toBeLessThan(0.25);
+    expect(error).toBeLessThan(-30);
+    expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
+  }, 60_000);
 });

@@ -5,12 +5,25 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { planSegments, sha256, stableStringify, timelineDuration } from "@scarlet/timeline";
-import type { Effect, MediaAsset, Project, Timeline, TimeRange } from "@scarlet/timeline";
+import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
 import { fnum, runFfmpeg, sampleCount } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
-import { audibleTimeline, masterSoundEffects, mixesSectionSound, sectionMixSpan, soundInputs, wholeVideo } from "./masterSound.js";
+import { clipPlacement } from "./graphTransform.js";
+import {
+  audibleTimeline,
+  clipLoudnessScope,
+  isAudibleClip,
+  isLoudnessEffect,
+  masterSoundEffects,
+  mixesSectionSound,
+  rangeUsesScopedLoudness,
+  sectionMixSpan,
+  soundInputs,
+  trackLoudnessScope,
+  wholeVideo,
+} from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
 import { concatFile, exportSegments, fileHasContent, publishSegment, renderBatch, segmentTimelines, withStagedFile, withTempDir } from "./segmentUtils.js";
@@ -150,39 +163,130 @@ export async function renderProgramAudio(project: Project, timeline: Timeline, c
 }
 
 /**
- * A playback section's sound as the whole video has it there, when the whole mix has sound effects: mixed from as far
- * before the section as they still hear and on as far as they look ahead (`sectionMixSpan`), through them, with what
- * is outside the section dropped, and loudness at the gain measured for the whole video. Lossless, the section's
- * samples exactly. Undefined when the section's own mix is the video's sound there (`mixesSectionSound`).
+ * A playback section's sound as the whole video has it there, when the whole mix has sound effects or a track/clip
+ * heard in the section has loudness: mixed from as far before the section as master effects still hear and on as far
+ * as they look ahead (`sectionMixSpan`), through them, with what is outside the section dropped, and loudness at the
+ * constant gain measured for the full video, track, or clip. Lossless, the section's samples exactly. Undefined when
+ * the section's own mix is the video's sound there.
  */
 export async function renderSectionSound(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, opts: RenderOptions): Promise<string | undefined> {
   const { sampleRate } = project.settings;
   const start = Math.round(range.start * sampleRate), end = Math.round(range.end * sampleRate);
-  if (!mixesSectionSound(masterSoundEffects(timeline), start, end, sampleRate)) return undefined;
+  const masterEffects = masterSoundEffects(timeline);
+  const masterMixes = masterEffects.length > 0 && mixesSectionSound(masterEffects, start, end, sampleRate);
   const media = new Map(project.media.map(asset => [asset.id, asset]));
-  const resolved = await resolveLoudness(project, timeline, cacheDir, opts);
-  const { from, to } = sectionMixSpan(start, end, masterSoundEffects(resolved), sampleRate);
-  const plan = audioMixPlan(project, audibleTimeline(resolved, media), { start: from / sampleRate, end: to / sampleRate }, cacheDir, "section", media,
+  const { from, to } = masterMixes ? sectionMixSpan(start, end, masterEffects, sampleRate) : { from: start, to: end };
+  const spanRange = { start: from / sampleRate, end: to / sampleRate };
+  const audible = audibleTimeline(timeline, media);
+  const scoped = rangeUsesScopedLoudness(project, audible, spanRange, masterEffects);
+  if (!masterMixes && !scoped) return undefined;
+  const resolved = await resolveLoudness(project, timeline, cacheDir, opts, masterEffects.some(isLoudnessEffect) ? undefined : spanRange);
+  const plan = audioMixPlan(project, audibleTimeline(resolved, media), spanRange, cacheDir, "section", media,
     undefined, { skip: start - from, samples: end - start });
   return mixAudio(project, plan, opts);
 }
 
-const isLoudness = (effect: Effect) => effect.enabled !== false && effect.type === "loudnorm";
+const isUnmeasuredLoudness = (effect: Effect) =>
+  isLoudnessEffect(effect) && !(typeof effect.params?.measured === "number" && Number.isFinite(effect.params.measured));
 
 /**
- * The timeline with each loudness on the whole mix given the integrated loudness of the sound that reaches it, measured
- * over the whole video (`measured`): it then plays as one gain wherever the video is rendered from. Measured once for
- * each version of the video's sound and kept in `cacheDir`.
+ * The timeline with each `loudnorm` (on a clip, on a track, or on the whole mix) given the integrated loudness of the
+ * sound that reaches it (`measured`): across the full clip for clip loudness, across all audible clips on the track
+ * for track loudness, and across the whole video for master loudness. It then plays as one constant gain wherever the
+ * video is rendered from, avoiding single-pass `loudnorm` pumping short cut-boundary slices. Measured once per sound
+ * version and cached in `cacheDir`.
  */
-export async function resolveLoudness(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions): Promise<Timeline> {
-  if (!timeline.audioEffects?.some(isLoudness)) return timeline;
-  const resolved: Effect[] = [];
-  for (const effect of timeline.audioEffects) {
-    resolved.push(isLoudness(effect)
-      ? { ...effect, params: { ...effect.params, measured: await measureLoudness(project, { ...timeline, audioEffects: [...resolved] }, cacheDir, opts) } }
-      : effect);
+export async function resolveLoudness(
+  project: Project,
+  timeline: Timeline,
+  cacheDir: string,
+  opts: RenderOptions,
+  activeRange?: TimeRange,
+): Promise<Timeline> {
+  const needsMaster = timeline.audioEffects?.some(isUnmeasuredLoudness) ?? false;
+  const needsScoped = timeline.tracks.some(track =>
+    track.kind !== "caption" && !track.muted && (
+      (track.effects?.some(isUnmeasuredLoudness) ?? false) ||
+      track.clips.some(clip => clip.kind === "media" && clip.enabled !== false && !clip.freezeFrame && clip.volume > 0 && clip.effects.some(isUnmeasuredLoudness))
+    ));
+  if (!needsMaster && !needsScoped) return timeline;
+
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  const eps = 0.5 / project.settings.sampleRate;
+  const clipFilter = activeRange && !needsMaster
+    ? (clip: Clip) => clipPlacement(clip, activeRange, eps) !== undefined
+    : () => true;
+
+  let changed = false;
+  const resolvedTracks: Track[] = [];
+  for (const track of timeline.tracks) {
+    if (track.kind === "caption" || track.muted) {
+      resolvedTracks.push(track);
+      continue;
+    }
+    const audibleClips = track.clips.filter((clip): clip is MediaClip => isAudibleClip(clip, media));
+    if (!audibleClips.length) {
+      resolvedTracks.push(track);
+      continue;
+    }
+    const trackRelevant = audibleClips.some(clipFilter);
+    const resolveTrackLoudness = trackRelevant && (track.effects?.some(isUnmeasuredLoudness) ?? false);
+    // Track loudness measures all audible clips on the track, so any clip loudness on that track must resolve first.
+    const resolveClipIf = resolveTrackLoudness ? () => true : clipFilter;
+
+    let clipsChanged = false;
+    const resolvedClips: Clip[] = [];
+    for (const clip of track.clips) {
+      if (!isAudibleClip(clip, media) || !resolveClipIf(clip) || !clip.effects.some(isUnmeasuredLoudness)) {
+        resolvedClips.push(clip);
+        continue;
+      }
+      const nextEffects: Effect[] = [];
+      for (const effect of clip.effects) {
+        if (!isUnmeasuredLoudness(effect)) {
+          nextEffects.push(effect);
+          continue;
+        }
+        const scope = clipLoudnessScope(timeline, track, clip, [...nextEffects]);
+        const measured = scope ? await measureLoudness(project, scope.timeline, cacheDir, opts, scope.range) : -70;
+        nextEffects.push({ ...effect, params: { ...effect.params, measured } });
+      }
+      clipsChanged = true;
+      resolvedClips.push({ ...clip, effects: nextEffects });
+    }
+
+    let nextTrack = clipsChanged ? { ...track, clips: resolvedClips } : track;
+    if (resolveTrackLoudness && nextTrack.effects) {
+      const trackAudibleClips = nextTrack.clips.filter((clip): clip is MediaClip => isAudibleClip(clip, media));
+      const nextTrackEffects: Effect[] = [];
+      for (const effect of nextTrack.effects) {
+        if (!isUnmeasuredLoudness(effect)) {
+          nextTrackEffects.push(effect);
+          continue;
+        }
+        const scope = trackLoudnessScope(project, timeline, nextTrack, trackAudibleClips, [...nextTrackEffects]);
+        const measured = scope ? await measureLoudness(project, scope.timeline, cacheDir, opts, scope.range) : -70;
+        nextTrackEffects.push({ ...effect, params: { ...effect.params, measured } });
+      }
+      nextTrack = { ...nextTrack, effects: nextTrackEffects };
+      changed = true;
+    } else if (clipsChanged) {
+      changed = true;
+    }
+    resolvedTracks.push(nextTrack);
   }
-  return { ...timeline, audioEffects: resolved };
+
+  let nextTimeline = changed ? { ...timeline, tracks: resolvedTracks } : timeline;
+  if (needsMaster && nextTimeline.audioEffects) {
+    const resolvedMaster: Effect[] = [];
+    for (const effect of nextTimeline.audioEffects) {
+      resolvedMaster.push(isUnmeasuredLoudness(effect)
+        ? { ...effect, params: { ...effect.params, measured: await measureLoudness(project, { ...nextTimeline, audioEffects: [...resolvedMaster] }, cacheDir, opts) } }
+        : effect);
+    }
+    nextTimeline = { ...nextTimeline, audioEffects: resolvedMaster };
+  }
+  return nextTimeline;
 }
 
 interface SharedMeasure {
@@ -194,14 +298,19 @@ interface SharedMeasure {
 const measuring = new Map<string, SharedMeasure>();
 
 /**
- * The integrated loudness (LUFS, BS.1770) of the whole video's sound through its effects on the whole mix. Sections
- * of playback asked for together wait on one measurement; it stops once none of them wants it.
+ * The integrated loudness (LUFS, BS.1770) of the sound in `range` through `timeline`'s effects. Sections of playback
+ * asked for together wait on one measurement; it stops once none of them wants it.
  */
-async function measureLoudness(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions): Promise<number> {
+async function measureLoudness(
+  project: Project,
+  timeline: Timeline,
+  cacheDir: string,
+  opts: RenderOptions,
+  range = wholeVideo(project, timeline),
+): Promise<number> {
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const audible = audibleTimeline(timeline, media);
-  const range = wholeVideo(project, timeline);
-  const duration = timelineDuration(timeline);
+  const duration = Math.max(timelineDuration(timeline), range.end);
   const { sampleRate, audioChannels } = project.settings;
   const effects = masterSoundEffects(timeline);
   const key = sha256(stableStringify(["loudness-1", sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
@@ -215,13 +324,16 @@ async function measureLoudness(project: Project, timeline: Timeline, cacheDir: s
   if (!job || job.controller.signal.aborted) {
     const controller = new AbortController();
     const created: SharedMeasure = { controller, waiting: 0, result: Promise.resolve(0) };
-    created.result = measure(project, audible, range, duration, effects, cacheDir, media, { ...opts, signal: controller.signal }).then(async lufs => {
-      await withStagedFile(file, "part.json", async staged => {
-        await fs.writeFile(staged, JSON.stringify({ lufs }));
-        await publishSegment(staged, file);
-      });
-      return lufs;
-    }).finally(() => { if (measuring.get(file) === created) measuring.delete(file); });
+    created.result = fs.mkdir(cacheDir, { recursive: true })
+      .then(() => measure(project, audible, range, duration, effects, cacheDir, media, { ...opts, signal: controller.signal }))
+      .then(async lufs => {
+        await withStagedFile(file, "part.json", async staged => {
+          await fs.writeFile(staged, JSON.stringify({ lufs }));
+          await publishSegment(staged, file);
+        });
+        return lufs;
+      })
+      .finally(() => { if (measuring.get(file) === created) measuring.delete(file); });
     measuring.set(file, job = created);
   }
   job.waiting++;
@@ -242,6 +354,7 @@ async function measureLoudness(project: Project, timeline: Timeline, cacheDir: s
 async function measure(project: Project, audible: Timeline, range: TimeRange, duration: number, effects: Effect[], cacheDir: string,
   media: Map<string, MediaAsset>, opts: RenderOptions): Promise<number> {
   const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
+  if (samples <= 0) return -70;
   // FFmpeg says the loudness it measured at the info level, when the sound ends.
   const loud = ["-loglevel", "info", "-nostats"];
   const ebur128 = "ebur128=framelog=quiet";
@@ -256,6 +369,7 @@ async function measure(project: Project, audible: Timeline, range: TimeRange, du
   } else {
     // The sections the export joins, mixed once for both.
     const mixes = sectionMixes(project, audible, duration, cacheDir, media);
+    if (!mixes.length) return -70;
     await mixSections(project, mixes, opts);
     stderr = await withTempDir(opts.tempDir, "scarlet-loudness-", async temp => {
       const list = path.join(temp, "sound.txt");

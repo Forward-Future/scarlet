@@ -73,17 +73,39 @@ pub fn claude_run_usage(st: &ClaudeState, model: Option<&str>) -> Option<AgentUs
         .map(|u| u.or_model(model))
 }
 
-pub async fn run_claude(opts: RunOptions) -> RunResult {
+/// Whether a pre-start failure indicates Claude Code's OS sandbox couldn't start (for example, Linux without bubblewrap).
+fn sandbox_unavailable_failure(stderr: &str, result: Option<&str>) -> bool {
+    let combined = format!("{stderr}\n{}", result.unwrap_or("")).to_ascii_lowercase();
+    combined.contains("sandbox") && ["unavailable", "bubblewrap", "bwrap", "socat", "not supported", "cannot start", "failed to start"]
+        .iter()
+        .any(|needle| combined.contains(needle))
+}
+
+pub async fn run_claude(mut opts: RunOptions) -> RunResult {
     let bin = match opts.resolve_bin("claude") {
         Ok(b) => b,
         Err(e) => return RunResult::failed(format!("{e:#}")),
     };
-    let tmp_dir = opts.cwd.join(CONTROL_DIR);
-    let mut cmd = build_claude_command(opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(), &opts.system_prompt, &opts.instruction, opts.resume_session.as_deref(), can_run_bare(&opts.env), opts.plan, opts.workspace.as_ref(), &opts.mcp, &bin, &tmp_dir);
-    // A run on Ollama, LM Studio or OpenRouter keeps to it whatever the editor's own Claude Code settings say.
-    if let Some(env) = super::providers::settings_env(&opts.agent, &opts.env) {
-        command::add_settings_env(&mut cmd, &env);
+    // Claude Code has no native OS sandbox on Windows; never expose an unsandboxed shell under `dontAsk`.
+    if cfg!(windows) && opts.workspace.is_some() {
+        opts.workspace = None;
+        if let Some(fetch) = opts.prompt_without_shell.clone() {
+            if let Some((system_prompt, instruction)) = fetch().await {
+                opts.system_prompt = system_prompt;
+                opts.instruction = instruction;
+            }
+        }
     }
+    let tmp_dir = opts.cwd.join(CONTROL_DIR);
+    let build_cmd = |o: &RunOptions| {
+        let mut cmd = build_claude_command(o.model.as_deref(), o.effort.as_deref(), o.service_tier.as_deref(), &o.system_prompt, &o.instruction, o.resume_session.as_deref(), can_run_bare(&o.env), o.plan, o.workspace.as_ref(), &o.mcp, &bin, &tmp_dir);
+        // A run on Ollama, LM Studio or OpenRouter keeps to it whatever the editor's own Claude Code settings say.
+        if let Some(env) = super::providers::settings_env(&o.agent, &o.env) {
+            command::add_settings_env(&mut cmd, &env);
+        }
+        cmd
+    };
+    let mut cmd = build_cmd(&opts);
     if let Err(e) = write_files(&cmd.files).await {
         return RunResult::failed(format!("{e:#}"));
     }
@@ -95,7 +117,7 @@ pub async fn run_claude(opts: RunOptions) -> RunResult {
         }
     }
 
-    for _ in 0..=COMPAT_FLAGS.len() {
+    for _ in 0..=(COMPAT_FLAGS.len() + 1) {
         let st = Arc::new(Mutex::new(ClaudeState::default()));
         let st2 = st.clone();
         let on_event = opts.on_event.clone();
@@ -134,6 +156,26 @@ pub async fn run_claude(opts: RunOptions) -> RunResult {
         }
         let mcp_failed = s.mcp_status.as_deref() == Some("failed");
         let ok = !mcp_failed && !s.result_is_error && (outcome.code == Some(0) || s.result.is_some());
+        if !ok && !s.started && !mcp_failed && opts.workspace.is_some() && sandbox_unavailable_failure(&outcome.stderr, s.result.as_deref()) {
+            log::warn!("claude sandbox unavailable; retrying without shell tools");
+            opts.workspace = None;
+            if let Some(fetch) = opts.prompt_without_shell.clone() {
+                if let Some((system_prompt, instruction)) = fetch().await {
+                    opts.system_prompt = system_prompt;
+                    opts.instruction = instruction;
+                }
+            }
+            cmd = build_cmd(&opts);
+            if let Some(known) = unsupported_flags_cache().lock().unwrap().get(&stamp).cloned() {
+                for flag in known {
+                    strip_compat_flag(&mut cmd.args, flag);
+                }
+            }
+            if let Err(e) = write_files(&cmd.files).await {
+                return RunResult::failed(format!("{e:#}"));
+            }
+            continue;
+        }
         if !ok && !s.started && !mcp_failed && !s.result_is_error {
             if let Some(flag) = unsupported_compat_flag(&outcome.stderr) {
                 if strip_compat_flag(&mut cmd.args, flag) {

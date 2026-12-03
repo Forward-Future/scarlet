@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
 import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
@@ -458,11 +458,22 @@ export function inspectionRoutes(ctx: Ctx) {
     const count = Math.ceil(length / WATCH_EDIT_PIECE - 1e-6);
     const pieceOf = (i: number) => snapRange({ start: i * WATCH_EDIT_PIECE, end: Math.min(length, (i + 1) * WATCH_EDIT_PIECE) }, fps);
     const group = `${project.id}-${timeline.version}-${project.settings.width}x${project.settings.height}`;
-    const drawPiece = (i: number) => (out: string) => ctx.track(ctx.render.renderRange(inputs, windowOf(pieceOf(i)), pieceOf(i), out, {
-      mediaRoot: ctx.paths.media(project.id), lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)],
-      chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
-      pictureSource: asset => copyOf(asset),
-    }), project.id);
+    let resolvedTimeline: Promise<Timeline> | undefined;
+    const timelineForPieces = () => resolvedTimeline ??= hasLoudnessEffects(timeline)
+      ? resolveLoudness(inputs, timeline, ctx.paths.segments(project.id), { mediaRoot, lutRoots: ctx.paths.lutRoots, signal })
+          .catch(error => { if (signal?.aborted) throw error; return timeline; })
+      : Promise.resolve(timeline);
+    const drawPiece = (i: number) => async (out: string) => {
+      const piece = pieceOf(i);
+      const source = await timelineForPieces();
+      const windowed: Timeline = { ...source, tracks: source.tracks.map(track =>
+        ({ ...track, clips: track.clips.filter(c => c.timelineIn < piece.end + 1 && clipEnd(c) > piece.start - 1) })) };
+      return ctx.track(ctx.render.renderRange(inputs, windowed, piece, out, {
+        mediaRoot: ctx.paths.media(project.id), lutRoots: ctx.paths.lutRoots, fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)],
+        chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
+        pictureSource: asset => copyOf(asset),
+      }), project.id);
+    };
     const first = Math.min(count - 1, Math.floor(snapped.start / WATCH_EDIT_PIECE + 1e-6));
     const last = Math.max(first, Math.min(count - 1, Math.ceil(snapped.end / WATCH_EDIT_PIECE - 1e-6) - 1));
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);

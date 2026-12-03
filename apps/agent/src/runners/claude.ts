@@ -25,6 +25,19 @@ const CLAUDE_WORKSPACE_ALLOWED = [...CLAUDE_WORKSPACE_TOOLS, "WebFetch(domain:*)
  * marked `anthropic/alwaysLoad` (`ALWAYS_LOADED_TOOLS` in the MCP server) is sent whole from the start.
  */
 const CLAUDE_TOOL_SEARCH = "ToolSearch";
+/** Credential stores and Scarlet's own data directories that a sandboxed shell must never read. */
+export const CLAUDE_SENSITIVE_DENY_READ = [
+  "~/.ssh",
+  "~/.aws",
+  "~/.gnupg",
+  "~/.kube",
+  "~/.codex",
+  "~/.config/gh",
+  "~/.netrc",
+  "~/.npmrc",
+  "~/Library/Application Support/com.forwardfuture.scarlet/data",
+  "~/.local/share/com.forwardfuture.scarlet/data",
+] as const;
 const PLAN_READS = new Set(["TaskList", "TaskGet", "TodoRead"]);
 const STEP_STATE: Record<string, PlanStep["state"]> = { pending: "pending", in_progress: "in_progress", completed: "done" };
 
@@ -297,13 +310,13 @@ export function buildClaudeCommand(
   // A request's agent has Claude Code's own shell, file and web tools beside Scarlet's. Its shell runs in Claude Code's
   // sandbox, writing only in the task folder; it reaches any web address (`WebFetch(domain:*)` opens the sandbox's
   // proxy to every host), and reads nothing outside the task folder but the programs its links point at. The control
-  // files, which hold Scarlet's token, are closed to every tool. Where the sandbox can't start (native Windows, a Linux
-  // without bubblewrap) the run goes on without it, as before.
+  // files (which hold Scarlet's token) and local credential stores are closed to every tool. When the shell is enabled,
+  // `failIfUnavailable` refuses silent fallback to an unsandboxed shell (the runner retries without shell tools).
   // A shell's `curl` was refused every host until the sandbox's own list named them all (2026-11-21).
   const sandbox = ws
-    ? { enabled: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+    ? { enabled: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true, failIfUnavailable: true,
         network: { allowedDomains: ["*"] },
-        filesystem: { denyRead: [tmpDir], ...(ws.readDirs.length && { allowRead: ws.readDirs }) } }
+        filesystem: { denyRead: [tmpDir, ...CLAUDE_SENSITIVE_DENY_READ], ...(ws.readDirs.length && { allowRead: ws.readDirs }) } }
     : { enabled: true, allowUnsandboxedCommands: false };
   const control = `//${tmpDir.replace(/\\/g, "/").replace(/^\/+/, "")}/**`;
   const permissions = ws ? { blockReadsOutsideWorkingDirectories: true, allow: ["WebFetch(domain:*)"], deny: [`Read(${control})`, `Edit(${control})`] } : undefined;
@@ -407,13 +420,25 @@ export function stripClaudeCompatFlag(args: string[], flag: string): boolean {
   return args.length < before;
 }
 
+function sandboxUnavailableFailure(stderr: string, result?: string): boolean {
+  const combined = `${stderr}\n${result ?? ""}`.toLowerCase();
+  return combined.includes("sandbox") && ["unavailable", "bubblewrap", "bwrap", "socat", "not supported", "cannot start", "failed to start"]
+    .some(needle => combined.includes(needle));
+}
+
 export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> {
   // Scarlet's own variables stay out of the run, so its shell never holds the token.
-  const env = workspaceEnv(opts.env ?? process.env, opts.workspace);
-  const bin = await resolveCli("claude", opts.bin, env);
-  const tmpDir = join(opts.cwd, CONTROL_DIR);
+  let runOpts = opts;
+  // Claude Code has no native OS sandbox on Windows; never expose an unsandboxed shell under `dontAsk`.
+  if (process.platform === "win32" && runOpts.workspace) {
+    const told = await runOpts.promptWithoutShell?.().catch(() => undefined);
+    runOpts = { ...runOpts, workspace: undefined, ...(told && { systemPrompt: told.systemPrompt, instruction: told.instruction }) };
+  }
+  const env = workspaceEnv(runOpts.env ?? process.env, runOpts.workspace);
+  const bin = await resolveCli("claude", runOpts.bin, env);
+  const tmpDir = join(runOpts.cwd, CONTROL_DIR);
   await mkdir(tmpDir, { recursive: true });
-  const cmd = buildClaudeCommand(opts, bin, tmpDir, claudeCanRunBare(env));
+  let cmd = buildClaudeCommand(runOpts, bin, tmpDir, claudeCanRunBare(env));
   for (const [p, content] of Object.entries(cmd.files)) await writePrivateFile(p, content);
 
   // Avoid nested-session refusal when the host itself runs under Claude Code.
@@ -423,36 +448,36 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
 
   const stamp = await binaryStamp(cmd.file);
   const known = unsupportedClaudeFlags.get(stamp);
-  const runLog = runnerLog(opts, "claude");
+  const runLog = runnerLog(runOpts, "claude");
   if (known) {
     for (const flag of known) stripClaudeCompatFlag(cmd.args, flag);
     if (known.size) runLog(`runs without ${[...known].join(", ")}: this version refused them before`);
   }
 
-  for (let attempt = 0; attempt <= CLAUDE_COMPAT_FLAGS.length; attempt++) {
+  for (let attempt = 0; attempt <= CLAUDE_COMPAT_FLAGS.length + 1; attempt++) {
     const st = newClaudeState();
-    const reportUsage = createUsageReporter(opts.onUsage, opts.model);
+    const reportUsage = createUsageReporter(runOpts.onUsage, runOpts.model);
     // Lines that weren't one JSON object: passed on as they are, and counted here for the host's log.
     let notJson = 0;
     const handle = spawnLines(cmd.file, cmd.args, {
-      cwd: opts.cwd,
+      cwd: runOpts.cwd,
       env,
       stdin: cmd.stdin,
-      signal: opts.signal,
-      timeoutMs: opts.timeoutMs,
-      stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
-      log: opts.log,
-      task: opts.task,
+      signal: runOpts.signal,
+      timeoutMs: runOpts.timeoutMs,
+      stallMs: runOpts.stallMs ?? DEFAULT_STALL_MS,
+      log: runOpts.log,
+      task: runOpts.task,
       onLine: (line) => {
         const events = parseClaudeLine(line, st);
         if (events.length === 1 && events[0]!.type === "log" && events[0]!.text === line) notJson++;
         for (const ev of events) {
           // A resume that finds no session falls back to a fresh run. Keep its error out of the task log.
-          if (opts.resumeSession && !st.started && ev.type === "error") continue;
-          opts.onEvent(ev);
+          if (runOpts.resumeSession && !st.started && ev.type === "error") continue;
+          runOpts.onEvent(ev);
         }
         // The run's tokens so far, each time they grow, as the other runners and the desktop host report them.
-        reportUsage(claudeRunUsage(st, opts.model));
+        reportUsage(claudeRunUsage(st, runOpts.model));
         if (st.shouldStop) {
           st.shouldStop = false;
           // The question is posted, or there are no tools; stop the agent instead of letting it ramble.
@@ -462,11 +487,21 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
     });
     const outcome = await handle.done;
     if (notJson) runLog(`wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
-    const session = { sessionId: st.sessionId ?? (st.started ? opts.resumeSession : undefined), usage: claudeRunUsage(st, opts.model) };
+    const session = { sessionId: st.sessionId ?? (st.started ? runOpts.resumeSession : undefined), usage: claudeRunUsage(st, runOpts.model) };
     const early = earlyResult(st, outcome, session);
     if (early) return early;
     const mcpFailed = st.mcpStatus === "failed";
     const ok = !mcpFailed && !st.resultIsError && (outcome.code === 0 || st.result !== undefined);
+    if (!ok && !st.started && !mcpFailed && runOpts.workspace && sandboxUnavailableFailure(outcome.stderr, st.result)) {
+      runLog("sandbox unavailable; trying again without shell tools");
+      const told = await runOpts.promptWithoutShell?.().catch(() => undefined);
+      runOpts = { ...runOpts, workspace: undefined, ...(told && { systemPrompt: told.systemPrompt, instruction: told.instruction }) };
+      cmd = buildClaudeCommand(runOpts, bin, tmpDir, claudeCanRunBare(env));
+      const cachedFlags = unsupportedClaudeFlags.get(stamp);
+      if (cachedFlags) for (const flag of cachedFlags) stripClaudeCompatFlag(cmd.args, flag);
+      for (const [p, content] of Object.entries(cmd.files)) await writePrivateFile(p, content);
+      continue;
+    }
     if (!ok && !st.started && !mcpFailed && !st.resultIsError) {
       const flag = unsupportedClaudeCompatFlag(outcome.stderr);
       if (flag && stripClaudeCompatFlag(cmd.args, flag)) {
@@ -485,7 +520,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
       summary: st.result || tailSummary(st.texts),
       error: ok ? undefined : mcpFailed ? MCP_FAILED : st.resultIsError ? st.result : exitError("claude", outcome),
       exitCode: outcome.code,
-      resumeFailed: !ok && !!opts.resumeSession && !st.started || undefined,
+      resumeFailed: !ok && !!runOpts.resumeSession && !st.started || undefined,
       ...session,
     };
   }

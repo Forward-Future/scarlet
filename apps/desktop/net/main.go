@@ -75,7 +75,30 @@ type Status struct {
 	Peers   []Peer `json:"peers"`
 }
 
+// validateControlURL restricts custom coordination server overrides (used only by tests) to loopback addresses,
+// preventing environment injection from redirecting a user's tailnet identity to a remote control server.
+func validateControlURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("SCARLET_NET_CONTROL_URL must be an http(s) loopback URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return errors.New("SCARLET_NET_CONTROL_URL must target a loopback address")
+}
+
 func Start(cfg Config) (*Node, error) {
+	if err := validateControlURL(cfg.ControlURL); err != nil {
+		return nil, err
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
@@ -106,7 +129,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	out := Status{State: st.BackendState, AuthURL: st.AuthURL, Peers: []Peer{}}
-	if st.Self == nil || st.BackendState != "Running" {
+	if st.Self == nil || st.BackendState != "Running" || st.Self.UserID == 0 {
 		return out, nil
 	}
 	user := st.Self.UserID
@@ -200,21 +223,29 @@ func (n *Node) serve() {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "Scarlet isn't answering", http.StatusBadGateway) },
 	}
-	http.Serve(n.ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Del("X-Scarlet-Net")
-		r.Header.Del("X-Scarlet-Computer")
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		who, err := n.lc.WhoIs(ctx, r.RemoteAddr)
-		self, serr := n.lc.StatusWithoutPeers(ctx)
-		cancel()
-		if err != nil || serr != nil || who.Node == nil || self.Self == nil || who.Node.User != self.Self.UserID ||
-			!who.Node.Hostinfo.Valid() || !strings.HasPrefix(strings.ToLower(who.Node.Hostinfo.Hostname()), Prefix) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		r.Header.Set("X-Scarlet-Computer", string(who.Node.StableID))
-		proxy.ServeHTTP(w, r)
-	}))
+	srv := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Del("X-Scarlet-Net")
+			r.Header.Del("X-Scarlet-Computer")
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			who, err := n.lc.WhoIs(ctx, r.RemoteAddr)
+			self, serr := n.lc.StatusWithoutPeers(ctx)
+			cancel()
+			if err != nil || serr != nil || who.Node == nil || self.Self == nil ||
+				self.Self.UserID == 0 || who.Node.User != self.Self.UserID ||
+				who.Node.StableID == "" ||
+				(!who.Node.KeyExpiry.IsZero() && who.Node.KeyExpiry.Before(time.Now())) ||
+				!who.Node.Hostinfo.Valid() || !strings.HasPrefix(strings.ToLower(who.Node.Hostinfo.Hostname()), Prefix) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			r.Header.Set("X-Scarlet-Computer", string(who.Node.StableID))
+			proxy.ServeHTTP(w, r)
+		}),
+	}
+	srv.Serve(n.ln)
 }
 
 func pipe(a, b net.Conn) {
@@ -314,7 +345,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	go http.Serve(api, node.Handler())
+	apiServer := &http.Server{
+		Handler:           node.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	go apiServer.Serve(api)
 	json.NewEncoder(os.Stdout).Encode(map[string]int{"port": api.Addr().(*net.TCPAddr).Port})
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)

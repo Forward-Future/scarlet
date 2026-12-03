@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { ScarletApiError, type TrashedProject } from "@scarlet/shared";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, errorMessage } from "../../lib/client";
+import { activeDevice, api, errorMessage } from "../../lib/client";
+import { reconnectDevice } from "../../lib/linkedDevices";
 import { useHotkeys } from "../../lib/hotkeys";
 import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
 import { player } from "../../lib/player";
-import { leaveProject } from "../../lib/realtime";
+import { leaveProject, reconnectRealtime } from "../../lib/realtime";
 import { rememberPlace, rememberProject } from "../../lib/updatePlace";
 import { resumeImports } from "../media/UploadDropzone";
 import { usePlayerStore } from "../../stores/player";
@@ -160,7 +161,13 @@ export function ProjectLayout() {
   if (waiting) return startup.done ? withDragStrip(<Loading label={waiting} />) : <BootSplash />;
   startup.done = true;
   if (trashedProject?.id === id) return withDragStrip(<TrashedProjectView key={id} project={trashedProject} />);
-  if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined} onRetry={() => void load(id)} /></div>);
+  // A project on another computer that couldn't be reached offers Reconnect: it tries that computer now, then opens it.
+  const reopen = () => {
+    if (!activeDevice) { void load(id); return; }
+    void reconnectDevice(activeDevice).catch(() => undefined).then(() => { reconnectRealtime(); return load(id); });
+  };
+  if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined}
+    onRetry={reopen} retryLabel={activeDevice ? "Reconnect" : "Retry"} /></div>);
   if (needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);
 
   return (

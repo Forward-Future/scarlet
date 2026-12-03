@@ -142,7 +142,7 @@ export function graphicRoutes(ctx: Ctx) {
     const url = await publicWebAddress(body.url);
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
     const shot = await ctx.track(capturePage({ url, width: body.width ?? 1280, height: body.height ?? 800, fullPage: body.fullPage,
-      chromePath: findChrome(undefined, ctx.options.env ?? process.env), signal }), project.id).catch((error: Error) => {
+      publicOnly: true, chromePath: findChrome(undefined, ctx.options.env ?? process.env), signal }), project.id).catch((error: Error) => {
       if (error.name === "AbortError") throw error;
       throw new HttpError(502, "capture_failed", error.message);
     });

@@ -129,9 +129,9 @@ const NOT_FEATURES = new Set([
   "POST /changes/:x/cut-assessments", "POST /projects/:x/changes/:x/cut-assessments", "POST /notes/:x/reply",
   "POST /projects/:x/notes/:x/reply", "POST /tasks/:x/question", "POST /projects/:x/tasks/:x/question",
   "POST /tasks/:x/events", "POST /projects/:x/tasks/:x/events", "POST /tasks/:x/usage", "POST /projects/:x/tasks/:x/usage",
-  // Your other computers (routes/devices.ts): signing in and out, staying awake for them, the link's own plumbing, and
-  // moves between computers.
-  "POST /sign-in", "POST /sign-out", "PUT /stay-awake", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
+  // Your other computers (routes/devices.ts): signing in and out, reconnecting, staying awake for them, the link's own
+  // plumbing, and moves between computers.
+  "POST /sign-in", "POST /sign-out", "POST /reconnect", "PUT /stay-awake", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
 ]);
 
 it("counts every request that changes something, unless it is listed as not an editor's choice", () => {

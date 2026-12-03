@@ -25,6 +25,11 @@ export function deviceRoutes(ctx:Ctx) {
   r.put("/stay-awake", async c => c.json(await devices(ctx).setStayAwake((await jsonBody(c, z.object({ on: z.boolean() }))).on)));
   r.get("/keep-awake", c => c.json({ awake: devices(ctx).keepAwake() }));
   r.delete("/peers/:id", async c => c.json(await devices(ctx).remove(DeviceId.parse(c.req.param("id")))));
+  // Reconnect on an offline computer (or one of its projects): try it now. With no id, every computer this one knows.
+  r.post("/reconnect", async c => {
+    const { id } = await jsonBody(c, z.object({ id: DeviceId.optional() }));
+    return c.json(await devices(ctx).reconnect(id));
+  });
   r.get("/projects", async c => c.json({devices:await devices(ctx).catalogs()}));
   r.get("/progress/:id", c => c.json({fraction:progress.get(c.req.param("id")) ?? 0}));
   r.post("/exports/:peer", async c => {

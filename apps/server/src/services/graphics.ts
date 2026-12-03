@@ -9,8 +9,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame } from "@scarlet/render";
-import type { GraphicRenderRequest, GraphicRenderResponse, SaveStyleGuideRequest, TaskAttachment, User } from "@scarlet/shared";
+import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame } from "@scarlet/render";
+import {
+  instantiateGraphicTemplate,
+  type GraphicRenderRequest,
+  type GraphicRenderResponse,
+  type SaveStyleGuideRequest,
+  type StyleGuideGraphic,
+  type StyleGuideRecord,
+  type TaskAttachment,
+  type User,
+} from "@scarlet/shared";
 import { newId, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -217,11 +226,17 @@ export async function adoptLinkedFiles(html: string, folder: string, roots: stri
     let file = linkedFile(link);
     // A path with a literal `%` that decoding read as an escape is the file as written.
     if (file && !(await stat(file).catch(() => null))?.isFile() && !/^file:/i.test(link) && resolve(link) !== file) file = resolve(link);
-    if (!file || !roots.some(root => inside(root, file!))) continue;
-    if (!(await stat(file).catch(() => null))?.isFile()) continue;
-    const name = `${createHash("sha256").update(file).digest("hex").slice(0, 8)}-${basename(file)}`;
+    if (!file) continue;
+    let verified: string | undefined;
+    for (const root of roots) {
+      if (!inside(root, file)) continue;
+      verified = await fileInDirectoryAsync(root, relative(root, file));
+      if (verified) break;
+    }
+    if (!verified) continue;
+    const name = `${createHash("sha256").update(verified).digest("hex").slice(0, 8)}-${basename(verified)}`;
     await mkdir(join(folder, "linked"), { recursive: true });
-    await cp(file, join(folder, "linked", name));
+    await cp(verified, join(folder, "linked", name));
     copies.set(link, `linked/${encodeURIComponent(name)}`);
   }
   if (!copies.size) return html;
@@ -335,24 +350,188 @@ function graphicLane(ctx: Ctx): GraphicLane {
   return lane;
 }
 
+/** Resolve a saved library style guide and one of its HTML graphics by id or case-insensitive name. */
+function resolveStyleGuideHtmlGraphic(
+  ctx: Ctx,
+  styleGuideRef: string,
+  graphicRef: string,
+): { guide: StyleGuideRecord; graphic: StyleGuideGraphic } {
+  const trimmedGuide = styleGuideRef.trim();
+  const slug = trimmedGuide.replace(/^@+/, "");
+  const guide = ctx.repos.styleGuides.get(trimmedGuide)
+    ?? ctx.repos.styleGuides.select("LOWER(name) = LOWER(?)", [slug])[0];
+  if (!guide) throw notFound(`style guide ${quote(styleGuideRef)}`);
+  const trimmedGraphic = graphicRef.trim();
+  const graphic = guide.graphics.find(g => g.id === trimmedGraphic)
+    ?? guide.graphics.find(g => g.name.toLowerCase() === trimmedGraphic.toLowerCase());
+  if (!graphic) {
+    const known = guide.graphics.map(g => `${g.id} ("${g.name}")`).join(", ");
+    throw notFound(`graphic ${quote(graphicRef)} in @${guide.name}${known ? ` (available: ${known})` : ""}`);
+  }
+  if (!graphic.html?.trim()) {
+    throw badRequest(
+      "asset_graphic",
+      `"${graphic.name}" in @${guide.name} is a file asset, not an HTML graphic template. Import it with style_guide_media_import(styleGuideId="${guide.id}", graphicId="${graphic.id}").`,
+    );
+  }
+  return { guide, graphic };
+}
+
+/** Deterministic content hash of a graphic's resolved page, adopted/uploaded assets, dimensions, fps, and duration. */
+async function computeGraphicRenderHash(
+  folder: string,
+  html: string,
+  params: { width: number; height: number; scale: number; fps: number; duration: number },
+): Promise<string> {
+  const hash = createHash("sha256");
+  hash.update("scarlet-graphic-v1\0");
+  hash.update(JSON.stringify(params));
+  hash.update("\0");
+  hash.update(html);
+  const files = (await listFiles(folder)).filter(f => f !== "index.html").sort();
+  for (const rel of files) {
+    hash.update("\0file:");
+    hash.update(rel);
+    hash.update("\0");
+    hash.update(await readFile(join(folder, rel)));
+  }
+  return hash.digest("hex");
+}
+
+/** Measure coverage and optional preview check pictures over the edit for a rendered graphic artifact. */
+async function collectGraphicChecks(
+  ctx: Ctx,
+  project: Project,
+  artifact: string,
+  o: GraphicRenderRequest,
+  dims: { width: number; height: number; fps: number; duration: number },
+  taskId: string | undefined,
+  signal: AbortSignal,
+) {
+  const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps))
+    .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
+  const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
+  let checkAt: number | undefined;
+  let pictures: Array<Buffer | undefined> = [];
+  if (o.pictures) {
+    const timeline = project.head ? resolveTimeline(ctx, project, "head") : null;
+    checkAt = timeline && o.checkAt !== undefined ? o.checkAt : undefined;
+    const size = { width: 960, height: Math.round(960 * dims.height / dims.width) };
+    // The check goes on without the picture; the log says why it came back without one.
+    const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
+      ctx.log(`[graphics] check-picture-failed stage=${stage} task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
+    pictures = await Promise.all(checkTimes.map(async t => {
+      let background: Buffer | null = null;
+      if (timeline && checkAt !== undefined) {
+        const at = checkAt + t;
+        const range = { start: at, end: at + 1 / project.settings.fps };
+        const root = ctx.paths.media(project.id);
+        const lutRoots = ctx.paths.lutRoots;
+        const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
+        background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
+          .catch((error: unknown) => {
+            if (!signal.aborted) ctx.log(`[graphics] check-picture-fallback stage=background task=${taskId ? logId(taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
+            return renderTimelineFrame(project, timeline, range, root, signal, 960, { lutRoots, fontDirs });
+          }).catch((error: unknown) => {
+            if (!signal.aborted) checkPictureFailed("background", t, error);
+            return null;
+          });
+      }
+      return graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
+        if (!signal.aborted) checkPictureFailed("overlay", t, error);
+        return undefined;
+      });
+    }));
+  }
+  const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
+  return { checkTimes, coverage, checkAt, checks };
+}
+
 /**
  * Draw a graphic and add it to the project's media as a graphic with alpha. A graphic whose page asks for a font that
  * isn't there is drawn for the checks and not added: the editor decides between adding the font and a fallback.
+ * When `styleGuideId` + `graphicId` are provided, the saved HTML template is instantiated server-side with `fields`
+ * and/or `replacements` so the caller never has to resend or redraw the template HTML from scratch.
  */
 export async function renderProjectGraphic(ctx: Ctx, project: Project, input: GraphicInput, user: User | null, checkAttempt: () => void, signal: AbortSignal): Promise<GraphicRenderResponse> {
   const o = input.options;
+  const hasStyleRef = Boolean(o.styleGuideId || o.graphicId);
+  if (hasStyleRef && (!o.styleGuideId || !o.graphicId)) {
+    throw badRequest("incomplete_style_graphic", "Provide both styleGuideId and graphicId to render a saved style graphic.");
+  }
+  if (hasStyleRef && input.html !== undefined) {
+    throw badRequest("conflicting_source", "Provide either html or styleGuideId + graphicId, not both.");
+  }
+  if (hasStyleRef && o.basedOn) {
+    throw badRequest("conflicting_source", "Provide either basedOn or styleGuideId + graphicId, not both.");
+  }
+
   const based = o.basedOn ? graphicMedia(ctx, project.id, o.basedOn) : undefined;
-  if (input.html === undefined) throw badRequest("missing_page", "Send the graphic's page as html.");
+  const fromStyle = hasStyleRef ? resolveStyleGuideHtmlGraphic(ctx, o.styleGuideId!, o.graphicId!) : undefined;
 
   const fps = o.fps ?? project.settings.fps;
-  // A revision is laid out at its page's size unless asked otherwise: the page was written for it.
+  // A revision or style template is laid out at its own page size unless asked otherwise: the page was written for it.
   const basedPage = based && (based.media.graphic?.page ?? (based.media.width && based.media.height ? { width: based.media.width, height: based.media.height } : undefined));
-  const width = o.width ?? basedPage?.width ?? project.settings.width, height = o.height ?? basedPage?.height ?? project.settings.height;
+  const templatePage = fromStyle?.graphic.width && fromStyle?.graphic.height
+    ? { width: fromStyle.graphic.width, height: fromStyle.graphic.height }
+    : undefined;
+  const width = o.width ?? templatePage?.width ?? basedPage?.width ?? project.settings.width;
+  const height = o.height ?? templatePage?.height ?? basedPage?.height ?? project.settings.height;
   // The page is drawn at the video's resolution, however many pixels it is laid out in: a page laid out at 1920×1080
   // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
   const scale = Math.max(1, Math.min(project.settings.width / width, project.settings.height / height));
-  const duration = o.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
+  const duration = o.duration ?? fromStyle?.graphic.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
+
+  let resolvedHtml: string;
+  if (fromStyle) {
+    const instantiated = instantiateGraphicTemplate(fromStyle.graphic.html!, {
+      fields: o.fields,
+      replacements: o.replacements,
+      duration,
+      title: o.name,
+    });
+    if (instantiated.unknownFields.length) {
+      const valid = instantiated.slots.map(s => s.name).join(", ");
+      throw badRequest(
+        "unknown_graphic_fields",
+        `Unknown field(s) ${instantiated.unknownFields.map(quote).join(", ")} for "${fromStyle.graphic.name}". ${valid ? `Available slots: ${valid}.` : "This template has no named slots; use replacements instead."}`,
+      );
+    }
+    if (instantiated.unmatchedReplacements.length) {
+      throw badRequest(
+        "unmatched_replacements",
+        `Replacement text not found in "${fromStyle.graphic.name}": ${instantiated.unmatchedReplacements.map(quote).join(", ")}.`,
+      );
+    }
+    resolvedHtml = instantiated.html;
+  } else if (input.html !== undefined) {
+    resolvedHtml = input.html;
+  } else if (based && (o.fields || o.replacements)) {
+    const baseHtml = await readFile(based.page, "utf8").catch(() => { throw notFound("graphic page"); });
+    const instantiated = instantiateGraphicTemplate(baseHtml, {
+      fields: o.fields,
+      replacements: o.replacements,
+      duration,
+      title: o.name,
+    });
+    if (instantiated.unknownFields.length) {
+      const valid = instantiated.slots.map(s => s.name).join(", ");
+      throw badRequest(
+        "unknown_graphic_fields",
+        `Unknown field(s) ${instantiated.unknownFields.map(quote).join(", ")} for "${based.media.name}". ${valid ? `Available slots: ${valid}.` : "This graphic has no named slots; use replacements or html instead."}`,
+      );
+    }
+    if (instantiated.unmatchedReplacements.length) {
+      throw badRequest(
+        "unmatched_replacements",
+        `Replacement text not found in "${based.media.name}": ${instantiated.unmatchedReplacements.map(quote).join(", ")}.`,
+      );
+    }
+    resolvedHtml = instantiated.html;
+  } else {
+    throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
+  }
 
   return graphicLane(ctx).run(signal, async () => {
     ctx.paths.ensureProject(project.id);
@@ -368,51 +547,49 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
     try {
       if (based) await copyFiles(dirname(based.page), folder);
       await writeAssets(folder, input.assets);
-      const html = await adoptLinkedFiles(input.html!, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary]);
+      const html = await adoptLinkedFiles(resolvedHtml, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary]);
+      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration }) : undefined;
+
+      // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
+      if (renderHash) {
+        const existing = ctx.repos.projects.listMedia(project.id).find(
+          m => m.kind === "graphic" && m.status !== "ingesting" && m.status !== "failed" && m.graphic?.renderHash === renderHash,
+        );
+        if (existing?.graphic?.source) {
+          const existingArtifact = resolve(ctx.paths.media(project.id), existing.path);
+          const existingPage = resolve(ctx.paths.project(project.id), existing.graphic.source);
+          const [artStat, pageStat] = await Promise.all([
+            stat(existingArtifact).catch(() => null),
+            stat(existingPage).catch(() => null),
+          ]);
+          if (artStat?.isFile() && pageStat?.isFile()) {
+            const { checkAt, checks } = await collectGraphicChecks(ctx, project, existingArtifact, o, { width, height, fps, duration }, input.taskId, signal);
+            ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
+            return {
+              missingFonts: [],
+              problems: [],
+              checks,
+              ...(checkAt !== undefined && { checkAt }),
+              width, height, fps, duration,
+              renderMs: 0,
+              reused: true,
+              media: existing,
+              source: existingPage,
+            };
+          }
+        }
+      }
+
       const page = join(folder, "index.html");
       await writeFile(page, html);
 
       const drawn = await renderGraphic({ htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal });
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
-      const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(duration, fps)).map(t => Math.min(t, Math.max(0, duration - 1 / fps)));
-      const coverage = await graphicCoverage(artifact, checkTimes, { width, height }, { signal });
-      let checkAt: number | undefined;
-      let pictures: Array<Buffer | undefined> = [];
-      if (o.pictures) {
-        const timeline = project.head ? resolveTimeline(ctx, project, "head") : null;
-        checkAt = timeline && o.checkAt !== undefined ? o.checkAt : undefined;
-        const size = { width: 960, height: Math.round(960 * height / width) };
-        // The check goes on without the picture; the log says why it came back without one.
-        const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>
-          ctx.log(`[graphics] check-picture-failed stage=${stage} task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} at=${at.toFixed(2)} ${errorMessage(error).slice(0, 200)}`);
-        pictures = await Promise.all(checkTimes.map(async t => {
-          let background: Buffer | null = null;
-          if (timeline && checkAt !== undefined) {
-            const at = checkAt + t;
-            const range = { start: at, end: at + 1 / project.settings.fps };
-            const root = ctx.paths.media(project.id);
-            const lutRoots = ctx.paths.lutRoots;
-            const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
-            background = await renderTimelineFrame(project, timeline, range, root, signal, 960, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs })
-              .catch((error: unknown) => {
-                if (!signal.aborted) ctx.log(`[graphics] check-picture-fallback stage=background task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} at=${t.toFixed(2)} preview pictures failed, drawn from the originals: ${clip(errorMessage(error))}`);
-                return renderTimelineFrame(project, timeline, range, root, signal, 960, { lutRoots, fontDirs });
-              }).catch((error: unknown) => {
-                if (!signal.aborted) checkPictureFailed("background", t, error);
-                return null;
-              });
-          }
-          return graphicOver(artifact, t, background, size, { signal }).catch((error: unknown) => {
-            if (!signal.aborted) checkPictureFailed("overlay", t, error);
-            return undefined;
-          });
-        }));
-      }
-      const checks = coverage.map(({ time, box }, i) => ({ time, box, ...(pictures[i] && { jpeg: pictures[i]!.toString("base64") }) }));
+      const { checkTimes, coverage, checkAt, checks } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: drawn.problems, checks, ...(checkAt !== undefined && { checkAt }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
-      const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
+      const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (drawn.missingFonts.length) {
         ctx.log(`[graphics] graphic-not-added ${drawnLine} missing-fonts=${drawn.missingFonts.length}: the editor chooses a font`);
         return base;
@@ -441,7 +618,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       }
 
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
-      const name = o.name ?? "Graphic";
+      const name = o.name ?? fromStyle?.graphic.name ?? "Graphic";
       const ext = `.${format}`;
       const mediaName = name.replace(/\.(?:mov|mp4|png)$/i, "") + ext;
       const hash = await ctx.render.hashFile(artifact, undefined, signal);
@@ -453,6 +630,8 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       });
       const graphic = {
         source,
+        ...(renderHash && { renderHash }),
+        ...(fromStyle && { styleGuideId: fromStyle.guide.id, graphicId: fromStyle.graphic.id }),
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),

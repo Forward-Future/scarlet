@@ -1,6 +1,6 @@
 ---
 name: matt-talking-head
-description: "End-to-end edit for talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, dialogue sound optimization, framed screen demos, active-style B-roll and motion graphics, camera punch-ins, and stepped wipe transitions."
+description: "End-to-end edit for talking-head videos in Scarlet: a tight dialogue pass acting on recorded notes to the editor, automatic sponsor segue placement, dialogue sound optimization, framed screen demos, active-style B-roll and motion graphics, camera punch-ins, and stepped wipe transitions."
 category: Examples
 ---
 
@@ -8,11 +8,12 @@ category: Examples
 
 A bare `/matt-talking-head` edits the entire video end to end in the active style, chaining each pass in this order:
 1. /dialogue-pass (settle takes, repeats, silences, and notes to the editor first).
-2. Dialogue sound (/clean-up-audio, then /even-levels, plus /music-under-speech if a music bed is present).
-3. Synchronized screen demos (/frame-screen).
-4. B-roll, editorial cards, and motion graphics (/b-roll, /motion-graphics, and /split-edits in the active style).
-5. Camera punch-ins (/punch-in) on the remaining uninterrupted full-screen camera stretches.
-6. Transitions and polish (/transitions with a stepped wipe and swoosh on sponsor returns and major section breaks, plus /color-match when the active style has a saved color look or multiple cameras need matching).
+2. Sponsor segue placement (/sponsor-segue — if a sponsor segue was recorded, move it from the end or pick-up into the most organic spot in the first ~50% of the video leading into the integration).
+3. Dialogue sound (/clean-up-audio, then /even-levels, plus /music-under-speech if a music bed is present).
+4. Synchronized screen demos (/frame-screen).
+5. B-roll, editorial cards, and motion graphics (/b-roll, /motion-graphics, and /split-edits in the active style).
+6. Camera punch-ins (/punch-in) on the remaining uninterrupted full-screen camera stretches.
+7. Transitions and polish (/transitions with a stepped wipe and swoosh on sponsor returns and major section breaks, plus /color-match when the active style has a saved color look or multiple cameras need matching).
 
 Each section below calls the skill it builds on and states what changes; where they differ, this style wins. If I name a single pass, source, selection, or cut (for example, “just dialogue” or “only B-roll”), work only on that. Keep an existing edit’s composition and sync. For separate camera, screen, and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice, and screen action stay lined up.
 
@@ -22,7 +23,7 @@ Keep the delivery meant for the viewer. If the wording of two takes is the same 
 
 Never keep muttered or off-energy dialogue — a line said low, under my breath, or much quieter than the speech around it, whether I am cueing an edit, thinking out loud, or trailing into a note to the editor. Cut it, and if a full-voice take of those words exists earlier or later in the recording, splice in the full-voice take instead (reordering if needed) rather than settling for a muttered one in forward order.
 
-When two identical words side by side could be a stumble or could both belong, and the delivery doesn't make it clear, bring it to me for review with the full phrase and the word you would remove. The same goes for a rephrase or a restart: when you can't tell whether I meant it, stage its cut for my review instead of keeping it.
+Keep deliberate repetition for emphasis — including rhetorical questions (“But why? Why…”), callbacks, and restating a point to land it — without flagging it for review. When two identical words side by side could be an accidental stumble or could both belong, and the delivery doesn’t make it clear, bring it to me for review with the full phrase and the word you would remove. Only stage a rephrase or a restart for my review when it genuinely looks like an accidental stumble rather than deliberate emphasis.
 
 ## Notes to the editor
 
@@ -52,6 +53,10 @@ A silence of two seconds or more that you would keep in full goes to me for revi
 
 Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Bring my voice in the moment the picture cuts: about two frames from the cut to my voice, whether the line starts a sentence, carries one on or opens a new topic, and right on the first sound of a word that starts softly. Where the screen plays across the cut and shows a result that needs a longer look, hold it before my voice; on camera, keep only a breath that is part of how I say the line. Keep my timing where my voice already enters naturally. Protect the first consonant and the release of the outgoing word through the crossfade.
 
+## Sponsor segue
+
+/sponsor-segue right after the dialogue pass and before audio cleanup, screen framing, B-roll, and punch-ins. If I recorded a sponsor segue (usually at the end of the recording after the outro, after brainstorming the tie-in), move the clean take into the most organic, seamless spot within the first ~50% of the video — as close to 50% as possible — leading straight into the sponsor integration clip (or leaving a To do right after the segue if the integration clip isn’t in Media yet). If the video has no sponsor segue, skip this step cleanly.
+
 ## Dialogue sound
 
 /clean-up-audio, then /even-levels, on my dialogue mic once the dialogue cuts are in. A bare `/matt-talking-head` isn't finished until both are done, with these changes:
@@ -73,7 +78,7 @@ Watch the framed demo back as it plays before you finish, so a frame that jumps 
 /b-roll, /motion-graphics, and /split-edits in the active style, run as part of every bare `/matt-talking-head` edit after screen demos are framed and before camera punch-ins, with these changes:
 
 - **Build directly — do not stop at To-dos.** Override /b-roll’s “First, describe / make nothing” step. Directly source, render, and place B-roll, editorial cards, motion graphics, and tactile SFX across the cut timeline. Leave a To do only when something genuinely cannot be captured from the web or drawn (such as proprietary footage not in Media or a custom clip that must be recorded separately).
-- **Use the active style’s editorial card templates for tweets, posts, and articles.** Read saved templates via `style_guide_get`, swap in the real author, publication, date, URL, topic ticker words, body copy, and highlight timing, and render via `graphic_render` (falling back to clean high-contrast editorial cards when no style is active). Rotate across the four dynamic framings instead of repeating one back-to-back:
+- **Use the active style’s editorial card templates for tweets, posts, and articles.** Whenever the active style has saved tweet/article Graphics templates, instantiate them directly with `graphic_render` by passing `styleGuideId`, `graphicId`, `duration`, and `fields` (filling the template's listed slots — author, publication, dateline, tag, kicker, headline, byline, excerpt, highlight, footer, ticker, and highlight timing — never redrawing or copying the template HTML from scratch). Fall back to custom clean high-contrast editorial cards only when no style template applies. Rotate across the four dynamic framings instead of repeating one back-to-back:
   - **Side-rail card:** shift my camera left (`timeline_framing` `align: "left"`) beside a slow-scrolling right rail, overlapping the card across the seam.
   - **2/3–1/3 split card:** keep my camera large on the left (`[0, 0, 66.7, 100]` via `faces` + `timeline_framing` `region`) beside a 1/3 slow-scrolling graphic column on the right (`[66.7, 0, 100, 100]`).
   - **Full-screen editorial stage:** full-bleed slow-scrolling backdrop with a centered card and live line-by-line highlight sweep for longer quotes, decisive article excerpts, or a clean visual reset.

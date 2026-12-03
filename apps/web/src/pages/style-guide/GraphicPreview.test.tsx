@@ -232,3 +232,23 @@ it("wraps bare HTML fragments cleanly in buildGraphicPreviewDocument", () => {
   expect(doc).toContain(`<div class="card">Lower third</div>`);
   expect(doc).toContain('"token":"sp_test"');
 });
+
+it("injects CSP into the real <head> even when comments or raw-text tags contain spoofed <head> markers", () => {
+  const doc = buildGraphicPreviewDocument({
+    html: `<!-- <head> --><!doctype html><html><head><title><head></title></head><body><div>Safe</div><!-- </body> --></body></html>`,
+    duration: 4,
+    mode: "loop",
+    reducedMotion: false,
+    token: "sp_csp",
+  });
+  const commentEnd = doc.indexOf("-->");
+  const realHead = doc.indexOf("<head>", commentEnd);
+  const cspAt = doc.indexOf('http-equiv="Content-Security-Policy"');
+  expect(realHead).toBeGreaterThan(commentEnd);
+  expect(cspAt).toBeGreaterThan(realHead);
+  expect(doc.slice(0, commentEnd)).not.toContain("Content-Security-Policy");
+  // Driver script lands before the real closing </body>, not inside the trailing comment.
+  const realBodyClose = doc.lastIndexOf("</body>");
+  expect(doc.indexOf('"token":"sp_csp"')).toBeGreaterThan(doc.indexOf("<!-- </body> -->") + "<!-- </body> -->".length);
+  expect(doc.indexOf('"token":"sp_csp"')).toBeLessThan(realBodyClose);
+});

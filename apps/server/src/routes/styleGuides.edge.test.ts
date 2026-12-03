@@ -295,6 +295,17 @@ describe("style guide files over HTTP", () => {
     const raw = await api("GET", `/style-guides/${guide.id}/assets/sga_raw`);
     expect(raw.headers.get("content-type")).toBe("application/octet-stream");
 
+    // An audio asset stored with a generic octet-stream MIME still serves inline by file extension so playback works.
+    const { asset: genericAudio } = await (await api(
+      "POST",
+      `/style-guides/${guide.id}/assets`,
+      fileForm(new Uint8Array([0xff, 0xfb, 0x90, 0x00]), "swoosh.mp3", "application/octet-stream"),
+    )).json() as { asset: StyleGuideAsset };
+    const audioRes = await api("GET", `/style-guides/${guide.id}/assets/${genericAudio.id}`);
+    expect(audioRes.status).toBe(200);
+    expect(audioRes.headers.get("content-type")).toBe("audio/mpeg");
+    expect(audioRes.headers.get("content-disposition")).toBeNull();
+
     expect((await api("GET", `/style-guides/${guide.id}/assets/sga_none`)).status).toBe(404);
     expect((await api("DELETE", `/style-guides/${guide.id}/assets/sga_none`)).status).toBe(404);
     expect((await api("POST", `/style-guides/${guide.id}/assets/sga_none/read`, {})).status).toBe(404);

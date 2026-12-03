@@ -7,11 +7,12 @@ import * as client from "../lib/client";
 import { api } from "../lib/client";
 import * as desktopModule from "../lib/desktop";
 import { desktop } from "../lib/desktop";
+import * as linkedDevices from "../lib/linkedDevices";
 import { dropTargets } from "../lib/dropTargets";
 import { pendingImports } from "../lib/pendingImports";
 import * as upload from "../lib/upload";
 import { createProject } from "@scarlet/timeline";
-import type { ProjectSummary } from "@scarlet/shared";
+import type { DeviceProjects, LinkedDevicesView, ProjectSummary } from "@scarlet/shared";
 import { buildDb, PRJ } from "../lib/mock/fixtures";
 import { useProjectStore } from "../stores/project";
 import { useUiStore } from "../stores/ui";
@@ -842,6 +843,91 @@ it("keeps a fixed top window drag strip above the scrolling projects list and we
   } finally {
     await act(() => root.unmount());
     container.remove();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides the devices dropdown and per-project device labels unless multiple devices are set up, and resets the filter when peers leave", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const localProject = { ...db.summaries[PRJ]!, id: "prj_local", name: "Local cut", poster: null };
+  const studioProject = { ...db.summaries[PRJ]!, id: "prj_studio", name: "Studio cut", poster: null };
+  const macbook = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
+  const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
+  let deviceState: { view: LinkedDevicesView | null; peers: DeviceProjects[] } = {
+    view: { state: "off", device: macbook, peers: [] },
+    peers: [],
+  };
+  vi.spyOn(linkedDevices, "useDeviceList").mockImplementation(() => ({
+    ...deviceState,
+    refresh: vi.fn(),
+    error: "",
+  }));
+  vi.spyOn(linkedDevices, "useProjectMoves").mockReturnValue({ moves: [], reload: vi.fn() });
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [localProject] });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  useProjectStore.setState({ list: [localProject], listStatus: "ready" });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const renderPage = () => act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+  try {
+    // Signed out (single device): no devices dropdown and no device label on projects.
+    await renderPage();
+    expect(container.querySelector(".device-filter")).toBeNull();
+    expect(container.querySelectorAll(".device-pill")).toHaveLength(0);
+
+    // Signed in on only one computer (0 peers): still hidden in both list and grid views.
+    deviceState = { view: { state: "on", account: "editor@example.com", device: macbook, peers: [] }, peers: [] };
+    await renderPage();
+    expect(container.querySelector(".device-filter")).toBeNull();
+    expect(container.querySelectorAll(".device-pill")).toHaveLength(0);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Grid view"]')!.click());
+    expect(container.querySelector(".device-filter")).toBeNull();
+    expect(container.querySelectorAll(".device-pill")).toHaveLength(0);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="List view"]')!.click());
+
+    // Multiple devices linked: shows dropdown and device label on every project.
+    deviceState = {
+      view: { state: "on", account: "editor@example.com", device: macbook, peers: [{ ...studio, online: true, projects: 1 }] },
+      peers: [{ ...studio, online: true, projects: [studioProject] }],
+    };
+    await renderPage();
+    expect(container.querySelector(".device-filter")).not.toBeNull();
+    expect([...container.querySelectorAll(".device-pill")].map(el => el.textContent)).toEqual(["MacBook Pro", "Mac Studio"]);
+
+    // Filter to the remote device, then remove it: dropdown and pills disappear and local projects stay visible.
+    const trigger = container.querySelector<HTMLButtonElement>(".device-filter button")!;
+    await act(async () => trigger.click());
+    const studioOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent?.trim() === "Mac Studio")!;
+    await act(async () => studioOption.click());
+    expect([...container.querySelectorAll(".project-caption h2")].map(el => el.textContent)).toEqual(["Studio cut"]);
+
+    deviceState = { view: { state: "on", account: "editor@example.com", device: macbook, peers: [] }, peers: [] };
+    await renderPage();
+    expect(container.querySelector(".device-filter")).toBeNull();
+    expect(container.querySelectorAll(".device-pill")).toHaveLength(0);
+    expect([...container.querySelectorAll(".project-caption h2")].map(el => el.textContent)).toEqual(["Local cut"]);
+    expect(container.textContent).not.toContain("No projects on this device");
+
+    // Empty library with multiple devices linked: dropdown stays hidden when there are no projects to filter.
+    deviceState = {
+      view: { state: "on", account: "editor@example.com", device: macbook, peers: [{ ...studio, online: true, projects: 0 }] },
+      peers: [{ ...studio, online: true, projects: [] }],
+    };
+    await act(async () => {
+      useProjectStore.setState({ list: [], listStatus: "ready" });
+      root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>);
+    });
+    expect(container.querySelector(".device-filter")).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    localStorage.removeItem("scarlet.projectView");
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

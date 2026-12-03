@@ -132,7 +132,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
           <Field label="Project name" htmlFor="np-name">
             <input id="np-name" className="field" value={name} disabled={busy} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
-          {homes.length>1 && <Field label="Save on" htmlFor="np-home"><PreferenceSelect id="np-home" value={home} disabled={busy}
+          {homes.length>1 && <Field label="Work from" htmlFor="np-home"><PreferenceSelect id="np-home" value={home} disabled={busy}
             options={homes.map((d,i)=>({value:d.id,label:i?d.name:"This device"}))} onChange={id=>{setHome(id);try{localStorage.setItem("scarlet.newProjectDevice",id);}catch{}}} /></Field>}
           <fieldset>
             <legend className="label">Files</legend>

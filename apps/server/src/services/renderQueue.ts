@@ -697,7 +697,7 @@ export class RenderQueue {
             rmSync(output, { force: true });
             return false;
           });
-        if (!assembled) await this.ctx.render.renderRange(project, timeline, range, output, opts);
+        if (!assembled) await this.ctx.render.renderRange(project, timeline, range, output, { ...opts, loudnessCacheDir: this.ctx.paths.segments(project.id) });
       }
       if (signal.aborted) return;
       if (queuedKey) {

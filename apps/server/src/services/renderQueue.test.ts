@@ -189,6 +189,36 @@ it("names a playback window by the sound elsewhere only when the whole mix has s
   expect(key(saved(0.5, limiter), { start: 18, end: 20 })).not.toBe(key(saved(1, limiter), { start: 18, end: 20 }));
 });
 
+it("hands a playback section the whole timeline and keys it by the full track when a track has loudnorm", async () => {
+  const { ctx } = workspace;
+  for (const id of ["later", "other"]) ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: id, path: id + ".mp4", duration: 30 }, "ready");
+  const base = (opts: { laterIn?: number; laterVolume?: number; otherVolume?: number; trackLoudnorm?: boolean }) => {
+    const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }]);
+    timeline.tracks[0]!.clips.push(makeMediaClip("later", opts.laterIn ?? 0, (opts.laterIn ?? 0) + 5, 20, { volume: opts.laterVolume ?? 1 }));
+    if (opts.trackLoudnorm !== false) timeline.tracks[0]!.effects = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+    timeline.tracks[1]!.clips.push(makeMediaClip("other", 0, 5, 20, { volume: opts.otherVolume ?? 1 }));
+    return storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  };
+
+  // Playback receives the full timeline and all sources even with no master audioEffects.
+  const v = base({});
+  const render = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  ctx.renders.request({ ...section(), version: v, kind: "playback", quality: "preview", range: { start: 2, end: 4 } });
+  await settle();
+  const [inputs, whole] = render.mock.calls[0]!;
+  expect(inputs.media.map(m => m.id).sort()).toEqual(["camera", "later", "other"]);
+  expect(whole.tracks[0]!.clips.map(c => c.kind === "media" && c.mediaId)).toEqual(["camera", "later"]);
+
+  // Keying: editing a distant clip on the loudnorm track changes [2, 4]'s key; editing a clip on another track or
+  // changing post-fader volume (>0) on a distant clip does not; muting a distant clip on the track (volume 0) does.
+  const key = (ver: string, range = { start: 2, end: 4 }) =>
+    computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, { projectId: project.id, version: ver, kind: "playback", quality: "preview", range });
+  expect(key(v)).not.toBe(key(base({ laterIn: 5 })));
+  expect(key(v)).toBe(key(base({ otherVolume: 0.25 })));
+  expect(key(v)).toBe(key(base({ laterVolume: 0.5 })));
+  expect(key(v)).not.toBe(key(base({ laterVolume: 0 })));
+});
+
 it("refreshes playback, previews and exports after a track’s color look is replaced", () => {
   const { ctx } = workspace;
   mkdirSync(ctx.paths.luts, { recursive: true });

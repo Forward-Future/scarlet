@@ -360,9 +360,11 @@ export function renderRoutes(ctx: Ctx) {
       throw badRequest("bad_frames", `Choose increasing frames within the preview. Beyond a 60-second window, choose up to ${FILMSTRIP_SEEK_BATCH} at once.`);
     }
     const layout = c.req.query("layout") === "source-aspect" ? "source-aspect" : "16:9";
+    const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
+    if (!file) throw notFound("version preview");
     const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout]);
     return requestFrame(c.req.raw, render.projectId, key, false, "private, max-age=31536000, immutable",
-      signal => extractFilmstrip(join(ctx.paths.renders(render.projectId), render.path!), samples, fps, signal, layout));
+      signal => extractFilmstrip(file, samples, fps, signal, layout));
   });
 
   r.get("/renders/:renderId/file", async (c) => {
@@ -372,7 +374,9 @@ export function renderRoutes(ctx: Ctx) {
       return playbackFile(c.req.raw, render);
     }
     if (render.state !== "done" || !render.path) throw notFound("render file (not finished)");
-    return serveFile(c.req.raw, join(ctx.paths.renders(render.projectId), render.path), { cacheControl: "private, max-age=31536000, immutable" });
+    const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
+    if (!file) throw notFound("render file (not finished)");
+    return serveFile(c.req.raw, file, { cacheControl: "private, max-age=31536000, immutable" });
   });
 
   r.get("/projects/:id/renders", async (c) => {

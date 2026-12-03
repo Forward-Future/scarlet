@@ -8,6 +8,9 @@ import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
   dbToLinearGain,
+  extractGraphicSlots,
+  GraphicFieldValue,
+  GraphicReplacement,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   styleGuideEditTarget,
@@ -73,12 +76,16 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "graphic_render",
-    `Draw a motion graphic from a web page and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). Send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp — keep the background transparent for overlays over A-cam footage, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. Scarlet keeps the page with the graphic too: to revise one, read it with graphic_get, change it and render again with basedOn, which carries its files over, then point the clip at the new mediaId (updateClip). For a different length, render it again with the new duration: a graphic's clip at another speed skips or repeats its frames, so its motion stutters. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt" : ""}. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
+    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). Whenever an active style already has a saved HTML graphic (such as a tweet, post, article, split, or PiP card), instantiate it directly by passing styleGuideId, graphicId, and fields (matching its listed slots, e.g. ticker, publication, dateline, tag, headline, excerpt, highlight, footerLeft, footerRight — pass "" or [] to hide optional slots) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, stepped corners, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp — keep the background transparent for overlays over A-cam footage, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields/replacements or read it with graphic_get, change it, and render again with basedOn, then point the clip at the new mediaId (updateClip). For a different length, render it again with the new duration: a graphic's clip at another speed skips or repeats its frames, so its motion stutters. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt" : ""}. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
     {
-      html: z.string().min(1).max(500_000).optional().describe("The page, a complete HTML document"),
+      styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
+      graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
+      fields: z.record(GraphicFieldValue).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd; pass \"\" or [] to hide an optional slot"),
+      replacements: z.array(GraphicReplacement).max(60).optional().describe("Exact text replacements applied server-side on styleGuideId/graphicId (or basedOn) when a custom template has no named slots"),
+      html: z.string().min(1).max(500_000).optional().describe("Custom complete HTML document (omit when using styleGuideId + graphicId)"),
       ...(deps.caps.files ? { path: z.string().optional().describe("Or an HTML file in the task artifact directory") } : {}),
       basedOn: z.string().optional().describe("mediaId of the graphic this revises"),
-      duration: z.number().positive().max(600).optional().describe("Seconds; default the revised graphic's"),
+      duration: z.number().positive().max(600).optional().describe("Seconds; defaults to the saved style graphic's or revised graphic's duration"),
       width: z.number().int().positive().max(8192).optional(),
       height: z.number().int().positive().max(8192).optional(),
       fps: z.number().positive().max(120).optional(),
@@ -87,14 +94,21 @@ export function registerGraphics(deps: GraphicsDeps) {
       checkTimes: z.array(z.number().nonnegative()).max(6).optional().describe("Seconds into the graphic to check (include key beat transitions as well as holds); default three spread through it"),
     },
     async (args) => {
-      const { html, basedOn, duration, width, height, fps, name, checkAt, checkTimes } = args;
+      const { styleGuideId, graphicId, fields, replacements, html, basedOn, duration, width, height, fps, name, checkAt, checkTimes } = args;
       const path = (args as { path?: string }).path;
       if (html !== undefined && path !== undefined) return errorText("Send html or path, not both.");
+      if ((styleGuideId && !graphicId) || (!styleGuideId && graphicId)) {
+        return errorText("Pass both styleGuideId and graphicId to instantiate a saved style graphic.");
+      }
+      if (styleGuideId && (html !== undefined || path !== undefined || basedOn !== undefined)) {
+        return errorText("Pass styleGuideId + graphicId without html, path, or basedOn.");
+      }
       const page = path ? await pageFromArtifact(path) : undefined;
       const context = deps.task?.context;
       const playhead = context && !context.mediaId ? context.time : undefined;
       const fd = new FormData();
       fd.append("options", JSON.stringify({
+        styleGuideId, graphicId, fields, replacements,
         basedOn, duration, width, height, fps, name, checkTimes,
         checkAt: checkAt ?? playhead ?? 0, pictures: deps.caps.images,
         provenance: { name: deps.author.name, model: deps.author.model },
@@ -107,6 +121,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       const checks = result.checks.map(({ jpeg: _jpeg, ...c }) => c);
       const summary = {
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
+        ...(result.reused && { reused: true }),
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
         ...(result.missingFonts.length && { missingFonts: result.missingFonts, ...(result.installedFonts && { installedFonts: result.installedFonts }),
           next: "Not added. A font the editor named: ask them whether they will add its file or which installed font to use. A font you chose: use an installed one." }),
@@ -206,12 +221,29 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_get",
-    "Read the editor's library style guides (visual graphics rules, caption style, preferred transitions, reusable graphics/stings/overlays/intros/outros, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide in full, or omit both to list all guides and starter sounds.",
+    "Read the editor's library style guides (visual graphics rules, caption style, preferred transitions, reusable graphics with their editable slots, sound effects with mix levels, and saved camera color look / LUT) plus the built-in starter sound effects catalog. Pass styleGuideId or name (without @) to inspect one guide (omitting raw graphic HTML by default so the response stays compact — render saved HTML graphics directly with graphic_render using styleGuideId, graphicId, and fields), pass graphicId as well to inspect one graphic's raw html in full, or omit all arguments to list all guides and starter sounds.",
     {
-      styleGuideId: z.string().optional().describe("Style guide id to read in full"),
-      name: z.string().optional().describe("Style guide slug (with or without leading @) to read in full"),
+      styleGuideId: z.string().optional().describe("Style guide id to read"),
+      name: z.string().optional().describe("Style guide slug (with or without leading @) to read"),
+      graphicId: z.string().optional().describe("Optional graphic id (or name) inside styleGuideId/name to inspect its raw html and slots in full"),
+      includeHtml: z.boolean().optional().describe("Include raw html on every graphic in the guide (default false — keeps tool output compact)"),
     },
-    async ({ styleGuideId, name }) => {
+    async ({ styleGuideId, name, graphicId, includeHtml }) => {
+      const formatGraphicSummary = (gr: StyleGuideRecord["graphics"][number], withHtml: boolean) => {
+        const { html, ...rest } = gr;
+        const hasHtml = Boolean(html?.trim());
+        const slots = hasHtml ? extractGraphicSlots(html!) : undefined;
+        return {
+          ...rest,
+          ...(gr.volumeDb !== undefined && { volume: dbToLinearGain(gr.volumeDb) }),
+          ...(hasHtml && {
+            hasHtml: true,
+            htmlChars: html!.length,
+            ...(slots?.length && { slots }),
+            ...(withHtml && { html }),
+          }),
+        };
+      };
       const formatGuide = (g: StyleGuideRecord) => {
         const lutAsset = g.colorLook?.lutAssetId ? g.assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
         return {
@@ -222,10 +254,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           instructions: g.instructions,
           ...(g.captionStyle && Object.keys(g.captionStyle).length && { captionStyle: g.captionStyle }),
           transitions: g.transitions,
-          graphics: g.graphics.map(gr => ({
-            ...gr,
-            ...(gr.volumeDb !== undefined && { volume: dbToLinearGain(gr.volumeDb) }),
-          })),
+          graphics: g.graphics.map(gr => formatGraphicSummary(gr, Boolean(includeHtml))),
           sounds: g.sounds.map(s => ({ ...s, volume: dbToLinearGain(s.volumeDb) })),
           ...(g.colorLook && {
             colorLook: {
@@ -236,17 +265,41 @@ export function registerGraphics(deps: GraphicsDeps) {
           assets: g.assets,
         };
       };
-      if (styleGuideId) {
-        const { styleGuide } = await client.styleGuide(styleGuideId);
-        return json({ styleGuide: formatGuide(styleGuide), builtInSounds: BUILT_IN_STYLE_SOUNDS.map(({ waveform: _w, ...s }) => s) });
+      const resolveGuide = async (): Promise<StyleGuideRecord | undefined> => {
+        if (styleGuideId) {
+          const { styleGuide } = await client.styleGuide(styleGuideId);
+          return styleGuide;
+        }
+        if (name) {
+          const { styleGuides } = await client.styleGuides();
+          const needle = name.replace(/^@+/, "").toLowerCase();
+          return styleGuides.find(g => g.name.toLowerCase() === needle);
+        }
+        return undefined;
+      };
+      if (graphicId && !styleGuideId && !name) {
+        return errorText("Pass styleGuideId or name alongside graphicId.");
       }
-      const { styleGuides } = await client.styleGuides();
-      if (name) {
-        const needle = name.replace(/^@+/, "").toLowerCase();
-        const found = styleGuides.find(g => g.name.toLowerCase() === needle);
-        if (!found) return errorText(`No style guide named "@${needle}" was found.`);
+      if (styleGuideId || name) {
+        const found = await resolveGuide();
+        if (!found) return errorText(`No style guide named "@${(name ?? styleGuideId ?? "").replace(/^@+/, "").toLowerCase()}" was found.`);
+        if (graphicId) {
+          const needle = graphicId.trim().toLowerCase();
+          const gr = found.graphics.find(item => item.id === graphicId.trim())
+            ?? found.graphics.find(item => item.name.toLowerCase() === needle);
+          if (!gr) {
+            const known = found.graphics.map(item => `${item.id} ("${item.name}")`).join(", ");
+            return errorText(`No graphic "${graphicId}" was found in @${found.name}.${known ? ` Available: ${known}.` : ""}`);
+          }
+          return json({
+            styleGuideId: found.id,
+            styleGuideName: found.name,
+            graphic: formatGraphicSummary(gr, true),
+          });
+        }
         return json({ styleGuide: formatGuide(found), builtInSounds: BUILT_IN_STYLE_SOUNDS.map(({ waveform: _w, ...s }) => s) });
       }
+      const { styleGuides } = await client.styleGuides();
       return json({
         styleGuides: styleGuides.map(g => ({
           id: g.id,
@@ -294,7 +347,7 @@ export function registerGraphics(deps: GraphicsDeps) {
 
   tool(
     "style_guide_media_import",
-    "Import a reusable graphic, sting, overlay, intro/outro clip, or sound effect from a style guide (or a built-in starter sound) into this project's media library so it can be placed on the timeline with timeline_propose (addClip). Deduplicates automatically if the same file is already in the project. For a sting transition, place the returned mediaId on a video track above the join (centered over the cut; its own audio plays at the returned volume unless muted). For an HTML graphic whose words change per video, read its html with style_guide_get and render it with graphic_render instead. Returns mediaId, mediaKind, graphicKind, name, duration, width, height, hasAlpha, hasAudio, volumeDb, volume, placement, and usageRule.",
+    "Import a reusable graphic, sting, overlay, intro/outro clip, static HTML graphic (editableText false), or sound effect from a style guide (or a built-in starter sound) into this project's media library so it can be placed on the timeline with timeline_propose (addClip). Deduplicates automatically if the same file or static HTML graphic is already in the project. For a sting transition, place the returned mediaId on a video track above the join (centered over the cut; its own audio plays at the returned volume unless muted). For an editable HTML graphic whose words change per video (editableText true), instantiate it directly with graphic_render(styleGuideId, graphicId, fields) instead of copying its HTML. Returns mediaId, mediaKind, graphicKind, name, duration, width, height, hasAlpha, hasAudio, volumeDb, volume, placement, and usageRule.",
     {
       styleGuideId: z.string().optional().describe("Style guide id owning the graphic, sound, or attached asset"),
       graphicId: z.string().optional().describe("Graphic entry id from the style guide's graphics list"),
@@ -370,7 +423,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     tool(
       "style_guide_update",
       "Save updates to this style guide: its one-line description, visual graphics rules (instructions), optional structured captionStyle, preferred transitions (built-in types or type \"sting\" linked to a graphicId, with optional paired soundId), reusable graphics (uploaded stings, overlays/corner bugs, intros, outros via assetId, or HTML motion graphics via html and editableText), sound effects (built-in starters or attached audio assets with volumeDb and usageRule), and/or saved camera colorLook (adjustments and/or attached .cube/.3dl lutAssetId). Omitted sections stay as they are; pass colorLook: null to clear the saved color look. " +
-        "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
+        "transitions, graphics and sounds each replace the whole list: include the items to keep beside your changes, each with a short stable id (such as tr_push, gfx_sting or sfx_whoosh). For existing graphics you are keeping unchanged, you may omit html and Scarlet preserves their saved HTML. A graphic is a file attached to this guide (assetId, with kind \"graphic\" | \"overlay\" | \"sting\" | \"intro\" | \"outro\", optional placement and volumeDb) or complete HTML/CSS (html, with editableText true when words change per video — mark editable text elements with data-slot=\"name\" and multi-line containers with data-slot-lines=\"name\" so Scarlet can fill them server-side without redrawing). A sound is a built-in starter (source \"builtin\", builtInId) or an audio file attached to this guide (source \"asset\", assetId); a transition pairs a sound by soundId (\"builtin:<slug>\" or a saved sound's id) or plays a sting by setting type \"sting\" and graphicId. A look file attached to this guide goes in colorLook as lutAssetId, with lutName. captionStyle is what captions_generate applies for this guide, so a guide that sets the look of captions fills it in.",
       TaskStyleGuideDraft.shape,
       async ({ description, instructions, captionStyle, transitions, graphics, sounds, colorLook }) => {
         if (description === undefined && instructions === undefined && captionStyle === undefined && transitions === undefined && graphics === undefined && sounds === undefined && colorLook === undefined) {

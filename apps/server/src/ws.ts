@@ -10,7 +10,16 @@ interface Client {
   ws: WebSocket;
   projects: Set<string>;
   alive: boolean;
+  peer: boolean;
 }
+
+const LOCAL_ONLY_WS_EVENTS = new Set<WsEvent["type"]>([
+  "youtube.connection.updated",
+  "youtube.upload.updated",
+  "host.updated",
+  "host.quota_refresh",
+  "render.settings.updated",
+]);
 
 /**
  * Attach the realtime channel at `/ws?token=`. An embedding server that shares
@@ -37,8 +46,9 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
       socket.destroy();
       return;
     }
+    const peer = req.headers["x-scarlet-peer"] === "1";
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const client: Client = { ws, projects: new Set(), alive: true };
+      const client: Client = { ws, projects: new Set(), alive: true, peer };
       clients.add(client);
       ctx.log(`[ws] a client connected (${clients.size} open)`);
       ws.on("message", (data) => {
@@ -98,6 +108,10 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
     const payload = JSON.stringify(event);
     for (const client of clients) {
       if (client.ws.readyState !== client.ws.OPEN) continue;
+      if (client.peer) {
+        if (LOCAL_ONLY_WS_EVENTS.has(event.type)) continue;
+        if ((event.type === "notification" || event.type === "activity.added") && (!event.projectId || !client.projects.has(event.projectId))) continue;
+      }
       if (event.type !== "notification" && "projectId" in event && event.projectId !== null) {
         if (client.projects.has(event.projectId)) client.ws.send(payload);
       } else {

@@ -8,6 +8,7 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { ChromeNotFound, findChrome, logConversionOf, renderGraphicStill, resolveMediaFileAsync } from "@scarlet/render";
 import {
   dbToLinearGain,
+  extractGraphicSlots,
   findBuiltInStyleSound,
   parseStyleGuideDefinitionJson,
   serializeStyleGuideDefinition,
@@ -55,6 +56,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   mimeFor,
   readFileDocument,
+  renderProjectGraphic,
   swapInFolder,
   type DocumentRead,
 } from "./graphics.js";
@@ -563,10 +565,52 @@ export async function importStyleGuideMediaToProject(
     if (!graphic) throw notFound(`graphic "${body.graphicId}" in @${guide.name}`);
     if (!graphic.assetId) {
       if (graphic.html?.trim()) {
-        throw badRequest(
-          "html_graphic",
-          `"${graphic.name}" is an HTML motion graphic${graphic.editableText ? " whose words change per video" : ""}. Read its html from style_guide_get and render it with graphic_render.`,
+        if (graphic.editableText) {
+          const slots = extractGraphicSlots(graphic.html).map(s => s.name);
+          const slotHint = slots.length ? ` with fields (${slots.join(", ")})` : " with replacements";
+          throw badRequest(
+            "html_graphic",
+            `"${graphic.name}" is an editable HTML graphic template. Render it directly with graphic_render(styleGuideId="${guide.id}", graphicId="${graphic.id}"${slotHint}) instead of importing or redrawing it.`,
+          );
+        }
+        const signal = opts.signal ?? ctx.shutdown;
+        const rendered = await renderProjectGraphic(
+          ctx,
+          project,
+          {
+            options: {
+              styleGuideId: guide.id,
+              graphicId: graphic.id,
+              duration: graphic.duration ?? 3,
+              width: graphic.width,
+              height: graphic.height,
+              name: graphic.name,
+              pictures: false,
+            },
+            assets: new Map(),
+          },
+          user,
+          opts.checkAttempt ?? (() => {}),
+          signal,
         );
+        const media = rendered.media as MediaAsset | undefined;
+        if (!media) {
+          const missing = rendered.missingFonts.map(f => f.family).join(", ");
+          throw badRequest("missing_fonts", `"${graphic.name}" couldn't be rendered because fonts are missing: ${missing || "unknown font"}.`);
+        }
+        return {
+          media,
+          name: graphic.name,
+          graphicKind: graphic.kind,
+          duration: media.duration ?? graphic.duration ?? rendered.duration,
+          width: media.width ?? graphic.width ?? rendered.width,
+          height: media.height ?? graphic.height ?? rendered.height,
+          hasAlpha: media.hasAlpha ?? graphic.hasAlpha,
+          hasAudio: media.hasAudio ?? graphic.hasAudio,
+          ...(graphic.volumeDb !== undefined && { volumeDb: graphic.volumeDb, volume: dbToLinearGain(graphic.volumeDb) }),
+          ...(graphic.placement && { placement: graphic.placement }),
+          usageRule: graphic.usageRule,
+        };
       }
       throw badRequest("invalid_graphic", `Graphic "${graphic.name}" has no file attached.`);
     }

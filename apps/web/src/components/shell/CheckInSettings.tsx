@@ -1,4 +1,4 @@
-import { CHECK_IN_KINDS, CHECK_IN_SHARE, type CheckIn } from "@scarlet/shared";
+import { CHECK_IN_KINDS, type CheckIn } from "@scarlet/shared";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { Icon, InlineError, Toggle } from "../ui/primitives";
 import { useServerSetting } from "./useServerSetting";
@@ -10,9 +10,8 @@ const steps: { value: CheckIn; label: string }[] = [
 ];
 
 /**
- * How much Scarlet checks with the editor: which kinds of cut a pass brings them, and how far down its order of the
- * repeats it would keep, by how likely each is a restart, they are asked to look. The same for every project, saved
- * as chosen.
+ * How much Scarlet checks with the editor: which kinds of cut and kept repeat a pass brings them, never a number,
+ * share or quota. The same for every project, saved as chosen.
  */
 export function CheckInSettings() {
   const { value, busy, error, choose } = useServerSetting("checkIn");
@@ -35,7 +34,7 @@ export function CheckInSettings() {
         </div>
       </div>
       {/* Two short sentences for every step: what Scarlet asks the editor to check, and where those cuts are meanwhile. */}
-      <p className="transcription-status text-muted">Scarlet asks you about {CHECK_IN_KINDS[value]}, and {CHECK_IN_SHARE[value]} of the lines you said twice that it left in. The cuts are already in the video and wait in Needs review until you keep them.</p>
+      <p className="transcription-status text-muted">Scarlet asks you about {CHECK_IN_KINDS[value]}. The cuts are already in the video and wait in Needs review until you keep them.</p>
       {error && <InlineError>{error}</InlineError>}
       {asItGoes.value !== null && (
         <div className="flex items-center justify-between gap-4 border-t border-line px-5 py-3.5">

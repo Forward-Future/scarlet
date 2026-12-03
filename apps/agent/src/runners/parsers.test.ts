@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildClaudeCommand, claudeCanRunBare, claudeRunUsage, newClaudeState, parseClaudeLine } from "./claude.js";
+import { buildClaudeCommand, CLAUDE_SENSITIVE_DENY_READ, claudeCanRunBare, claudeRunUsage, newClaudeState, parseClaudeLine } from "./claude.js";
 import { buildCodexCommand, tomlInlineTable, tomlString } from "./codex.js";
 import { newCodexState, parseCodexLine } from "./codexParse.js";
 import { acpMcpServer, buildGeminiCommand, geminiDir, isScarletMcpPermission, namesPath, newGeminiState, parseGeminiLine, permissionOutcome, workspacePermission } from "./geminiAcp.js";
@@ -170,9 +170,9 @@ describe("claude stream-json parser", () => {
     expect(after("--allowedTools")).toBe("mcp__scarlet__*,ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,WebFetch(domain:*)");
     expect(after("--permission-mode")).toBe("dontAsk");
     expect(JSON.parse(after("--settings"))).toEqual({
-      sandbox: { enabled: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+      sandbox: { enabled: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true, failIfUnavailable: true,
         network: { allowedDomains: ["*"] },
-        filesystem: { denyRead: ["/w/.scarlet"], allowRead: ["/Applications/Google Chrome.app"] } },
+        filesystem: { denyRead: ["/w/.scarlet", ...CLAUDE_SENSITIVE_DENY_READ], allowRead: ["/Applications/Google Chrome.app"] } },
       permissions: { blockReadsOutsideWorkingDirectories: true, allow: ["WebFetch(domain:*)"], deny: ["Read(//w/.scarlet/**)", "Edit(//w/.scarlet/**)"] },
     });
     // With its plan asked for too, both.

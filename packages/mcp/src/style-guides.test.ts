@@ -312,4 +312,79 @@ describe("style guide MCP tools and prompts", () => {
     expect(authorPrompt).toContain(`"Logo sting": sting, asset:sga_sting, 0.80s, alpha, audio -12 dB`);
     expect(authorPrompt).toContain("1920×1080, alpha, audio");
   });
+
+  it("omits bulky graphic html from full style_guide_get by default, returns slots, fetches one graphic by graphicId, and lists slots in prompts", async () => {
+    const templateHtml = `<!doctype html><html><body>
+      <div class="ff-pub-name" data-slot="publication">The Signal</div>
+      <h1 class="ff-headline" data-slot="headline">Headline</h1>
+      <div class="ff-hl-wrap" data-slot-lines="highlight"><span class="ff-hl-line">Key line</span></div>
+      ${"<!-- pad -->".repeat(2000)}
+    </body></html>`;
+    const guide = StyleGuideRecord.parse({
+      id: "sg_ff",
+      name: "ff-style",
+      description: "Forward Future",
+      instructions: "Use stepped orange corners.",
+      isDefault: true,
+      graphics: [
+        { id: "gfx_ff_full_article", name: "Full-screen article", kind: "graphic", html: templateHtml, editableText: true, duration: 8, width: 1920, height: 1080, hasAlpha: false, placement: "full screen", usageRule: "Article excerpts" },
+      ],
+    });
+
+    const client = makeClient({
+      "GET /style-guides": () => ({ styleGuides: [guide] }),
+      "GET /style-guides/sg_ff": () => ({ styleGuide: guide, edits: [] }),
+    });
+    const server = createScarletMcpServer(client, {
+      projectId: "prj_1",
+      author: { type: "agent", id: "claude", name: "Claude" },
+    });
+    const [cTr, sTr] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTr);
+    const mcp = new Client({ name: "test", version: "1.0.0" });
+    await mcp.connect(cTr);
+
+    // Default guide read omits raw html so large multi-template guides stay well under harness spill limits.
+    const compactText = ((await mcp.callTool({ name: "style_guide_get", arguments: { styleGuideId: "sg_ff" } })).content as Array<{ text: string }>)[0]!.text;
+    expect(compactText.length).toBeLessThan(4000);
+    const compact = JSON.parse(compactText);
+    expect(compact.styleGuide.graphics[0]).toMatchObject({
+      id: "gfx_ff_full_article",
+      hasHtml: true,
+      htmlChars: templateHtml.length,
+    });
+    expect(compact.styleGuide.graphics[0].html).toBeUndefined();
+    expect(compact.styleGuide.graphics[0].slots.map((s: { name: string }) => s.name)).toEqual(["publication", "headline", "highlight"]);
+
+    // Reading one graphic by graphicId returns its full html and slots.
+    const oneData = JSON.parse(((await mcp.callTool({ name: "style_guide_get", arguments: { name: "@ff-style", graphicId: "gfx_ff_full_article" } })).content as Array<{ text: string }>)[0]!.text);
+    expect(oneData).toMatchObject({ styleGuideId: "sg_ff", styleGuideName: "ff-style" });
+    expect(oneData.graphic.html).toBe(templateHtml);
+    expect(oneData.graphic.slots).toHaveLength(3);
+
+    // includeHtml: true still returns html when explicitly requested.
+    const fullData = JSON.parse(((await mcp.callTool({ name: "style_guide_get", arguments: { styleGuideId: "sg_ff", includeHtml: true } })).content as Array<{ text: string }>)[0]!.text);
+    expect(fullData.styleGuide.graphics[0].html).toBe(templateHtml);
+
+    await mcp.close();
+    await server.close();
+
+    // Prompt injection surfaces discovered slot names beside the graphicId without naming MCP tools.
+    const project = createProject("Demo");
+    const editPrompt = buildSystemPrompt({
+      project: { project, timeline: null },
+      task: { instruction: "Add an article card", kind: "edit", agent: "claude", context: {} },
+      skills: [],
+      libraryStyleGuides: [{
+        id: guide.id,
+        name: guide.name,
+        description: guide.description,
+        instructions: guide.instructions,
+        reason: "default",
+        assets: [],
+        graphics: guide.graphics,
+      }],
+    });
+    expect(editPrompt).toContain(`- "Full-screen article" (graphicId="gfx_ff_full_article", graphic, full screen, 8.00 s, words change each time, HTML graphic, slots: publication, headline, highlight · when: Article excerpts)`);
+  });
 });

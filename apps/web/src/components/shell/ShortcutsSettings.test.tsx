@@ -48,7 +48,7 @@ const click = (node: HTMLElement) => act(async () => node.click());
 
 it("switches between Scarlet default and Video editor (J/K/L) presets in Settings → Shortcuts", async () => {
   await mount();
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="true"]')?.textContent).toBe("Shortcuts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Shortcuts");
   const presetTrigger = el.querySelector<HTMLButtonElement>("#shortcut-preset")!;
   expect(presetTrigger.textContent).toBe("Scarlet default");
 
@@ -131,7 +131,7 @@ it("reflects active bindings in the ? popup and links to Settings → Shortcuts"
   const editLink = [...dialog.querySelectorAll("button")].find(b => b.textContent?.includes("Customize in Settings"))!;
   await click(editLink);
   expect(el.querySelector("dialog")).toBeNull();
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="true"]')?.textContent).toBe("Shortcuts");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Shortcuts");
 });
 
 it("updates Keep and PlaybackSpeed buttons and handlers live when switching to J/K/L preset", async () => {

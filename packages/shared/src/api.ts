@@ -529,9 +529,8 @@ export const ServerSettings = z.object({
   /** Default agent for new tasks when the UI doesn't pick one. */
   defaultAgent: AgentId.default("claude"),
   /**
-   * Which kinds of a pass's cuts the editor is asked to check, never a number of them (`CHECK_IN_REASONS` in
-   * checkIn.ts; the model says which cuts are of those kinds), and what share of the repeats it would keep it stages
-   * for them (`CHECK_IN_SHARE`).
+   * Which kinds of a pass's cuts and kept repeats the editor is asked to check, never a number, share or quota
+   * (`CHECK_IN_REASONS` and `CHECK_IN_REPEAT_REASONS` in checkIn.ts; the model decides which match).
    */
   checkIn: CheckIn.default("balanced"),
   /**

@@ -8,6 +8,7 @@ import {
   captionFonts,
   captionRendererKind,
   DELIVERY_AUDIO_REVISION,
+  hasScopedLoudness,
   hasVisibleCaptions,
   lutFileStamps,
   masterSoundEffects,
@@ -313,11 +314,12 @@ export function projectCaptionFonts(ctx: Ctx, project: Pick<Project, "id">): Cap
 }
 
 /**
- * Whether the whole mix has sound effects: a playback section's sound is then mixed from the sound before and after
- * it, and a loudness from the whole video's (`renderSectionSound`), so it is rendered and keyed from the whole timeline.
+ * Whether the whole mix has sound effects or any track/clip has loudness: a playback section's sound is then mixed
+ * from the sound before and after it, and loudness measured across the whole video, track, or clip
+ * (`renderSectionSound`), so it is rendered and keyed from the whole timeline.
  */
 export function hearsWholeTimeline(entry: Pick<RenderVersion, "timeline">): boolean {
-  return masterSoundEffects(entry.timeline).length > 0;
+  return masterSoundEffects(entry.timeline).length > 0 || hasScopedLoudness(entry.timeline);
 }
 
 export function computeRenderContentKey(
@@ -381,6 +383,9 @@ export function computeRenderContentKey(
     // A loudness on the whole mix became one gain measured over the whole video: the program mixed with it as it was,
     // changing over the video, isn't reused (`resolveLoudness`).
     if (masterSoundEffects(timeline).some(effect => effect.type === "loudnorm")) material.push({ programAudio: 2 });
+    // A track or clip loudness became one gain measured across the full track or clip instead of single-pass loudnorm
+    // per section slice: full renders mixed before it aren't reused (`resolveLoudness`).
+    if (hasScopedLoudness(timeline)) material.push({ scopedLoudness: 1 });
     const prefix = local ? "local-v1-" : "full-v1-";
     const assembly = mode === "export" ? "" : assemblyRevision(input);
     const key = prefix + createHash("sha256").update(stableStringify(material)).digest("hex") + assembly + clockSuffix();

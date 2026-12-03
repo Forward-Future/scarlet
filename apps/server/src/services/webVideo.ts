@@ -7,7 +7,7 @@ import { access, constants, mkdir, mkdtemp, readdir, readFile, readlink, rename,
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { rootCertificates } from "node:tls";
-import { resolveFfmpeg, resolveFfprobe } from "@scarlet/render";
+import { resolveFfmpeg, resolveFfprobe, startPublicWebProxy } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -138,7 +138,26 @@ async function classifyYtDlpError(ctx: Ctx, error: Error, fallback: string, what
 
 async function ytDlp(ctx: Ctx, args: string[], signal: AbortSignal, around?: Awaited<ReturnType<typeof surroundings>>): Promise<Buffer> {
   const { ffmpegDir, env } = around ?? await surroundings(ctx);
-  return (await downloader(ctx)).run(["--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", ...(ffmpegDir ? ["--ffmpeg-location", ffmpegDir] : []), ...args], { signal, env });
+  const proxy = await startPublicWebProxy();
+  const proxiedEnv: NodeJS.ProcessEnv = {
+    ...env,
+    HTTP_PROXY: proxy.url,
+    HTTPS_PROXY: proxy.url,
+    http_proxy: proxy.url,
+    https_proxy: proxy.url,
+    NO_PROXY: "",
+    no_proxy: "",
+  };
+  delete proxiedEnv.ALL_PROXY;
+  delete proxiedEnv.all_proxy;
+  try {
+    return await (await downloader(ctx)).run(
+      ["--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--proxy", proxy.url, ...(ffmpegDir ? ["--ffmpeg-location", ffmpegDir] : []), ...args],
+      { signal, env: proxiedEnv },
+    );
+  } finally {
+    await proxy.close();
+  }
 }
 
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
@@ -168,12 +187,26 @@ function about(raw: Record<string, unknown>, asked: string): WebVideoAbout {
 async function publicOnly(raw: Record<string, unknown>) {
   const hosts = new Map<string, string>();
   const note = (value: unknown) => {
-    if (typeof value !== "string" || !/^https?:/i.test(value)) return;
+    if (typeof value !== "string" || !value.trim()) return;
+    if (!/^https?:/i.test(value)) {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(value)) throw badRequest("bad_url", "Only public pages on the web can be captured.");
+      return;
+    }
     try { const url = new URL(value); if (!hosts.has(url.host)) hosts.set(url.host, url.origin); } catch { /* not an address */ }
   };
   note(raw.webpage_url); note(raw.url); note(raw.manifest_url);
-  for (const list of [raw.formats, raw.requested_formats]) {
-    if (Array.isArray(list)) for (const f of list as Array<Record<string, unknown>>) { note(f.url); note(f.manifest_url); }
+  for (const list of [raw.formats, raw.requested_formats, raw.thumbnails]) {
+    if (Array.isArray(list)) for (const f of list as Array<Record<string, unknown>>) { note(f?.url); note(f?.manifest_url); }
+  }
+  for (const group of [raw.subtitles, raw.automatic_captions, raw.requested_subtitles]) {
+    if (!group || typeof group !== "object") continue;
+    for (const entries of Object.values(group as Record<string, unknown>)) {
+      if (Array.isArray(entries)) {
+        for (const entry of entries as Array<Record<string, unknown>>) note(entry?.url);
+      } else if (entries && typeof entries === "object") {
+        note((entries as Record<string, unknown>).url);
+      }
+    }
   }
   for (const origin of hosts.values()) await publicWebAddress(origin);
 }
@@ -221,11 +254,15 @@ export async function aboutWebVideo(ctx: Ctx, raw: string, signal: AbortSignal):
   return (await read(ctx, await publicWebAddress(raw), signal)).about;
 }
 
+const CAPTION_LANG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+
 /** The captions to read: the uploader's own in the video's language, else the site's automatic ones in it. */
 export function captionTrack(raw: Record<string, unknown>): { language: string; automatic: boolean } | undefined {
   const spoken = text(raw.language, 20) ?? "en";
   const pick = (tracks: unknown, names: string[]) => {
-    const have = tracks && typeof tracks === "object" ? Object.keys(tracks).filter(k => k !== "live_chat") : [];
+    const have = tracks && typeof tracks === "object"
+      ? Object.keys(tracks).filter(k => k !== "live_chat" && CAPTION_LANG_RE.test(k))
+      : [];
     for (const name of names) {
       const found = have.find(k => k === name) ?? have.find(k => k.startsWith(`${name}-`));
       if (found) return found;
@@ -266,7 +303,7 @@ export function captionLines(file: string, body: string): CaptionLine[] {
 
 async function readCaptions(ctx: Ctx, reading: Reading, signal: AbortSignal): Promise<Captions | undefined> {
   const track = captionTrack(reading.raw);
-  if (!track) { ctx.log("[web-video] the video has no captions to read"); return; }
+  if (!track || !CAPTION_LANG_RE.test(track.language)) { ctx.log("[web-video] the video has no captions to read"); return; }
   const began = performance.now();
   await ytDlp(ctx, ["--load-info-json", reading.info, "--skip-download", track.automatic ? "--write-auto-subs" : "--write-subs",
     "--sub-langs", track.language, "--sub-format", "json3/vtt/best", "-o", join(reading.folder, "captions")], signal).catch(async (error: Error) => {

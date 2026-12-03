@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StyleGuideRecord, StyleGuideSound } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { resolveStyleSoundSource, useStyleSoundPlayer, type StyleSoundPlayer } from "./stageAudio";
+import { previewVolumeGain, resolveStyleSoundSource, useStyleSoundPlayer, type StyleSoundPlayer } from "./stageAudio";
 
 const now = "2026-11-24T12:00:00.000Z";
 const sound = (s: Partial<StyleGuideSound> & Pick<StyleGuideSound, "id" | "source">): StyleGuideSound =>
@@ -155,13 +155,13 @@ describe("useStyleSoundPlayer", () => {
     vi.unstubAllGlobals();
   });
 
-  it("plays a sound at its mix level and follows its progress until it ends", async () => {
+  it("plays a sound at an audible preview level and follows its progress until it ends", async () => {
     await mount();
     expect(current.playingId).toBeNull();
     await act(async () => current.play("sfx_hit"));
     const audio = FakeAudio.made[0]!;
     expect(audio.src).toBe("/guides/sg_main/assets/ast_hit");
-    expect(audio.volume).toBeCloseTo(0.2512, 4);
+    expect(audio.volume).toBeCloseTo(previewVolumeGain(-12), 4);
     expect(current.playingId).toBe("sfx_hit");
     expect(current.progress).toBe(0);
     // Until the file says how long it is, the saved length stands in.
@@ -269,5 +269,267 @@ describe("useStyleSoundPlayer", () => {
     FakeAudio.made[0]!.currentTime = 0.4;
     await act(async () => stale(performance.now()));
     expect(current.progress).toBe(0);
+  });
+});
+
+describe("previewVolumeGain", () => {
+  it("lifts quiet mix levels into an audible standalone preview range while preserving quieter relative levels", () => {
+    expect(previewVolumeGain(-15)).toBeCloseTo(0.7079, 3);
+    expect(previewVolumeGain(-12)).toBe(1);
+    expect(previewVolumeGain(-6)).toBe(1);
+    expect(previewVolumeGain(-24)).toBeCloseTo(0.2512, 3);
+    expect(previewVolumeGain(-24)).toBeLessThan(previewVolumeGain(-15));
+  });
+
+  it("honors explicit override levels directly within 0..1", () => {
+    expect(previewVolumeGain(-15, -12)).toBeCloseTo(0.2512, 3);
+    expect(previewVolumeGain(-15, 6)).toBe(1);
+    expect(previewVolumeGain(-15, -100)).toBeCloseTo(0.004, 3);
+  });
+});
+
+describe("useStyleSoundPlayer with Web Audio", () => {
+  interface MockSource {
+    buffer: AudioBuffer | null;
+    onended: (() => void) | null;
+    startedAt: number | null;
+    stopped: boolean;
+    connectedTo: unknown;
+    connect(dest: unknown): void;
+    disconnect(): void;
+    start(when?: number): void;
+    stop(): void;
+  }
+
+  class MockAudioContext {
+    static made: MockAudioContext[] = [];
+    static initialState: AudioContextState = "suspended";
+    static decodeFailure: Error | null = null;
+    state: AudioContextState = MockAudioContext.initialState;
+    currentTime = 1;
+    destination = { kind: "destination" };
+    resumed = 0;
+    closed = false;
+    decoded: ArrayBuffer[] = [];
+    gains: Array<{ gain: { value: number }; connectedTo: unknown; disconnected: boolean }> = [];
+    oscillators: Array<{ started: boolean; stopped: boolean }> = [];
+    sources: MockSource[] = [];
+
+    constructor() {
+      MockAudioContext.made.push(this);
+    }
+
+    resume() {
+      this.resumed += 1;
+      this.state = "running";
+      return Promise.resolve();
+    }
+
+    close() {
+      this.closed = true;
+      this.state = "closed";
+      return Promise.resolve();
+    }
+
+    createGain() {
+      const node = {
+        gain: { value: 1 },
+        connectedTo: null as unknown,
+        disconnected: false,
+        connect(dest: unknown) { node.connectedTo = dest; },
+        disconnect() { node.disconnected = true; },
+      };
+      this.gains.push(node);
+      return node as unknown as GainNode;
+    }
+
+    createOscillator() {
+      const osc = {
+        started: false,
+        stopped: false,
+        connect() {},
+        disconnect() {},
+        start() { osc.started = true; },
+        stop() { osc.stopped = true; },
+      };
+      this.oscillators.push(osc);
+      return osc as unknown as OscillatorNode;
+    }
+
+    createBufferSource() {
+      const src: MockSource = {
+        buffer: null,
+        onended: null,
+        startedAt: null,
+        stopped: false,
+        connectedTo: null,
+        connect(dest: unknown) { src.connectedTo = dest; },
+        disconnect() {},
+        start(when = 0) { src.startedAt = when; },
+        stop() { src.stopped = true; },
+      };
+      this.sources.push(src);
+      return src as unknown as AudioBufferSourceNode;
+    }
+
+    decodeAudioData(raw: ArrayBuffer) {
+      this.decoded.push(raw);
+      if (MockAudioContext.decodeFailure) return Promise.reject(MockAudioContext.decodeFailure);
+      return Promise.resolve({ duration: 0.4, sampleRate: 48_000, length: 19_200, numberOfChannels: 1 } as AudioBuffer);
+    }
+  }
+
+  let root: Root;
+  let container: HTMLDivElement;
+  let current: StyleSoundPlayer;
+  let frames: Map<number, FrameRequestCallback>;
+  let nextFrame: number;
+
+  function Probe({ of }: { of: StyleGuideRecord | null }) {
+    current = useStyleSoundPlayer(of);
+    return null;
+  }
+  const mount = (of: StyleGuideRecord | null = guide) => act(async () => root.render(<Probe of={of} />));
+  const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const frame = () => act(async () => {
+    const waiting = [...frames.values()];
+    frames.clear();
+    waiting.forEach(cb => cb(performance.now()));
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    FakeAudio.made = [];
+    FakeAudio.refuse = false;
+    MockAudioContext.made = [];
+    MockAudioContext.initialState = "suspended";
+    MockAudioContext.decodeFailure = null;
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.stubGlobal("AudioContext", MockAudioContext);
+    frames = new Map();
+    nextFrame = 1;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(nextFrame, cb); return nextFrame++; });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+    vi.spyOn(api, "builtInStyleSoundUrl").mockImplementation(id => `/sounds/${id}`);
+    vi.spyOn(api, "styleGuideAssetUrl").mockImplementation((g, a) => `/guides/${g}/assets/${a}`);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("synthesizes and decodes built-in sounds in memory, caches them, and tracks progress until ended", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const guideWithQuietBuiltIn: StyleGuideRecord = {
+      ...guide,
+      sounds: [sound({ id: "sfx_flip", source: "builtin", builtInId: "paper-flip", volumeDb: -15, duration: 0.24 })],
+    };
+    await mount(guideWithQuietBuiltIn);
+    await act(async () => current.play("sfx_flip"));
+    await flush();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(FakeAudio.made).toHaveLength(0);
+    const ctx = MockAudioContext.made[0]!;
+    expect(ctx.resumed).toBe(1);
+    expect(ctx.decoded).toHaveLength(1);
+    expect(ctx.decoded[0]!.byteLength).toBeGreaterThan(44);
+    expect(ctx.sources).toHaveLength(1);
+    const src = ctx.sources[0]!;
+    // Cold context schedules with a 40 ms lead-in so macOS CoreAudio doesn't clip sample 0.
+    expect(src.startedAt).toBeCloseTo(1.04, 5);
+    // Gains[0] is the silent keepalive oscillator; gains[1] is the sound's preview gain (-15 + 12 = -3 dB).
+    expect(ctx.gains[0]!.gain.value).toBe(0);
+    expect(ctx.gains[1]!.gain.value).toBeCloseTo(previewVolumeGain(-15), 4);
+    expect(current.playingId).toBe("sfx_flip");
+
+    ctx.currentTime = 1.24;
+    await frame();
+    expect(current.progress).toBeCloseTo(0.5, 4);
+
+    await act(async () => src.onended?.());
+    expect(current.playingId).toBeNull();
+    expect(current.progress).toBe(0);
+
+    // Repeat play reuses the cached AudioBuffer without re-decoding and uses the shorter warm lead-in.
+    ctx.currentTime = 2;
+    await act(async () => current.play("sfx_flip"));
+    await flush();
+    expect(ctx.decoded).toHaveLength(1);
+    expect(ctx.sources).toHaveLength(2);
+    expect(ctx.sources[1]!.startedAt).toBeCloseTo(2.01, 5);
+  });
+
+  it("fetches and caches uploaded sound assets and aborts a stale fetch when another sound starts", async () => {
+    let resolveFirst!: (res: Response) => void;
+    let firstSignal: AbortSignal | undefined;
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockImplementationOnce((_url, init) => {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>(resolve => { resolveFirst = resolve; });
+      })
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }));
+
+    await mount();
+    await act(async () => current.play("sfx_hit"));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(current.playingId).toBe("sfx_hit");
+
+    // Switching sounds aborts the in-flight request and ignores it if it settles later.
+    await act(async () => current.play("sfx_pop"));
+    expect(firstSignal?.aborted).toBe(true);
+    await flush();
+    resolveFirst(new Response(new Uint8Array([9, 9]), { status: 200 }));
+    await flush();
+
+    const ctx = MockAudioContext.made[0]!;
+    expect(current.playingId).toBe("sfx_pop");
+    expect(ctx.sources).toHaveLength(1);
+
+    // Playing the asset now fetches once, decodes once, and hits cache on replay.
+    await act(async () => current.play("sfx_hit"));
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(ctx.sources).toHaveLength(2);
+    expect(ctx.sources[0]!.stopped).toBe(true);
+
+    await act(async () => current.play("sfx_hit"));
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(ctx.sources).toHaveLength(3);
+  });
+
+  it("warms the AudioContext on pointerdown while the style has sounds and closes it on unmount", async () => {
+    await mount();
+    expect(MockAudioContext.made).toHaveLength(0);
+    await act(async () => { window.dispatchEvent(new Event("pointerdown")); });
+    expect(MockAudioContext.made).toHaveLength(1);
+    const ctx = MockAudioContext.made[0]!;
+    expect(ctx.state).toBe("running");
+    expect(ctx.oscillators[0]!.started).toBe(true);
+
+    await act(async () => root.unmount());
+    expect(ctx.oscillators[0]!.stopped).toBe(true);
+    expect(ctx.closed).toBe(true);
+    root = createRoot(container);
+  });
+
+  it("falls back to HTMLAudioElement when Web Audio cannot decode the file", async () => {
+    MockAudioContext.decodeFailure = new Error("Unsupported codec");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    await mount();
+    await act(async () => current.play("sfx_hit"));
+    await flush();
+
+    expect(FakeAudio.made).toHaveLength(1);
+    expect(FakeAudio.made[0]!.src).toBe("/guides/sg_main/assets/ast_hit");
+    expect(FakeAudio.made[0]!.volume).toBeCloseTo(previewVolumeGain(-12), 4);
+    expect(current.playingId).toBe("sfx_hit");
   });
 });

@@ -2,8 +2,8 @@
  * The sound effects on the whole mix (`Timeline.audioEffects`) as the whole video plays them, wherever it is rendered
  * from: which clips are heard, how far before a section its sound is mixed from, and what that sound depends on.
  */
-import { mediaSourceWindow, sha256, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
-import type { Effect, MediaAsset, Project, Timeline, TimeRange } from "@scarlet/timeline";
+import { clipEnd, mediaSourceWindow, sha256, snapToFrame, stableStringify, timelineDuration } from "@scarlet/timeline";
+import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
 import { clipPlacement } from "./graphTransform.js";
@@ -22,12 +22,41 @@ export function masterSoundEffects(timeline: Pick<Timeline, "audioEffects">): Ef
   return (timeline.audioEffects ?? []).filter(e => e.enabled !== false && effectKind(e.type) === "audio");
 }
 
+/** Whether an effect is an enabled loudness normalizer (`loudnorm`). */
+export function isLoudnessEffect(effect: Effect): boolean {
+  return effect.enabled !== false && effect.type === "loudnorm";
+}
+
+/** Whether a clip can contribute sound on an unmuted track. */
+export function isAudibleClip(clip: Clip, media?: ReadonlyMap<string, MediaAsset>): clip is MediaClip {
+  return clip.kind === "media" && clip.enabled !== false && !clip.freezeFrame && clip.volume > 0 &&
+    (!media || media.get(clip.mediaId)?.hasAudio !== false);
+}
+
+/**
+ * Whether any unmuted audio/video track or audible clip on it has an enabled `loudnorm` effect. Track loudness is
+ * measured across all audible clips on that track, and clip loudness across the full clip, so a playback section or
+ * short crossfade sliver at a cut boundary gets one constant gain rather than single-pass `loudnorm` pumping room tone.
+ */
+export function hasScopedLoudness(timeline: Pick<Timeline, "tracks">, media?: ReadonlyMap<string, MediaAsset>): boolean {
+  return timeline.tracks.some(track => {
+    if (track.kind === "caption" || track.muted) return false;
+    const audibleClips = track.clips.filter(clip => isAudibleClip(clip, media));
+    if (!audibleClips.length) return false;
+    return (track.effects?.some(isLoudnessEffect) ?? false) || audibleClips.some(clip => clip.effects.some(isLoudnessEffect));
+  });
+}
+
+/** Whether any enabled `loudnorm` is heard anywhere on the timeline (master bus, track, or clip). */
+export function hasLoudnessEffects(timeline: Pick<Timeline, "audioEffects" | "tracks">, media?: ReadonlyMap<string, MediaAsset>): boolean {
+  return masterSoundEffects(timeline).some(isLoudnessEffect) || hasScopedLoudness(timeline, media);
+}
+
 /** Only what is heard: no captions, muted tracks, switched-off, held or silent clips, or files with no sound. */
 export function audibleTimeline(timeline: Timeline, media: Map<string, MediaAsset>): Timeline {
   return { ...timeline, tracks: timeline.tracks
     .filter(track => track.kind !== "caption" && !track.muted)
-    .map(track => ({ ...track, clips: track.clips.filter(clip => clip.kind === "media" &&
-      clip.enabled !== false && !clip.freezeFrame && clip.volume > 0 && media.get(clip.mediaId)?.hasAudio !== false) })) };
+    .map(track => ({ ...track, clips: track.clips.filter(clip => isAudibleClip(clip, media)) })) };
 }
 
 /**
@@ -77,27 +106,130 @@ export function wholeVideo(project: Project, timeline: Timeline): TimeRange {
   return { start: 0, end: snapToFrame(timelineDuration(timeline), project.settings.fps) };
 }
 
-/** Whether a section's own mix is not the video's sound there, and is mixed as `renderSectionSound` does. */
-export function mixesSectionSound(effects: readonly Effect[], start: number, end: number, sampleRate: number): boolean {
-  const { from, to } = sectionMixSpan(start, end, effects, sampleRate);
-  return from < start || to > end || effects.some(e => e.type === "loudnorm");
+/** Single-clip pre-fader measurement scope, shifted to 0 so timeline ripples reuse its measurement. */
+export function clipLoudnessScope(
+  timeline: Timeline,
+  track: Track,
+  clip: MediaClip,
+  effects: Effect[] = clip.effects,
+): { timeline: Timeline; range: TimeRange } | undefined {
+  const dur = clipEnd(clip) - clip.timelineIn;
+  if (!(dur > 0)) return undefined;
+  const normalized: MediaClip = {
+    ...clip,
+    timelineIn: 0,
+    volume: 1,
+    volumeKeyframes: undefined,
+    audioFadeIn: 0,
+    audioFadeOut: 0,
+    effects,
+  };
+  return {
+    timeline: { ...timeline, audioEffects: undefined, tracks: [{ ...track, effects: undefined, clips: [normalized] }] },
+    range: { start: 0, end: dur },
+  };
+}
+
+/** Single-track pre-fader measurement scope across all audible clips on `track`, shifted to 0. */
+export function trackLoudnessScope(
+  project: Pick<Project, "settings">,
+  timeline: Timeline,
+  track: Track,
+  clips: readonly MediaClip[],
+  effects: Effect[] | undefined = track.effects,
+): { timeline: Timeline; range: TimeRange } | undefined {
+  if (!clips.length) return undefined;
+  const minStart = Math.min(...clips.map(c => c.timelineIn));
+  const maxEnd = Math.max(...clips.map(c => clipEnd(c)));
+  const dur = maxEnd - minStart;
+  if (!(dur > 0)) return undefined;
+  const normalized: MediaClip[] = clips.map(c => ({
+    ...c,
+    timelineIn: c.timelineIn - minStart,
+    volume: 1,
+    volumeKeyframes: undefined,
+  }));
+  const fps = project.settings.fps;
+  const frames = Math.max(1, Math.ceil(dur * fps - 1e-6));
+  return {
+    timeline: { ...timeline, audioEffects: undefined, tracks: [{ ...track, effects, clips: normalized }] },
+    range: { start: 0, end: frames / fps },
+  };
 }
 
 /**
- * What a section's sound depends on besides the section itself, when the whole mix has sound effects: the sound
- * before and after it that they still hear, and with a loudness set, the whole video's sound, which its gain is
- * measured from. Undefined when the section's own mix is the video's sound there (`mixesSectionSound`).
+ * Whether the sound mixed for `range` uses any track- or clip-level `loudnorm`, and therefore needs
+ * `renderSectionSound` to resolve loudness across the full track or clip.
+ */
+export function rangeUsesScopedLoudness(
+  project: Project,
+  audible: Timeline,
+  range: TimeRange,
+  masterEffects: readonly Effect[],
+): boolean {
+  const eps = 0.5 / project.settings.sampleRate;
+  const whole = masterEffects.some(isLoudnessEffect);
+  return audible.tracks.some(track => {
+    if (!track.clips.length) return false;
+    const relevant = whole ? track.clips : track.clips.filter(clip => clipPlacement(clip, range, eps) !== undefined);
+    if (!relevant.length) return false;
+    return (track.effects?.some(isLoudnessEffect) ?? false) ||
+      relevant.some(clip => clip.kind === "media" && clip.effects.some(isLoudnessEffect));
+  });
+}
+
+function scopedLoudnessKeyInputs(
+  project: Project,
+  audible: Timeline,
+  range: TimeRange,
+  masterEffects: readonly Effect[],
+  media: Map<string, MediaAsset>,
+): unknown[] | undefined {
+  const eps = 0.5 / project.settings.sampleRate;
+  const whole = masterEffects.some(isLoudnessEffect);
+  const deps: unknown[] = [];
+  for (const track of audible.tracks) {
+    const clips = track.clips.filter((c): c is MediaClip => c.kind === "media");
+    if (!clips.length) continue;
+    const relevant = whole ? clips : clips.filter(clip => clipPlacement(clip, range, eps) !== undefined);
+    if (!relevant.length) continue;
+    if (track.effects?.some(isLoudnessEffect)) {
+      const scope = trackLoudnessScope(project, audible, track, clips);
+      if (scope) deps.push(["track", soundInputs(project, scope.timeline, scope.range, media)]);
+    } else {
+      for (const clip of relevant) {
+        if (!clip.effects.some(isLoudnessEffect)) continue;
+        const scope = clipLoudnessScope(audible, track, clip);
+        if (scope) deps.push(["clip", soundInputs(project, scope.timeline, scope.range, media)]);
+      }
+    }
+  }
+  return deps.length ? deps : undefined;
+}
+
+/** Whether a section's own mix is not the video's sound there, and is mixed as `renderSectionSound` does. */
+export function mixesSectionSound(effects: readonly Effect[], start: number, end: number, sampleRate: number): boolean {
+  const { from, to } = sectionMixSpan(start, end, effects, sampleRate);
+  return from < start || to > end || effects.some(isLoudnessEffect);
+}
+
+/**
+ * What a section's sound depends on besides the section itself, when the whole mix has sound effects or a track/clip
+ * has loudness: the sound before and after it that master effects still hear, and with loudness set, the whole video,
+ * track, or clip its gain is measured from. Undefined when the section's own mix is the video's sound there.
  */
 export function sectionSoundKey(project: Project, timeline: Timeline, range: TimeRange,
   media = new Map(project.media.map(asset => [asset.id, asset]))): string | undefined {
   const effects = masterSoundEffects(timeline);
-  if (!effects.length) return undefined;
   const { sampleRate } = project.settings;
   const start = Math.round(range.start * sampleRate), end = Math.round(range.end * sampleRate);
-  if (!mixesSectionSound(effects, start, end, sampleRate)) return undefined;
-  const { from, to } = sectionMixSpan(start, end, effects, sampleRate);
+  const masterMixes = effects.length > 0 && mixesSectionSound(effects, start, end, sampleRate);
+  const { from, to } = masterMixes ? sectionMixSpan(start, end, effects, sampleRate) : { from: start, to: end };
   const audible = audibleTimeline(timeline, media);
+  const scoped = scopedLoudnessKeyInputs(project, audible, { start: from / sampleRate, end: to / sampleRate }, effects, media);
+  if (!masterMixes && !scoped) return undefined;
   const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media) : [];
   return sha256(stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
-    effects.some(e => e.type === "loudnorm") ? soundInputs(project, audible, wholeVideo(project, timeline), media) : null]));
+    effects.some(isLoudnessEffect) ? soundInputs(project, audible, wholeVideo(project, timeline), media) : null,
+    ...(scoped ? [{ scopedLoudness: scoped }] : [])]));
 }

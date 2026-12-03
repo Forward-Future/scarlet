@@ -225,6 +225,13 @@ describe("the skills Scarlet comes with", () => {
       expect(multicam.content).toContain("timeline_switch_cameras");
       expect(assistantSkills([multicam], [], true)[0]?.content).toContain("Read this workflow");
       expect(assistantSkills([multicam], [multicam.id], true)).toEqual([multicam]);
+      // Bundled sponsor-segue workflow is enabled by default, discoverable unpinned, and loaded verbatim when pinned.
+      const sponsorSegue = skills.find(s => s.name === "sponsor-segue")!;
+      expect(sponsorSegue).toMatchObject({ name: "sponsor-segue", enabled: true, source: "bundled", bundledName: "sponsor-segue" });
+      expect(sponsorSegue.content).toContain("50%");
+      expect(sponsorSegue.content).toContain("timeline_propose");
+      expect(assistantSkills([sponsorSegue], [], true)[0]?.content).toContain("Read this workflow");
+      expect(assistantSkills([sponsorSegue], [sponsorSegue.id], true)).toEqual([sponsorSegue]);
     } finally {
       await fresh.ctx.close();
     }
@@ -250,6 +257,7 @@ describe("the skills Scarlet comes with", () => {
     const names = prompt.map(skill => skill.name);
     const expectedOrder = [
       "dialogue-pass",
+      "sponsor-segue",
       "clean-up-audio",
       "even-levels",
       "music-under-speech",
@@ -643,7 +651,7 @@ describe("skills that the workflows replaced", () => {
   ].join("\n");
 
   it("ships the stock skills in skills/, and removes unedited copies of the rest on upgrade", async () => {
-    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "punch-in", "short", "speed-through-waits", "split-edits", "transitions"]);
+    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "transitions"]);
     const stock = createSkill(app.ctx, null, { name: "smooth-audio-cuts", scope: "team", content: smoothing }, { source: "bundled" });
     const run = uses([stock.id]);
     app.ctx.repos.tasks.put({ ...run, state: "done" });

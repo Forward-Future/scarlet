@@ -374,8 +374,17 @@ input[type="range"] {
 
 .device-filter, .linked-setting-row, .project-move { display: flex; align-items: center; gap: 10px; }
 .device-filter { margin: 4px 0 16px; }
-.device-pill { display: inline-block; max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); font-size: 11px; line-height: 1.5; }
-.device-offline .project-link { opacity: .55; }
+.device-pill { display: inline-flex; align-items: baseline; max-width: 100%; min-width: 0; color: var(--color-muted); font-size: 11px; line-height: 1.5; }
+.device-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-pill-status { flex: none; white-space: pre; }
+/* A project on a computer that is offline stays listed, dimmed, with Reconnect where its review would be, at full strength. */
+.device-offline .project-link > :not(.project-review) { opacity: .55; }
+.reconnect { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.reconnect-note { color: var(--color-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reconnect-note:empty { display: none; }
+.project-review .reconnect { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; max-width: 100%; }
+.project-review .reconnect-note { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
+.project-review .reconnect .btn-quiet { margin-left: -8px; }
 .project-move { padding: 6px 12px; font-size: 12px; }
 .linked-computers { margin: -6px 20px 14px; }
 .linked-setting-row { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }

@@ -6,7 +6,14 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 2, 2026
 
-- A computer linked under Your other computers now stays reachable while it's locked or idle: Scarlet keeps it from going to sleep by itself (the screen still locks and turns off). Turn off Stay awake for your other computers in Settings › General to let it sleep.
+- A computer linked under Your other computers now stays reachable while it's locked or idle: Scarlet keeps it from going to sleep by itself (the screen still locks and turns off). Turn off Stay awake for your other computers in Settings › Accounts to let it sleep.
+- Offline computer labels and Reconnect status messages in the Projects list no longer get cut off or crowd the Last edited column.
+- The Projects list now hides the All devices filter and per-project device names unless multiple computers are set up, clears previously linked computers when you sign out, and resets the device filter automatically if a linked computer is removed.
+- Added the `/sponsor-segue` skill (and wired it into `/matt-talking-head`) to find sponsor segues recorded out of order — such as at the end of a shoot after the outro — and automatically move them into the most organic, seamless spot within the first ~50% of the video leading into the sponsor integration.
+- Scrolling background text in rendered motion graphics no longer flickers out on random frames.
+- Saved HTML graphics in a Style (such as tweet and article cards) now fill in your new text directly from the template instead of being redrawn from scratch each time, preserving exact brand geometry like stepped corners and reusing identical renders without re-drawing them.
+- Settings lists its sections down the left, with new Accounts and Media sections for sign-ins and footage, so General keeps only how Scarlet works with you.
+- When one of your other computers goes offline, it and its projects stay in your list, dimmed, with a Reconnect button instead of disappearing, in Settings and in an open project too.
 - `/matt-talking-head` now runs an end-to-end talking-head edit by default, chaining dialogue cuts, audio cleanup and leveling, screen demo framing, direct B-roll and active-style editorial cards/motion graphics, split edits, camera punch-ins on remaining full-screen camera stretches, stepped wipe transitions, and color matching.
 - Dialogue cuts now land more cleanly and evenly between words, cut fewer stutter fragments, keep on-camera notes and alternate opening hooks instead of discarding them, and let Scarlet restore or nudge an applied cut across synced video and audio tracks in one step.
 - Scarlet no longer quits suddenly when you leave a page or click while the video is still loading.

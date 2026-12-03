@@ -56,11 +56,11 @@ it("opens shortcut help from Settings and dismisses its modal", async () => {
   await mount(<><SettingsPage /><ShortcutsModal /></>, "/settings/skills");
   expect(named("Projects").getAttribute("href")).toBe("/");
   expect(el.querySelector(".studio-topbar")).toBeNull();
-  // The heading has the Shortcuts tab and no second button for it: the list opens from that tab's page or with ?.
+  // The sections have Shortcuts and no second button for it: the list opens from that tab's page or with ?.
   expect([...el.querySelectorAll("button")].some(b => b.textContent === "Keyboard shortcuts")).toBe(false);
-  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Models", "Skills", "Styles", "Shortcuts", "Usage", "Advanced", "About"]);
-  // The way back leads the heading's row, before the title.
-  expect(el.querySelector(".page-heading-lead")!.firstElementChild).toBe(named("Projects"));
+  expect([...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent)).toEqual(["General", "Accounts", "Models", "Media", "Skills", "Styles", "Shortcuts", "Usage", "Advanced", "About"]);
+  // The way back heads the sections, before the title.
+  expect(el.querySelector(".settings-sidebar-head")!.firstElementChild).toBe(named("Projects"));
   await act(async () => useUiStore.getState().setShortcutsOpen(true));
   const dialog = el.querySelector("dialog")!;
   expect(dialog.open).toBe(true);
@@ -137,7 +137,7 @@ it("searches skills across projects and agents even from an old project-filtered
   await mount(<Routes><Route path="/settings" element={<SettingsPage />}>
     <Route path="skills" element={<SkillsPage />} />
   </Route></Routes>, "/settings/skills?project=a");
-  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="true"]')?.textContent).toBe("Skills");
+  expect(el.querySelector('nav[aria-label="Settings sections"] a[aria-current="page"]')?.textContent).toBe("Skills");
   const secondSkill = () => el.querySelector('a[href="/settings/skills/qa-b"]');
   expect(secondSkill()?.textContent).toContain("two-skill");
   expect(el.querySelector('[aria-label="Agent filter"]')).toBeNull();
@@ -164,7 +164,7 @@ it("reviews cache cleanup separately from permanent project deletion", async () 
   const clean = vi.spyOn(api, "cleanStorage").mockResolvedValue({ projects: 1 });
   const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
   await mount(<SettingsPage />, "/settings#storage");
-  expect(el.querySelector('nav a[aria-current="true"]')?.textContent).toBe("Usage");
+  expect(el.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Usage");
   // The figure at the top is what cleaning up gives back, and is titled for that.
   expect(el.querySelector('[aria-label="Storage overview"]')?.textContent).toContain("Space you can free");
   expect(el.querySelector('[aria-label="Storage overview"]')?.textContent).toContain("12 KB");
@@ -191,7 +191,7 @@ it("chooses a preference with the keyboard and saves it", async () => {
   expect(settings.transcription.provider).toBe("whispercpp");
   vi.spyOn(api, "settings").mockResolvedValue({ settings, transcriptionAvailable: true });
   const save = vi.spyOn(api, "updateSettings").mockResolvedValue({ settings });
-  await mount(<SettingsPage />, "/settings");
+  await mount(<SettingsPage />, "/settings#media");
   const trigger = el.querySelector<HTMLButtonElement>('#tr-provider[role="combobox"]')!;
   const options = await openOptions(trigger);
   expect(options.find(o => o.getAttribute("aria-selected") === "true")?.textContent).toBe(trigger.textContent);

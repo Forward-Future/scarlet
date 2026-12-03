@@ -15,6 +15,7 @@ import { DeviceLinks } from "./links.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
+import { installRows, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const f of clean.splice(0).reverse()) await f();});
@@ -179,6 +180,37 @@ it("links computers signed in to one account, edits live, lists projects while o
   mark("signed out");
 },60000);
 
+it("keeps a computer and its projects listed, offline, when it drops out of the account or this computer's link goes down, and reconnects",async()=>{
+  const {studio,laptop,account}=await paired();
+  const {project}=await studio.client.createProject({name:"Studio interview"});
+  expect((await laptop.links.catalogs())[0]).toMatchObject({online:true,projects:[{id:project.id}]});
+  const nets=[...account.computers.values()];
+  const studioNet=nets.find(c=>c.options.hostname==="scarlet-mac-studio")!, laptopNet=nets.find(c=>c.options.hostname==="scarlet-macbook-pro")!;
+  // Tailscale stops listing it (its key expired, or it left the account for a while): offline, never gone.
+  studioNet.signedIn=false;
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false,projects:1}]);
+  expect(await laptop.links.catalogs()).toMatchObject([{online:false,projects:[{id:project.id}]}]);
+  // This computer's own link goes down: the computers it knows stay listed, offline.
+  const status=laptopNet.status.bind(laptopNet);
+  laptopNet.status=()=>Promise.reject(new Error("link down"));
+  expect(await laptop.links.view()).toMatchObject({state:"starting",peers:[{name:"Mac Studio",online:false,projects:1}]});
+  expect(await laptop.links.catalogs()).toMatchObject([{online:false,projects:[{id:project.id}]}]);
+  laptopNet.status=status;
+  studioNet.signedIn=true;
+  // Didn't answer a moment ago: left alone for half a minute, unless Reconnect is pressed.
+  const answer=Computer.prototype.proxy; studioNet.proxy=()=>Promise.reject(new Error("asleep"));
+  await expect(laptop.remote(studio.links).projects()).rejects.toThrow();
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false}]);
+  studioNet.proxy=answer;
+  await studio.client.updateProject(project.id,{name:"Revised cut"});
+  expect((await laptop.links.reconnect(studio.links.id)).peers).toMatchObject([{name:"Mac Studio",online:true,projects:1}]);
+  expect(await laptop.links.catalogs()).toMatchObject([{online:true,projects:[{name:"Revised cut"}]}]);
+  await expect(laptop.links.reconnect("33333333-3333-4333-8333-333333333333")).rejects.toThrow();
+  // Removed is the one way out of the list, short of signing out.
+  await laptop.links.remove(studio.links.id);
+  expect((await laptop.links.view()).peers).toEqual([]);
+},60000);
+
 it("says when this build can't link computers",async()=>{
   const {ctx}=createApp({dataDir:await mkdtemp(join(tmpdir(),"scarlet-linked-")),log:()=>{},env:{}});
   clean.push(()=>ctx.close());
@@ -265,4 +297,141 @@ it("syncs a custom skill, a style with its files, saved LUTs and transitions, in
   await laptop.links.library.sync();
   expect(laptop.ctx.repos.skills.get(skill.id)).toBeNull();
 });
+
+it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hijack, future-clock wipes, and unsafe project snapshots", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Hardened" });
+  const studioNet = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+
+  // H3: YouTube routes and project-scoped global skill/style mutations cannot cross a device link.
+  for (const [method, path, body] of [
+    ["GET", "/api/settings/youtube", undefined],
+    ["POST", `/api/projects/${project.id}/youtube/publish`, {}],
+    ["GET", `/api/projects/${project.id}/youtube/uploads`, undefined],
+    ["POST", `/api/projects/${project.id}/learnings/lrn_1/approve`, {}],
+    ["POST", `/api/projects/${project.id}/tasks/tsk_1/skill-edit`, {}],
+    ["POST", `/api/projects/${project.id}/tasks/tsk_1/skill`, {}],
+    ["POST", `/api/projects/${project.id}/tasks/tsk_1/style-guide-edit`, {}],
+    ["POST", `/api/projects/${project.id}/tasks/tsk_1/style-guide-preview-backdrop`, {}],
+  ] as const) {
+    const res = await laptop.links.request(studio.links.id, path, {
+      method,
+      ...(body !== undefined && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    expect(res.status, `${method} ${path}`).toBe(403);
+  }
+
+  // H3: Peer cannot start a project move to a third-party destination device ID.
+  const otherId = "11111111-1111-4111-8111-111111111111";
+  const badMove = await laptop.links.request(studio.links.id, "/move/start", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId: project.id, destination: otherId }),
+  });
+  expect(badMove.status).toBe(403);
+
+  // H3: Peer WebSocket filters out local-only host/YouTube events while delivering subscribed project updates.
+  const remote = laptop.remote(studio.links);
+  const ws = new WebSocket(remote.wsUrl());
+  await once(ws, "open");
+  const seen: string[] = [];
+  ws.on("message", data => {
+    const ev = JSON.parse(data.toString()) as { type: string };
+    seen.push(ev.type);
+  });
+  ws.send(JSON.stringify({ type: "subscribe", projectId: project.id }));
+  await vi.waitFor(() => expect(seen).toContain("project.subscribed"));
+  studio.ctx.bus.publish({ type: "youtube.connection.updated", status: { configured: true, connected: true, source: "builtin", connecting: false } });
+  studio.ctx.bus.publish({ type: "render.settings.updated" });
+  studio.ctx.bus.publish({ type: "notification", title: "Local only" });
+  await remote.updateProject(project.id, { name: "Hardened v2" });
+  await vi.waitFor(() => expect(seen).toContain("project.updated"));
+  expect(seen).not.toContain("youtube.connection.updated");
+  expect(seen).not.toContain("render.settings.updated");
+  expect(seen).not.toContain("notification");
+  ws.close();
+
+  // H1: Another node cannot hijack an existing peer's device ID via /hello.
+  const hijack = await fetch("http://" + studioNet.options.forward + "/hello", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-scarlet-net": studioNet.options.token,
+      "x-scarlet-computer": "attacker-node",
+    },
+    body: JSON.stringify({ id: laptop.links.id, name: "Spoofed" }),
+  });
+  expect(hijack.status).toBe(403);
+
+  // C1: Sync refuses a malicious peer trying to overwrite index.json via id="index", path="index.json".
+  const origRequest = laptop.links.request.bind(laptop.links);
+  const evilOrigin = "22222222-2222-4222-8222-222222222222";
+  const nowMs = Date.now();
+  const fakeSpy = vi.spyOn(laptop.links, "request").mockImplementation(async (peerId, path, init) => {
+    if (path === "/library/index") {
+      return Response.json([
+        { kind: "lut", id: "index", time: nowMs, origin: evilOrigin, deleted: false },
+        { kind: "skill", id: "skl_future", time: nowMs + 60 * 60_000, origin: evilOrigin, deleted: true },
+      ]);
+    }
+    if (path === "/library/lut/index") {
+      return Response.json({
+        revision: { kind: "lut", id: "index", time: nowMs, origin: evilOrigin, deleted: false },
+        item: { id: "index", name: "Evil", fileName: "index.json", path: "index.json", size: 2, createdAt: new Date().toISOString() },
+        versions: [],
+        files: [{ name: "index.json", size: 2 }],
+      });
+    }
+    if (path === "/library/lut/index/0") return new Response("[]", { headers: { "content-length": "2" } });
+    return origRequest(peerId, path, init);
+  });
+  await laptop.links.library.sync();
+  fakeSpy.mockRestore();
+  expect(listLuts(laptop.ctx)).toEqual([]);
+  // Future-dated tombstone must not have been recorded.
+  expect(laptop.ctx.db.prepare("SELECT 1 FROM linked_assets WHERE id='skl_future'").get()).toBeUndefined();
+
+  // C3 + M4: Project move snapshot validation rejects queued tasks and out-of-project sourceRoot paths.
+  const snap = await snapshot(studio.ctx, project.id);
+  const badTaskSnap = structuredClone(snap.manifest);
+  const taskCols = (laptop.ctx.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map(c => c.name);
+  const badTaskRow: Record<string, string | number | null> = Object.fromEntries(taskCols.map(c => [c, null]));
+  badTaskRow.id = "tsk_evil";
+  badTaskRow.project_id = project.id;
+  badTaskRow.state = "queued";
+  badTaskRow.json = JSON.stringify({ id: "tsk_evil", projectId: project.id, state: "queued" });
+  if ("created_at" in badTaskRow) badTaskRow.created_at = new Date().toISOString();
+  if ("updated_at" in badTaskRow) badTaskRow.updated_at = new Date().toISOString();
+  badTaskSnap.rows.tasks = [badTaskRow];
+  expect(() => laptop.ctx.db.transaction(() => installRows(laptop.ctx, badTaskSnap, {}))()).toThrow(/active or queued tasks/i);
+
+  const badPathSnap = structuredClone(snap.manifest);
+  const p0 = badPathSnap.rows.projects![0]!;
+  p0.settings = JSON.stringify({ ...JSON.parse(String(p0.settings ?? "{}")), leaked: join(badPathSnap.sourceRoot, "access-token") });
+  expect(() => laptop.ctx.db.transaction(() => installRows(laptop.ctx, badPathSnap, {}))()).toThrow(/outside its own folder/i);
+
+  // H1: Signing out rotates device ID.
+  const oldId = studio.links.id;
+  await studio.links.signOut();
+  expect(studio.links.id).not.toBe(oldId);
+}, 60000);
+
+it("clears previously linked computers on sign-out so signing back in on one computer does not resurface them", async () => {
+  const { studio, laptop, account } = await paired();
+  await studio.client.createProject({ name: "Studio interview" });
+  expect((await laptop.links.catalogs())[0]).toMatchObject({ online: true, projects: [{ name: "Studio interview" }] });
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, projects: 1 }]);
+
+  // Sign out on laptop: previously linked peers and their cached catalogs are cleared immediately.
+  expect(await laptop.links.signOut()).toMatchObject({ state: "off", peers: [] });
+  expect(laptop.links.peers()).toEqual([]);
+  expect(await laptop.links.catalogs()).toEqual([]);
+
+  // Later signing back in on just this one computer (no other computer in the account) stays single-device.
+  const studioNet = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+  studioNet.signedIn = false;
+  expect(await laptop.links.signIn()).toMatchObject({ state: "on", peers: [] });
+  expect(laptop.links.peers()).toEqual([]);
+  expect(await laptop.links.catalogs()).toEqual([]);
+}, 60000);
 

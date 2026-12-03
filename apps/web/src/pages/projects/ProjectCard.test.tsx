@@ -1,0 +1,87 @@
+// @vitest-environment happy-dom
+import type { LinkedDevicesView } from "@scarlet/shared";
+import { readFileSync } from "node:fs";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildDb, PRJ } from "../../lib/mock/fixtures";
+
+const state = vi.hoisted(() => ({ reply: null as LinkedDevicesView | null, calls: [] as (string | undefined)[] }));
+vi.mock("../../lib/linkedDevices", () => ({
+  deviceCall: vi.fn(),
+  reconnectDevice: vi.fn(async (id?: string) => { state.calls.push(id); return state.reply; }),
+}));
+const { ProjectCard } = await import("./ProjectCard");
+
+const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Mac Studio" };
+const here = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
+let el: HTMLDivElement;
+let root: Root;
+const button = (text: string) => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  state.calls = []; state.reply = null;
+  el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  el.remove();
+  vi.unstubAllGlobals();
+});
+
+it("keeps a project on an offline computer listed, dimmed, with Reconnect instead of disappearing", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, pendingChanges: 2, device: studio, offline: true };
+  const refresh = vi.fn();
+  const show = (offline: boolean) => act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={{ ...project, offline }} here={here} homes={[here]} refresh={refresh} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await show(true);
+  expect(el.textContent).toContain(project.name);
+  expect(el.textContent).toContain("Mac Studio · Offline");
+  expect(el.querySelector(".device-offline")).not.toBeNull();
+  // It can't be opened while its computer is away, and its review count gives way to Reconnect.
+  expect(el.querySelector("a.project-link")).toBeNull();
+  expect(el.textContent).not.toContain("2 need you");
+  const reconnect = button("Reconnect")!;
+  expect(reconnect.getAttribute("aria-label")).toBe("Reconnect to Mac Studio");
+  state.reply = { state: "on", device: here, peers: [{ ...studio, online: false }] };
+  await act(async () => reconnect.click());
+  expect(state.calls).toEqual([studio.id]);
+  expect(el.textContent).toContain("Still offline");
+  expect(refresh).not.toHaveBeenCalled();
+  state.reply = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  await act(async () => button("Reconnect")!.click());
+  expect(refresh).toHaveBeenCalledOnce();
+  // Back online: it opens again, with its review count and no Reconnect.
+  await show(false);
+  expect(button("Reconnect")).toBeUndefined();
+  expect(el.querySelector("a.project-link")).not.toBeNull();
+  expect(el.textContent).toContain("2 need you");
+});
+
+it("keeps the Offline notice and Reconnect status unclipped for long computer names", async () => {
+  const longStudio = { id: studio.id, name: "Matthew’s Office Mac Studio Ultra" };
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, pendingChanges: 0, device: longStudio, offline: true };
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} homes={[here]} refresh={vi.fn()} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+
+  const pill = el.querySelector<HTMLElement>(".device-pill")!;
+  expect(pill.title).toBe("Matthew’s Office Mac Studio Ultra · Offline");
+  expect(pill.querySelector(".device-pill-name")?.textContent).toBe("Matthew’s Office Mac Studio Ultra");
+  expect(pill.querySelector(".device-pill-status")?.textContent).toBe(" · Offline");
+
+  const indexCss = readFileSync(`${import.meta.dirname}/../../index.css`, "utf8");
+  const studioCss = readFileSync(`${import.meta.dirname}/../../studio.css`, "utf8");
+  expect(indexCss).not.toMatch(/\.device-pill\s*\{[^}]*max-width:\s*145px/);
+  expect(indexCss).toMatch(/\.device-pill\s*\{[^}]*max-width:\s*100%/);
+  expect(indexCss).toMatch(/\.device-pill-status\s*\{[^}]*flex:\s*none/);
+  expect(indexCss).toMatch(/\.project-review\s+\.reconnect\s*\{[^}]*flex-wrap:\s*wrap/);
+  expect(indexCss).toMatch(/\.project-review\s+\.reconnect-note\s*\{[^}]*white-space:\s*normal/);
+  expect(studioCss).toMatch(/\.project-review\s*\{[^}]*min-width:\s*0/);
+  expect(studioCss).toMatch(/\.grid\s+\.project-link\s*\{[^}]*minmax\(0,\s*1fr\)\s+auto/);
+});

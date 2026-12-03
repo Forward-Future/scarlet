@@ -2,12 +2,14 @@
  * Headless Chrome discovery and DevTools Protocol client over `--remote-debugging-pipe`.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, rmSync, statSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join, parse, posix } from "node:path";
-import type { Readable, Writable } from "node:stream";
-import { pathToFileURL } from "node:url";
+import { basename, dirname, extname, join, parse, posix } from "node:path";
+import type { Duplex, Readable, Writable } from "node:stream";
+import { fileInDirectoryAsync } from "./assetPath.js";
 import { AbortError, logElapsed, logReason, logRender } from "./exec.js";
 
 /** The browser's program name for the log, without its folder: "Google Chrome", "msedge". */
@@ -142,7 +144,7 @@ export class Browser {
   private closing = false;
 
   /** Start Chrome. One that doesn't answer in time, or a stop meanwhile, leaves no process or profile behind. */
-  static async launch(chrome: string, signal?: AbortSignal, timeoutMs = CHROME_START_MS): Promise<Browser> {
+  static async launch(chrome: string, signal?: AbortSignal, timeoutMs = CHROME_START_MS, extraArgs: readonly string[] = []): Promise<Browser> {
     signal?.throwIfAborted();
     const started = Date.now();
     const profile = await mkdtemp(join(tmpdir(), "scarlet-chrome-"));
@@ -151,11 +153,13 @@ export class Browser {
       "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-default-apps",
       "--disable-background-networking", "--disable-component-update", "--disable-domain-reliability", "--metrics-recording-only",
       "--disable-breakpad", "--disable-crash-reporter", "--no-pings", "--disable-client-side-phishing-detection",
-      "--safebrowsing-disable-auto-update",
+      "--safebrowsing-disable-auto-update", "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--mute-audio", "--hide-scrollbars", "--force-color-profile=srgb", "--font-render-hinting=none",
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-      "--allow-file-access-from-files", "--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
-      "--password-store=basic", "--use-mock-keychain", "about:blank",
+      "--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
+      "--password-store=basic", "--use-mock-keychain",
+      ...extraArgs,
+      "about:blank",
     ];
     let browser: Browser | undefined;
     try {
@@ -258,9 +262,12 @@ export async function openPage(
   url: string,
   size: { width: number; height: number; scale: number },
   signal?: AbortSignal,
-  opts?: { beforeNavigateScript?: string },
+  opts?: { beforeNavigateScript?: string; allowRequest?: (url: string) => boolean | Promise<boolean>; newWindow?: boolean },
 ): Promise<CdpPage> {
-  const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" }) as { targetId: string };
+  const { targetId } = await browser.send("Target.createTarget", {
+    url: "about:blank",
+    ...(opts?.newWindow && { newWindow: true }),
+  }) as { targetId: string };
   const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
   const problems: string[] = [];
   const note = (line: string) => { if (problems.length < 10 && !problems.includes(line)) problems.push(line.slice(0, 300)); };
@@ -271,6 +278,21 @@ export async function openPage(
   const load = new Promise<void>(resolve => { loaded = resolve; });
   const unlisten = browser.on(m => {
     if (m.sessionId !== sessionId) return;
+    if (m.method === "Fetch.requestPaused" && opts?.allowRequest) {
+      const requestId = m.params?.requestId as string | undefined;
+      const reqUrl = (m.params?.request as { url?: string } | undefined)?.url ?? "";
+      if (requestId) {
+        void Promise.resolve(opts.allowRequest(reqUrl))
+          .catch(() => false)
+          .then(allowed => browser.send(
+            allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
+            allowed ? { requestId } : { requestId, errorReason: "BlockedByClient" },
+            sessionId,
+          ))
+          .catch(() => undefined);
+      }
+      return;
+    }
     if (m.method === "Page.lifecycleEvent" && m.params?.name === "load" && typeof m.params.loaderId === "string") {
       loads.add(m.params.loaderId);
       if (m.params.loaderId === loaderId) loaded();
@@ -292,6 +314,7 @@ export async function openPage(
       browser.send("Runtime.enable", {}, sessionId), browser.send("Log.enable", {}, sessionId),
       browser.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: size.scale, mobile: false }, sessionId),
       browser.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId),
+      ...(opts?.allowRequest ? [browser.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId)] : []),
       ...(opts?.beforeNavigateScript ? [browser.send("Page.addScriptToEvaluateOnNewDocument", { source: opts.beforeNavigateScript }, sessionId)] : []),
     ]);
     signal?.throwIfAborted();
@@ -327,8 +350,11 @@ export async function evaluate<T>(browser: Browser, page: CdpPage, expression: s
 
 /** Run `work` in a fresh headless Chrome that the signal closes. It's checked once more after `work` returns, an
  * abort turns any failure into an AbortError, and the browser always closes. */
-export async function inBrowser<T>(opts: { chromePath?: string; signal?: AbortSignal }, work: (browser: Browser) => Promise<T>): Promise<T> {
-  const browser = await Browser.launch(findChrome(opts.chromePath), opts.signal);
+export async function inBrowser<T>(
+  opts: { chromePath?: string; signal?: AbortSignal; extraArgs?: readonly string[] },
+  work: (browser: Browser) => Promise<T>,
+): Promise<T> {
+  const browser = await Browser.launch(findChrome(opts.chromePath), opts.signal, CHROME_START_MS, opts.extraArgs);
   const abort = () => void browser.close();
   opts.signal?.addEventListener("abort", abort, { once: true });
   try {
@@ -344,10 +370,169 @@ export async function inBrowser<T>(opts: { chromePath?: string; signal?: AbortSi
   }
 }
 
+const ASSET_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+};
+
+/**
+ * Ephemeral loopback HTTP server that exposes ONLY files inside `rootDir` (verified with `fileInDirectoryAsync`)
+ * and refuses proxy/CONNECT requests to any other origin or port, isolating untrusted graphic HTML from both
+ * the local filesystem and every other loopback/network service.
+ */
+async function startGraphicAssetServer(rootDir: string): Promise<{ origin: string; urlFor: (fileName: string) => string; close: () => Promise<void> }> {
+  const sockets = new Set<Duplex>();
+  let ownOrigin = "";
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    void (async () => {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { connection: "close" });
+        res.end();
+        return;
+      }
+      const rawUrl = req.url ?? "/";
+      let pathname: string;
+      if (rawUrl.startsWith("/")) {
+        try { pathname = new URL(rawUrl, ownOrigin).pathname; }
+        catch { res.writeHead(400); res.end(); return; }
+      } else {
+        let parsed: URL;
+        try { parsed = new URL(rawUrl); } catch { res.writeHead(400); res.end(); return; }
+        if (parsed.origin !== ownOrigin) {
+          res.writeHead(403, { connection: "close" });
+          res.end("Forbidden");
+          return;
+        }
+        pathname = parsed.pathname;
+      }
+      let rel: string;
+      try { rel = decodeURIComponent(pathname.replace(/^\/+/, "")); }
+      catch { res.writeHead(400); res.end(); return; }
+      if (!rel || rel.includes("\0") || rel.includes("\\")) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const file = await fileInDirectoryAsync(rootDir, rel);
+      if (!file) {
+        if (rel === "favicon.ico") { res.writeHead(204, { "cache-control": "no-store" }); res.end(); return; }
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const info = await stat(file).catch(() => undefined);
+      if (!info?.isFile()) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const contentType = ASSET_MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+      res.writeHead(200, { "content-type": contentType, "content-length": String(info.size), "cache-control": "no-store" });
+      if (req.method === "HEAD") { res.end(); return; }
+      const stream = createReadStream(file);
+      stream.on("error", () => res.destroy());
+      res.once("close", () => stream.destroy());
+      stream.pipe(res);
+    })();
+  });
+  server.headersTimeout = 10_000;
+  server.on("connection", socket => {
+    sockets.add(socket);
+    socket.on("error", () => undefined);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  server.on("clientError", (_err, socket) => {
+    if (!socket.destroyed) socket.destroy();
+  });
+  server.on("connect", (_req, socket: Duplex) => {
+    socket.on("error", () => undefined);
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.removeListener("error", reject); resolve(); });
+  });
+  const port = (server.address() as AddressInfo).port;
+  ownOrigin = `http://127.0.0.1:${port}`;
+  return {
+    origin: ownOrigin,
+    urlFor: (fileName: string) => `${ownOrigin}/${encodeURIComponent(fileName)}`,
+    close: async () => {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}
+
 export async function withBrowser<T>(opts: GraphicPageOptions, run: (browser: Browser, url: string) => Promise<T>): Promise<T> {
   if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
-  return inBrowser(opts, browser => {
+  const server = await startGraphicAssetServer(dirname(opts.htmlFile));
+  try {
+    return await inBrowser({
+      ...opts,
+      extraArgs: [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>"],
+    }, browser => {
+      opts.signal?.throwIfAborted();
+      return run(browser, server.urlFor(basename(opts.htmlFile)));
+    });
+  } finally {
+    await server.close();
+  }
+}
+
+/**
+ * Serves the graphic's folder over one ephemeral loopback asset server and lets the caller open one or more
+ * isolated single-tab headless Chrome instances against it, closing every browser and the server on exit or abort.
+ */
+export async function withGraphicBrowsers<T>(
+  opts: GraphicPageOptions & { extraArgs?: readonly string[] },
+  run: (browser: Browser, url: string, openBrowser: () => Promise<Browser>) => Promise<T>,
+): Promise<T> {
+  if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
+  const server = await startGraphicAssetServer(dirname(opts.htmlFile));
+  const chrome = findChrome(opts.chromePath);
+  const extraArgs = [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>", ...(opts.extraArgs ?? [])];
+  const browsers = new Set<Browser>();
+  const abort = () => { for (const b of browsers) void b.close(); };
+  opts.signal?.addEventListener("abort", abort, { once: true });
+  const openBrowser = async (): Promise<Browser> => {
     opts.signal?.throwIfAborted();
-    return run(browser, pathToFileURL(opts.htmlFile).href);
-  });
+    const b = await Browser.launch(chrome, opts.signal, CHROME_START_MS, extraArgs);
+    if (opts.signal?.aborted) {
+      await b.close();
+      throw new AbortError();
+    }
+    browsers.add(b);
+    return b;
+  };
+  try {
+    const first = await openBrowser();
+    const result = await run(first, server.urlFor(basename(opts.htmlFile)), openBrowser);
+    opts.signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (opts.signal?.aborted) throw new AbortError();
+    throw error;
+  } finally {
+    opts.signal?.removeEventListener("abort", abort);
+    await Promise.all([...browsers].map(b => b.close()));
+    await server.close();
+  }
 }

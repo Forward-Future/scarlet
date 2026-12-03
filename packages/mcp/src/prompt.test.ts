@@ -207,13 +207,23 @@ describe("an editing prompt", () => {
     }
   });
 
-  it("has a dialogue pass stage the repeats it would keep that are likeliest restarts, as many as the editor's setting asks", () => {
+  it("has a dialogue pass stage only the kinds of kept repeat the editor's setting names, with no quota or share", () => {
     const pass = (checkIn?: "less" | "balanced" | "more") => buildSystemPrompt({ ...base, checkIn,
       task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "claude", context: { dialogueOperation: "first-cut" as const } } });
-    const staged = (prompt: string) => prompt.match(/- Order the repeats dialogue_check_repeats lists that you would keep.* Stage (.*) of them from the top, so the editor decides them/)?.[1];
-    expect([pass(), pass("balanced"), pass("less"), pass("more")].map(staged)).toEqual(["about one in four", "about one in four", "about one in ten", "about half"]);
+    const staged = (prompt: string) => prompt.match(/- For repeats dialogue_check_repeats lists that you would keep, stage only (.*?)\. Never stage a quota or share of repeats/)?.[1];
+    const [unset, less, balanced, more] = [pass(), pass("less"), pass("balanced"), pass("more")].map(staged);
+    expect(unset).toBe(balanced);
+    expect(less).toContain("plain accidental stumble or restart");
+    expect(balanced).toContain("genuinely can't tell whether the speaker accidentally restarted");
+    expect(more).toContain("pacing call for the editor");
+    expect(balanced).not.toContain("pacing call");
+    // No fixed quota or share of kept repeats may ever be requested.
+    for (const p of [pass(), pass("less"), pass("balanced"), pass("more")]) {
+      expect(p).toContain("Never stage a quota or share of repeats, and never stage deliberate emphasis, rhetorical questions, callbacks, parallel phrasing or ordinary grammar: when none matches, stage none");
+      expect(p).not.toMatch(/Order the repeats dialogue_check_repeats lists|about one in (ten|four)|about half of them|from the top/);
+    }
     for (const context of [{ dialogueOperation: "first-cut", cutIndex: 0, changeId: "chg_1" }, { dialogueOperation: "local-pauses" }, {}])
-      expect(buildSystemPrompt({ ...base, task: task(context) })).not.toContain("Order the repeats dialogue_check_repeats lists");
+      expect(buildSystemPrompt({ ...base, task: task(context) })).not.toContain("For repeats dialogue_check_repeats lists");
   });
 
   it("names where the editor was looking: a source passage in the source's own frames, or a place on the timeline", () => {
