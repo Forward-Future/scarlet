@@ -168,6 +168,8 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       onSelect(e.shiftKey);
     }
   }
+  const deviceName = here ? p.device?.name ?? here.name : "";
+  const deviceLabel = here ? `${deviceName}${p.offline ? " · Offline" : ""}` : "";
   const contents = <>
     <div className="project-still">
       {showsPoster ? <>
@@ -181,7 +183,10 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     <div className="project-caption">
       <h2 title={p.name}>{p.name}</h2>
       <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
-      {here && <span className="device-pill">{p.device?.name ?? here.name}{p.offline && " · Offline"}</span>}
+      {here && <span className="device-pill" title={deviceLabel}>
+        <span className="device-pill-name">{deviceName}</span>
+        {p.offline && <span className="device-pill-status"> · Offline</span>}
+      </span>}
       <ProjectActivityLine p={p} />
     </div>
     {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor.

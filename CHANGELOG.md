@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 2, 2026
 
+- Offline computer labels and Reconnect status messages in the Projects list no longer get cut off or crowd the Last edited column.
 - The Projects list now hides the All devices filter and per-project device names unless multiple computers are set up, clears previously linked computers when you sign out, and resets the device filter automatically if a linked computer is removed.
 - Added the `/sponsor-segue` skill (and wired it into `/matt-talking-head`) to find sponsor segues recorded out of order — such as at the end of a shoot after the outro — and automatically move them into the most organic, seamless spot within the first ~50% of the video leading into the sponsor integration.
 - Scrolling background text in rendered motion graphics no longer flickers out on random frames.
