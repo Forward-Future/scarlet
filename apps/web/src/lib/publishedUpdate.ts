@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 export type ReleaseChannel = NonNullable<typeof __SCARLET_RELEASE_CHANNEL__>;
 export interface PublishedUpdate { version: string; url: string }
 
@@ -59,11 +61,21 @@ export async function publishedUpdate(channel: ReleaseChannel, installed: string
   }
 }
 
+// What the last check found, so the notice at the top right and Settings always offer the same release.
+let found: PublishedUpdate | null = null;
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+export function usePublishedUpdate() { return useSyncExternalStore(subscribe, () => found); }
+
 // The automatic check and Settings can ask at the same time. Share that network request.
 let inFlight: { channel: ReleaseChannel; result: Promise<PublishedUpdate | null> } | undefined;
 export function checkPublishedUpdate(channel: ReleaseChannel) {
   if (inFlight?.channel === channel) return inFlight.result;
-  const result = publishedUpdate(channel, __SCARLET_VERSION__).finally(() => {
+  const result = publishedUpdate(channel, __SCARLET_VERSION__).then(update => {
+    found = update;
+    listeners.forEach(listener => listener());
+    return update;
+  }).finally(() => {
     if (inFlight?.result === result) inFlight = undefined;
   });
   inFlight = { channel, result };

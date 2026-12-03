@@ -1,44 +1,66 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useAppUpdate } from "../../lib/appUpdate";
 import { desktop } from "../../lib/desktop";
-import { checkPublishedUpdate, type PublishedUpdate } from "../../lib/publishedUpdate";
+import { checkPublishedUpdate, usePublishedUpdate } from "../../lib/publishedUpdate";
 import { refreshUpdateStatus, updateSource } from "../../lib/updateStatus";
 
+/** The update in Settings › About. It follows the button at the top right, and checks for a newer one when asked. */
 export function UpdateSettings() {
+  const { ready, restarting, error, release, updating, percent, install, clearRefusal } = useAppUpdate();
+  const published = usePublishedUpdate();
   const [checking, setChecking] = useState(false);
-  const [message, setMessage] = useState("");
-  const [update, setUpdate] = useState<PublishedUpdate | null>(null);
+  // What a check answered, and the build it found, if any.
+  const [answer, setAnswer] = useState<{ text: string; found?: string | null } | null>(null);
+  // Once the updater moves on, what it is doing now says more than what a check found before.
+  useEffect(() => setAnswer(null), [ready, updating?.revision, published]);
+
   async function check() {
     setChecking(true);
-    setMessage("Checking for updates…");
+    setAnswer(null);
     try {
       const source = updateSource();
       if (source === "release") {
         const newest = await desktop.checkForRelease();
-        setMessage(newest ? `Version ${newest} is available. Scarlet is getting it ready.` : "Scarlet is up to date.");
+        setAnswer({ found: newest, text: newest ? `Version ${newest} is available. Scarlet is getting it ready.` : "Scarlet is up to date." });
         refreshUpdateStatus();
         return;
       }
       if (!source && __SCARLET_RELEASE_CHANNEL__) {
-        const found = await checkPublishedUpdate(__SCARLET_RELEASE_CHANNEL__);
-        setUpdate(found);
-        setMessage(found ? `Scarlet ${found.version} is available.` : "Scarlet is up to date.");
+        if (!await checkPublishedUpdate(__SCARLET_RELEASE_CHANNEL__)) setAnswer({ text: "Scarlet is up to date." });
         return;
       }
       const latest = await desktop.latestUpdateRevision();
-      if (latest === __SCARLET_REVISION__) setMessage("Scarlet is up to date.");
-      else if (__SCARLET_REVISION__) setMessage(`An update is available. Latest build: ${latest.slice(0, 7)}.`);
-      else setMessage(`Latest build: ${latest.slice(0, 7)}. This build’s revision is unknown.`);
+      setAnswer({ found: latest, text: latest === __SCARLET_REVISION__ ? "Scarlet is up to date."
+        : __SCARLET_REVISION__ ? `An update is available. Latest build: ${latest.slice(0, 7)}.`
+          : `Latest build: ${latest.slice(0, 7)}. This build’s revision is unknown.` });
+      refreshUpdateStatus();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setAnswer({ text: error instanceof Error ? error.message : String(error) });
     } finally {
       setChecking(false);
     }
   }
-  return <div className="about-updates">
-    <button type="button" className="btn-primary" disabled={checking} onClick={check}>Check for updates</button>
-    {update && <button type="button" className="btn-ghost" onClick={() => {
-      void desktop.openUrl(update.url).catch(() => setMessage("Couldn’t open the download page. Try again."));
-    }}>Download update</button>}
-    <span role="status">{message}</span>
+
+  function message() {
+    if (error) return error;
+    if (restarting) return "";
+    if (updating) return release ? `Updating to version ${updating.revision}.` : `Updating to build ${updating.revision.slice(0, 7)}.`;
+    if (checking) return "Checking for updates…";
+    if (answer && !(ready && answer.found === ready)) return answer.text;
+    if (ready) return release ? `Version ${ready} is ready.` : `Build ${ready.slice(0, 7)} is ready.`;
+    return published ? `Scarlet ${published.version} is available.` : "";
+  }
+
+  const restartable = restarting || (!!ready && !updating);
+  return <div className="about-updates" onPointerLeave={clearRefusal}>
+    {restartable && <button type="button" className="btn-primary" disabled={restarting} onClick={install}>
+      {restarting ? "Restarting…" : "Restart to update"}
+    </button>}
+    {updating ? <button type="button" className="btn-primary" disabled>Updating {percent}%</button>
+      : !restarting && <button type="button" className={restartable ? "btn-ghost" : "btn-primary"} disabled={checking} onClick={check}>Check for updates</button>}
+    {published && <button type="button" className="btn-ghost" onClick={() => {
+      void desktop.openUrl(published.url).catch(() => setAnswer({ text: "Couldn’t open the download page. Try again." }));
+    }}>Get Scarlet {published.version}</button>}
+    <span role="status">{message()}</span>
   </div>;
 }

@@ -1,24 +1,20 @@
 import { useEffect, useState } from "react";
 import { desktop } from "../../lib/desktop";
-import { checkPublishedUpdate, type PublishedUpdate, type ReleaseChannel } from "../../lib/publishedUpdate";
+import { checkPublishedUpdate, usePublishedUpdate, type ReleaseChannel } from "../../lib/publishedUpdate";
 
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 
 export function ReleaseUpdateNotice({ channel }: { channel: ReleaseChannel }) {
-  const [update, setUpdate] = useState<PublishedUpdate | null>(null);
+  const update = usePublishedUpdate();
   const [openFailed, setOpenFailed] = useState(false);
   useEffect(() => {
-    let mounted = true;
     function check() {
-      void checkPublishedUpdate(channel).then(found => {
-        if (mounted) setUpdate(found);
-      }, () => { /* Settings reports failures on request. Retry in the background. */ });
+      void checkPublishedUpdate(channel).catch(() => { /* Settings reports failures on request. Retry in the background. */ });
     }
     check();
     const timer = setInterval(check, CHECK_INTERVAL);
     window.addEventListener("online", check);
     return () => {
-      mounted = false;
       clearInterval(timer);
       window.removeEventListener("online", check);
     };
