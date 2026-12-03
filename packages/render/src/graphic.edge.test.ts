@@ -99,7 +99,9 @@ describe.skipIf(!hasChrome() || process.platform === "win32")("when ffmpeg can't
       const c = document.getElementById("c").getContext("2d"), img = c.createImageData(480, 270);
       window.scarletSeek = () => { for (let i = 0; i < img.data.length; i++) img.data[i] = Math.random() * 256; c.putImageData(img, 0, 0); };
     </script></body></html>`);
-    const ffmpegPath = await fakeFfmpeg("ffmpeg-slow", `sleep 0.3\necho "slow and broken" >&2\nexit 2`);
+    // It goes slow once the first frame starts to arrive, not from its start: Chrome on a busy runner can take longer
+    // than the sleep to draw that frame, and then nothing would have been written at all.
+    const ffmpegPath = await fakeFfmpeg("ffmpeg-slow", `dd bs=1 count=1 of=/dev/null 2>/dev/null\nsleep 0.3\necho "slow and broken" >&2\nexit 2`);
     const output = path.join(dir, "noise.mov");
     const progress: number[] = [];
     await expect(renderGraphic({ htmlFile: html, width: 480, height: 270, fps: 10, duration: 1, output, ffmpegPath, pages: 1, onProgress: f => progress.push(f) }))
