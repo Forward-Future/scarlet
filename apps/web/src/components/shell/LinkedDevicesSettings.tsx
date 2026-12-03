@@ -16,8 +16,14 @@ function ComputersMark() {
   </svg>;
 }
 
+function computerStatus(peer: LinkedComputer) {
+  return peer.status ?? (peer.online ? "online" : "offline");
+}
+
 function computerLine(peer: LinkedComputer) {
-  if (!peer.online) return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
+  const status = computerStatus(peer);
+  if (status === "reconnecting") return "Reconnecting…";
+  if (status === "offline") return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
   return "Connected" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
 }
 
@@ -81,16 +87,20 @@ export function LinkedDevicesSettings() {
           <span className="min-w-0"><strong>{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
         </div>
       </div>
-      {view.peers.map(peer => <div key={peer.id} className={`linked-setting-row${peer.online ? "" : " is-offline"}`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <span className={`size-2 rounded-full shrink-0 ${peer.online ? "bg-ok" : "bg-bad"}`} aria-hidden />
-          <span className="min-w-0"><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          {!peer.online && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}
-          <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
-        </div>
-      </div>)}
+      {view.peers.map(peer => {
+        const peerState = computerStatus(peer);
+        const peerDot = peerState === "online" ? "bg-ok" : peerState === "reconnecting" ? "bg-warn pulse" : "bg-bad";
+        return <div key={peer.id} className={`linked-setting-row${peerState === "offline" ? " is-offline" : ""}`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <span className={`size-2 rounded-full shrink-0 ${peerDot}`} aria-hidden />
+            <span className="min-w-0"><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}
+            <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
+          </div>
+        </div>;
+      })}
       {view.state === "on" && !view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}
       {view.state === "on" && <div className="linked-setting-row">
         <span className="min-w-0"><strong>Stay awake for your other computers</strong>

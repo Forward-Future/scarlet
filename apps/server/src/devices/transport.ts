@@ -1,4 +1,4 @@
-import { request as httpRequest, type IncomingMessage } from "node:http";
+import { Agent as HttpAgent, request as httpRequest, type ClientRequestArgs, type IncomingMessage } from "node:http";
 import { Readable, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod/v3";
@@ -20,6 +20,48 @@ export const forwardHeaders = (src: Headers) => {
   return out;
 };
 
+/** True when a caller cancelled the request (e.g., page navigation), not when a request timed out. */
+export function isClientAbort(signal?: AbortSignal | null): boolean {
+  return !!signal?.aborted && (signal.reason as { name?: string } | undefined)?.name !== "TimeoutError";
+}
+
+/** Persistent HTTP/1.1 keep-alive pool for one linked computer, backed by scarlet-net's CONNECT dialer. */
+export class PeerAgent extends HttpAgent {
+  constructor(private readonly dialer: () => Promise<Duplex>) {
+    super({
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      maxSockets: 16,
+      maxFreeSockets: 4,
+      scheduling: "lifo",
+    });
+  }
+
+  override createConnection(
+    options: ClientRequestArgs,
+    callback?: (err: Error | null, stream: Duplex) => void,
+  ): Duplex | null | undefined {
+    if (!callback) throw new Error("PeerAgent requires an async createConnection callback.");
+    void options;
+    this.dialer().then(
+      socket => callback(null, socket),
+      err => callback(err instanceof Error ? err : new Error(String(err)), undefined as unknown as Duplex),
+    );
+    return undefined;
+  }
+}
+
+function toWebResponse(response: IncomingMessage, method?: string): Response {
+  const headers = new Headers();
+  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified"]) {
+    const v = response.headers[name];
+    if (typeof v === "string") headers.set(name, v);
+  }
+  const status = response.statusCode ?? 502;
+  if (method === "HEAD" || [204, 304].includes(status)) { response.resume(); return new Response(null, { status, headers }); }
+  return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
+}
+
 export async function send(socket: Duplex, path: string, init: RequestInit = {}): Promise<Response> {
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const req = httpRequest({ method: init.method ?? "GET", path, headers: forwardHeaders(new Headers(init.headers)),
@@ -29,14 +71,53 @@ export async function send(socket: Duplex, path: string, init: RequestInit = {})
     else if (typeof init.body === "string" || Buffer.isBuffer(init.body)) req.end(init.body);
     else void pipeline(Readable.fromWeb(init.body as never), req).catch(reject);
   });
-  const headers = new Headers();
-  for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified"]) {
-    const v = response.headers[name];
-    if (typeof v === "string") headers.set(name, v);
+  return toWebResponse(response, init.method);
+}
+
+/**
+ * Send a request over a peer's persistent keep-alive pool. If an idle pooled socket had gone stale and failed before
+ * headers arrived, transparently retry once on a fresh socket so the caller never sees a false disconnect.
+ */
+export async function sendOverAgent(agent: HttpAgent, path: string, init: RequestInit = {}): Promise<Response> {
+  const replayable = init.body == null || typeof init.body === "string" || Buffer.isBuffer(init.body);
+  const attempt = () => new Promise<{ response: IncomingMessage } | { retry: true }>((resolve, reject) => {
+    let settled = false;
+    const req = httpRequest({
+      agent,
+      host: "scarlet.peer",
+      port: LINK_PORT,
+      method: init.method ?? "GET",
+      path,
+      headers: forwardHeaders(new Headers(init.headers)),
+      signal: init.signal ?? undefined,
+    }, response => {
+      if (settled) { response.resume(); return; }
+      settled = true;
+      resolve({ response });
+    });
+    req.on("error", err => {
+      if (settled) return;
+      settled = true;
+      if (req.reusedSocket && replayable && !init.signal?.aborted) {
+        resolve({ retry: true });
+        return;
+      }
+      reject(err);
+    });
+    if (init.body == null) req.end();
+    else if (typeof init.body === "string" || Buffer.isBuffer(init.body)) req.end(init.body);
+    else void pipeline(Readable.fromWeb(init.body as never), req).catch(err => {
+      if (!settled) { settled = true; reject(err); }
+    });
+  });
+
+  const first = await attempt();
+  if ("retry" in first) {
+    const second = await attempt();
+    if ("retry" in second) throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
+    return toWebResponse(second.response, init.method);
   }
-  const status = response.statusCode ?? 502;
-  if (init.method === "HEAD" || [204, 304].includes(status)) { response.resume(); return new Response(null, { status, headers }); }
-  return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
+  return toWebResponse(first.response, init.method);
 }
 
 export async function readBoundedText(req: Request, maxBytes: number): Promise<string> {

@@ -30,7 +30,7 @@ export function deviceRoutes(ctx:Ctx) {
     const { id } = await jsonBody(c, z.object({ id: DeviceId.optional() }));
     return c.json(await devices(ctx).reconnect(id));
   });
-  r.get("/projects", async c => c.json({devices:await devices(ctx).catalogs()}));
+  r.get("/projects", async c => c.json({devices:await devices(ctx).catalogs({ allowStale: c.req.query("cached") === "1" })}));
   r.get("/progress/:id", c => c.json({fraction:progress.get(c.req.param("id")) ?? 0}));
   r.post("/exports/:peer", async c => {
     const body=await jsonBody(c,z.object({renderId:Id,owner:z.string().uuid()}));
@@ -89,6 +89,9 @@ export function deviceRoutes(ctx:Ctx) {
     }
     const links=devices(ctx);
     const response=await links.request(peer, route+url.search,{method:c.req.method,headers:c.req.raw.headers,body:c.req.raw.body,signal:c.req.raw.signal});
+    if (response.ok && c.req.method !== "GET" && c.req.method !== "HEAD" && /^\/api\/(?:projects|changes|media|notes|tasks)(?:\/|$)/.test(route)) {
+      links.invalidateCatalog(peer);
+    }
     if (route.endsWith("/handoff") && c.req.method==="POST" && response.ok) return links.handoffs.stage(links,peer,await response.json() as HandoffResponse,c.req.raw.signal);
     return response;
   });

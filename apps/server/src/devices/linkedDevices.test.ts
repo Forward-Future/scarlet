@@ -220,34 +220,6 @@ it("says when this build can't link computers",async()=>{
   expect(links.keepAwake()).toBe(false);
 });
 
-it("stays awake while linked to another computer, unless the editor turns it off, and only they can",async()=>{
-  const account=new Account(); account.approve=true;
-  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account);
-  const awake=async(m:typeof studio)=>(await (await fetch(m.baseUrl+"/api/devices/keep-awake",{headers:{authorization:"Bearer "+m.token}})).json()) as {awake:boolean};
-  // Not signed in, or signed in with no other computer yet: nothing to stay awake for.
-  expect(await awake(studio)).toEqual({awake:false});
-  await studio.links.signIn();
-  expect(studio.links.keepAwake()).toBe(false);
-  await laptop.links.signIn();
-  await linked(studio.links,laptop.links);
-  // On by default once there is another computer to be reached from.
-  expect(await studio.links.view()).toMatchObject({state:"on",stayAwake:true});
-  expect(await awake(studio)).toEqual({awake:true});
-  // The editor's choice, kept across a restart of the engine.
-  const off=await fetch(studio.baseUrl+"/api/devices/stay-awake",{method:"PUT",headers:{authorization:"Bearer "+studio.token,"content-type":"application/json"},body:JSON.stringify({on:false})});
-  expect(await off.json()).toMatchObject({state:"on",stayAwake:false});
-  expect(await awake(studio)).toEqual({awake:false});
-  expect(studio.ctx.db.prepare("SELECT stay_awake FROM device_link").get()).toEqual({stay_awake:0});
-  await studio.links.setStayAwake(true);
-  // The other computer can't change it.
-  const remote=await fetch(laptop.baseUrl+"/api/devices/to/"+studio.links.id+"/api/devices/stay-awake",{method:"PUT",headers:{authorization:"Bearer "+laptop.token,"content-type":"application/json"},body:JSON.stringify({on:false})});
-  expect(remote.ok).toBe(false);
-  expect(studio.links.stayAwake()).toBe(true);
-  // Signing out lets the computer sleep again.
-  await studio.links.signOut();
-  expect(await awake(studio)).toEqual({awake:false});
-},60000);
-
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{
   const {studio,laptop}=await paired();
   const {project}=await studio.client.createProject({name:"Documentary"});
@@ -435,3 +407,156 @@ it("clears previously linked computers on sign-out so signing back in on one com
   expect(await laptop.links.catalogs()).toEqual([]);
 }, 60000);
 
+it("waits for a signed-in computer's link startup before rejecting an immediate remote project request", async () => {
+  const account = new Account();
+  account.approve = true;
+  const studio = await machine("Mac Studio", account);
+  const laptop = await machine("MacBook Pro", account);
+  await Promise.all([studio.links.signIn(), laptop.links.signIn()]);
+  await vi.waitFor(async () => {
+    await Promise.all([studio.links.refresh(), laptop.links.refresh()]);
+    expect(laptop.links.peers().some(p => p.id === studio.links.id && p.online)).toBe(true);
+  });
+
+  // Simulate restarting the local laptop engine while signed in: the same Tailscale node comes back up and a remote
+  // project request arrives immediately before the constructor's background `start()` finishes initializing `this.net`.
+  const laptopNode = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
+  const restartedLinks = new DeviceLinks(laptop.ctx, laptop.links.localPort, {
+    name: "MacBook Pro",
+    net: () => laptopNode,
+  });
+  const reply = await restartedLinks.request(studio.links.id, "/api/projects");
+  expect(reply.status).toBe(200);
+}, 30000);
+
+it("reuses persistent keep-alive connections, retries stale sockets, resists transient blips, and reports reconnecting during startup", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Keep-alive test" });
+  const nets = [...account.computers.values()];
+  const studioNet = nets.find(c => c.options.hostname === "scarlet-mac-studio")!;
+  const laptopNet = nets.find(c => c.options.hostname === "scarlet-macbook-pro")!;
+
+  // 1. Multiple requests reuse the same keep-alive socket instead of dialing a brand new connection each time.
+  const dialSpy = vi.spyOn(laptopNet, "dial");
+  const remote = laptop.remote(studio.links);
+  await remote.projects();
+  await remote.projects();
+  await remote.projects();
+  // At most one: pairing's own first look may already have opened the pooled socket these reuse.
+  expect(dialSpy.mock.calls.length).toBeLessThanOrEqual(1);
+
+  // 2. When the remote closes an idle pooled socket, the next request transparently retries on a fresh socket
+  //    without throwing or flipping the peer offline.
+  for (const s of (studioNet as unknown as { servers: Server[] }).servers) s.closeIdleConnections();
+  await new Promise(r => setTimeout(r, 20));
+  expect((await remote.projects()).projects.map(p => p.name)).toContain("Keep-alive test");
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+
+  // 3. A client-aborted request (e.g. leaving a remote project to go back to Projects) never marks the peer offline.
+  const ctrl = new AbortController();
+  const origDial = laptopNet.dial.bind(laptopNet);
+  let abortHit = false;
+  dialSpy.mockImplementationOnce(async (ip: string) => {
+    abortHit = true;
+    setTimeout(() => ctrl.abort(), 10);
+    await new Promise(r => setTimeout(r, 150));
+    return origDial(ip);
+  });
+  // Force a fresh socket by closing pooled connections on the client first.
+  (laptop.links as unknown as { dropPeerConnections(node: string): void }).dropPeerConnections(studioNet.node);
+  const pending = laptop.links.request(studio.links.id, "/api/projects", { signal: ctrl.signal });
+  await expect(pending).rejects.toThrow();
+  expect(abortHit).toBe(true);
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+  dialSpy.mockRestore();
+
+  // 4. A single failing /api/projects call while the peer still answers /ping keeps it online with cached projects.
+  await laptop.links.catalogs();
+  const reqOrig = laptop.links.request.bind(laptop.links);
+  const failProjects = vi.spyOn(laptop.links, "request").mockImplementation(async (peerId, path, init) => {
+    if (path === "/api/projects") throw new Error("remote projects busy");
+    return reqOrig(peerId, path, init);
+  });
+  const catalogsAfterBlip = await laptop.links.catalogs();
+  failProjects.mockRestore();
+  expect(catalogsAfterBlip).toMatchObject([{ name: "Mac Studio", online: true, status: "online", projects: [{ id: project.id }] }]);
+
+  // 5. Tailscale control-plane flicker (peer.online = false) while the peer still answers directly keeps it online.
+  const statusOrig = laptopNet.status.bind(laptopNet);
+  laptopNet.status = async () => {
+    const st = await statusOrig();
+    return { ...st, peers: st.peers.map(p => ({ ...p, online: false })) };
+  };
+  await laptop.links.refresh();
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+  laptopNet.status = statusOrig;
+
+  // 6. Stale-while-revalidate catalogs({ allowStale: true }) returns immediately and updates via devices.updated WS event.
+  const localWs = new WebSocket(laptop.client.wsUrl());
+  await once(localWs, "open");
+  const localEvents: string[] = [];
+  localWs.on("message", data => {
+    const ev = JSON.parse(data.toString()) as { type: string };
+    localEvents.push(ev.type);
+  });
+  await studio.client.updateProject(project.id, { name: "Updated remotely" });
+  laptop.links.invalidateCatalog(studio.links.id);
+  const immediate = await laptop.links.catalogs({ allowStale: true });
+  expect(immediate).toMatchObject([{ name: "Mac Studio", online: true, status: "online", projects: [{ name: "Keep-alive test" }] }]);
+  await vi.waitFor(() => expect(localEvents).toContain("devices.updated"), { timeout: 5000 });
+  const refreshed = await laptop.links.catalogs({ allowStale: true });
+  expect(refreshed).toMatchObject([{ name: "Mac Studio", online: true, status: "online", projects: [{ name: "Updated remotely" }] }]);
+
+  // 7. Clean startup ("Starting" with no error) reports status: "reconnecting" rather than "offline",
+  //    and pushes devices.updated when it finishes reaching "Running".
+  localEvents.length = 0;
+  laptopNet.status = async () => ({ state: "Starting", peers: [] });
+  (laptop.links as unknown as { startedAt: number }).startedAt = Date.now();
+  expect(await laptop.links.view()).toMatchObject({
+    state: "starting",
+    peers: [{ name: "Mac Studio", online: false, status: "reconnecting" }],
+  });
+  expect(await laptop.links.catalogs({ allowStale: true })).toMatchObject([
+    { name: "Mac Studio", online: false, status: "reconnecting", projects: [{ name: "Updated remotely" }] },
+  ]);
+  laptopNet.status = statusOrig;
+  await laptop.links.refresh();
+  await vi.waitFor(() => expect(localEvents).toContain("devices.updated"), { timeout: 5000 });
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+
+  // 8. Incoming traffic from a peer immediately clears any stale unreachable state.
+  (laptop.links as unknown as { unreachable: Map<string, number> }).unreachable.set(studioNet.node, Date.now());
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: false, status: "offline" }]);
+  await studio.links.request(laptop.links.id, "/ping");
+  expect((await laptop.links.view()).peers).toMatchObject([{ name: "Mac Studio", online: true, status: "online" }]);
+
+  localWs.close();
+}, 60000);
+
+it("stays awake while linked to another computer, unless the editor turns it off, and only they can",async()=>{
+  const account=new Account(); account.approve=true;
+  const studio=await machine("Mac Studio",account), laptop=await machine("MacBook Pro",account);
+  const awake=async(m:typeof studio)=>(await (await fetch(m.baseUrl+"/api/devices/keep-awake",{headers:{authorization:"Bearer "+m.token}})).json()) as {awake:boolean};
+  // Not signed in, or signed in with no other computer yet: nothing to stay awake for.
+  expect(await awake(studio)).toEqual({awake:false});
+  await studio.links.signIn();
+  expect(studio.links.keepAwake()).toBe(false);
+  await laptop.links.signIn();
+  await linked(studio.links,laptop.links);
+  // On by default once there is another computer to be reached from.
+  expect(await studio.links.view()).toMatchObject({state:"on",stayAwake:true});
+  expect(await awake(studio)).toEqual({awake:true});
+  // The editor's choice, kept across a restart of the engine.
+  const off=await fetch(studio.baseUrl+"/api/devices/stay-awake",{method:"PUT",headers:{authorization:"Bearer "+studio.token,"content-type":"application/json"},body:JSON.stringify({on:false})});
+  expect(await off.json()).toMatchObject({state:"on",stayAwake:false});
+  expect(await awake(studio)).toEqual({awake:false});
+  expect(studio.ctx.db.prepare("SELECT stay_awake FROM device_link").get()).toEqual({stay_awake:0});
+  await studio.links.setStayAwake(true);
+  // The other computer can't change it.
+  const remote=await fetch(laptop.baseUrl+"/api/devices/to/"+studio.links.id+"/api/devices/stay-awake",{method:"PUT",headers:{authorization:"Bearer "+laptop.token,"content-type":"application/json"},body:JSON.stringify({on:false})});
+  expect(remote.ok).toBe(false);
+  expect(studio.links.stayAwake()).toBe(true);
+  // Signing out lets the computer sleep again.
+  await studio.links.signOut();
+  expect(await awake(studio)).toEqual({awake:false});
+},60000);

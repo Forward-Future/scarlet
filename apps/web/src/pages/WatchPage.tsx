@@ -20,6 +20,7 @@ import { CaughtUpOnMonitor, clearMonitorNotice, notifyMonitor } from "../compone
 import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
 import { VersionSwitcher } from "../components/shell/VersionSwitcher";
+import { ProjectInfoPill } from "../components/shell/ProjectInfoPill";
 import { editTargetAt, markedRangeOf, useUiStore, type AgentContext, type MarkedRange } from "../stores/ui";
 import { Icon } from "../components/ui/primitives";
 import { CachedVideo } from "../components/player/CachedVideo";
@@ -716,6 +717,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
 
   const showMarkTools = !expanded && !!simple.onPick && (source || cut || change || draftVersion);
   const showVersionSwitcher = !expanded && (simple.versions ?? (!source && !!current.project.head));
+  const showProjectInfo = !expanded && !simple.hasTopHeader && !!current.project.name;
   const topDrag = !expanded && !simple.hasTopHeader;
   const mockCanvasAspect = IS_MOCK && !source ? settings.width / settings.height : undefined;
   const formatKey = `${settings.width}x${settings.height}@${settings.fps}`;
@@ -725,9 +727,16 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       data-idle={(expanded && controlsIdle) || undefined}
       onPointerMove={expanded ? wakeFullscreenControls : undefined}
       onPointerDown={expanded ? wakeFullscreenControls : undefined}>
-      {(showMarkTools || showVersionSwitcher) ? (
+      {(showMarkTools || showVersionSwitcher || showProjectInfo) ? (
         <div className="stage-topbar" data-tauri-drag-region={topDrag ? "deep" : undefined}>
-          {showMarkTools ? <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} /> : <span />}
+          <span className="stage-topbar-start">
+            {showMarkTools && <PictureMarkTools projectId={current.id} enabled={canMark} onStart={markFrame} />}
+          </span>
+          {showProjectInfo && (
+            <span className="stage-topbar-center">
+              <ProjectInfoPill />
+            </span>
+          )}
           <span className="stage-topbar-end">
             {showVersionSwitcher && <VersionSwitcher onSwitched={simple.onVersionSwitched} />}
           </span>

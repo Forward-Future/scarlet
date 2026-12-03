@@ -91,7 +91,7 @@ import { nextQuestionQueue, sameWaitingQuestion, type QuestionQueueState } from 
 import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall, type ThreadEditOf } from "./useAppliedCut";
 import { useCutAdjust } from "./useCutAdjust";
-import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useEscapeCloses, useUndoShortcut, useWatchedMomentAutoKeep } from "./workspaceHooks";
+import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useRemoteWorkspaceSnapshot, useEscapeCloses, useUndoShortcut, useWatchedMomentAutoKeep } from "./workspaceHooks";
 import "../../simple.css";
 import "./beta/beta.css";
 
@@ -1840,6 +1840,16 @@ export function Workspace({ beta = false }: { beta?: boolean }) {
     const time = callView.toBase(dot.time);
     return time === null ? [] : [{ ...dot, time }];
   }) : workingMarks;
+  const snapshotMarks = useMemo(() => shownMarks.map(dot => ({ time: dot.time, need: !!dot.need })), [shownMarks]);
+  useRemoteWorkspaceSnapshot({
+    project: current.project,
+    timeline,
+    media,
+    threads: ordered,
+    rail,
+    marks: snapshotMarks,
+    reviewStatus: current.reviewStatus,
+  });
   // Once the edit or the list closes, the timeline stays with that request only while it still has an edit to check.
   // Otherwise it goes back: to a pass whose full list is still open in the chat, else to the latest request. The latest
   // request also takes it when it is new or has just applied an edit: the editor asked for something else.

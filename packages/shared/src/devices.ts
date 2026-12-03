@@ -5,9 +5,14 @@ export interface DeviceIdentity {
   name: string;
 }
 
+/** Live reachability of a linked computer: online, actively reconnecting, or confirmed offline. */
+export type PeerConnectionStatus = "online" | "reconnecting" | "offline";
+
 /** One of the editor's other computers, linked through their Tailscale account. */
 export interface LinkedComputer extends DeviceIdentity {
   online: boolean;
+  /** Live reachability: online, reconnecting (starting/probing), or offline (confirmed unreachable). */
+  status?: PeerConnectionStatus;
   /** When it was last online, while it isn't. */
   lastSeen?: string;
   /** How many projects it had when it last answered. */
@@ -16,6 +21,7 @@ export interface LinkedComputer extends DeviceIdentity {
 
 export interface DeviceProjects extends DeviceIdentity {
   online: boolean;
+  status?: PeerConnectionStatus;
   projects: ProjectSummary[];
 }
 

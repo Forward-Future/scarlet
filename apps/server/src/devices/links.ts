@@ -1,20 +1,41 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView } from "@scarlet/shared";
+import { ProjectSummary, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
-import { DeviceId, Hello, forwardHeaders, readBoundedJson, readReply, send } from "./transport.js";
+import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
+
+const STARTUP_GRACE_MS = 15_000;
+const KEEPALIVE_IDLE_MS = 15_000;
+const DIRECT_ONLINE_TTL_MS = 35_000;
+const CATALOG_REFRESH_MS = 30_000;
+const CATALOG_STALE_MS = 3_000;
+const CATALOG_TIMEOUT_MS = 10_000;
+const PING_TIMEOUT_MS = 4_000;
+const DIAL_TIMEOUT_MS = 10_000;
+const OFFLINE_BACKOFF_MS = [3_000, 6_000, 12_000, 20_000] as const;
+
+interface PeerHealth {
+  lastConfirmedAt: number;
+  ips: string[];
+  failures: number;
+  nextProbeAt: number;
+  reconnecting: boolean;
+  supportsPing: boolean;
+  catalogFetchedAt: number;
+  lastSeenSavedAt: number;
+}
 
 const instances = new WeakMap<Ctx, DeviceLinks>();
 export function devices(ctx: Ctx) {
@@ -101,14 +122,22 @@ export class DeviceLinks {
   private net?: LinkNet;
   private server?: Server;
   private opening?: Promise<void>;
+  private refreshing?: Promise<NetStatus>;
   private timer?: NodeJS.Timeout;
+  private fastStartupTimer?: NodeJS.Timeout;
+  private startedAt = 0;
+  private netStatusFailures = 0;
   private last: NetStatus = { state: "NoState", peers: [] };
   private lastError = "";
+  private lastPublishedState = "";
   private sockets = new Map<Duplex, string>();
+  private agents = new Map<string, PeerAgent>();
+  private health = new Map<string, PeerHealth>();
+  private probing = new Map<string, Promise<boolean>>();
   private polling = new Map<string, Promise<DeviceProjects>>();
   private greeting = new Map<string, Promise<void>>();
   private listed = 0;
-  /** Computers that just didn't answer: offline here at once, before Tailscale notices, and tried again shortly. */
+  /** Computers that failed live verification: retried with adaptive backoff, or immediately on Reconnect. */
   private unreachable = new Map<string, number>();
 
   constructor(readonly ctx: Ctx, readonly localPort: number, options: LinkOptions = {}) {
@@ -159,6 +188,98 @@ export class DeviceLinks {
   }
   private row(id: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE id=?").get(id) as PeerRow | undefined; }
   private rowByNode(node: string) { return this.ctx.db.prepare("SELECT * FROM device_peers WHERE node=?").get(node) as PeerRow | undefined; }
+
+  private healthFor(node: string): PeerHealth {
+    let h = this.health.get(node);
+    if (!h) {
+      h = { lastConfirmedAt: 0, ips: [], failures: 0, nextProbeAt: 0, reconnecting: false, supportsPing: true, catalogFetchedAt: 0, lastSeenSavedAt: 0 };
+      this.health.set(node, h);
+    }
+    return h;
+  }
+
+  private dropPeerConnections(node: string) {
+    const agent = this.agents.get(node);
+    if (agent) {
+      this.agents.delete(node);
+      agent.destroy();
+    }
+    for (const [socket, owner] of this.sockets) {
+      if (owner === node) {
+        this.sockets.delete(socket);
+        socket.destroy();
+      }
+    }
+  }
+
+  private noteAlive(node: string) {
+    const now = Date.now();
+    const h = this.healthFor(node);
+    const wasDown = this.unreachable.has(node) || h.reconnecting || h.failures > 0;
+    h.lastConfirmedAt = now;
+    h.failures = 0;
+    h.nextProbeAt = 0;
+    h.reconnecting = false;
+    this.unreachable.delete(node);
+    if (now - h.lastSeenSavedAt >= 10_000) {
+      h.lastSeenSavedAt = now;
+      try { this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, node); } catch { /* Closed during shutdown. */ }
+    }
+    if (wasDown) this.notifyChanged();
+  }
+
+  private noteConfirmedOffline(node: string) {
+    const now = Date.now();
+    const h = this.healthFor(node);
+    h.failures += 1;
+    h.reconnecting = false;
+    const delay = OFFLINE_BACKOFF_MS[Math.min(h.failures - 1, OFFLINE_BACKOFF_MS.length - 1)]!;
+    h.nextProbeAt = now + delay;
+    this.unreachable.set(node, now);
+    this.dropPeerConnections(node);
+    this.notifyChanged();
+  }
+
+  /** Notify local desktop windows over WebSocket whenever linked-computer reachability or catalogs change. */
+  private notifyChanged(force = false) {
+    if (this.ctx.shutdown.aborted) return;
+    const sig = this.last.state + "|" + this.lastError + "|" + this.rows().map(r => {
+      const h = this.health.get(r.node);
+      return `${r.id}:${this.peerStatus(r)}:${h?.catalogFetchedAt ?? 0}:${r.projects?.length ?? -1}`;
+    }).join(",");
+    if (!force && sig === this.lastPublishedState) return;
+    this.lastPublishedState = sig;
+    this.ctx.bus.publish({ type: "devices.updated" });
+  }
+
+  /** Mark a peer's cached project catalog stale after a remote mutation so the next library read refreshes it. */
+  invalidateCatalog(peerId: string) {
+    const row = this.row(peerId);
+    if (!row) return;
+    const h = this.health.get(row.node);
+    if (h) h.catalogFetchedAt = 0;
+  }
+
+  private peerStatus(row: PeerRow): PeerConnectionStatus {
+    const h = this.health.get(row.node);
+    if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") return "offline";
+    if (this.last.state !== "Running") {
+      // While scarlet-net is cleanly starting or reconnecting (no error), show Reconnecting… instead of Offline.
+      const cleanStartup = !this.lastError && this.netStatusFailures === 0
+        && (this.opening !== undefined || (this.startedAt > 0 && Date.now() - this.startedAt < STARTUP_GRACE_MS));
+      return cleanStartup ? "reconnecting" : "offline";
+    }
+    if (h?.reconnecting) return "reconnecting";
+    if (this.unreachable.has(row.node)) return "offline";
+    const netPeer = this.last.peers.find(p => p.id === row.node);
+    if (netPeer?.online) return "online";
+    // Tailscale's control plane can transiently lag even when a direct LAN/WireGuard probe just succeeded.
+    if (h && h.lastConfirmedAt > 0 && Date.now() - h.lastConfirmedAt < DIRECT_ONLINE_TTL_MS && h.ips.length > 0) {
+      return "online";
+    }
+    return "offline";
+  }
+
   private present(): Map<string, NetPeer> {
     const now = Date.now();
     for (const [node, at] of this.unreachable) if (now - at > 30_000) this.unreachable.delete(node);
@@ -172,20 +293,24 @@ export class DeviceLinks {
    */
   peers() {
     if (!this.signedIn()) return [];
-    const present = this.present();
-    return this.rows().map(r => ({ id: r.id, name: r.name, online: !!present.get(r.node)?.online }));
+    this.present();
+    return this.rows().map(r => {
+      const status = this.peerStatus(r);
+      return { id: r.id, name: r.name, online: status === "online", status };
+    });
   }
 
-  /** Every computer met, as Settings and the Projects list show it, online only where Tailscale says so now. */
+  /** Every computer met, as Settings and the Projects list show it. */
   private computers(): LinkedComputer[] {
     const present = this.present();
     return this.rows().map(r => {
       const peer = present.get(r.node);
-      const online = !!peer?.online;
+      const status = this.peerStatus(r);
+      const online = status === "online";
       const lastSeen = online ? undefined : peer?.lastSeen ?? (r.seen ? new Date(r.seen).toISOString() : undefined);
       // How many projects it has, once it has said: never a guess of 0.
       const projects = r.projects === null ? undefined : (JSON.parse(r.projects) as unknown[]).length;
-      return { id: r.id, name: r.name, online, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
+      return { id: r.id, name: r.name, online, status, ...(lastSeen && { lastSeen }), ...(projects !== undefined && { projects }) };
     });
   }
 
@@ -193,10 +318,11 @@ export class DeviceLinks {
     const device = { id: this.id, name: this.name };
     if (!this.factory) return { state: "unavailable", device, peers: [] };
     if (!this.signedIn()) return { state: "off", device, peers: [] };
+    if (this.opening) await this.opening.catch(() => {});
     await this.refresh();
     const st = this.last;
     if (st.state === "Running") return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers: this.computers() };
-    // While this computer's own link is down or asks to sign in again, the others it knows stay listed, offline.
+    // While this computer's own link is down or asks to sign in again, the others it knows stay listed.
     if (st.state === "NeedsLogin" || st.state === "NeedsMachineAuth") {
       return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers: this.computers(), ...(this.lastError && { error: this.lastError }) };
     }
@@ -205,32 +331,69 @@ export class DeviceLinks {
 
   /**
    * Reconnect, pressed on a computer that is offline or one of its projects: try now instead of waiting for Tailscale
-   * or the half minute a computer that didn't answer is left alone. It brings this computer's own link back up if it
-   * dropped and asks Tailscale to sign in again if this computer's key expired (the view then carries the page to open).
+   * or background backoff. It brings this computer's own link back up if it dropped and asks Tailscale to sign in
+   * again if this computer's key expired (the view then carries the page to open).
    */
   async reconnect(id?: string) {
     if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
     if (!this.signedIn()) throw conflict("devices_off", "Sign in to reach your other computers.");
     const rows = id ? [this.row(id)] : this.rows();
     if (rows.some(r => !r || r.removed)) throw notFound("Linked computer");
-    for (const r of rows) this.unreachable.delete(r!.node);
-    await this.start();
-    await this.refresh();
-    if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") {
-      try { this.last = await this.net!.login(); this.lastError = ""; }
-      catch (e) { this.lastError = (e as Error).message; }
+    for (const r of rows) {
+      this.unreachable.delete(r!.node);
+      const h = this.healthFor(r!.node);
+      h.failures = 0;
+      h.nextProbeAt = 0;
+      h.reconnecting = true;
     }
-    if (this.last.state === "Running") {
-      // Ask each one for its projects now: an answer is what turns it back online, and its list comes with it.
-      this.listed = Date.now();
-      await this.catalogs().catch(() => {});
+    this.notifyChanged();
+    try {
+      this.startedAt = Date.now();
+      this.netStatusFailures = 0;
+      this.lastError = "";
+      await this.start();
+      await this.refresh();
+      if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") {
+        try { this.last = await this.net!.login(); this.lastError = ""; }
+        catch (e) { this.lastError = (e as Error).message; }
+      }
+      if (this.last.state === "Running") {
+        // Clear any stale unreachable flags and probe each requested computer directly right now.
+        for (const r of rows) {
+          this.unreachable.delete(r!.node);
+          await this.verifyPeer(r!.node, r!.id, { showReconnecting: true });
+        }
+        // Ask each online one for its latest project list now.
+        this.listed = Date.now();
+        await this.catalogs().catch(() => {});
+      }
+    } finally {
+      for (const r of rows) {
+        const h = this.health.get(r!.node);
+        if (h) h.reconnecting = false;
+      }
+      this.notifyChanged();
     }
     return this.view();
+  }
+
+  private ensureFastStartupPolling() {
+    if (this.fastStartupTimer || this.ctx.shutdown.aborted || !this.signedIn()) return;
+    this.fastStartupTimer = setInterval(() => {
+      if (this.last.state === "Running" || !this.signedIn() || this.ctx.shutdown.aborted) {
+        clearInterval(this.fastStartupTimer);
+        this.fastStartupTimer = undefined;
+        return;
+      }
+      void this.refresh();
+    }, 1_500);
+    this.fastStartupTimer.unref();
   }
 
   private async start() {
     if (this.net) return;
     if (this.opening) return this.opening;
+    this.startedAt = Date.now();
     this.opening = (async () => {
       if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
       const port = await this.listen();
@@ -238,7 +401,10 @@ export class DeviceLinks {
         forward: "127.0.0.1:" + port, log: line => this.ctx.log(line) });
       this.timer = setInterval(() => { void this.refresh(); }, 10_000);
       this.timer.unref();
+      this.ensureFastStartupPolling();
       this.library.start();
+      // Start scarlet-net immediately in the background so connections are warm before the Projects page opens.
+      void this.refresh();
     })().finally(() => { this.opening = undefined; });
     return this.opening;
   }
@@ -246,10 +412,20 @@ export class DeviceLinks {
   private stop() {
     clearInterval(this.timer);
     this.timer = undefined;
+    clearInterval(this.fastStartupTimer);
+    this.fastStartupTimer = undefined;
     this.net?.stop();
     this.net = undefined;
     this.last = { state: "NoState", peers: [] };
+    for (const agent of this.agents.values()) agent.destroy();
+    this.agents.clear();
     for (const socket of this.sockets.keys()) socket.destroy();
+    this.sockets.clear();
+    this.health.clear();
+    this.unreachable.clear();
+    this.probing.clear();
+    this.polling.clear();
+    this.greeting.clear();
     this.server?.close();
     this.server = undefined;
     this.library.stop();
@@ -261,6 +437,7 @@ export class DeviceLinks {
     await this.start();
     try { this.last = await this.net!.login(); this.lastError = ""; }
     catch (e) { this.lastError = (e as Error).message; throw e; }
+    this.notifyChanged();
     return this.view();
   }
 
@@ -274,6 +451,7 @@ export class DeviceLinks {
     })();
     this.deviceId = nextId;
     this.stop();
+    this.notifyChanged(true);
     return this.view();
   }
 
@@ -288,25 +466,132 @@ export class DeviceLinks {
   }
   private forget(node: string) {
     this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
-    for (const [socket, owner] of this.sockets) if (owner === node) socket.destroy();
+    this.health.delete(node);
+    this.unreachable.delete(node);
+    this.dropPeerConnections(node);
+    this.notifyChanged(true);
   }
 
-  /** What Tailscale says now, and a hello to any computer met for the first time. */
+  /** What Tailscale says now, direct verification when control-plane flickers, and keepalive pings. */
   async refresh(): Promise<NetStatus> {
+    if (this.opening) await this.opening.catch(() => {});
     if (!this.net) return this.last;
-    try { this.last = await this.net.status(); this.lastError = ""; }
-    catch (e) { this.lastError = (e as Error).message; this.last = { state: "NoState", peers: [] }; return this.last; }
-    if (this.last.state !== "Running") return this.last;
+    if (this.refreshing) return this.refreshing;
+    const job = this.runRefresh().finally(() => { if (this.refreshing === job) this.refreshing = undefined; });
+    this.refreshing = job;
+    return job;
+  }
+
+  private async runRefresh(): Promise<NetStatus> {
+    if (!this.net) return this.last;
+    const prevOnline = new Map(this.last.peers.map(p => [p.id, p.online]));
+    const wasRunning = this.last.state === "Running";
+    let next: NetStatus;
+    try {
+      next = await this.net.status();
+      this.netStatusFailures = 0;
+      this.lastError = "";
+    } catch (e) {
+      // Retry once quickly if our link was healthy a moment ago, so a single status hiccup never flashes offline.
+      if (wasRunning && this.netStatusFailures === 0 && !this.ctx.shutdown.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        try {
+          if (this.net) {
+            next = await this.net.status();
+            this.netStatusFailures = 0;
+            this.lastError = "";
+          } else {
+            return this.last;
+          }
+        } catch (retryErr) {
+          return this.handleStatusFailure(retryErr);
+        }
+      } else {
+        return this.handleStatusFailure(e);
+      }
+    }
+    this.last = next;
+    if (this.last.state !== "Running") {
+      this.ensureFastStartupPolling();
+      this.notifyChanged();
+      return this.last;
+    }
+    if (this.fastStartupTimer) {
+      clearInterval(this.fastStartupTimer);
+      this.fastStartupTimer = undefined;
+    }
     const now = Date.now();
+    const netPeersByNode = new Map<string, NetPeer>();
+    const verifications: Promise<unknown>[] = [];
     for (const peer of this.last.peers) {
+      netPeersByNode.set(peer.id, peer);
+      if (peer.ips.length) this.healthFor(peer.id).ips = peer.ips;
       if (!peer.online) continue;
       const row = this.rowByNode(peer.id);
       if (row?.removed) continue;
-      if (row) this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, peer.id);
-      else void this.greet(peer);
+      if (!row) {
+        void this.greet(peer);
+        continue;
+      }
+      const h = this.healthFor(peer.id);
+      // Tailscale just saw a previously offline computer come back: clear backoff and verify immediately.
+      if (!prevOnline.get(peer.id) && this.unreachable.has(peer.id)) {
+        this.unreachable.delete(peer.id);
+        h.failures = 0;
+        h.nextProbeAt = 0;
+        verifications.push(this.verifyPeer(peer.id, row.id, { showReconnecting: true }).then(ok => {
+          if (ok) void this.fetchCatalog(row).catch(() => {});
+        }));
+      }
+      if (now - h.lastSeenSavedAt >= 10_000) {
+        h.lastSeenSavedAt = now;
+        this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, peer.id);
+      }
     }
+
+    // Verify any recently-alive peer whose Tailscale control-plane bit flipped offline (or disappeared) before declaring it offline.
+    for (const row of this.rows()) {
+      const netPeer = netPeersByNode.get(row.node);
+      const h = this.healthFor(row.node);
+      const tailscaleOnline = !!netPeer?.online;
+      if (!tailscaleOnline) {
+        if (!this.unreachable.has(row.node) && h.lastConfirmedAt > 0) {
+          const justFlipped = prevOnline.get(row.node) === true || !netPeer;
+          if (justFlipped || now - h.lastConfirmedAt >= KEEPALIVE_IDLE_MS) {
+            verifications.push(this.verifyPeer(row.node, row.id, { showReconnecting: true }));
+          }
+        } else if (this.unreachable.has(row.node) && now >= h.nextProbeAt && (netPeer?.ips.length || h.ips.length)) {
+          // Quiet background recovery probe for an already-offline computer so it returns automatically when awake.
+          void this.verifyPeer(row.node, row.id, { showReconnecting: false }).then(ok => {
+            if (ok) void this.fetchCatalog(row).catch(() => {});
+          });
+        }
+      } else if (this.unreachable.has(row.node)) {
+        if (now >= h.nextProbeAt) {
+          void this.verifyPeer(row.node, row.id, { showReconnecting: false }).then(ok => {
+            if (ok) void this.fetchCatalog(row).catch(() => {});
+          });
+        }
+      } else if (now - h.lastConfirmedAt >= KEEPALIVE_IDLE_MS) {
+        // Keep the persistent HTTP keep-alive connection and WireGuard tunnel warm in the background.
+        void this.keepAlivePeer(row.node, row.id);
+      }
+    }
+    if (verifications.length) await Promise.allSettled(verifications);
+
     // Each computer's project list, kept current every half minute so it shows while that computer sleeps.
-    if (now - this.listed > 30_000) { this.listed = now; void this.catalogs().catch(() => {}); }
+    if (now - this.listed > CATALOG_REFRESH_MS) { this.listed = now; void this.catalogs().catch(() => {}); }
+    this.notifyChanged();
+    return this.last;
+  }
+
+  private handleStatusFailure(e: unknown): NetStatus {
+    this.netStatusFailures += 1;
+    this.lastError = (e as Error).message;
+    this.last = { state: "NoState", peers: [] };
+    for (const node of [...this.agents.keys()]) this.dropPeerConnections(node);
+    this.ensureFastStartupPolling();
+    this.notifyChanged();
     return this.last;
   }
 
@@ -314,10 +599,18 @@ export class DeviceLinks {
     const existing = this.greeting.get(peer.id);
     if (existing) return existing;
     const job = (async () => {
-      const socket = await this.dial(peer, AbortSignal.timeout(8000));
-      const reply = Hello.parse(await readReply(await send(socket, "/hello", jsonRequest({ id: this.id, name: this.name }))));
-      this.remember(reply, peer.id);
-      this.listed = 0;
+      if (peer.ips.length) this.healthFor(peer.id).ips = peer.ips;
+      const socket = await this.dialDirect(peer.id, peer.ips, AbortSignal.timeout(8000), { skipOfflineMark: true });
+      try {
+        const reply = Hello.parse(await readReply(await send(socket, "/hello", jsonRequest({ id: this.id, name: this.name }))));
+        this.remember(reply, peer.id);
+        this.noteAlive(peer.id);
+        this.listed = 0;
+        this.notifyChanged(true);
+      } finally {
+        this.sockets.delete(socket);
+        socket.destroy();
+      }
     })().catch(e => this.ctx.log(`[devices] hello ${peer.name}: ${(e as Error).message}`)).finally(() => this.greeting.delete(peer.id));
     this.greeting.set(peer.id, job);
     return job;
@@ -338,34 +631,160 @@ export class DeviceLinks {
     })();
   }
 
-  private async dial(peer: NetPeer, signal?: AbortSignal) {
+  private resolveIps(node: string): string[] {
+    const netPeer = this.last.peers.find(p => p.id === node);
+    if (netPeer?.ips.length) {
+      this.healthFor(node).ips = netPeer.ips;
+      return netPeer.ips;
+    }
+    return this.health.get(node)?.ips ?? [];
+  }
+
+  private async dialDirect(node: string, ips: string[], signal?: AbortSignal, options?: { skipOfflineMark?: boolean }) {
     if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
-    const ip = peer.ips.find(a => !a.includes(":")) ?? peer.ips[0];
+    const ip = ips.find(a => !a.includes(":")) ?? ips[0];
     if (!ip) throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
     let socket: Duplex;
     try { socket = await this.net.dial(ip, signal); }
     catch (e) {
-      if (!signal?.aborted || (signal.reason as Error)?.name === "TimeoutError") this.unreachable.set(peer.id, Date.now());
+      if (!isClientAbort(signal) && !options?.skipOfflineMark) {
+        this.noteConfirmedOffline(node);
+      }
       throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
     }
-    this.unreachable.delete(peer.id);
-    this.sockets.set(socket, peer.id);
+    const tcp = socket as Socket;
+    tcp.setKeepAlive?.(true, 15_000);
+    tcp.setNoDelay?.(true);
+    this.sockets.set(socket, node);
     socket.once("close", () => this.sockets.delete(socket));
     return socket;
   }
 
-  private async connection(id: string, signal?: AbortSignal) {
-    if (!this.signedIn() || !this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
-    const row = this.row(id);
-    if (!row || row.removed) throw notFound("Linked computer");
-    let peer = this.present().get(row.node);
-    if (!peer?.online) { await this.refresh(); peer = this.present().get(row.node); }
-    if (!peer?.online) throw new HttpError(503, "device_offline", `${row.name} is offline.`);
-    return this.dial(peer, signal);
+  private agentFor(node: string): PeerAgent {
+    let agent = this.agents.get(node);
+    if (!agent) {
+      agent = new PeerAgent(async () => {
+        const ips = this.resolveIps(node);
+        return this.dialDirect(node, ips, AbortSignal.timeout(DIAL_TIMEOUT_MS), { skipOfflineMark: true });
+      });
+      this.agents.set(node, agent);
+    }
+    return agent;
   }
 
-  async request(id: string, path: string, init: RequestInit = {}): Promise<Response> {
-    return send(await this.connection(id, init.signal ?? undefined), path, init);
+  /** Lightweight keepalive over the peer's pooled keep-alive connection to keep TCP and WireGuard warm. */
+  private async keepAlivePeer(node: string, peerId: string): Promise<boolean> {
+    if (this.probing.has(node) || this.ctx.shutdown.aborted) return false;
+    const h = this.healthFor(node);
+    const path = h.supportsPing ? "/ping" : "/api/auth/me";
+    try {
+      const res = await sendOverAgent(this.agentFor(node), path, { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
+      await res.body?.cancel();
+      if (res.status === 403 && h.supportsPing) {
+        h.supportsPing = false;
+        const fallback = await sendOverAgent(this.agentFor(node), "/api/auth/me", { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
+        await fallback.body?.cancel();
+        if (fallback.ok) { this.noteAlive(node); return true; }
+      }
+      if (res.ok) { this.noteAlive(node); return true; }
+    } catch { /* Fall through to a direct live verification probe before marking offline. */ }
+    return this.verifyPeer(node, peerId, { showReconnecting: true });
+  }
+
+  /**
+   * Actively probe a peer on a fresh connection to confirm whether it is truly unreachable before ever calling it
+   * offline. When `showReconnecting` is true, the UI shows "Reconnecting…" while the check is in flight.
+   */
+  private verifyPeer(node: string, peerId: string, { showReconnecting }: { showReconnecting: boolean }): Promise<boolean> {
+    const existing = this.probing.get(node);
+    if (existing) return existing;
+    const job = (async () => {
+      const row = this.row(peerId);
+      if (!row || row.removed || !this.signedIn() || !this.net || this.ctx.shutdown.aborted) return false;
+      const h = this.healthFor(node);
+      if (showReconnecting && !this.unreachable.has(node)) {
+        h.reconnecting = true;
+        this.notifyChanged();
+      }
+      const ips = this.resolveIps(node);
+      if (!ips.length) {
+        this.noteConfirmedOffline(node);
+        return false;
+      }
+      let socket: Duplex | undefined;
+      try {
+        socket = await this.dialDirect(node, ips, AbortSignal.timeout(PING_TIMEOUT_MS), { skipOfflineMark: true });
+        const path = h.supportsPing ? "/ping" : "/api/auth/me";
+        let res = await send(socket, path, { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
+        await res.body?.cancel();
+        if (res.status === 403 && h.supportsPing) {
+          h.supportsPing = false;
+          this.sockets.delete(socket);
+          socket.destroy();
+          socket = await this.dialDirect(node, ips, AbortSignal.timeout(PING_TIMEOUT_MS), { skipOfflineMark: true });
+          res = await send(socket, "/api/auth/me", { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
+          await res.body?.cancel();
+        }
+        if (res.ok || (res.status >= 200 && res.status < 500)) {
+          this.noteAlive(node);
+          return true;
+        }
+      } catch { /* Confirmed unreachable below. */ }
+      finally {
+        if (socket) {
+          this.sockets.delete(socket);
+          socket.destroy();
+        }
+      }
+      this.noteConfirmedOffline(node);
+      return false;
+    })().finally(() => {
+      this.probing.delete(node);
+      const h = this.health.get(node);
+      if (h?.reconnecting) {
+        h.reconnecting = false;
+        this.notifyChanged();
+      }
+    });
+    this.probing.set(node, job);
+    return job;
+  }
+
+  private async ensurePeerReady(id: string) {
+    if (!this.signedIn()) throw conflict("devices_off", "Sign in to reach your other computers.");
+    if (!this.net) await this.start();
+    if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
+    const row = this.row(id);
+    if (!row || row.removed) throw notFound("Linked computer");
+    let status = this.peerStatus(row);
+    if (status !== "online") {
+      if (!this.unreachable.has(row.node)) {
+        await this.refresh();
+        status = this.peerStatus(row);
+      }
+    }
+    if (status !== "online") throw new HttpError(503, "device_offline", `${row.name} is offline.`);
+    return row;
+  }
+
+  private async connection(id: string, signal?: AbortSignal) {
+    const row = await this.ensurePeerReady(id);
+    return this.dialDirect(row.node, this.resolveIps(row.node), signal);
+  }
+
+  async request(id: string, path: string, init: RequestInit = {}, options?: { skipOfflineMark?: boolean }): Promise<Response> {
+    const row = await this.ensurePeerReady(id);
+    try {
+      const response = await sendOverAgent(this.agentFor(row.node), path, init);
+      if (response.status !== 502 && response.status !== 503 && response.status !== 504) {
+        this.noteAlive(row.node);
+      }
+      return response;
+    } catch (err) {
+      if (isClientAbort(init.signal)) throw err;
+      if (!options?.skipOfflineMark) this.noteConfirmedOffline(row.node);
+      throw err instanceof HttpError ? err : new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
+    }
   }
 
   async websocket(req: IncomingMessage, socket: Duplex, head: Buffer) {
@@ -376,32 +795,70 @@ export class DeviceLinks {
       if (!id || !token || !resolveToken(this.ctx, token)) { socket.destroy(); return; }
       const peer = await this.connection(id);
       if (socket.destroyed) { peer.destroy(); return; }
+      const row = this.row(id);
+      if (row) this.noteAlive(row.node);
       bridge(socket, head, httpRequest({ createConnection: () => peer, path: "/ws", headers: upgradeHeaders(req) }));
     } catch { socket.destroy(); }
   }
 
-  async catalogs() {
-    return Promise.all(this.peers().map(peer => {
-      const existing = this.polling.get(peer.id);
-      if (existing) return existing;
-      const job = this.catalog(peer).finally(() => this.polling.delete(peer.id));
-      this.polling.set(peer.id, job);
-      return job;
-    }));
+  async catalogs(options?: { allowStale?: boolean }): Promise<DeviceProjects[]> {
+    if (!this.signedIn()) return [];
+    if (this.opening) await this.opening.catch(() => {});
+    if (this.last.state === "NoState" && !this.lastError && this.net && this.signedIn()) {
+      await this.refresh();
+    }
+    return Promise.all(this.rows().map(row => this.catalogForRow(row, options)));
   }
 
-  private async catalog(peer: { id: string; name: string; online: boolean }): Promise<DeviceProjects> {
-    const cached = () => {
-      const row = this.row(peer.id);
-      return { id: peer.id, name: peer.name, online: false, projects: JSON.parse(row?.projects || "[]") as DeviceProjects["projects"] };
+  private async catalogForRow(row: PeerRow, options?: { allowStale?: boolean }): Promise<DeviceProjects> {
+    const cachedProjects = () => JSON.parse(row.projects || "[]") as DeviceProjects["projects"];
+    const status = this.peerStatus(row);
+    if (status !== "online") {
+      return { id: row.id, name: row.name, online: false, status, projects: cachedProjects() };
+    }
+    const h = this.healthFor(row.node);
+    if (options?.allowStale && row.projects !== null) {
+      if (Date.now() - h.catalogFetchedAt > CATALOG_STALE_MS) {
+        void this.fetchCatalog(row).catch(() => {});
+      }
+      return { id: row.id, name: row.name, online: true, status: "online", projects: cachedProjects() };
+    }
+    return this.fetchCatalog(row);
+  }
+
+  private fetchCatalog(row: PeerRow): Promise<DeviceProjects> {
+    const existing = this.polling.get(row.id);
+    if (existing) return existing;
+    const job = this.doFetchCatalog(row).finally(() => this.polling.delete(row.id));
+    this.polling.set(row.id, job);
+    return job;
+  }
+
+  private async doFetchCatalog(row: PeerRow): Promise<DeviceProjects> {
+    const cachedProjects = () => {
+      const latest = this.row(row.id);
+      return JSON.parse(latest?.projects || "[]") as DeviceProjects["projects"];
     };
-    if (!peer.online) return cached();
     try {
-      const reply = await readReply<{ projects: unknown }>(await this.request(peer.id, "/api/projects", { signal: AbortSignal.timeout(6000) }));
+      const reply = await readReply<{ projects: unknown }>(
+        await this.request(row.id, "/api/projects", { signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS) }, { skipOfflineMark: true }),
+      );
       const projects = z.array(ProjectSummary).parse(reply.projects);
-      this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=?").run(JSON.stringify(projects), peer.id);
-      return { id: peer.id, name: peer.name, projects, online: true };
-    } catch { return cached(); }
+      const serialized = JSON.stringify(projects);
+      const changed = serialized !== (this.row(row.id)?.projects ?? null);
+      this.ctx.db.prepare("UPDATE device_peers SET projects=? WHERE id=?").run(serialized, row.id);
+      this.healthFor(row.node).catalogFetchedAt = Date.now();
+      if (changed) this.notifyChanged(true);
+      return { id: row.id, name: row.name, projects, online: true, status: "online" };
+    } catch {
+      // A slow or transiently failing /api/projects must NOT mark a live computer offline: verify reachability first.
+      const alive = await this.verifyPeer(row.node, row.id, { showReconnecting: true });
+      if (alive) {
+        return { id: row.id, name: row.name, online: true, status: "online", projects: cachedProjects() };
+      }
+      const status = this.peerStatus(row);
+      return { id: row.id, name: row.name, online: status === "online", status, projects: cachedProjects() };
+    }
   }
 
   /** The link server on loopback. scarlet-net forwards the editor's other computers here, each request tagged. */
@@ -418,8 +875,10 @@ export class DeviceLinks {
         const incoming = env.incoming as IncomingMessage;
         const node = caller(incoming);
         if (!node) throw forbidden();
-        this.sockets.set(incoming.socket, node);
-        incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
+        if (!this.sockets.has(incoming.socket)) {
+          this.sockets.set(incoming.socket, node);
+          incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
+        }
         return await this.receive(req, node);
       } catch (error) { return errorResponse(error); }
     });
@@ -428,6 +887,7 @@ export class DeviceLinks {
       const node = caller(req);
       const row = node ? this.rowByNode(node) : undefined;
       if (!row || row.removed || !this.signedIn() || req.url !== "/ws") { socket.destroy(); return; }
+      this.noteAlive(node!);
       this.sockets.set(socket, node!);
       socket.once("close", () => this.sockets.delete(socket));
       bridge(socket, head, httpRequest({ host: "127.0.0.1", port: this.localPort, path: "/ws",
@@ -453,8 +913,16 @@ export class DeviceLinks {
     if (!row || row.removed) throw forbidden();
     const peerId = row.id;
     if (url.pathname === "/unlink" && req.method === "POST") {
-      setImmediate(() => this.forget(node));
+      this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
+      this.health.delete(node);
+      this.unreachable.delete(node);
+      this.notifyChanged(true);
+      setImmediate(() => this.dropPeerConnections(node));
       return Response.json({ ok: true });
+    }
+    this.noteAlive(node);
+    if (url.pathname === "/ping" && req.method === "GET") {
+      return Response.json({ ok: true, id: this.id, name: this.name });
     }
     if (url.pathname === "/move/start" && req.method === "POST") {
       const body = z.object({ projectId: z.string(), destination: DeviceId }).parse(await smallJson(req));

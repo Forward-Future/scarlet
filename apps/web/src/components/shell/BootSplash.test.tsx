@@ -292,3 +292,41 @@ it("opens a project's page again where the editor was when the engine went away 
     window.removeEventListener("scarlet:bookmark-project", page);
   }
 });
+
+it("shows the remote reconnecting screen with remembered state instead of generic Opening Scarlet on a linked project", async () => {
+  localStorage.clear();
+  const deviceId = "11111111-1111-4111-8111-111111111111";
+  const { rememberDevice } = await import("../../lib/deviceScope");
+  const { saveRemoteSnapshot } = await import("../../lib/remoteSnapshot");
+  rememberDevice({ id: deviceId, name: "Mac Studio" });
+  saveRemoteSnapshot({
+    version: 1,
+    savedAt: Date.now(),
+    deviceId,
+    deviceName: "Mac Studio",
+    projectId: "prj_remote",
+    projectName: "Studio Cut",
+    aspect: "16:9",
+    width: 1920,
+    height: 1080,
+    duration: 15,
+    playhead: 3,
+    hasMedia: true,
+    full: true,
+    turns: [{ id: "t1", prompt: "Cut silence", reply: "Removed 3 pauses." }],
+    needsCount: 0,
+    needsRows: [],
+    safeCount: 2,
+    workingCount: 0,
+    doneCount: 0,
+    clips: [{ start: 0, end: 15 }],
+    marks: [],
+  });
+  await engine("loading");
+  await shell(`/p/prj_remote?device=${deviceId}`);
+  expect(host.querySelector(".boot-splash")).toBeNull();
+  expect(host.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
+  expect(host.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Cut silence");
+  expect(host.querySelector('a[href="/"]')?.textContent).toBe("Go to Projects");
+  localStorage.clear();
+});
