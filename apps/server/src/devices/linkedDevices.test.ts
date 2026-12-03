@@ -306,6 +306,20 @@ it("settles on the same default style on both computers, the one changed last",a
   for (const {ctx} of [studio,laptop]) expect(ctx.repos.styleGuides.select("is_default = 1").map(g=>g.name)).toEqual(["later"]);
 });
 
+it("approves a learning from either computer: it is the editor's own call, wherever the project is", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Learned" });
+  const { skill } = await studio.client.createSkill({ name: "browser-graphics", content: "Show the page as it is." });
+  studio.ctx.repos.learnings.put({ id: "lrn_remote", projectId: project.id, rule: "Do not add status labels or badges to browser graphics.",
+    said: "no badges on the browser graphics", taskId: "tsk_gone", skillId: skill.id, state: "suggested", createdAt: new Date().toISOString() });
+
+  const res = await laptop.links.request(studio.links.id, `/api/projects/${project.id}/learnings/lrn_remote/approve`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ skillId: skill.id }),
+  });
+  expect(res.status).toBe(200);
+  expect(studio.ctx.repos.learnings.get("lrn_remote")).toMatchObject({ state: "saving", skillId: skill.id });
+});
+
 it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hijack, future-clock wipes, and unsafe project snapshots", async () => {
   const { studio, laptop, account } = await paired();
   const { project } = await studio.client.createProject({ name: "Hardened" });
@@ -316,7 +330,6 @@ it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hija
     ["GET", "/api/settings/youtube", undefined],
     ["POST", `/api/projects/${project.id}/youtube/publish`, {}],
     ["GET", `/api/projects/${project.id}/youtube/uploads`, undefined],
-    ["POST", `/api/projects/${project.id}/learnings/lrn_1/approve`, {}],
     ["POST", `/api/projects/${project.id}/tasks/tsk_1/skill-edit`, {}],
     ["POST", `/api/projects/${project.id}/tasks/tsk_1/skill`, {}],
     ["POST", `/api/projects/${project.id}/tasks/tsk_1/style-guide-edit`, {}],
@@ -327,6 +340,8 @@ it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hija
       ...(body !== undefined && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     });
     expect(res.status, `${method} ${path}`).toBe(403);
+    // Nothing turned away says the computer belongs to someone else: the editor owns all of them.
+    expect((await res.json() as { error: { message: string } }).error.message, `${method} ${path}`).not.toMatch(/other computer|owner/i);
   }
 
   // H3: Peer cannot start a project move to a third-party destination device ID.
