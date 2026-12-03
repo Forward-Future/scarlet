@@ -4,7 +4,7 @@
  * restart it missed and a word doubled across one of its own joins all went unseen until the editor played the cut.
  * Scarlet reports them; the model decides.
  */
-import { adjacentRepeatCandidates, normalizeTranscriptToken, SHORT_PIECE_SECONDS } from "@scarlet/shared";
+import { adjacentRepeatCandidates, isJoinWordOverlap, normalizeTranscriptToken, SHORT_PIECE_SECONDS } from "@scarlet/shared";
 import { clipEnd, type MediaClip, type TimeRange, type Timeline, type TranscriptWord } from "@scarlet/timeline";
 import type { TimelineWord } from "./timeline-perception.js";
 import { audibleClipsByTrack, isTag, round2, round3 } from "./analysis.js";
@@ -67,6 +67,16 @@ export interface PartShortPiece {
   after: string;
   cutBefore: number;
   cutAfter: number;
+  removedBefore?: string;
+  removedAfter?: string;
+  silenceBefore?: number;
+  silenceAfter?: number;
+}
+
+function summarizeRemovedWords(words: readonly string[]): string | undefined {
+  if (!words.length) return undefined;
+  if (words.length <= 12) return words.join(" ");
+  return `${words.slice(0, 6).join(" ")} … ${words.slice(-6).join(" ")}`;
 }
 
 const endsSentence = (text: string) => /[.?!]["'”’)\]]*$/u.test(text.trim());
@@ -136,7 +146,25 @@ export function partLeftovers(words: readonly TimelineWord[], cuts: readonly Tim
       return heard.slice(i, i + n).every((w, k) => w.mediaId === heard[i]!.mediaId && w.index === heard[i]!.index + k);
     });
     const first = heard[i]!, at = sourceOf(first);
-    if (!found || !at) { i++; continue; }
+    if (!found || !at) {
+      // Across a cut join inside a sentence, stem/prefix collisions ("flying cars, || car flying") are splice mistakes.
+      const next = heard[i + 1];
+      if (at && next && cutIn(first.end, next.start) > 1e-6 &&
+          next.start - first.end - cutIn(first.end, next.start) < REPEAT_WITHIN &&
+          !endsSentence(first.text) && isJoinWordOverlap(first.text, next.text)) {
+        repeats.push({
+          mediaId: first.mediaId,
+          source: at.start,
+          text: `${first.text} ${next.text}`,
+          fromWord: first.index,
+          toWord: first.index,
+          atJoin: true,
+          pause: round2(Math.max(0, next.start - first.end - cutIn(first.end, next.start))),
+        });
+      }
+      i++;
+      continue;
+    }
     const last = heard[i + found - 1]!, next = heard[i + found]!;
     repeats.push({ mediaId: first.mediaId, source: at.start, text: heard.slice(i, i + 2 * found).map(w => w.text).join(" "),
       fromWord: first.index, toWord: first.index + found - 1, atJoin: cutIn(first.start, heard[i + 2 * found - 1]!.end) > 1e-6,
@@ -190,6 +218,27 @@ export function shortPiecesInPart(tl: Timeline, range: TimeRange,
       if (seen.has(key)) return;
       seen.add(key);
       const played = wordsIn(run);
+      const speed = run[0]!.speed || 1;
+      const cutDetails = (start: number, end: number, side: "before" | "after") => {
+        const words = transcripts.get(mediaId);
+        if (!words?.length || end <= start) return {};
+        const hit: TranscriptWord[] = [];
+        for (const w of words) {
+          if (w.end <= w.start || isTag(w.text) || !w.text.trim()) continue;
+          const mid = (w.start + w.end) / 2;
+          if (mid >= start && mid < end) hit.push(w);
+        }
+        const removed = summarizeRemovedWords(hit.map(w => w.text.trim()));
+        const silentSrc = !hit.length
+          ? end - start
+          : side === "before"
+            ? Math.max(0, end - Math.max(...hit.map(w => w.end)))
+            : Math.max(0, Math.min(...hit.map(w => w.start)) - start);
+        const silence = silentSrc / speed >= 0.1 - 1e-6 ? round2(silentSrc / speed) : undefined;
+        return { removed, silence };
+      };
+      const beforeCut = cutDetails(before!.at(-1)!.sourceOut, run[0]!.sourceIn, "before");
+      const afterCut = cutDetails(run.at(-1)!.sourceOut, after![0]!.sourceIn, "after");
       found.push({
         from: round3(from), to: round3(to), seconds: round2(to - from), mediaId, source,
         plays: played.map(w => w.text).join(" "),
@@ -198,6 +247,10 @@ export function shortPiecesInPart(tl: Timeline, range: TimeRange,
         after: wordsIn(after!).slice(0, 6).map(w => w.text).join(" "),
         cutBefore: round2(run[0]!.sourceIn - before!.at(-1)!.sourceOut),
         cutAfter: round2(after![0]!.sourceIn - run.at(-1)!.sourceOut),
+        ...(beforeCut.removed && { removedBefore: beforeCut.removed }),
+        ...(afterCut.removed && { removedAfter: afterCut.removed }),
+        ...(beforeCut.silence !== undefined && { silenceBefore: beforeCut.silence }),
+        ...(afterCut.silence !== undefined && { silenceAfter: afterCut.silence }),
       });
     });
   }

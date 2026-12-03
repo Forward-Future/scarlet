@@ -82,9 +82,49 @@ describe("what a saved part still plays", () => {
         from: 5, to: 5.6, seconds: .6, mediaId: "m1", source: { start: 8, end: 8.6 },
         plays: "Look at that.", fromWord: 1, toWord: 3,
         before: "Before.", after: "After line.", cutBefore: 3, cutAfter: 3,
+        silenceBefore: 3, silenceAfter: 3,
       },
     ]);
     // Outside the part's span, nothing is returned.
     expect(shortPiecesInPart(tl, { start: 6, end: 11 }, transcripts)).toEqual([]);
+  });
+
+  it("includes removedBefore and removedAfter on shortPiecesInPart when adjacent cuts took out words", () => {
+    const tl = emptyTimeline("prj_test");
+    tl.tracks[0]!.clips.push(
+      makeMediaClip("m1", 0, 5, 0),
+      makeMediaClip("m1", 8, 8.6, 5),
+      makeMediaClip("m1", 9.0, 13.0, 5.6),
+    );
+    const transcripts = new Map<string, TranscriptWord[]>([["m1", [
+      { text: "Before.", start: 4.2, end: 4.8 },
+      { text: "abandoned", start: 5.5, end: 6.2 },
+      { text: "start", start: 6.3, end: 6.9 },
+      { text: "Look", start: 8.05, end: 8.2 },
+      { text: "at", start: 8.2, end: 8.32 },
+      { text: "that.", start: 8.32, end: 8.55 },
+      { text: "is", start: 8.7, end: 8.9 },
+      { text: "After", start: 9.2, end: 9.6 },
+    ]]]);
+    expect(shortPiecesInPart(tl, { start: 0, end: 11 }, transcripts)).toEqual([
+      {
+        from: 5, to: 5.6, seconds: .6, mediaId: "m1", source: { start: 8, end: 8.6 },
+        plays: "Look at that.", fromWord: 3, toWord: 5,
+        before: "Before.", after: "After", cutBefore: 3, cutAfter: .4,
+        removedBefore: "abandoned start", removedAfter: "is",
+        silenceBefore: 1.1, silenceAfter: .1,
+      },
+    ]);
+  });
+
+  it("flags stem/prefix doubled words directly across a mid-sentence cut join without flagging sentence boundaries", () => {
+    const { words, transcripts } = said([
+      ["flying", 0], ["cars,", .4], ["uh", .8], ["car", 1.2], ["flying", 1.6],
+      ["model.", 3.0], ["um", 3.5], ["Models", 4.0], ["are", 4.4],
+    ]);
+    const { repeats } = partLeftovers(words, [{ start: .75, end: 1.15 }, { start: 3.45, end: 3.95 }], [], transcripts);
+    expect(repeats).toEqual([
+      { mediaId: "mic", source: .4, text: "cars, car", fromWord: 1, toWord: 1, atJoin: true, pause: .1 },
+    ]);
   });
 });

@@ -50,7 +50,15 @@ export const SILENCE_LEFT_SECONDS = 1;
  */
 export interface ShortPiece { id: string; from: number; to: number; seconds: number; mediaId: string;
   /** Where it plays in the recording. */
-  source: TimeRange; plays: string; before: string; after: string; cutBefore: number; cutAfter: number }
+  source: TimeRange; plays: string; before: string; after: string; cutBefore: number; cutAfter: number;
+  /** Words the cut before this piece took out (omitted when that cut removed only silence/a pause). */
+  removedBefore?: string;
+  /** Words the cut after this piece took out (omitted when that cut removed only silence/a pause). */
+  removedAfter?: string;
+  /** Wordless seconds inside the cut immediately before this piece (usable margin to open with adjustCut deltaEnd < 0 without restoring removed words). */
+  silenceBefore?: number;
+  /** Wordless seconds inside the cut immediately after this piece (usable margin to open with adjustCut deltaStart > 0 without restoring removed words). */
+  silenceAfter?: number }
 /**
  * A piece between two cuts shorter than this is listed by the check when it isn't given a length. How short a piece
  * plays as a stutter is the skill's pace, so the default is the shipped dialogue skill's, about a second. Passes left

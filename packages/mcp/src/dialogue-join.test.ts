@@ -1267,4 +1267,68 @@ describe("unwritten spoken fillers beside word-addressed cuts", () => {
     expect(cutSilent.start).toBeCloseTo(0.8 + AIR_AFTER_SPEECH, 2);
     expect(cutSilent.dips).toEqual([]);
   });
+
+  it("keeps wordCutRange room before a mistimed removed word's midpoint so frame rounding never leaves it playing", () => {
+    // Modeled on gemini-4-argon @927.42: "everything," (926.94-927.42), "of" timed over silence (927.42-927.54, mid 927.48),
+    // actual silence 927.45-927.56, actual "of" at 927.57-927.60, "course" at 927.68-928.02, pause, then "of" (930.58-930.70).
+    const from = 926.5, to = 931.5, step = 0.01;
+    const said = [
+      { start: 926.94, end: 927.42, text: "everything," },
+      { start: 927.42, end: 927.54, text: "of" },
+      { start: 927.60, end: 928.02, text: "course," },
+      { start: 930.58, end: 930.70, text: "of" },
+    ];
+    const rms = Array.from({ length: Math.round((to - from) / step) }, (_, i) => {
+      const t = from + i * step;
+      if ((t >= 926.94 && t < 927.415) || (t >= 927.57 && t < 927.60) || (t >= 927.68 && t < 928.02) || (t >= 930.58 && t < 930.70)) return 0.02;
+      if (t >= 927.415 && t < 927.44) return 0.008; // word decay tail (-42 dBFS)
+      return 0.001;
+    });
+    const edges = joinEvidence(said, {
+      from, to, peaks: rms, rms,
+      speechActivity: [{ start: 926.94, end: 927.44 }, { start: 927.57, end: 928.02 }, { start: 930.58, end: 930.70 }],
+    })!;
+    const cut = wordCutRange(said, 1, 2, () => edges);
+    const fps = 30000 / 1001;
+    const framedStart = edgeOnFrame(cut.start, cut.room.start, fps, t => t);
+    // Must stay in the silence (927.44..927.57) AND strictly before "of"'s midpoint (927.48) so "of" is cleanly removed instead of playing twice.
+    expect(cut.start).toBeGreaterThanOrEqual(927.44);
+    expect(cut.start).toBeLessThan(927.48);
+    expect(framedStart).toBeLessThan(927.48);
+    expect(framedStart).toBeGreaterThanOrEqual(927.44);
+  });
+
+  it("cuts an intake breath before the incoming word on pauseCutRange even across a brief tick", () => {
+    // Modeled on grok-4-7 @2065.36-2065.84: "graph." (2057.0-2057.42), quiet to 2065.36, soft breath 2065.37-2065.64
+    // (peaking -49 dBFS, 25 dB under "But"), clean room 2065.65-2065.79, 10 ms -53 dBFS tick at 2065.80,
+    // 40 ms room 2065.81-2065.84, "But" (2065.82-2066.10, peaking -24 dBFS).
+    const from = 2056.5, to = 2066.5, step = 0.01;
+    const said = [
+      { start: 2057.0, end: 2057.42, text: "graph." },
+      { start: 2065.82, end: 2066.10, text: "But" },
+    ];
+    const db = Array.from({ length: Math.round((to - from) / step) }, (_, i) => {
+      const t = from + i * step;
+      if (t >= 2057.0 && t < 2057.42) return -26;
+      if (t >= 2065.85 && t < 2066.10) return -24;
+      if (t >= 2065.37 && t < 2065.65) return -49;
+      if (t >= 2065.795 && t < 2065.805) return -53;
+      return -62;
+    });
+    const rms = db.map(v => 10 ** (v / 20));
+    const edges = joinEvidence(said, {
+      from, to, peaks: rms, rms,
+      // VAD wakes early on the breath at 2065.36 and stays on through "But".
+      speechActivity: [{ start: 2057.0, end: 2057.44 }, { start: 2065.36, end: 2066.10 }],
+    })!;
+    const cut = pauseCutRange(said[0]!, said[1]!, () => edges, 0.15);
+    // Cut ends in the clean room right before "But" (2065.65-2065.80), not back before the breath at 2065.33.
+    expect(cut.end).toBeGreaterThan(2065.70);
+    expect(cut.end).toBeLessThan(2065.82);
+    expect(cut.breath).toContain("A breath precedes “But”");
+    // breath: "keep" preserves the intake breath before "But".
+    const kept = pauseCutRange(said[0]!, said[1]!, () => edges, 0.15, undefined, undefined, { breath: "keep" });
+    expect(kept.end).toBeLessThan(2065.37);
+    expect(kept.breath).toContain("breath keep");
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MediaClip } from "@scarlet/timeline";
-import { hearJoin, joinSides, quietPhrasesLeft, sentenceWords, silencesLeft, type Heard, type JoinSide, type WaveformLevelSource } from "./dialogueRepeatAudit.js";
+import { hearJoin, joinSides, piecesLeft, quietPhrasesLeft, sentenceWords, silencesLeft, type Heard, type JoinSide, type WaveformLevelSource } from "./dialogueRepeatAudit.js";
 
 const side = (over: Partial<JoinSide>): JoinSide => ({ mediaId: "mic", clipId: "a", trackId: "A1", timelineStart: 0, timelineEnd: 10,
   source: { start: 0, end: 10 }, heard: [], said: [], ...over });
@@ -267,5 +267,39 @@ describe("quiet phrases left in the edit", () => {
     // Boosting the quiet clip back up to speaking volume clears the finding.
     const boosted = [mkPlacement(c1), mkPlacement({ ...c2, volume: 6 })];
     expect(quietPhrasesLeft(boosted, new Set(["c1", "c2"]), spoken, wfMuttered)).toEqual([]);
+  });
+
+  it("reports removedBefore and removedAfter words on short pieces while omitting silence-only cuts", () => {
+    const c1 = mkClip("c1", "mic", 0, 0, 5);
+    const mid = mkClip("mid", "mic", 5, 7, 7.6);
+    const c2 = mkClip("c2", "mic", 5.6, 8.2, 12);
+    const current = [c1, mid, c2].map(clip => mkPlacement(clip));
+    const spoken = [
+      mkWord("higher", c1, 4.4, 4.9),
+      mkWord("the", mid, 7.05, 7.25),
+      mkWord("score", mid, 7.25, 7.55),
+      mkWord("better", c2, 8.3, 8.7),
+    ];
+    const recordingWords = new Map([["mic", [
+      { text: "higher", start: 4.4, end: 4.9 },
+      { text: "the", start: 7.05, end: 7.25 },
+      { text: "score", start: 7.25, end: 7.55 },
+      { text: "is", start: 7.75, end: 7.95 },
+      { text: "better", start: 8.3, end: 8.7 },
+    ]]]);
+    const pieces = piecesLeft(current, new Set(["c1", "mid", "c2"]), spoken, 1, recordingWords);
+    expect(pieces).toHaveLength(1);
+    expect(pieces[0]).toMatchObject({
+      from: 5,
+      to: 5.6,
+      seconds: 0.6,
+      plays: "the score",
+      cutBefore: 2,
+      cutAfter: 0.6,
+      removedAfter: "is",
+      silenceBefore: 2,
+      silenceAfter: 0.15,
+    });
+    expect(pieces[0]).not.toHaveProperty("removedBefore");
   });
 });

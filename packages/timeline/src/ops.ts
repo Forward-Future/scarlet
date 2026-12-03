@@ -166,8 +166,37 @@ export const DuckUnderSpeechOp = z.object({
   ranges: z.array(z.array(Seconds).length(2)).optional(),
 });
 export type DuckUnderSpeechOp = z.infer<typeof DuckUnderSpeechOp>;
+
+/**
+ * Restore the cut at timeline second `at` (on the base version): puts the cut footage back across all synced tracks,
+ * merges matching clips back into one, and shifts everything after along. Proposed only: Scarlet expands it into stored
+ * TimelineOps (`expandCutEdits`).
+ */
+export const RestoreCutOp = z.object({
+  op: z.literal("restoreCut"),
+  at: Seconds,
+});
+export type RestoreCutOp = z.infer<typeof RestoreCutOp>;
+
+/**
+ * Move the left and/or right edge of an applied cut at timeline second `at` (on the base version) across all synced
+ * tracks. Pass `deltaStart`/`deltaEnd` in timeline seconds (`deltaStart > 0` restores onto the outgoing clip, `< 0`
+ * trims more; `deltaEnd < 0` restores onto the incoming clip, `> 0` trims more), or `sourceOut`/`sourceIn` directly
+ * in source seconds. Pulling both edges together restores the whole cut. Proposed only: Scarlet expands it into stored
+ * TimelineOps (`expandCutEdits`).
+ */
+export const AdjustCutOp = z.object({
+  op: z.literal("adjustCut"),
+  at: Seconds,
+  deltaStart: z.number().finite().optional(),
+  deltaEnd: z.number().finite().optional(),
+  sourceOut: Seconds.optional(),
+  sourceIn: Seconds.optional(),
+});
+export type AdjustCutOp = z.infer<typeof AdjustCutOp>;
+
 /** What an edit may be proposed as: the stored ops, and the steps Scarlet expands into them. */
-export const ProposedOp = z.discriminatedUnion("op", [...TimelineOp.options, SplitJoinOp, DuckUnderSpeechOp]);
+export const ProposedOp = z.discriminatedUnion("op", [...TimelineOp.options, SplitJoinOp, DuckUnderSpeechOp, RestoreCutOp, AdjustCutOp]);
 export type ProposedOp = z.infer<typeof ProposedOp>;
 export const ProposeOp = ProposedOp;
 export type ProposeOp = ProposedOp;

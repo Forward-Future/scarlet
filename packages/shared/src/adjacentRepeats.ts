@@ -26,3 +26,26 @@ export function adjacentRepeatCandidates(tokens: readonly string[], starts: read
     return lengths.reverse();
   };
 }
+
+const JOIN_OVERLAP_STOP = new Set([
+  "the", "for", "and", "but", "not", "you", "are", "was", "has", "had", "his", "her", "our", "out", "one", "can", "all",
+  "any", "now", "how", "who", "why", "get", "got", "let", "put", "set", "say", "see", "did", "too", "two", "use", "way",
+  "new", "its", "she", "him", "may", "own", "off", "end", "big", "old", "top", "far", "few", "bit", "lot", "run", "try",
+]);
+const JOIN_OVERLAP_SUFFIXES = new Set(["s", "es", "ed", "d", "ing", "er", "ly"]);
+
+/**
+ * Two distinct words meeting directly across a cut join that share a lexical stem ("cars" || "car", "model" || "models",
+ * "build" || "building") or a cut-off prefix fragment directly before the finished word ("algor" || "algorithm").
+ * Used only across a cut join (and not across sentence-ending punctuation), so ordinary speech isn't flagged.
+ */
+export function isJoinWordOverlap(aRaw: string, bRaw: string): boolean {
+  const a = aRaw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const b = bRaw.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!a || !b || a === b) return false;
+  const [sh, lo] = a.length <= b.length ? [a, b] : [b, a];
+  if (sh.length < 3 || JOIN_OVERLAP_STOP.has(sh) || !lo.startsWith(sh)) return false;
+  const tail = lo.slice(sh.length);
+  if (JOIN_OVERLAP_SUFFIXES.has(tail)) return true;
+  return a.length < b.length && sh.length >= 4 && tail.length >= 2;
+}

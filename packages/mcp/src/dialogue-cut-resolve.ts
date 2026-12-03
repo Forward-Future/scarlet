@@ -300,7 +300,9 @@ async function resolvePauseCut(tl: Timeline, ref: { mediaId: string; afterWord: 
   // recording. The quiet the edges stay in is measured in the recording, so the trim is placed there.
   // Callers inside Scarlet may omit `leave`; the agent's tools require it.
   const speed = clip.speed ?? 1, pace = sources.pace ?? DEFAULT_PACE, leave = ref.leave ?? pace.after + pace.before;
-  const cut = pauseCutRange(before, after, pageAt, leave * speed, { after: pace.after * speed, before: pace.before * speed }, ref.voiceIn === undefined ? undefined : ref.voiceIn * speed);
+  const cut = pauseCutRange(before, after, pageAt, leave * speed, { after: pace.after * speed, before: pace.before * speed },
+    ref.voiceIn === undefined ? undefined : ref.voiceIn * speed,
+    { prevBefore: words[ref.afterWord - 1], nextAfter: words[ref.afterWord + 2], breath: sources.breath });
   const plays = cut.plays / speed;
   const on = onClip(clip);
   if ((cut.end - cut.start) / speed < .04) {
@@ -420,7 +422,7 @@ async function resolvePauseCut(tl: Timeline, ref: { mediaId: string; afterWord: 
     return { from, to, said: text, transcript, heard: reading.map(toWord) };
   }
   return { start, end, words: `pause after “${before.text.trim()}”`, problems: cut.problems, notes,
-    holdsSound: speechInTrim, ...(heard && { heard }),
+    holdsSound: speechInTrim, ...(heard && { heard }), ...(cut.breath && { breath: cut.breath }),
     source: { start: round3(cut.start), end: round3(cut.end) }, plays: round3(plays) };
 }
 

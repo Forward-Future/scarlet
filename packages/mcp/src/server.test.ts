@@ -1319,6 +1319,77 @@ describe("timeline_propose", () => {
       await close();
     }
   });
+
+  it("expands restoreCut and adjustCut across synced tracks and still measures new edges in sound", async () => {
+    const original = { timeline: mock.state.timeline, head: mock.state.project.head, waveform: mock.state.waveform };
+    const tl = emptyTimeline(mock.state.project.id);
+    tl.version = "cut_v1";
+    // Two synced cuts: [4..6] removed at t=4, and [9..11] removed at t=7 (video muted, synced audio on A1).
+    tl.tracks[0]!.clips = [
+      { ...makeMediaClip("m1", 0, 4, 0), volume: 0 },
+      { ...makeMediaClip("m1", 6, 9, 4), volume: 0 },
+      { ...makeMediaClip("m1", 11, 15, 7), volume: 0 },
+    ];
+    tl.tracks[1]!.clips = [makeMediaClip("m1", 0, 4, 0), makeMediaClip("m1", 6, 9, 4), makeMediaClip("m1", 11, 15, 7)];
+    mock.state.timeline = tl;
+    // Spoken speech on transcript words plus an unlabelled sound across [4.4..4.8] in the recording.
+    mock.state.waveform = (id, from, to, points) =>
+      spokenWaveform(id, from, to, points, [...transcript.segments.flatMap(s => s.words), { text: "", start: 4.4, end: 4.8 }]);
+    const c = await connect();
+    try {
+      // Moving the cut at t=4 into loud speech at sourceOut=4.6 is refused by refuseEdgesInSound.
+      const loudAdjust = await c.callTool({
+        name: "timeline_propose",
+        arguments: {
+          intent: "requested",
+          description: "Open into speech",
+          reason: "Test sound refusal.",
+          ops: [{ op: "adjustCut", at: 4, sourceOut: 4.6 }],
+        },
+      }) as CallToolResult;
+      expect(loudAdjust.isError).toBe(true);
+      expect(textOf(loudAdjust)).toMatch(/sound|quiet/i);
+
+      // Moving the cut at t=4 out to sourceOut=4.3 lands in quiet right after "back" (shifting the cut at 7 to 7.3).
+      const quietAdjust = await c.callTool({
+        name: "timeline_propose",
+        arguments: {
+          intent: "requested",
+          description: "Open the outgoing edge",
+          reason: "Give the word room.",
+          ops: [{ op: "adjustCut", at: 4, sourceOut: 4.3 }],
+        },
+      }) as CallToolResult;
+      expect(quietAdjust.isError, textOf(quietAdjust)).toBeFalsy();
+      const adjustBlocks = quietAdjust.content.map(b => (b as { text: string }).text);
+      const adjustEdits = JSON.parse(adjustBlocks.find(t => t.startsWith("cutEdits: "))!.slice("cutEdits: ".length));
+      expect(adjustEdits[0]).toMatchObject({ op: "adjustCut", at: 4.3 });
+
+      // Restoring both remaining cuts in one call uses the current head's times (4.3 and 7.3) and merges both tracks back into one clip.
+      const restored = await c.callTool({
+        name: "timeline_propose",
+        arguments: {
+          intent: "requested",
+          description: "Restore both cuts",
+          reason: "Keep the full take.",
+          ops: [{ op: "restoreCut", at: 4.3 }, { op: "restoreCut", at: 7.3 }],
+        },
+      }) as CallToolResult;
+      expect(restored.isError, textOf(restored)).toBeFalsy();
+      const restoredBlocks = restored.content.map(b => (b as { text: string }).text);
+      const restoredBody = JSON.parse(restoredBlocks[0]!);
+      expect(restoredBody.duration).toBeCloseTo(15, 5);
+      const restoredEdits = JSON.parse(restoredBlocks.find(t => t.startsWith("cutEdits: "))!.slice("cutEdits: ".length));
+      expect(restoredEdits).toHaveLength(2);
+      expect(restoredEdits[0]).toMatchObject({ op: "restoreCut", restored: true });
+      const post = mock.requests.findLast(q => q.method === "POST" && q.path === "/projects/prj_test/changes")!;
+      expect((post.body as { timelineEdits?: unknown[] }).timelineEdits).toHaveLength(2);
+    } finally {
+      Object.assign(mock.state, { timeline: original.timeline, waveform: original.waveform });
+      mock.state.project.head = original.head;
+      await c.close();
+    }
+  });
 });
 
 describe("waveform_get", () => {
