@@ -91,6 +91,58 @@ it("renders the style guides gallery with default badge, preview image, and empt
   }
 });
 
+it("edits or deletes a style from its card's menu, and not while Scarlet is updating it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const guide = sampleGuide();
+  useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
+  const task = { ...buildDb().tasks[0]!, kind: "style_guide_edit" as const, state: "running" as const };
+  const read = vi.spyOn(api, "styleGuide").mockResolvedValue({ styleGuide: guide, edits: [task] });
+  const remove = vi.spyOn(api, "deleteStyleGuide").mockResolvedValue({});
+
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([
+    { path: "/settings/styles", element: <StyleGuidesPage /> },
+    { path: "/settings/styles/:styleGuideId", element: <p>Editor</p> },
+  ], { initialEntries: ["/settings/styles"] });
+  const choose = async (label: string) => {
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Actions for @channel-brand"]')!.click());
+    await act(async () => [...el.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(i => i.textContent === label)!.click());
+  };
+  const confirm = () => act(async () => el.querySelector<HTMLButtonElement>("dialog .btn-danger")!.click());
+
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    // Only the editor's own styles have the menu: a built-in one is a preset to start from.
+    expect(el.querySelectorAll('[aria-haspopup="menu"]')).toHaveLength(1);
+
+    await choose("Edit");
+    expect(router.state.location.pathname).toBe(`/settings/styles/${guide.id}`);
+    await act(async () => { await router.navigate("/settings/styles"); });
+
+    await choose("Delete");
+    expect(router.state.location.pathname).toBe("/settings/styles");
+    expect(remove).not.toHaveBeenCalled();
+    await confirm();
+    expect(remove).not.toHaveBeenCalled();
+    expect(el.querySelector("dialog")!.textContent).toContain("Wait for Scarlet to finish updating this style.");
+
+    read.mockResolvedValue({ styleGuide: guide, edits: [] });
+    await confirm();
+    expect(remove).toHaveBeenCalledWith(guide.id);
+    expect(el.textContent).not.toContain("@channel-brand");
+    expect(el.querySelector("dialog")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("edits name, default toggle, attached files in chat, and deletes a style guide", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const db = buildDb();
