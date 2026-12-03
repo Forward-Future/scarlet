@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 2, 2026
 
+- `/matt-talking-head` now runs an end-to-end talking-head edit by default, chaining dialogue cuts, audio cleanup and leveling, screen demo framing, direct B-roll and active-style editorial cards/motion graphics, split edits, camera punch-ins on remaining full-screen camera stretches, stepped wipe transitions, and color matching.
 - Dialogue cuts now land more cleanly and evenly between words, cut fewer stutter fragments, keep on-camera notes and alternate opening hooks instead of discarding them, and let Scarlet restore or nudge an applied cut across synced video and audio tracks in one step.
 - Scarlet no longer quits suddenly when you leave a page or click while the video is still loading.
 
