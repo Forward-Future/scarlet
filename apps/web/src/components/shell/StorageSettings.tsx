@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { StorageCleanup } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { desktop, isDesktop, type DesktopInfo, type DeveloperStorage, type LibraryTargetInfo } from "../../lib/desktop";
 import { fmtBytes, plural, trashedLine } from "../../lib/format";
 import { freedSpace, invalidateStorageScan, lastStorageScan, scanStorage, type MeasuredProject } from "../../lib/storage";
@@ -567,7 +568,7 @@ export function StorageSettings() {
             // What the last cleanup said doesn't stand beside this one's failure.
             setNotice("");
             try {
-              await api.cleanStorage({
+              await computerApi().cleanStorage({
                 kind: selection.kind,
                 projects: selection.rows.map(({ id, deletedAt }) => ({ id, deletedAt })),
               });

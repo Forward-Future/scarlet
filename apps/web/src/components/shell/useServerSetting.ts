@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ServerSettings } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 
 /**
  * One engine setting the same for every project, read when shown and saved as chosen. The choice shows at once and
@@ -12,7 +13,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
   const [error, setError] = useState("");
   useEffect(() => {
     let current = true;
-    void api.settings().then(r => { if (current) setValue(r.settings[key]); }).catch(e => { if (current) setError(errorMessage(e)); });
+    void computerApi().settings().then(r => { if (current) setValue(r.settings[key]); }).catch(e => { if (current) setError(errorMessage(e)); });
     return () => { current = false; };
   }, [key]);
   // Two choices made one after the other are both on their way: the later one's answer is the one that shows, so the
@@ -27,7 +28,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     try {
       const update: Partial<ServerSettings> = {};
       update[key] = next;
-      const saved = (await api.updateSettings(update)).settings[key];
+      const saved = (await computerApi().updateSettings(update)).settings[key];
       if (turn === latest.current) setValue(saved);
       return true;
     } catch (e) {

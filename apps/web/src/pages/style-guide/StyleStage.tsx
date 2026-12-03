@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { StyleGuideGraphic, StyleGuideRecord, StyleGuideSound, StyleGuideTransition, UpdateStyleGuideRequest } from "@scarlet/shared";
 import { ConfirmDialog, Icon, InlineError, type IconName } from "../../components/ui/primitives";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { ColorLookPreview, colorLookReadouts } from "./ColorLookPreview";
 import { GRAPHIC_KIND_LABEL, GraphicPreview, isVideoGraphic } from "./GraphicPreview";
 import { PreviewBackdropBar } from "./PreviewBackdropBar";
@@ -61,7 +62,7 @@ function GraphicThumb({
   graphic: StyleGuideGraphic;
 }) {
   const [broken, setBroken] = useState(false);
-  const src = api.styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
+  const src = computerApi().styleGuideGraphicThumbnailUrl(guide.id, graphic.id, guide.updatedAt);
   useEffect(() => { setBroken(false); }, [src]);
   const alpha = graphic.hasAlpha !== false && graphic.kind !== "intro" && graphic.kind !== "outro";
   return (
@@ -363,7 +364,7 @@ export function StyleStage({
     if (shownGraphicId === item.id) setShownGraphicId(null);
     if (playback.transition?.graphicId === item.id) playback.stop();
     if (isOwnedGraphicFile(item) && item.assetId) {
-      const res = await api.deleteStyleGuideAsset(guide!.id, item.assetId);
+      const res = await computerApi().deleteStyleGuideAsset(guide!.id, item.assetId);
       onGuideUpdated(res.styleGuide);
       return;
     }
@@ -395,7 +396,7 @@ export function StyleStage({
   const removeSound = (sound: StyleGuideSound) => save(async () => {
     if (player.playingId === sound.id) player.stop();
     if (sound.source === "asset" && sound.assetId) {
-      const res = await api.deleteStyleGuideAsset(guide!.id, sound.assetId);
+      const res = await computerApi().deleteStyleGuideAsset(guide!.id, sound.assetId);
       onGuideUpdated(res.styleGuide);
       return;
     }
@@ -421,7 +422,7 @@ export function StyleStage({
   const hasSelection = Boolean(playback.transition || shownGraphic || showingLook || playingSound);
   const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
   const backdropPosterUrl = guide?.previewBackdrop
-    ? api.styleGuidePreviewBackdropUrl(guide.id, "poster", guide.previewBackdrop.updatedAt)
+    ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "poster", guide.previewBackdrop.updatedAt)
     : undefined;
 
   const handleBackdropChanged = (updated: StyleGuideRecord, changed: "set" | "clear") => {

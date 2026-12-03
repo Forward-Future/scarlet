@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { initials } from "../../lib/format";
 import { useYouTubeStore } from "../../stores/youtube";
@@ -74,7 +75,7 @@ export function YouTubeSettings() {
     setActionError("");
     setConfigSavedNote("");
     try {
-      const res = await api.youtubeConnect();
+      const res = await computerApi().youtubeConnect();
       applyStatus(res.status);
       if (res.authUrl) {
         await openExternal(res.authUrl);
@@ -90,7 +91,7 @@ export function YouTubeSettings() {
     setBusy(true);
     setActionError("");
     try {
-      const res = await api.youtubeCancelConnect();
+      const res = await computerApi().youtubeCancelConnect();
       applyStatus(res.status);
     } catch (err) {
       setActionError(errorMessage(err));
@@ -103,7 +104,7 @@ export function YouTubeSettings() {
     setBusy(true);
     setActionError("");
     try {
-      const res = await api.youtubeDisconnect();
+      const res = await computerApi().youtubeDisconnect();
       applyStatus(res.status);
     } catch (err) {
       setActionError(errorMessage(err));
@@ -130,7 +131,7 @@ export function YouTubeSettings() {
     setActionError("");
     setConfigSavedNote("");
     try {
-      const res = await api.youtubeUpdateConfig({
+      const res = await computerApi().youtubeUpdateConfig({
         clientId: id,
         ...(secret ? { clientSecret: secret } : {}),
       });
@@ -151,7 +152,7 @@ export function YouTubeSettings() {
     setActionError("");
     setConfigSavedNote("");
     try {
-      const res = await api.youtubeUpdateConfig({ clientId: null, clientSecret: null });
+      const res = await computerApi().youtubeUpdateConfig({ clientId: null, clientSecret: null });
       applyStatus(res.status);
       setClientIdDraft("");
       setClientSecretDraft("");

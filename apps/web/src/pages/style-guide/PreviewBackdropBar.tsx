@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { StyleGuideRecord } from "@scarlet/shared";
 import { Icon, InlineError, Spinner } from "../../components/ui/primitives";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { ExistingVideoBackdropModal } from "./ExistingVideoBackdropModal";
 import { formatPreviewTime } from "./PreviewBackdropMedia";
@@ -30,7 +31,7 @@ export function PreviewBackdropBar({
     setBusy(true);
     setErr(null);
     try {
-      const res = await api.setStyleGuidePreviewBackdrop(
+      const res = await computerApi().setStyleGuidePreviewBackdrop(
         guide.id,
         source,
         source instanceof File ? source.name : undefined,
@@ -66,7 +67,7 @@ export function PreviewBackdropBar({
     setBusy(true);
     setErr(null);
     try {
-      const res = await api.clearStyleGuidePreviewBackdrop(guide.id);
+      const res = await computerApi().clearStyleGuidePreviewBackdrop(guide.id);
       onBackdropChanged(res.styleGuide, "clear");
     } catch (e) {
       setErr(errorMessage(e));
@@ -76,7 +77,7 @@ export function PreviewBackdropBar({
   };
 
   const thumbUrl = backdrop
-    ? api.styleGuidePreviewBackdropUrl(guide.id, "poster", backdrop.updatedAt)
+    ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "poster", backdrop.updatedAt)
     : undefined;
   const detailBits = backdrop
     ? [

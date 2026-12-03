@@ -1,6 +1,7 @@
 import type { YouTubeConnectionStatus, YouTubeUploadJob } from "@scarlet/shared";
 import { create } from "zustand";
 import { api } from "../lib/client";
+import { computerApi } from "../lib/computerApi";
 
 interface YouTubeState {
   status: YouTubeConnectionStatus | null;
@@ -27,7 +28,7 @@ export const useYouTubeStore = create<YouTubeState>((set, get) => ({
   dismissed: {},
   async loadStatus() {
     try {
-      const { status } = await api.youtubeStatus();
+      const { status } = await computerApi().youtubeStatus();
       set({ status, loaded: true });
       return status;
     } catch {

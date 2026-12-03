@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { api, IS_MOCK } from "../../lib/client";
+import { activeDevice, IS_MOCK } from "../../lib/client";
+import { computerApi, showsThisComputer } from "../../lib/computerApi";
 import { appLog } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
 import { useHotkeys } from "../../lib/hotkeys";
-import { reconnectRealtime, startRealtime } from "../../lib/realtime";
+import { followThisComputer, reconnectRealtime, startRealtime } from "../../lib/realtime";
 import { useAuthStore } from "../../stores/auth";
+import { showThisComputer } from "../../stores/computerScope";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
@@ -36,6 +38,23 @@ let leftAt: string | null = null;
 useAuthStore.subscribe((state, before) => {
   if (before.status === "ready" && state.status !== "ready") leftAt = captureProjectPlace(window.location) ?? leftAt;
 });
+
+/**
+ * The page on screen. Settings is this computer's, also over a project on another one, so the lists both show change
+ * hands between the two: once the page that was there is gone, and before the next is drawn.
+ */
+function Page() {
+  const here = useLocation().pathname.startsWith("/settings") && !!activeDevice;
+  const [, shown] = useState(0);
+  const ready = showsThisComputer() === here;
+  useLayoutEffect(() => {
+    if (ready) return;
+    showThisComputer(here);
+    shown(n => n + 1);
+  }, [ready, here]);
+  useEffect(() => here ? followThisComputer() : undefined, [here]);
+  return ready ? <Outlet /> : null;
+}
 
 export function AppShell() {
   const status = useAuthStore((s) => s.status);
@@ -74,7 +93,7 @@ export function AppShell() {
   useEffect(() => {
     if (status !== "ready") return;
     let active = true;
-    void api.settings().then(({ settings }) => {
+    void computerApi().settings().then(({ settings }) => {
       if (active && settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
     }).catch(() => undefined);
     return () => { active = false; };
@@ -129,7 +148,7 @@ export function AppShell() {
   useEffect(() => {
     if (status !== "ready") return;
     let active = true;
-    void api.settings().then(({ settings }) => {
+    void computerApi().settings().then(({ settings }) => {
       if (active) useUiStore.getState().setDefaultAgent(settings.defaultAgent);
     }).catch(() => undefined);
     void useHostsStore.getState().load();
@@ -181,7 +200,7 @@ export function AppShell() {
   return (
     <div className="h-full flex flex-col">
       <div className="flex-1 min-h-0 flex flex-col">
-        <Outlet />
+        <Page />
       </div>
       <ExportStarNotice />
       <ShortcutsModal />

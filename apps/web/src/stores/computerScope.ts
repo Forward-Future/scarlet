@@ -1,0 +1,42 @@
+import type { StoreApi } from "zustand";
+import { computerApi, sameComputer, setThisComputer, showsThisComputer } from "../lib/computerApi";
+import { useHostsStore } from "./hosts";
+import { useLutsStore } from "./luts";
+import { useSkillsStore } from "./skills";
+import { useStyleGuidesStore } from "./styleGuides";
+import { useUiStore } from "./ui";
+import { useYouTubeStore } from "./youtube";
+
+/** Each list as it was when the other computer's took its place. */
+const kept = new Map<unknown, unknown>();
+
+function swap<T extends { status?: unknown }>(store: Pick<StoreApi<T>, "getState" | "getInitialState" | "setState">, carry?: (now: T) => Partial<T>) {
+  const now = store.getState();
+  const other = (kept.get(store) as T | undefined) ?? store.getInitialState();
+  kept.set(store, now);
+  // The read this one waited for was dropped when it left the screen.
+  store.setState({ ...other, ...(other.status === "loading" && { status: "idle" }), ...carry?.(now) }, true);
+}
+
+/**
+ * Show this computer's models, skills and styles, for Settings opened over a project on another computer, or go back to
+ * the project's. Those come back as they were, so the project has its model and its skills at once, and are read again.
+ */
+export function showThisComputer(on: boolean) {
+  if (on === showsThisComputer()) return;
+  setThisComputer(on);
+  // The models the editor added by hand, and a refresh under way, are the window's own, whichever computer it shows.
+  swap(useHostsStore, ({ customOpenaiModels, customClaudeModels, customGeminiModels, refreshingModels, refreshingQuota }) =>
+    ({ customOpenaiModels, customClaudeModels, customGeminiModels, refreshingModels, refreshingQuota }));
+  swap(useSkillsStore);
+  swap(useStyleGuidesStore);
+  swap(useLutsStore);
+  swap(useYouTubeStore);
+  const current = sameComputer();
+  void computerApi().settings().then(({ settings }) => {
+    if (current() && settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
+  }).catch(() => undefined);
+  void useHostsStore.getState().load();
+  void useSkillsStore.getState().load();
+  void useStyleGuidesStore.getState().load();
+}

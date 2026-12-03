@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { StyleGuidePreviewSourceClip, StyleGuidePreviewSourceProject, StyleGuideRecord } from "@scarlet/shared";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { EmptyState, Icon, InlineError, Loading, Modal, Spinner } from "../../components/ui/primitives";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { interactiveFrameUrl } from "../../components/review/thumbs";
 import { formatPreviewTime } from "./PreviewBackdropMedia";
 
@@ -46,7 +47,7 @@ export function ExistingVideoBackdropModal({
     setLoading(true);
     setLoadErr(null);
     setSaveErr(null);
-    api.styleGuidePreviewSources()
+    computerApi().styleGuidePreviewSources()
       .then(res => {
         if (stale) return;
         const list = res.projects ?? [];
@@ -116,7 +117,7 @@ export function ExistingVideoBackdropModal({
   const isVideo = selectedClip?.kind === "video" && (selectedClip.duration ?? 0) > 0.25;
   const maxTime = isVideo ? Math.max(0, Math.round(((selectedClip!.duration ?? 0) - 0.1) * 10) / 10) : 0;
   const previewSrc = selectedClip
-    ? interactiveFrameUrl(api.frameUrl(selectedClip.mediaId, isVideo ? debouncedTime : 0, 960))
+    ? interactiveFrameUrl(computerApi().frameUrl(selectedClip.mediaId, isVideo ? debouncedTime : 0, 960))
     : undefined;
 
   const apply = async () => {
@@ -124,7 +125,7 @@ export function ExistingVideoBackdropModal({
     setSaving(true);
     setSaveErr(null);
     try {
-      const res = await api.setStyleGuidePreviewBackdrop(guideId, {
+      const res = await computerApi().setStyleGuidePreviewBackdrop(guideId, {
         projectId: selectedProject.projectId,
         mediaId: selectedClip.mediaId,
         ...(isVideo ? { time, mode } : { mode: "image" }),
@@ -210,7 +211,7 @@ export function ExistingVideoBackdropModal({
                     onClick={() => selectClip(clip)}
                   >
                     <img
-                      src={interactiveFrameUrl(api.frameUrl(clip.mediaId, clip.suggestedTime, 240))}
+                      src={interactiveFrameUrl(computerApi().frameUrl(clip.mediaId, clip.suggestedTime, 240))}
                       alt=""
                       loading="lazy"
                     />

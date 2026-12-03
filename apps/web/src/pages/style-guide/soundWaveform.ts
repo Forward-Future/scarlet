@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { findBuiltInStyleSound, synthesizeBuiltInSfxWav, type StyleGuideRecord } from "@scarlet/shared";
-import { api } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 
 /** Number of bars rendered in each Styles sound preview row. */
 export const SOUND_WAVEFORM_BARS = 40;
@@ -228,7 +228,7 @@ export function useStyleSoundWaveforms(guide: StyleGuideRecord | null): Record<s
     const list: string[] = [];
     for (const sound of guide.sounds) {
       if (sound.source === "asset" && sound.assetId) {
-        const url = api.styleGuideAssetUrl(guide.id, sound.assetId);
+        const url = computerApi().styleGuideAssetUrl(guide.id, sound.assetId);
         if (!assetCache.has(url) && !seen.has(url)) {
           seen.add(url);
           list.push(url);
@@ -290,7 +290,7 @@ export function useStyleSoundWaveforms(guide: StyleGuideRecord | null): Record<s
         const bars = getBuiltInSoundWaveform(sound.builtInId);
         if (bars) out[sound.id] = bars;
       } else if (sound.source === "asset" && sound.assetId) {
-        const url = api.styleGuideAssetUrl(guide.id, sound.assetId);
+        const url = computerApi().styleGuideAssetUrl(guide.id, sound.assetId);
         const bars = assetCache.get(url) ?? loadedAssets[url];
         if (bars) out[sound.id] = bars;
       }

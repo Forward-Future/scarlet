@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentId, isExtraProvider, modelIdLabel, providerOfModel, type UsageGroup, type UsageResponse } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { plural, relTime, tokenBreakdown, tokenLabel } from "../../lib/format";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
@@ -264,12 +265,12 @@ export function UsageSettings() {
     setError("");
     try {
       const [byProject, byAgent, byModel, byDay, projects, trash] = await Promise.all([
-        api.usage("project"),
-        api.usage("agent"),
-        api.usage("model"),
-        api.usage("day").catch(() => null),
-        api.projects().catch(() => ({ projects: [] })),
-        api.trash().catch(() => ({ projects: [] })),
+        computerApi().usage("project"),
+        computerApi().usage("agent"),
+        computerApi().usage("model"),
+        computerApi().usage("day").catch(() => null),
+        computerApi().projects().catch(() => ({ projects: [] })),
+        computerApi().trash().catch(() => ({ projects: [] })),
       ]);
       const projectMap = new Map<string, ProjectMeta>();
       for (const p of trash.projects) projectMap.set(p.id, { name: p.name, trashed: true });

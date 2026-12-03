@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import type { LocalModelStatus, LocalTranscriptionModel, ServerSettings } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { desktop } from "../../lib/desktop";
 import { Icon, InlineError } from "../ui/primitives";
 
@@ -42,7 +43,7 @@ export function useLocalModelStatus(source?: ServerSettings["transcription"]): L
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      const next = await api.localModelStatus().catch(() => null);
+      const next = await computerApi().localModelStatus().catch(() => null);
       if (!active) return;
       setResult({ source: selected, revision, status: next });
       timer = setTimeout(poll, next?.state === "downloading" || next?.state === "checking" ? 800 : 3500);

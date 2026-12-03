@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { ImportKitRequest, ImportKitResult, KitAction, KitPlan, KitPlanItem, KitPreference } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { diffLines } from "../../lib/textDiff";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { InlineError, Modal, Segmented } from "../../components/ui/primitives";
@@ -44,7 +45,7 @@ export function KitReview({ path, plan, onClose, onDone }: { path: string; plan:
     setBusy(true);
     setError("");
     try {
-      onDone(await api.importKit({ path, digest: plan.digest, choices, preferences: Object.fromEntries(taken) as ImportKitRequest["preferences"] }));
+      onDone(await computerApi().importKit({ path, digest: plan.digest, choices, preferences: Object.fromEntries(taken) as ImportKitRequest["preferences"] }));
     } catch (e) {
       setError(errorMessage(e));
       setBusy(false);

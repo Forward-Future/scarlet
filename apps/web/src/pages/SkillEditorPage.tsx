@@ -4,7 +4,8 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import { expectedQuestionOf, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi } from "../lib/computerApi";
 import { chatFailure } from "./skills/chatFailure";
 import { clockTime, dayName } from "../lib/format";
 import { isActiveTask } from "../lib/taskRun";
@@ -191,7 +192,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     setAsk("");
     setAskErr(null);
     let stale = false;
-    api
+    computerApi()
       .skill(skillId)
       .then(res => { if (!stale) show(res); })
       .catch((e) => { if (!stale) setLoadError(errorMessage(e)); });
@@ -259,7 +260,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   async function showFinished(task: Task) {
     const owner = editOwner.current;
     if (!skillId || owner.skillId !== skillId || owner.editId !== task.id) return;
-    const res = await api.skill(skillId);
+    const res = await computerApi().skill(skillId);
     if (editOwner.current !== owner) return;
     const revised = res.skill.version !== savedVersionNow.current;
     show(res);
@@ -273,7 +274,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     if (!working || !editId || !skillId) return;
     let gone = false;
     const timer = window.setInterval(() => {
-      void api.task(editId, "conversation").then(async ({ task }) => {
+      void computerApi().task(editId, "conversation").then(async ({ task }) => {
         if (gone) return;
         if (isActiveTask(task.state)) return setEdit(task);
         await showFinished(task);
@@ -318,7 +319,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
       } else {
         const s = await update(skillId, payload);
         setLoaded((l) => (l ? { ...l, skill: s } : l));
-        const res = await api.skill(skillId);
+        const res = await computerApi().skill(skillId);
         setLoaded(res);
         // The name is saved as a slug ("My Skill" as my-skill). The field shows what was saved, unless it was typed in since.
         setName(typed => (slugify(typed) === slug ? res.skill.name : typed));
@@ -344,11 +345,11 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     if (!question && !effective) return setAskErr(unavailableReason);
     setSending(true);
     try {
-      if (question && edit) setEdit((await api.answerTask(edit.id, text, undefined, undefined, { expectedQuestion: expectedQuestionOf(edit) })).task);
+      if (question && edit) setEdit((await computerApi().answerTask(edit.id, text, undefined, undefined, { expectedQuestion: expectedQuestionOf(edit) })).task);
       else {
         // Scarlet revises the saved skill, so what's on the page is saved first.
         if (unsaved && !(await save())) return;
-        setEdit((await api.editSkill(skillId, { prompt: text, ...effective! })).task);
+        setEdit((await computerApi().editSkill(skillId, { prompt: text, ...effective! })).task);
       }
       setAsk("");
     } catch (e) {
@@ -453,7 +454,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
                     <Said text={e.instruction}><MarkedKeywords text={e.instruction} /></Said>
                     <span className="unit-state">{standing}</span>
                     {active && <button type="button" className="simple-link unit-stop"
-                      onClick={() => void api.cancelTask(e.id).then(({ task }) => showFinished(task)).catch(err => setAskErr(errorMessage(err)))}>Stop</button>}
+                      onClick={() => void computerApi().cancelTask(e.id).then(({ task }) => showFinished(task)).catch(err => setAskErr(errorMessage(err)))}>Stop</button>}
                   </div>
                   {asking ? <div className="req" data-state="asking"><div className="req-said">
                       <p className="req-say">{e.question}<button type="button" className="simple-link is-warn" onClick={() => box.current?.focus()}>Answer</button></p>

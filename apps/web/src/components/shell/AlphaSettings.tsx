@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ALPHA_FEATURES, type AlphaFeatureId, type AlphaFeatures } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/client";
+import { computerApi } from "../../lib/computerApi";
 import { useUiStore } from "../../stores/ui";
 import { Chip, InlineError, SectionTitle, Toggle } from "../ui/primitives";
 
@@ -21,7 +22,7 @@ export function AlphaSettings() {
     setSaving(true);
     setError("");
     try {
-      const { settings } = await api.updateSettings({ alphaFeatures: next });
+      const { settings } = await computerApi().updateSettings({ alphaFeatures: next });
       setAlphaFeatures(settings.alphaFeatures);
     } catch (err) {
       setAlphaFeatures(previous);

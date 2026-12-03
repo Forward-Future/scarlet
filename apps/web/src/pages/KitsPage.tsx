@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { KIT_EXTENSION, withNeeded, type KitChoice, type KitChoices, type KitKind, type KitPlan, type KitPreference } from "@scarlet/shared";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useAuthStore } from "../stores/auth";
@@ -25,7 +26,7 @@ export function KitsPage() {
   const load = async () => {
     setLoadError("");
     try {
-      const next = await api.kitChoices();
+      const next = await computerApi().kitChoices();
       setLibrary(next);
       setChosen(new Set(next.items.filter(i => i.selected).map(i => i.id)));
       setPreferences(new Set(next.preferences.filter(p => p.selected).map(p => p.key)));
@@ -41,7 +42,7 @@ export function KitsPage() {
     setDone(null);
     setBusy("opening");
     try {
-      setOpened({ path, plan: await api.inspectKit(path) });
+      setOpened({ path, plan: await computerApi().inspectKit(path) });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -66,7 +67,7 @@ export function KitsPage() {
       const kit = { name: name.trim(), items: [...included], preferences: [...preferences] };
       const choice = await desktop.chooseVideoExport(kit.name.replace(/[\\/:*?"<>|]/g, "-") + KIT_EXTENSION);
       if (!choice) return;
-      const path = await desktop.finishVideoExport(choice.ticket, api.kitUrl(kit));
+      const path = await desktop.finishVideoExport(choice.ticket, computerApi().kitUrl(kit));
       setDone({ text: `Saved ${path.split(/[\\/]/).at(-1)}`, path });
     } catch (e) {
       setError(errorMessage(e));

@@ -5,7 +5,8 @@
  */
 import { WsEvent } from "@scarlet/shared";
 import type { WsClientMessage } from "@scarlet/shared";
-import { api, IS_MOCK, mockClient } from "./client";
+import { api, IS_MOCK, localApi, mockClient } from "./client";
+import { showsThisComputer } from "./computerApi";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 import { reportImportCheck } from "./upload";
 import { useHostsStore } from "../stores/hosts";
@@ -207,7 +208,7 @@ function connect() {
         confirmedProjectId = parsed.data.found ? currentProjectId : null;
         pendingSubscription?.finish();
       }
-    } else dispatchWsEvent(parsed.data);
+    } else if (!showsThisComputer() || !OWN_NEWS.has(parsed.data.type)) dispatchWsEvent(parsed.data);
   };
   ws.onclose = (e) => {
     if (socket !== ws) return;
@@ -247,6 +248,36 @@ export function reconnectRealtime() {
   reconnectTimer = null;
   attempts = 0;
   connect();
+}
+
+/** What a computer reports of itself rather than of a project: the lists Settings shows. */
+const OWN_NEWS: ReadonlySet<WsEvent["type"]> = new Set<WsEvent["type"]>(["host.updated", "skill.updated", "style_guide.updated",
+  "style_guide.deleted", "youtube.connection.updated", "youtube.upload.updated", "devices.updated"]);
+
+/**
+ * Settings opened over a project on another computer: the project's connection stays as it is, and this computer's own
+ * news, such as a sign-in that went through, comes over a second one until Settings closes. Returns a stop function.
+ */
+export function followThisComputer(): () => void {
+  let ws: WebSocket | undefined;
+  let retry: number | undefined;
+  let left = false;
+  const follow = () => {
+    ws = new WebSocket(localApi().wsUrl());
+    ws.onmessage = e => {
+      let raw: unknown;
+      try { raw = JSON.parse(String(e.data)); } catch { return; }
+      const parsed = WsEvent.safeParse(raw);
+      if (!left && parsed.success && OWN_NEWS.has(parsed.data.type)) dispatchWsEvent(parsed.data);
+    };
+    ws.onclose = () => { if (!left) retry = window.setTimeout(follow, 2000); };
+  };
+  follow();
+  return () => {
+    left = true;
+    window.clearTimeout(retry);
+    ws?.close();
+  };
 }
 
 /** Start the realtime connection; returns a stop function. */

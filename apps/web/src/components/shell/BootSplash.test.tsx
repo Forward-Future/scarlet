@@ -322,11 +322,57 @@ it("shows the remote reconnecting screen with remembered state instead of generi
     clips: [{ start: 0, end: 15 }],
     marks: [],
   });
-  await engine("loading");
+  vi.useFakeTimers();
+  const { becomes } = await engine("loading");
   await shell(`/p/prj_remote?device=${deviceId}`);
   expect(host.querySelector(".boot-splash")).toBeNull();
+  // A project that opens in its own time lost nothing: its remembered state is all that shows.
+  expect(host.querySelector(".remote-reconnect-card")).toBeNull();
+  await act(async () => { vi.advanceTimersByTime(2500); });
   expect(host.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
   expect(host.querySelector(".remote-reconnect-backdrop")?.textContent).toContain("Cut silence");
   expect(host.querySelector('a[href="/"]')?.textContent).toBe("Go to Projects");
+  // The engine is up and the project is read next: it is the same wait, so the card doesn't go and come back.
+  const { useProjectStore } = await import("../../stores/project");
+  useProjectStore.setState({ load: async () => {}, status: "loading" });
+  await becomes("ready");
+  expect(host.querySelector(".remote-reconnect-title")?.textContent).toBe("Reconnecting to Mac Studio…");
   localStorage.clear();
+});
+
+it("keeps a project on another computer open and connected through Settings", async () => {
+  const studio = "11111111-1111-4111-8111-111111111111";
+  let following = 0;
+  vi.stubGlobal("WebSocket", class { constructor() { following++; } close() { following--; } });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  const { buildDb, PRJ } = await import("../../lib/mock/fixtures");
+  const address = `/p/${PRJ}?device=${studio}`;
+  window.history.replaceState(null, "", address);
+  const client = await import("../../lib/client");
+  client.connectDesktopEngine("http://127.0.0.1:5999", "token");
+  const remote = client.api;
+  await engine("ready");
+  const { useHostsStore } = await import("../../stores/hosts");
+  const { hosts } = buildDb();
+  useHostsStore.setState({ hosts, status: "ready" });
+  const project = await reopened();
+  const router = await shell(address);
+  await project.opens();
+  expect(host.textContent).toBe("Project");
+
+  const { computerApi } = await import("../../lib/computerApi");
+  await act(async () => { await router.navigate("/settings"); });
+  expect(host.textContent).toBe("Another page");
+  // Settings asks this computer, and hears from it. The project keeps the computer it is on.
+  expect(computerApi()).toBe(client.localApi());
+  expect(useHostsStore.getState().hosts).toEqual([]);
+  expect(following).toBe(1);
+  expect(client.api).toBe(remote);
+
+  await act(async () => { await router.navigate(address); });
+  expect(host.textContent).toBe("Project");
+  expect(host.querySelector(".remote-reconnect")).toBeNull();
+  expect(computerApi()).toBe(remote);
+  expect(following).toBe(0);
+  expect(useHostsStore.getState().hosts).toEqual(hosts);
 });

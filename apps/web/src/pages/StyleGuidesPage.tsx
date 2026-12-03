@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { StyleGuideRecord } from "@scarlet/shared";
 import { BUILTIN_STYLE_GUIDES, builtinStyleGuideByName, type BuiltinStyleGuide } from "../lib/builtinStyleGuides";
-import { api, errorMessage } from "../lib/client";
+import { errorMessage } from "../lib/client";
+import { computerApi } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
@@ -49,7 +50,7 @@ export function StyleGuidesPage() {
       if (JSON_FILE.test(name)) {
         setImporting(true);
         try {
-          const res = await api.importStyleGuideFile(only, { name });
+          const res = await computerApi().importStyleGuideFile(only, { name });
           if (res.imported) {
             useStyleGuidesStore.getState().apply(res.styleGuide);
             navigate(`/settings/styles/${res.styleGuide.id}`, {
@@ -185,7 +186,7 @@ export function StyleGuidesPage() {
                     <div className="style-guide-thumb">
                       {guide.preview ? (
                         <img
-                          src={api.styleGuidePreviewUrl(guide.id, guide.preview.updatedAt)}
+                          src={computerApi().styleGuidePreviewUrl(guide.id, guide.preview.updatedAt)}
                           alt={`Preview of @${guide.name}`}
                           loading="lazy"
                         />
