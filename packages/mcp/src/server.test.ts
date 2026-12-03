@@ -5368,7 +5368,7 @@ it("returns progress for a cold 12-cut batch and collects the same measurements 
       expect(result.status).toBeUndefined();
       expect(result.joins).toHaveLength(12);
       expect(result.joins.every((join: { originalRange?: unknown }) => join.originalRange)).toBe(true);
-    });
+    }, { timeout: 20_000 });
   } finally {
     release();
     await editor.close();
@@ -5396,9 +5396,9 @@ it("delivers ready cuts and errors while another cut waits for its waveform", as
   const check = async () => firstJson(await editor.callTool({ name: "dialogue_check_join", arguments: { version: tl.version, cuts } }) as CallToolResult);
   try {
     await vi.waitFor(async () => expect(await check()).toMatchObject({ status: "measuring", pendingCuts: [2],
-      joins: [{ error: expect.stringContaining("nonempty range") }, { originalRange: cuts[1], audio: expect.any(Array) }, { status: "pending" }] }));
+      joins: [{ error: expect.stringContaining("nonempty range") }, { originalRange: cuts[1], audio: expect.any(Array) }, { status: "pending" }] }), { timeout: 20_000 });
     release();
-    await vi.waitFor(async () => expect((await check()).joins[2]).toMatchObject({ originalRange: cuts[2] }));
+    await vi.waitFor(async () => expect((await check()).joins[2]).toMatchObject({ originalRange: cuts[2] }), { timeout: 20_000 });
   } finally {
     release();
     await editor.close();

@@ -281,6 +281,31 @@ it("syncs a custom skill, a style with its files, saved LUTs and transitions, in
   expect(laptop.ctx.repos.skills.get(skill.id)).toBeNull();
 });
 
+it("keeps a deleted style deleted when another style became the default in its place",async()=>{
+  const {studio,laptop}=await paired();
+  const sync=async()=>{ await laptop.links.library.sync(); await studio.links.library.sync(); };
+  const {styleGuide:kept}=await laptop.client.createStyleGuide({name:"kept"});
+  const {styleGuide:old}=await studio.client.createStyleGuide({name:"old",isDefault:true});
+  await sync();
+  // Edited last, so the laptop hears about the new default before it hears about the delete.
+  await studio.client.updateStyleGuide(old.id,{description:"Edited"});
+  await sync();
+  await studio.client.deleteStyleGuide(old.id);
+  await studio.client.updateStyleGuide(kept.id,{isDefault:true});
+  await sync();
+  for (const {ctx} of [studio,laptop]) expect(ctx.repos.styleGuides.select("1=1").map(g=>[g.name,g.isDefault])).toEqual([["kept",true]]);
+});
+
+it("settles on the same default style on both computers, the one changed last",async()=>{
+  const {studio,laptop}=await paired();
+  await studio.client.createStyleGuide({name:"earlier",isDefault:true});
+  await studio.links.library.sync();
+  await laptop.client.createStyleGuide({name:"later",isDefault:true});
+  await laptop.links.library.sync();
+  await studio.links.library.sync();
+  for (const {ctx} of [studio,laptop]) expect(ctx.repos.styleGuides.select("is_default = 1").map(g=>g.name)).toEqual(["later"]);
+});
+
 it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hijack, future-clock wipes, and unsafe project snapshots", async () => {
   const { studio, laptop, account } = await paired();
   const { project } = await studio.client.createProject({ name: "Hardened" });

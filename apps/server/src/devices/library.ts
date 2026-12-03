@@ -184,14 +184,20 @@ export class SharedLibrary {
       } else if (kind === "style") {
         const guide = StyleGuideRecord.parse(item);
         if (findDuplicateStyleGuide(this.ctx,guide.name,id)) guide.name += "-" + id.slice(-6).toLowerCase();
+        const {saved} = this.scan(), defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);
+        // The default changed last stays the default, so every computer settles on the same one.
+        if (defaults.some(g => newer(saved.get(itemKey(kind,g.id))!,revision))) guide.isDefault = false;
         for (const a of guide.assets) { Id.parse(a.id); relativeFile(a.name); if(basename(a.name)!==a.name) throw new Error("Invalid style asset."); }
         const target = this.ctx.paths.styleGuideDir(id), backup = tmp + "-old-" + randomUUID();
         if (existsSync(target)) renameSync(target,backup);
         try {
           renameSync(tmp,target);
           this.ctx.db.transaction(()=>{
-            if (guide.isDefault) for (const old of listStyleGuides(this.ctx)) if(old.id!==id && old.isDefault)
-              this.ctx.repos.styleGuides.put({...old,isDefault:false});
+            // Giving up the default is not an edit: a new revision here would outrank the style's delete on another computer.
+            if (guide.isDefault) for (const old of defaults) {
+              const cleared = {...old,isDefault:false};
+              this.ctx.repos.styleGuides.put(cleared); this.record(saved.get(itemKey(kind,old.id))!,cleared);
+            }
             this.ctx.repos.styleGuides.put(guide); this.record(revision,guide);
           },"immediate")();
         } catch(err) {

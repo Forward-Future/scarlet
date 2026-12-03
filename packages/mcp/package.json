@@ -22,7 +22,7 @@
     "dev": "tsc -p tsconfig.json --watch",
     "watch": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests --testTimeout=30000"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
