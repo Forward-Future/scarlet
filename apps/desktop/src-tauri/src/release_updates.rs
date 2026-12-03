@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
@@ -76,7 +77,7 @@ pub fn cannot_update_in_place(exe: &Path) -> Option<&'static str> {
 #[derive(Default)]
 struct Inner {
     /// A verified release that installs on restart, and where its package is.
-    ready: Option<(Update, Arc<Mutex<File>>)>,
+    ready: Option<(Update, Arc<Package>)>,
     /// The release being downloaded: its version, the bytes so far and the size the server gave.
     downloading: Option<(String, u64, Option<u64>)>,
     installing: bool,
@@ -227,82 +228,69 @@ async fn check(app: &AppHandle) -> Result<Option<String>, String> {
     Ok(Some(version))
 }
 
-// Anonymous packages disappear when the process exits, including after the Windows installer takes over.
-fn keep(bytes: &[u8]) -> Result<Arc<Mutex<File>>, String> {
-    let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
-    file.write_all(bytes).map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    Ok(Arc::new(Mutex::new(file)))
+/// A release that was downloaded and checked against its signature. Its file disappears when the process exits, including
+/// after the Windows installer takes over. Other programs the editor runs can still reach it meanwhile, so it is installed
+/// only while it is what was checked.
+struct Package {
+    file: Mutex<File>,
+    sha256: String,
 }
 
-fn install(update: Update, package: &Mutex<File>) -> Result<(), String> {
-    let mut file = package.lock().unwrap();
-    file.rewind().map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn keep(bytes: &[u8]) -> Result<Arc<Package>, String> {
+    let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    Ok(Arc::new(Package { file: Mutex::new(file), sha256: sha256(bytes) }))
+}
+
+impl Package {
+    fn read(&self) -> Result<Vec<u8>, String> {
+        let mut file = self.file.lock().unwrap();
+        file.rewind().map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if sha256(&bytes) != self.sha256 {
+            return Err("the update changed after Scarlet checked it".into());
+        }
+        Ok(bytes)
+    }
+}
+
+fn install(update: Update, package: &Package) -> Result<(), String> {
+    let bytes = package.read()?;
     if cfg!(target_os = "linux") {
-        return apt_install(&bytes);
+        return apt_install(&bytes, &package.sha256);
     }
     update.install(bytes).map_err(|e| e.to_string())
 }
 
-/// How Ubuntu installs a downloaded release over this one: apt, as root, so a release that needs a system package this
-/// one didn't gets it (the updater's own `dpkg -i` would leave it half installed). The package's AppArmor profile is
-/// Scarlet's own, so a newer one replaces it without a question nobody is there to answer. The Linux desktop workflow
-/// installs a newer package over the installed one with this same command.
-fn apt_install_command(package: &Path) -> Vec<std::ffi::OsString> {
-    let mut command: Vec<std::ffi::OsString> = ["/usr/bin/apt-get", "install", "-y",
-        "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confnew"]
-        .into_iter().map(Into::into).collect();
-    command.push(package.as_os_str().to_owned());
-    command
-}
+/// What installs the release on Ubuntu, as root. The Linux desktop workflow installs a newer package over the installed
+/// one with this same script.
+const LINUX_INSTALL: &str = include_str!("../linux/install-update.sh");
 
-/// Stage the verified `.deb` inside a private 0700 directory with read-only (0400) file permissions so no other
-/// local user can inspect or tamper with the package while `pkexec` prompts and `apt-get` installs it.
-fn stage_deb_package(bytes: &[u8]) -> Result<(tempfile::TempDir, std::path::PathBuf), String> {
+/// Install the verified .deb, asking for the editor's password with Ubuntu's own prompt (pkexec). The package goes to the
+/// script through a pipe, never as a file the editor's other programs could swap while the prompt is up.
+fn apt_install(bytes: &[u8], sha256: &str) -> Result<(), String> {
     if !bytes.starts_with(b"!<arch>\ndebian-binary") {
         return Err("the release's Ubuntu download isn't a Debian package".into());
     }
-    let dir = tempfile::Builder::new().prefix("scarlet-update-").tempdir()
-        .map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    }
-    // apt installs a local package only from a path that ends in .deb.
-    let path = dir.path().join("scarlet-update.deb");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(&path).map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    drop(file);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400))
-            .map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    }
-    Ok((dir, path))
-}
-
-/// Install the verified .deb, asking for the editor's password with Ubuntu's own prompt (pkexec).
-fn apt_install(bytes: &[u8]) -> Result<(), String> {
-    let (_staging_dir, package_path) = stage_deb_package(bytes)?;
-    let status = std::process::Command::new("pkexec").args(apt_install_command(&package_path))
-        .stdin(std::process::Stdio::null()).status().map_err(|e| format!("couldn’t start pkexec: {e}"))?;
+    let mut child = std::process::Command::new("/usr/bin/pkexec").args(["/bin/sh", "-c", LINUX_INSTALL, "scarlet-update", sha256])
+        .stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("couldn’t start pkexec: {e}"))?;
+    // A closed prompt or a failed install stops reading early; how it ended says why.
+    let sent = child.stdin.take().map(|mut stdin| stdin.write_all(bytes));
+    let status = child.wait().map_err(|e| format!("couldn’t wait for pkexec: {e}"))?;
     match status.code() {
         Some(0) => Ok(()),
         // pkexec's answer when the editor closed the password prompt.
         Some(126) => Err(LINUX_CANCELED.into()),
         Some(127) => Err("pkexec couldn’t get permission to install".into()),
-        _ => Err(format!("apt-get install ended with {status}")),
+        _ => Err(format!("installing the package ended with {status}{}", match sent {
+            Some(Err(error)) => format!(" ({error})"),
+            _ => String::new(),
+        })),
     }
 }
 
@@ -586,20 +574,20 @@ mod tests {
 
     #[test]
     fn ubuntu_installs_a_release_with_apt_so_new_dependencies_come_too() {
-        let command = apt_install_command(Path::new("/tmp/scarlet-update-x.deb"));
-        let words: Vec<_> = command.iter().map(|word| word.to_str().unwrap()).collect();
-        assert_eq!(words, ["/usr/bin/apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confnew", "/tmp/scarlet-update-x.deb"]);
-        assert!(apt_install(b"<html>not a package</html>").unwrap_err().contains("isn't a Debian package"));
-        let (dir, path) = stage_deb_package(b"!<arch>\ndebian-binary\n").unwrap();
-        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("deb"));
-        assert!(path.starts_with(dir.path()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o400);
-        }
+        assert!(LINUX_INSTALL.contains("/usr/bin/apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confnew"));
+        assert!(apt_install(b"<html>not a package</html>", "").unwrap_err().contains("isn't a Debian package"));
+    }
+
+    #[test]
+    fn a_release_changed_after_it_was_checked_is_not_installed() {
+        let package = keep(b"the release").unwrap();
+        assert_eq!(package.read().unwrap(), b"the release");
+        assert_eq!(package.read().unwrap(), b"the release");
+        let mut file = package.file.lock().unwrap();
+        file.rewind().unwrap();
+        file.write_all(b"The").unwrap();
+        drop(file);
+        assert!(package.read().unwrap_err().contains("changed after Scarlet checked it"));
     }
 
     #[test]

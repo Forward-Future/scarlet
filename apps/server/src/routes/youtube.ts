@@ -5,7 +5,8 @@ import {
 import { Hono } from "hono";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest, notFound } from "../errors.js";
+import { fromLinkedComputer } from "../devices/origin.js";
+import { badRequest, forbidden, notFound } from "../errors.js";
 import { resolveTimeline } from "../services/timeline.js";
 import {
   cancelYouTubeConnect,
@@ -25,6 +26,10 @@ import { jsonBody, requireProject, requireProjectHeader } from "./util.js";
 
 export function youtubeRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
+  // Another computer can't reach the channel connected here, and neither can a request sent from it.
+  const requireHere = () => {
+    if (fromLinkedComputer()) throw forbidden("This request came from another computer. Uploads to YouTube start on the computer the channel is connected on.");
+  };
 
   // --- Account connection & OAuth configuration (Settings) ---
 
@@ -62,6 +67,7 @@ export function youtubeRoutes(ctx: Ctx) {
   // --- Direct Upload / Publish ---
 
   r.post("/projects/:id/youtube/publish", async (c) => {
+    requireHere();
     const body = await jsonBody(c, YouTubePublishRequest);
     const projectId = c.req.param("id");
     // The export it asks for is named by its source files, looked up first without holding the engine.
@@ -81,6 +87,7 @@ export function youtubeRoutes(ctx: Ctx) {
   });
 
   r.post("/youtube/uploads/:uploadId/cancel", (c) => {
+    requireHere();
     const upload = cancelYouTubeUpload(ctx, c.req.param("uploadId"));
     return c.json({ upload });
   });

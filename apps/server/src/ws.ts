@@ -4,6 +4,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { WsClientMessage, type WsEvent } from "@scarlet/shared";
 import { bearerToken, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
+import { PEER_HEADER } from "./devices/origin.js";
 import { throttledLog } from "./logText.js";
 
 interface Client {
@@ -47,7 +48,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
       socket.destroy();
       return;
     }
-    const peer = req.headers["x-scarlet-peer"] === "1";
+    const peer = req.headers[PEER_HEADER] === "1";
     wss.handleUpgrade(req, socket, head, (ws) => {
       const client: Client = { ws, projects: new Set(), alive: true, peer };
       clients.add(client);

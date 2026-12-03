@@ -2,6 +2,7 @@
  * Headless Chrome discovery and DevTools Protocol client over `--remote-debugging-pipe`.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -395,10 +396,12 @@ const ASSET_MIME: Record<string, string> = {
 /**
  * Ephemeral loopback HTTP server that exposes ONLY files inside `rootDir` (verified with `fileInDirectoryAsync`)
  * and refuses proxy/CONNECT requests to any other origin or port, isolating untrusted graphic HTML from both
- * the local filesystem and every other loopback/network service.
+ * the local filesystem and every other loopback/network service. Every address starts with a name only this render
+ * knows, so another account on this computer can't read the files while they are served.
  */
 async function startGraphicAssetServer(rootDir: string): Promise<{ origin: string; urlFor: (fileName: string) => string; close: () => Promise<void> }> {
   const sockets = new Set<Duplex>();
+  const folder = `/${randomBytes(16).toString("hex")}/`;
   let ownOrigin = "";
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -422,8 +425,9 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
         }
         pathname = parsed.pathname;
       }
+      if (pathname === "/favicon.ico") { res.writeHead(204, { "cache-control": "no-store" }); res.end(); return; }
       let rel: string;
-      try { rel = decodeURIComponent(pathname.replace(/^\/+/, "")); }
+      try { rel = pathname.startsWith(folder) ? decodeURIComponent(pathname.slice(folder.length)) : ""; }
       catch { res.writeHead(400); res.end(); return; }
       if (!rel || rel.includes("\0") || rel.includes("\\")) {
         res.writeHead(404);
@@ -432,7 +436,6 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
       }
       const file = await fileInDirectoryAsync(rootDir, rel);
       if (!file) {
-        if (rel === "favicon.ico") { res.writeHead(204, { "cache-control": "no-store" }); res.end(); return; }
         res.writeHead(404);
         res.end("Not found");
         return;
@@ -473,7 +476,7 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
   ownOrigin = `http://127.0.0.1:${port}`;
   return {
     origin: ownOrigin,
-    urlFor: (fileName: string) => `${ownOrigin}/${encodeURIComponent(fileName)}`,
+    urlFor: (fileName: string) => ownOrigin + folder + encodeURIComponent(fileName),
     close: async () => {
       for (const s of sockets) s.destroy();
       await new Promise<void>(resolve => server.close(() => resolve()));

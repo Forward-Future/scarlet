@@ -184,6 +184,19 @@ pub struct CustomView {
     pub disabled: bool,
 }
 
+/// Whether two addresses are one server. A custom endpoint's key is only for the server it was given for.
+fn same_server(a: Option<&str>, b: Option<&str>) -> bool {
+    let origin = |url: &str| reqwest::Url::parse(url).ok().map(|url| url.origin());
+    a.and_then(origin) == b.and_then(origin)
+}
+
+/// The environment's key for a custom endpoint, unless it came with an address and the editor saved another server's.
+fn env_custom_key<'a>(saved_url: Option<&str>, env: &'a HashMap<String, String>) -> Option<&'a str> {
+    let env_url = env_get(env, CUSTOM_URL).and_then(|v| normalize_host(v, 0));
+    let for_this = saved_url.is_none() || env_url.is_none() || same_server(saved_url, env_url.as_deref());
+    env_get(env, CUSTOM_KEY).map(str::trim).filter(|k| for_this && !k.is_empty())
+}
+
 /// What Settings shows, from the saved settings and the editor's own environment (`child_env`).
 pub fn view(s: &ProviderSettings, env: &HashMap<String, String>) -> SettingsView {
     let filled = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
@@ -193,7 +206,7 @@ pub fn view(s: &ProviderSettings, env: &HashMap<String, String>) -> SettingsView
     let custom_url = filled(s.custom.url.as_deref());
     let env_url = env_get(env, CUSTOM_URL).and_then(|v| normalize_host(v, 0));
     let custom_key = filled(s.custom.api_key.as_deref()).is_some();
-    let env_custom_key = filled(env_get(env, CUSTOM_KEY)).is_some();
+    let env_custom_key = env_custom_key(custom_url.as_deref(), env).is_some();
     SettingsView {
         ollama: local(&s.ollama),
         lmstudio: local(&s.lmstudio),
@@ -288,7 +301,12 @@ impl SettingsPatch {
                 }
             }
             "custom" => {
+                let before = s.custom.url.clone();
                 change(&mut s.custom.url, &self.url);
+                // Another server never gets the last one's key.
+                if !same_server(before.as_deref(), s.custom.url.as_deref()) {
+                    s.custom.api_key = None;
+                }
                 change(&mut s.custom.api_key, &self.api_key);
                 if let Some(d) = self.disabled {
                     s.custom.disabled = d;
@@ -304,7 +322,8 @@ impl SettingsPatch {
 // ---------------------------------------------------------------------------
 
 /// A server address as Ollama reads OLLAMA_HOST: `host:port`, a bare host, `0.0.0.0` (which means this computer) or a
-/// full address. Without a scheme it is http, on `default_port` (none for 0) unless it names one. A trailing `/v1` is dropped:
+/// full address. Without a scheme it is http, on `default_port` unless it names one. A custom endpoint (0) has no port of
+/// its own and may be sent a key, so a name on the internet is https there. A trailing `/v1` is dropped:
 /// Claude Code adds it. So are a user name and password: the address goes on Claude Code's command line
 /// (`settings_env`), which other programs can read. None for an address that isn't http(s).
 pub fn normalize_host(raw: &str, default_port: u16) -> Option<String> {
@@ -322,6 +341,9 @@ pub fn normalize_host(raw: &str, default_port: u16) -> Option<String> {
     let mut url = reqwest::Url::parse(&text).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
+    }
+    if !has_scheme && default_port == 0 && on_the_internet(&url) {
+        url.set_scheme("https").ok()?;
     }
     if matches!(url.host_str()?, "0.0.0.0" | "[::]") {
         url.set_host(Some("127.0.0.1")).ok()?;
@@ -341,6 +363,12 @@ pub fn normalize_host(raw: &str, default_port: u16) -> Option<String> {
         out = base.to_string();
     }
     Some(out)
+}
+
+/// A name other people's computers can look up, unlike an IP address, `localhost` or a name on the editor's own network.
+fn on_the_internet(url: &reqwest::Url) -> bool {
+    let Some(url::Host::Domain(name)) = url.host() else { return false };
+    name.contains('.') && ![".localhost", ".local", ".lan", ".internal", ".home.arpa", ".ts.net"].iter().any(|own| name.ends_with(own))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -419,6 +447,9 @@ pub fn with_settings(mut env: HashMap<String, String>, s: &ProviderSettings) -> 
         set_var(&mut env, OPENROUTER_OFF, "1");
     }
     if let Some(url) = s.custom.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        if env_custom_key(Some(url), &env).is_none() {
+            env_remove_ci(&mut env, &[CUSTOM_KEY]);
+        }
         set_var(&mut env, CUSTOM_URL, url);
     }
     if let Some(key) = s.custom.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
@@ -785,6 +816,13 @@ mod tests {
         for bad in ["", "  ", "ftp://host", "file:///etc", "http://"] {
             assert_eq!(n(bad), None, "{bad:?}");
         }
+        // A custom endpoint's key goes to its address, so a name on the internet is https unless it says otherwise.
+        let custom = |raw: &str| normalize_host(raw, 0);
+        assert_eq!(custom("gateway.example:8443/v1").as_deref(), Some("https://gateway.example:8443"));
+        assert_eq!(custom("http://gateway.example").as_deref(), Some("http://gateway.example"));
+        for own in ["127.0.0.1:4000", "localhost:4000", "gpu-box:4000", "gpu-box.local:4000", "10.0.0.5:4000"] {
+            assert_eq!(custom(own), Some(format!("http://{own}")));
+        }
     }
 
     /// The address goes on Claude Code's command line (`settings_env`), which other programs can read.
@@ -860,8 +898,16 @@ mod tests {
         // An address is read like the others, with no port of its own; a key is kept as typed.
         SettingsPatch::from_args(&json!({ "provider": "custom", "url": " http://ana:pw@127.0.0.1:10100/v1/ ", "apiKey": " sk-gw-1 " })).unwrap().apply(&mut s);
         assert_eq!(s.custom, CustomSettings { url: Some("http://127.0.0.1:10100".into()), api_key: Some("sk-gw-1".into()), disabled: false });
+        // The same server at another path keeps its key. Another server never gets it, and neither does plain http on the same name.
+        SettingsPatch::from_args(&json!({ "provider": "custom", "url": "http://127.0.0.1:10100/anthropic" })).unwrap().apply(&mut s);
+        assert_eq!(s.custom.api_key.as_deref(), Some("sk-gw-1"));
         SettingsPatch::from_args(&json!({ "provider": "custom", "url": "gateway.example/anthropic" })).unwrap().apply(&mut s);
-        assert_eq!((s.custom.url.as_deref(), s.custom.api_key.as_deref()), (Some("http://gateway.example/anthropic"), Some("sk-gw-1")));
+        assert_eq!((s.custom.url.as_deref(), s.custom.api_key.as_deref()), (Some("https://gateway.example/anthropic"), None));
+        SettingsPatch::from_args(&json!({ "provider": "custom", "apiKey": "sk-gw-2" })).unwrap().apply(&mut s);
+        SettingsPatch::from_args(&json!({ "provider": "custom", "url": "http://gateway.example/anthropic" })).unwrap().apply(&mut s);
+        assert_eq!((s.custom.url.as_deref(), s.custom.api_key.as_deref()), (Some("http://gateway.example/anthropic"), None));
+        SettingsPatch::from_args(&json!({ "provider": "custom", "url": "http://gateway.example/anthropic", "apiKey": "sk-gw-3" })).unwrap().apply(&mut s);
+        assert_eq!(s.custom.api_key.as_deref(), Some("sk-gw-3"));
         // The key cleared alone, and the switch.
         SettingsPatch::from_args(&json!({ "provider": "custom", "apiKey": null, "disabled": true })).unwrap().apply(&mut s);
         assert_eq!(s.custom, CustomSettings { url: Some("http://gateway.example/anthropic".into()), api_key: None, disabled: true });
@@ -877,6 +923,13 @@ mod tests {
         assert!(!cli_env(&merged).contains_key(CUSTOM_KEY) && cli_env(&merged).contains_key("PATH"));
         assert!(!cli_env(&env(&[(CUSTOM_KEY, "sk-gw-env")])).contains_key(CUSTOM_KEY));
         assert_eq!(resolve(&HashMap::new()).custom, Custom { url: None, key: None, disabled: false });
+
+        // The environment's key came with its own address: it isn't sent to a server saved in Settings, unless it's that one.
+        let env_gateway = env(&[(CUSTOM_URL, "http://elsewhere:1"), (CUSTOM_KEY, "sk-gw-env")]);
+        let at = |url: &str| ProviderSettings { custom: CustomSettings { url: Some(url.into()), ..Default::default() }, ..Default::default() };
+        assert_eq!(resolve(&with_settings(env_gateway.clone(), &at("http://127.0.0.1:10100"))).custom.key, None);
+        assert!(!view(&at("http://127.0.0.1:10100"), &env_gateway).custom.has_key);
+        assert_eq!(resolve(&with_settings(env_gateway, &at("http://elsewhere:1/v2"))).custom.key.as_deref(), Some("sk-gw-env"));
 
         // A run: its key as the token, or a placeholder when it needs none, and never under the key's own name.
         let run = run_env("custom", Some("claude-sonnet-4-5"), &merged).unwrap();

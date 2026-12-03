@@ -12,6 +12,7 @@ import { ensureColumn } from "../db.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { detectComputerKind } from "./computerKind.js";
 import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent } from "./transport.js";
+import { PEER_HEADER } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
 import { DeviceHandoffs } from "./handoff.js";
@@ -102,7 +103,11 @@ function upgradeHeaders(req: IncomingMessage) {
     "sec-websocket-key": String(req.headers["sec-websocket-key"] ?? "") };
 }
 
-const sameSecret = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const sameSecret = (a: string, b: string) => {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+};
 
 export interface LinkOptions {
   /** This computer's name as the editor's other computers show it. */
@@ -900,14 +905,19 @@ export class DeviceLinks {
     });
     server.on("request", listener);
     server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-      const node = caller(req);
-      const row = node ? this.rowByNode(node) : undefined;
-      if (!row || row.removed || !this.signedIn() || req.url !== "/ws") { socket.destroy(); return; }
-      this.noteAlive(node!);
-      this.sockets.set(socket, node!);
-      socket.once("close", () => this.sockets.delete(socket));
-      bridge(socket, head, httpRequest({ host: "127.0.0.1", port: this.localPort, path: "/ws",
-        headers: { ...upgradeHeaders(req), authorization: "Bearer " + accessToken(this.ctx), "x-scarlet-peer": "1" } }));
+      // Nothing catches a throw from this listener, so an uncaught error would exit the engine.
+      try {
+        const node = caller(req);
+        const row = node ? this.rowByNode(node) : undefined;
+        if (!row || row.removed || !this.signedIn() || req.url !== "/ws") { socket.destroy(); return; }
+        this.noteAlive(node!);
+        this.sockets.set(socket, node!);
+        socket.once("close", () => this.sockets.delete(socket));
+        bridge(socket, head, httpRequest({ host: "127.0.0.1", port: this.localPort, path: "/ws",
+          headers: { ...upgradeHeaders(req), authorization: "Bearer " + accessToken(this.ctx), [PEER_HEADER]: "1" } }));
+      } catch {
+        socket.destroy();
+      }
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -976,6 +986,7 @@ export class DeviceLinks {
       delete headers["content-length"];
     }
     headers.authorization = "Bearer " + accessToken(this.ctx);
+    headers[PEER_HEADER] = "1";
     const response = await fetch("http://127.0.0.1:" + this.localPort + url.pathname + url.search, {
       method: req.method, headers, body, duplex: "half", signal: req.signal, redirect: "error",
     } as RequestInit);

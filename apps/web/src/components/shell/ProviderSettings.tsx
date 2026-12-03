@@ -9,6 +9,15 @@ import { ConfirmDialog, InlineError, SectionTitle, Toggle } from "../ui/primitiv
 
 const ROWS: ExtraProvider[] = ["ollama", "lmstudio", "openrouter", "custom"];
 
+/** Whether two addresses are one server: a custom endpoint's saved key stays with the server it was given for. */
+function sameServer(a: string, b: string | null | undefined): boolean {
+  try {
+    return new URL(a.trim()).origin === new URL(b ?? "").origin;
+  } catch {
+    return false;
+  }
+}
+
 /** What a custom endpoint's row says: it lists whatever models its server does, so none are left out for tools. */
 function customStatus(agent: AgentAvailability | undefined, view: ProviderSettingsView["custom"] | undefined): string {
   const url = view?.url;
@@ -53,7 +62,7 @@ export function ProviderSettings() {
   const [settings, setSettings] = useState<ProviderSettingsView | null>(null);
   const [editing, setEditing] = useState<ExtraProvider | null>(null);
   const [draft, setDraft] = useState("");
-  /** A custom endpoint's key, typed beside its address. Empty keeps the saved one. */
+  /** A custom endpoint's key, typed beside its address. Empty keeps the saved one, as long as the server is the same. */
   const [keyDraft, setKeyDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,7 +129,7 @@ export function ProviderSettings() {
     const value = draft.trim();
     if (id === "custom") {
       // The address as typed, unless it is the environment's left as it was; the key only when one was typed, so the
-      // saved one stays.
+      // saved one stays with its server.
       const key = keyDraft.trim();
       const url = value || null;
       const fromEnv = !!settings?.custom.urlFromEnv && url === settings.custom.url;
@@ -166,7 +175,7 @@ export function ProviderSettings() {
                   {isCustom && (
                     <input className="field min-w-48 flex-1 text-[13px]" value={keyDraft} onChange={e => setKeyDraft(e.target.value)}
                       type="password" autoComplete="off" spellCheck={false} aria-label="Custom endpoint key"
-                      placeholder={hasKey ? "Key saved · type to replace" : "Key (optional)"} />
+                      placeholder={hasKey && sameServer(draft, settings?.custom.url) ? "Key saved · type to replace" : "Key (optional)"} />
                   )}
                   <button type="submit" className="btn-quiet text-[12px]" disabled={busy || (isKey && !draft.trim())}>{busy ? "Checking…" : "Save"}</button>
                   {(isKey || isCustom) && hasKey && !keyView?.keyFromEnv && (

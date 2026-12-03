@@ -268,7 +268,8 @@ export class ProjectsRepo {
   // -- media -----------------------------------------------------------------
 
   private rowToMedia(r: MediaRow): MediaWithStatus {
-    return { ...MediaAsset.parse(JSON.parse(r.json)), addedAt: r.created_at, status: r.status, error: r.error ?? undefined };
+    // Files on disk are named by this id, so it is the row's own, never one written inside its JSON.
+    return { ...MediaAsset.parse(JSON.parse(r.json)), id: r.id, addedAt: r.created_at, status: r.status, error: r.error ?? undefined };
   }
 
   listMedia(projectId: string): MediaWithStatus[] {
@@ -292,11 +293,11 @@ export class ProjectsRepo {
   /** A render reads original metadata for the sources that can contribute to its window. */
   assets(projectId: string, ids: ReadonlySet<string>): MediaAsset[] {
     if (!ids.size) return [];
-    const rows = this.db.prepare(`SELECT m.json FROM json_each(?) wanted CROSS JOIN media m
-      WHERE m.id = wanted.value AND m.project_id = ? ORDER BY m.created_at ASC`).all(JSON.stringify([...ids]), projectId) as { json: string }[];
+    const rows = this.db.prepare(`SELECT m.id, m.json FROM json_each(?) wanted CROSS JOIN media m
+      WHERE m.id = wanted.value AND m.project_id = ? ORDER BY m.created_at ASC`).all(JSON.stringify([...ids]), projectId) as { id: string; json: string }[];
     return rows.map(row => {
       const { status: _s, error: _e, ...asset } = MediaAsset.parse(JSON.parse(row.json));
-      return asset;
+      return { ...asset, id: row.id };
     });
   }
 

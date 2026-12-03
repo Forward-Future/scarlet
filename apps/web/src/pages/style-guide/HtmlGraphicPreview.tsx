@@ -428,14 +428,11 @@ function findTagEnd(html: string, start: number): number {
 
 /**
  * Walk top-level HTML tokens while skipping comments (`<!-- ... -->`), declarations (`<!...>`),
- * quoted attribute values, and raw-text element bodies (`<script>`, `<style>`, `<title>`, etc.)
- * so spoofed tags inside comments or strings can never bypass CSP injection.
+ * quoted attribute values, and raw-text element bodies (`<script>`, `<style>`, `<title>`, etc.):
+ * whether it is a whole page (`hasShell`), and where its body and page close.
  */
-function scanHtmlTags(html: string): {
-  firstOpen: Partial<Record<"html" | "head" | "body", { start: number; end: number }>>;
-  lastClose: Partial<Record<"body" | "html", number>>;
-} {
-  const firstOpen: Partial<Record<"html" | "head" | "body", { start: number; end: number }>> = {};
+function scanHtmlTags(html: string): { hasShell: boolean; lastClose: Partial<Record<"body" | "html", number>> } {
+  let hasShell = false;
   const lastClose: Partial<Record<"body" | "html", number>> = {};
   const lower = html.toLowerCase();
   let i = 0;
@@ -469,9 +466,7 @@ function scanHtmlTags(html: string): {
     const tagEnd = findTagEnd(html, lt);
     if (tagEnd < 0) break;
     const name = openMatch[1]!.toLowerCase();
-    if ((name === "html" || name === "head" || name === "body") && !firstOpen[name]) {
-      firstOpen[name] = { start: lt, end: tagEnd };
-    }
+    if (name === "html" || name === "head" || name === "body") hasShell = true;
     if (RAW_TEXT_TAGS.has(name) && !html.slice(lt, tagEnd).endsWith("/>")) {
       const closeRe = new RegExp(`</${name}\\b[^>]*>`, "gi");
       closeRe.lastIndex = tagEnd;
@@ -481,7 +476,7 @@ function scanHtmlTags(html: string): {
       i = tagEnd;
     }
   }
-  return { firstOpen, lastClose };
+  return { hasShell, lastClose };
 }
 
 /**
@@ -500,21 +495,13 @@ export function buildGraphicPreviewDocument(opts: PreviewDocumentOptions): strin
     token: opts.token,
   })}</script>`;
 
-  const { firstOpen } = scanHtmlTags(opts.html);
-  const hasHtmlShell = Boolean(firstOpen.html || firstOpen.head || firstOpen.body);
-  if (!hasHtmlShell) {
+  if (!scanHtmlTags(opts.html).hasShell) {
     return `<!doctype html><html><head><meta charset="utf-8">${headInject}</head><body>${opts.html}${bodyInject}</body></html>`;
   }
 
-  let out = opts.html;
-  if (firstOpen.head) {
-    out = `${out.slice(0, firstOpen.head.end)}${headInject}${out.slice(firstOpen.head.end)}`;
-  } else if (firstOpen.html) {
-    out = `${out.slice(0, firstOpen.html.end)}<head>${headInject}</head>${out.slice(firstOpen.html.end)}`;
-  } else {
-    out = `<head>${headInject}</head>${out}`;
-  }
-
+  // A policy holds only for what comes after it, and only from the head, so it goes before everything in the page. The
+  // browser opens the head for it and reads the page's own <html>, <head> and <body> on into the same document.
+  let out = `${/<!doctype/i.test(opts.html) ? "<!doctype html>" : ""}${headInject}${opts.html}`;
   const { lastClose } = scanHtmlTags(out);
   const insertAt = lastClose.body ?? lastClose.html;
   if (insertAt !== undefined) {

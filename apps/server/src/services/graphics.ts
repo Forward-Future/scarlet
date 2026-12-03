@@ -203,14 +203,14 @@ export function assetPath(name: string): string {
 /** A link in a page: a quoted attribute or `url()` up to its closing quote (spaces and all), or an unquoted one. */
 const LINKS = /(\b(?:src|href)\s*=\s*|url\(\s*)(?:"([^"]*)"|'([^']*)'|([^"')\s>]+))/gi;
 
-/** The file a link names, when it names one by absolute path or file URL. A file URL is decoded by its parser. */
-function linkedFile(link: string): string | undefined {
+/** The files a link can mean, when it names one by absolute path or file URL. A file URL is decoded by its parser. */
+function linkedFiles(link: string): string[] {
   try {
-    if (/^file:/i.test(link)) return resolve(fileURLToPath(link));
-  } catch { return undefined; }
-  if (!isAbsolute(link) || link.startsWith("//")) return undefined;
-  // The page reads a plain path as a URL, so `%20` is a space. A `%` that isn't an escape (`100%.png`) stays as written.
-  try { return resolve(decodeURIComponent(link)); } catch { return resolve(link); }
+    if (/^file:/i.test(link)) return [resolve(fileURLToPath(link))];
+  } catch { return []; }
+  if (!isAbsolute(link) || link.startsWith("//")) return [];
+  // The page reads a plain path as a URL, so `%20` is a space. A path with a literal `%` (`100%.png`) is the file as written.
+  try { return [resolve(decodeURIComponent(link)), resolve(link)]; } catch { return [resolve(link)]; }
 }
 
 /**
@@ -223,15 +223,10 @@ export async function adoptLinkedFiles(html: string, folder: string, roots: stri
   for (const match of html.matchAll(LINKS)) {
     const link = (match[2] ?? match[3] ?? match[4] ?? "").trim();
     if (!link || copies.has(link)) continue;
-    let file = linkedFile(link);
-    // A path with a literal `%` that decoding read as an escape is the file as written.
-    if (file && !(await stat(file).catch(() => null))?.isFile() && !/^file:/i.test(link) && resolve(link) !== file) file = resolve(link);
-    if (!file) continue;
     let verified: string | undefined;
-    for (const root of roots) {
-      if (!inside(root, file)) continue;
-      verified = await fileInDirectoryAsync(root, relative(root, file));
-      if (verified) break;
+    // Only a path inside one of the folders is looked up: on Windows, asking about a file on a server signs in to it.
+    for (const file of linkedFiles(link)) for (const root of roots) {
+      if (!verified && inside(root, file)) verified = await fileInDirectoryAsync(root, relative(root, file));
     }
     if (!verified) continue;
     const name = `${createHash("sha256").update(verified).digest("hex").slice(0, 8)}-${basename(verified)}`;

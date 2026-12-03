@@ -26,6 +26,8 @@ type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
 type Local = {kind:Kind; item:Item};
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 const MAX_REVISIONS = 5000;
+// A skill comes with every version of its text.
+const MAX_DESCRIPTOR_BYTES = 64 * 1024 * 1024;
 const MAX_STYLE_FILES = 256;
 const MAX_STYLE_TOTAL_BYTES = 512 * 1024 * 1024;
 const MAX_SKILL_VERSIONS = 500;
@@ -144,7 +146,7 @@ export class SharedLibrary {
       return;
     }
     const url = "/library/" + key;
-    const descriptor = Descriptor.parse(await readReply(await this.links.request(peer,url)));
+    const descriptor = Descriptor.parse(await readReply(await this.links.request(peer,url), MAX_DESCRIPTOR_BYTES));
     if (descriptor.revision.time !== revision.time || descriptor.revision.origin !== revision.origin) return;
     const item = {skill:Skill, style:StyleGuideRecord, lut:SavedLut, transition:TransitionPack}[kind].parse(descriptor.item);
     if (item.id !== id) throw new Error("A shared asset changed identity.");

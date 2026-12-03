@@ -180,7 +180,9 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
           const fileRead = await fetch(${JSON.stringify(pathToFileURL(secretFile).href)}).then(r => r.text()).catch(() => "BLOCKED");
           const parentRead = await fetch("../top-secret.txt").then(r => r.ok ? r.text() : "BLOCKED").catch(() => "BLOCKED");
           const localRead = await fetch("http://127.0.0.1:${apiPort}/secret").then(r => r.ok ? r.text() : "BLOCKED").catch(() => "BLOCKED");
-          const safe = okOwn === "ALLOWED_ASSET"
+          // What another account on this computer could ask the same port for: the file without this render's own folder name.
+          const unnamed = await fetch(location.origin + "/allowed.txt").then(r => r.ok ? r.text() : "BLOCKED").catch(() => "BLOCKED");
+          const safe = okOwn === "ALLOWED_ASSET" && unnamed === "BLOCKED"
             && !fileRead.includes("SCARLET_SECRET_VALUE")
             && !parentRead.includes("SCARLET_SECRET_VALUE")
             && !localRead.includes("LOCAL_API_SECRET");
