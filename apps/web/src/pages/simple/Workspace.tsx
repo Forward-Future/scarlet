@@ -37,7 +37,7 @@ import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, pl
 import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
 import { listMoments, momentRange } from "../../lib/editMoments";
 import { inListOrder, reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, sectionStops, stopsShown, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
-import { editFocus, editKindWord } from "../../lib/editKind";
+import { editFocus, editKindWord, editRowTitle } from "../../lib/editKind";
 import { player } from "../../lib/player";
 import { cutChange } from "../../lib/appliedCutPlayback";
 import { cutViewBase } from "../../lib/cutViewBase";
@@ -70,10 +70,10 @@ import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionS
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
 import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile, type NoteNoticeState } from "./NotesMode";
 import { savedRewording, saveRewording } from "./rewordingStorage";
-import { savedOpenLists, saveOpenLists } from "./openListsStorage";
+import { savedOpenLists, saveOpenLists, savedSafeEditsSort, saveSafeEditsSort } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
 import { REVIEW_RAIL_MIN, ReviewRail, sideRailWidth } from "./ReviewRail";
-import { RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
+import { RailStore, ReviewRailContext, type RailRow, type RailSection, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
 import { runNow } from "../../lib/runNow";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { TimelineWorking } from "../../components/review/TimelineWorking";
@@ -245,7 +245,17 @@ export function Workspace() {
   }, [current.id, lists]);
   // The column of edits beside the chat is one unified list per section for the whole video (`rail`).
   // Working, at the column's foot, is open until the editor folds it, so what Scarlet has is in view; Done opens on a press.
-  const [rail] = useState(() => new RailStore());
+  const [lowSort, setLowSort] = useState<SafeEditsSort>(savedSafeEditsSort);
+  const [rail] = useState(() => {
+    const store = new RailStore();
+    store.setLowSort(savedSafeEditsSort(), false);
+    return store;
+  });
+  const chooseLowSort = useCallback((next: SafeEditsSort) => {
+    saveSafeEditsSort(next);
+    rail.setLowSort(next);
+    setLowSort(next);
+  }, [rail]);
   const [chatSlots] = useState(() => new ChatSlotStore());
   useEffect(() => () => rail.dispose(), [rail]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
@@ -1533,7 +1543,7 @@ export function Workspace() {
   const passEditName = (e: ThreadEdit, at: number) => `${e.beforeCut ? "Cut" : "Edit"} at ${clockLabel(at)}`;
   /** An edit's row title, matching Needs review, falling back to its time when blank. */
   const editHoverTitle = (e: Pick<ThreadEdit, "label" | "summary" | "reason">, fallback: string) =>
-    ((e.reason && e.summary) || e.label)?.trim() || fallback;
+    editRowTitle(e).trim() || fallback;
   const passEditDot = (thread: Thread, e: ThreadEdit, at: number) => editDot(thread, e, passEditName(e, at), at);
 
   const [compareHost, setCompareHost] = useState<HTMLElement | null>(null);
@@ -2753,7 +2763,7 @@ export function Workspace() {
         const at = (edit as ThreadEdit).at ?? edit.range.start;
         return {
           rowKey: key,
-          subject: { time: clockLabel(at), label: (edit.reason && edit.summary) || edit.label },
+          subject: { time: clockLabel(at), label: editRowTitle(edit) },
           hoverTime: at,
           kind: "edit" as const,
           edit,
@@ -2940,7 +2950,7 @@ export function Workspace() {
           return {
             action: revisionActionLabel(t, edit, false),
             time: clockLabel(at),
-            title: (edit.reason && edit.summary) || edit.label,
+            title: editRowTitle(edit),
             version: !isAddRequest(t) && !isRejectRequest(t) ? editRevisionCount(edit) + 2 : undefined,
             needsReview: !!edit.check,
             active,
@@ -3793,6 +3803,7 @@ export function Workspace() {
             if (section === "working") workingFoldedByUser.current = !open;
             setRailOpen(was => ({ ...was, [section]: open }));
           }}
+          lowSort={lowSort} onLowSort={chooseLowSort}
           selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
           spotlightRows={spotlight?.rows} quietWorking={quietWorking}
           onDoneLow={keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />

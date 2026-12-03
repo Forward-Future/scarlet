@@ -277,8 +277,8 @@ it("spotlights only the selected reply’s rows", async () => {
 
     const items = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
     expect(items.map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight])).toEqual([
-      ["Swap B-roll", "dim"],
       ["Move segue", "dim"],
+      ["Swap B-roll", "dim"],
       ["Trim intro", "match"],
     ]);
 
@@ -293,6 +293,74 @@ it("spotlights only the selected reply’s rows", async () => {
     // simpleWorkspace.css defines spotlight dimming and brightens matched Safe edit rows above .review-low-body muting.
     expect(workspaceCss).toMatch(/li\[data-spotlight="dim"\]\s*\{\s*opacity:/);
     expect(workspaceCss).toMatch(/\.review-low-body\s+:is\(\.simple-pass-list,\s*\.simple-edits\)\s*>\s*li\[data-spotlight="match"\]:not\(\[data-lingering\]\)\s*>\s*button/);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("sorts Safe edits by video time by default and switches cleanly to request groups with dividers", async () => {
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 2, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 1, "NSA press release side-rail card", { threadId: "t1", threadOrder: 0, requestLabel: "First edit" }),
+        graphic(1, 18, "Elon Musk PiP floating card", { threadId: "t1", threadOrder: 0, requestLabel: "First edit" }),
+      ],
+    });
+    // Single-request Safe edits keep the header clean with no sort toggle.
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low: true }} onOpen={() => {}} />,
+    ));
+    expect(container.querySelector(".review-sort-seg")).toBeNull();
+
+    // Adding a second request surfaces the By time / By request toggle in the Needs review header.
+    await act(async () => {
+      store.report("t2", {
+        you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true,
+        rows: [
+          graphic(2, 8, "Joint Statement full-screen card", { threadId: "t2", threadOrder: 1, requestLabel: "B-roll links" }),
+        ],
+      });
+    });
+
+    const sortGroup = container.querySelector<HTMLElement>(".review-sort-seg");
+    expect(sortGroup?.getAttribute("data-tauri-drag-region")).toBe("false");
+    const [byTimeBtn, byRequestBtn] = [...sortGroup!.querySelectorAll<HTMLButtonElement>("button")];
+    expect(byTimeBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(byRequestBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    const rowTexts = () => [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button .simple-pass-words')]
+      .map(el => el.textContent);
+    expect(rowTexts()).toEqual([
+      "NSA press release side-rail card",
+      "Joint Statement full-screen card",
+      "Elon Musk PiP floating card",
+    ]);
+    expect(container.querySelectorAll(".review-request-sep")).toHaveLength(0);
+
+    // Switching to By request puts the newest request first with quiet dividers.
+    await act(async () => byRequestBtn!.click());
+    expect(byRequestBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(rowTexts()).toEqual([
+      "Joint Statement full-screen card",
+      "NSA press release side-rail card",
+      "Elon Musk PiP floating card",
+    ]);
+    expect([...container.querySelectorAll(".review-request-sep")].map(el => el.textContent)).toEqual([
+      "B-roll links",
+      "First edit",
+    ]);
+
+    // Switching back to By time restores chronological order and removes dividers.
+    await act(async () => byTimeBtn!.click());
+    expect(byTimeBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(rowTexts()).toEqual([
+      "NSA press release side-rail card",
+      "Joint Statement full-screen card",
+      "Elon Musk PiP floating card",
+    ]);
+    expect(container.querySelectorAll(".review-request-sep")).toHaveLength(0);
   } finally {
     store.dispose();
   }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { EditVersion, RejectedMark } from "../../components/review/ThreadEdits";
@@ -9,7 +9,7 @@ import { editKey, unkeepEdits } from "../../lib/keptEdits";
 import { recordUndo } from "../../lib/undo";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
-import type { RailSection, RailStore, UnifiedRailRow } from "./railStore";
+import type { RailSection, RailStore, SafeEditsSort, UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow } from "./types";
 
 /**
@@ -69,11 +69,14 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, selected, spotlightRows, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
+export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort, selected, spotlightRows, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
   projectId: string;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
   onOpen(section: "working" | "done" | "low", open: boolean): void;
+  /** Sort order for Safe edits ("time" default: pure timeline order; "request": newest request first). */
+  lowSort?: SafeEditsSort;
+  onLowSort?(sort: SafeEditsSort): void;
   /** What is open on the card, so its row is kept in view. */
   selected?: string;
   /** Rows highlighted after clicking a multi-edit chat reply pill. */
@@ -98,6 +101,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   store.setLowOpen(!!open.low);
   store.setDoneOpen(open.done);
+  if (lowSort !== undefined) store.setLowSort(lowSort, false);
+  const activeLowSort = lowSort ?? store.getLowSort();
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
   const host = useRef<HTMLElement>(null);
   useLeavingRows(host);
@@ -113,6 +118,13 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
   const done = display.done;
   const hasYouRows = sections.you.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
+  const hasMultipleLowRequests = new Set(sections.low.map(r => r.latestThreadOrder)).size > 1;
+  const showSortToggle = showConfident && (hasMultipleLowRequests || activeLowSort === "request");
+  const chooseLowSort = (next: SafeEditsSort) => {
+    if (onLowSort) onLowSort(next);
+    else store.setLowSort(next);
+    if (!open.low) onOpen("low", true);
+  };
   // Safe edits start folded under their heading; a press on it (or opening one of them) unfolds them.
   const lowShown = showConfident && !!open.low;
   const sepLeaving = showConfident && optional === 0 && sections.low.every(r => !!r.leaving);
@@ -302,8 +314,12 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
       const latest = store.view();
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);
     };
+    const showRequestDividers = key === "low" && activeLowSort === "request";
     return <ol className={listClass} aria-label={SECTION_LABELS[key]}>
-      {rows.map(row => {
+      {rows.map((row, idx) => {
+        const showRequestSep = showRequestDividers
+          && (idx === 0 || rows[idx - 1]!.latestThreadOrder !== row.latestThreadOrder);
+        const requestHeading = row.requestLabel?.trim() || "Edits";
         const leaving = !!row.leaving;
         const arriving = !!row.arriving;
         const lingerKind = row.lingerFrom
@@ -330,12 +346,14 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
-        return <li key={row.key} className={itemClass}
-          data-run={key === "working" ? row.workingRunId : undefined}
-          data-lingering={lingerKind}
-          data-working={workingState}
-          data-paused={workingState === "pending" && paused ? "" : undefined}
-          data-spotlight={spotlight}>
+        return <Fragment key={row.key}>
+          {showRequestSep && <li className="review-request-sep" role="presentation"><span title={requestHeading}>{requestHeading}</span></li>}
+          <li className={itemClass}
+            data-run={key === "working" ? row.workingRunId : undefined}
+            data-lingering={lingerKind}
+            data-working={workingState}
+            data-paused={workingState === "pending" && paused ? "" : undefined}
+            data-spotlight={spotlight}>
           <button type="button"
             className={["simple-edit", row.on && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
             aria-current={row.on || undefined}
@@ -418,7 +436,8 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
               {m.nests?.map(nest => nest.node)}
             </li>)}
           </ol>}
-        </li>;
+        </li>
+        </Fragment>;
       })}
     </ol>;
   };
@@ -456,6 +475,12 @@ export function ReviewRail({ projectId, store, open, onOpen, selected, spotlight
         <span>Needs review</span>
         {need > 0 && <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>}
       </h2>
+      {showSortToggle && <div className="review-sort-seg" role="group" aria-label="Sort safe edits" data-tauri-drag-region="false">
+        <button type="button" className={activeLowSort === "time" ? "is-active" : undefined} aria-pressed={activeLowSort === "time"}
+          title="Order safe edits by video time" onClick={letGo(() => chooseLowSort("time"))}>By time</button>
+        <button type="button" className={activeLowSort === "request" ? "is-active" : undefined} aria-pressed={activeLowSort === "request"}
+          title="Group safe edits newest request first" onClick={letGo(() => chooseLowSort("request"))}>By request</button>
+      </div>}
     </header>
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">

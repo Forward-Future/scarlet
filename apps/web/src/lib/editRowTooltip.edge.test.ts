@@ -147,10 +147,9 @@ describe("editRowTooltip", () => {
     expect(editRowTooltip(row, { status: "Done" })).toEqual({ tip: "Tightened", meta: "Cut 0:10 – 0:11 · 1.0 s · Done" });
     expect(editRowTooltip({ ...row, check: "Revised", reviewSays: undefined })).toEqual({ tip: "Tightened", meta: "Cut 0:10 – 0:11 · 1.0 s" });
     expect(editRowTooltip({ ...row, rejected: true }).meta).toBe("Rejected cut 0:10 – 0:11 · 1.0 s");
-    // A reason is the title when there's a summary, and never repeated underneath.
-    expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "Cut the aside." }))).toEqual({ tip: "Cut the aside", meta: "Lasts 4.0 s" });
-    // A reason of only spaces still makes the summary the title, and says nothing underneath.
-    expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "  " }))).toEqual({ tip: "Cut the aside", meta: "Lasts 4.0 s" });
+    // The short edit label stays the title (matching the row), falling back to summary only when label is blank.
+    expect(editRowTooltip(edit({ label: "Row", summary: "Cut the aside", reason: "Cut the aside." }))).toEqual({ tip: "Row", meta: "Lasts 4.0 s" });
+    expect(editRowTooltip(edit({ label: "  ", summary: "Cut the aside", reason: "  " }))).toEqual({ tip: "Cut the aside", meta: "Lasts 4.0 s" });
   });
 
   it("names the kind of edit with its length when nothing more can be read, and nothing for a point with no kind", () => {

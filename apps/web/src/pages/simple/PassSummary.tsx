@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { clipRange, type Change, type Clip, type TimeRange, type Timeline, type Track } from "@scarlet/timeline";
-import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, REVISED_CHECK, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
+import { brollSectionForEdit, continuousBrollSections, editVersion, isAddRequest, isRejectRequest, matchesEdit, requestText, REVISED_CHECK, taskDialogueOperation, type ThreadEdit, type KeptCallRanges } from "@scarlet/shared";
 import { useShallow } from "zustand/react/shallow";
 import { ThreadAction } from "../../components/review/ThreadEdits";
 import { asksEditor, revisionWord } from "../../components/review/threadEditState";
 import { editTransitionWord } from "../../lib/editDetail";
-import { editRowWord } from "../../lib/editKind";
+import { editRowTitle, editRowWord } from "../../lib/editKind";
 import { changeForEdit, editRowTooltip } from "../../lib/editRowTooltip";
 import { lengthLabel } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
@@ -27,6 +27,25 @@ interface SpotClips {
 function safeClipRange(clip: Clip | undefined): TimeRange | undefined {
   if (!clip) return undefined;
   try { return clipRange(clip); } catch { return undefined; }
+}
+
+const FIRST_CUT_RE = /^Make a first cut from this project['’]s footage/i;
+
+/** Short human heading for a request divider when Safe edits are grouped by request. */
+function threadRequestLabel(thread: Thread, isPass = false): string {
+  const root = thread.tasks.find(t => t.kind === "edit" || t.kind === "revise" || t.kind === "note") ?? thread.tasks[0];
+  if (isPass || (root && taskDialogueOperation(root) === "first-cut")) return "First edit";
+  if (root) {
+    const raw = requestText(root).trim();
+    if (FIRST_CUT_RE.test(raw)) return "First edit";
+    const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() ?? "";
+    const withoutUrls = firstLine.replace(/https?:\/\/\S+/g, "").replace(/[:\s\-–—]+$/, "").replace(/\s+/g, " ").trim();
+    if (withoutUrls) return withoutUrls;
+    if (firstLine) return firstLine;
+  }
+  const desc = thread.changes.find(c => c.description?.trim())?.description?.trim();
+  if (desc) return desc;
+  return "Edits";
 }
 
 /**
@@ -200,6 +219,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     if (!shown && at) setOpen(at === "you" || at === "optional" ? undefined : at);
   }, [openId, openPlace]); // eslint-disable-line react-hooks/exhaustive-deps
   const under = (entry: Entry) => nestsUnder(nests, entry);
+  const requestLabel = useMemo(() => threadRequestLabel(thread, true), [thread]);
   // Report structured rows to the unified edits column so every section sorts by video time and combines
   // cross-request edits touching the same clip or stretch.
   const railRows: RailRow[] | undefined = empty ? undefined : entries.map((entry): RailRow => {
@@ -237,6 +257,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       was: row.was,
       threadId: thread.id,
       threadOrder,
+      requestLabel,
       at: entry.at,
       displayAt: row.displayAt,
       mark: row.mark,
@@ -393,6 +414,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
   const listed = new Set(rowOf.keys());
   const seeEvery = replyHasPill ? null : (fallbackPill ?? (single && edits.length > 0 ? <EditResultLink thread={thread} actions={actions} single={single} list={list} /> : null));
   const optional = countOf("optional");
+  const requestLabel = useMemo(() => threadRequestLabel(thread), [thread]);
   const railRows: RailRow[] | undefined = !edits.length && !gone.length ? undefined : [
     ...groups.map(({ members, continuousBroll }): RailRow => {
       const rowEdits = members.map(m => m.edit);
@@ -433,7 +455,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const value = rowTabPlace === "done"
         ? decision
         : (continuousBroll ? "B-roll" : (shown.kind === "transition" ? editTransitionWord(shown, changeForEdit(thread, shown.changeId), timeline) : undefined) ?? editRowWord(shown));
-      const label = (shown.reason && shown.summary) || shown.label;
+      const label = editRowTitle(shown);
       const checkTitle = revised || shown.reason ? undefined : shown.check;
       const version = continuousBroll
         ? Math.max(0, ...rowEdits.map(editVersion))
@@ -473,7 +495,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         by: modelAt(revisingNow),
       });
       const brollShotLabels = continuousBroll
-        ? [...new Set(rowEdits.map(e => ((e.reason && e.summary) || e.label).trim()).filter(Boolean))]
+        ? [...new Set(rowEdits.map(e => editRowTitle(e).trim()).filter(Boolean))]
         : [];
       const brollTipMeta = continuousBroll
         ? ["B-roll", stretch.end > stretch.start ? lengthLabel(stretch.end - stretch.start) : undefined, decided ? decision : undefined].filter(Boolean).join(" · ")
@@ -487,6 +509,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         was: rowWas,
         threadId: thread.id,
         threadOrder,
+        requestLabel,
         at,
         displayAt,
         mark: displayAt,

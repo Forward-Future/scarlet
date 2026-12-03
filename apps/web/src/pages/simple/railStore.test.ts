@@ -101,25 +101,30 @@ describe("RailStore", () => {
     expect(view.sections.done.map(r => r.label)).toEqual(["New done at 0:50", "Old done at 2:00"]);
   });
 
-  it("orders Safe edits newest request first while keeping timeline order within each request, each edit a row of its own", () => {
+  it("orders Safe edits by video time by default and newest request first in By-request mode, each edit a row of its own", () => {
     const store = new RailStore();
     store.report("t_old", {
       you: 0, optional: 2, working: 0, done: 0, threadOrder: 0,
       rows: [
-        makeRow({ key: "c1/0", threadId: "t_old", threadOrder: 0, at: 5, label: "Old cut at 0:05", place: "optional", editKind: "cut" }),
-        makeRow({ key: "c1/1", threadId: "t_old", threadOrder: 0, at: 20, label: "Old cut at 0:20", place: "optional", editKind: "cut" }),
+        makeRow({ key: "c1/0", threadId: "t_old", threadOrder: 0, requestLabel: "First edit", at: 5, label: "Old cut at 0:05", place: "optional", editKind: "cut" }),
+        makeRow({ key: "c1/1", threadId: "t_old", threadOrder: 0, requestLabel: "First edit", at: 20, label: "Old cut at 0:20", place: "optional", editKind: "cut" }),
       ],
     });
     store.report("t_new", {
       you: 0, optional: 2, working: 0, done: 0, threadOrder: 1,
       rows: [
-        makeRow({ key: "c2/0", threadId: "t_new", threadOrder: 1, at: 180, label: "New title at 3:00", place: "optional", editKind: "graphic" }),
-        makeRow({ key: "c2/1", threadId: "t_new", threadOrder: 1, at: 90, label: "New title at 1:30", place: "optional", editKind: "graphic" }),
+        makeRow({ key: "c2/0", threadId: "t_new", threadOrder: 1, requestLabel: "B-roll links", at: 180, label: "New title at 3:00", place: "optional", editKind: "graphic" }),
+        makeRow({ key: "c2/1", threadId: "t_new", threadOrder: 1, requestLabel: "B-roll links", at: 90, label: "New title at 1:30", place: "optional", editKind: "graphic" }),
       ],
     });
-    const view = store.view();
-    expect(view.optional).toBe(4);
-    expect(view.sections.low.map(r => r.label)).toEqual(["New title at 1:30", "New title at 3:00", "Old cut at 0:05", "Old cut at 0:20"]);
+    const byTime = store.view();
+    expect(byTime.optional).toBe(4);
+    expect(byTime.sections.low.map(r => r.label)).toEqual(["Old cut at 0:05", "Old cut at 0:20", "New title at 1:30", "New title at 3:00"]);
+
+    store.setLowSort("request");
+    const byRequest = store.view();
+    expect(byRequest.sections.low.map(r => r.label)).toEqual(["New title at 1:30", "New title at 3:00", "Old cut at 0:05", "Old cut at 0:20"]);
+    expect(byRequest.sections.low.map(r => r.requestLabel)).toEqual(["B-roll links", "B-roll links", "First edit", "First edit"]);
   });
 
   it("combines a multi-request graphic chain (add -> move -> extend/shift) into one Graphic row while keeping distinct clips separate", () => {

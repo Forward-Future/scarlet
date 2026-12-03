@@ -1,6 +1,7 @@
 import { BROLL_CONTIGUOUS_GAP, matchesEdit, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { type TimeRange } from "@scarlet/timeline";
 import { createContext, useContext, useSyncExternalStore } from "react";
+import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
 import { lengthLabel } from "../../lib/format";
 import { ReviewLinger, type HeldFrom, type RowPlace } from "../../lib/reviewTabs";
@@ -11,6 +12,9 @@ export const ARRIVE_MS = 320;
 
 /** The lists of the column of edits: what waits on the editor, the edits Scarlet didn't flag (Low risk), what is with Scarlet, what is decided. */
 export type RailSection = "you" | "low" | "working" | "done";
+
+/** Sort order for Safe edits: pure video timeline order (default) or grouped newest request first. */
+export type SafeEditsSort = "time" | "request";
 
 /** One applied edit backing a rail row (a combined cross-request row holds one or more members across threads). */
 export interface RailEditMember {
@@ -53,6 +57,8 @@ export interface RailRow {
   threadId: string;
   /** Chronological index of the request thread (oldest = 0, newest = N - 1). */
   threadOrder: number;
+  /** Short human label for the request that produced this row (used for group dividers in By-request sort). */
+  requestLabel?: string;
   /** Sort timestamp on the working cut. */
   at: number;
   /** Displayed clock timestamp (e.g. reviewRange.start while flagged and waiting, else `at`). */
@@ -271,7 +277,7 @@ function brollSectionTipDetail(group: readonly RailRow[]): string | undefined {
   const seen = new Set<string>();
   for (const row of ordered) {
     const names = row.members.length > 1
-      ? row.members.map(m => ((m.edit.reason && m.edit.summary) || m.edit.label).trim())
+      ? row.members.map(m => editRowTitle(m.edit).trim())
       : [(row.rawLabel ?? row.label).trim()];
     for (const name of names) {
       if (!name) continue;
@@ -419,6 +425,8 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     ].filter(Boolean).join(" · ")
     : undefined;
   const brollTipDetail = continuousBroll ? brollSectionTipDetail(group) : undefined;
+  const latestRow = group.reduce((best, r) => r.threadOrder >= best.threadOrder ? r : best, group[0]!);
+  const requestLabel = latestRow.requestLabel ?? [...group].reverse().find(r => r.requestLabel)?.requestLabel;
   return {
     ...lead,
     key,
@@ -431,7 +439,8 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     place,
     section,
     sourceOrder: lead.sourceOrder,
-    latestThreadOrder: Math.max(...group.map(r => r.threadOrder)),
+    latestThreadOrder: latestRow.threadOrder,
+    ...(requestLabel && { requestLabel }),
     threadIds: [...new Set(group.map(r => r.threadId))],
     rows: group,
     editKind,
@@ -554,6 +563,8 @@ export function buildUnifiedRail(
   lingerState?: RailLingerLookup,
   /** The rows `synthesizeUnifiedRows(infos)` makes, when the caller already has them for these same infos. */
   unified?: readonly UnifiedRailRow[],
+  /** Sort order for Safe edits (`"time"` default: pure timeline order; `"request"`: newest request first). */
+  lowSort: SafeEditsSort = "time",
 ): RailView {
   const hasStructured = [...infos.values()].some(info => info.rows !== undefined);
   const sections: Record<RailSection, UnifiedRailRow[]> = { you: [], low: [], working: [], done: [] };
@@ -611,16 +622,17 @@ export function buildUnifiedRail(
   }
 
   const lowIn = sections.low, doneIn = sections.done;
+  const sortLow = lowSort === "request" ? byNewestRequestThenTime : byVideoTime;
   sections.you.sort(byVideoTime);
   // Every edit is a row of its own (the editor took grouping out on 2026-11-30): a heading's count is its rows.
-  sections.low = [...lowIn].sort(byNewestRequestThenTime);
+  sections.low = [...lowIn].sort(sortLow);
   sections.working.sort(byVideoTime);
   sections.done = [...doneIn].sort(byVideoTime);
 
   // With no row held or arriving in a list, its display list holds the very rows of its logical list in the same order:
   // reuse them (as a list of its own).
   dispRaw.you.sort(byVideoTime);
-  dispRaw.low = sameRows(dispRaw.low, lowIn) ? [...sections.low] : [...dispRaw.low].sort(byNewestRequestThenTime);
+  dispRaw.low = sameRows(dispRaw.low, lowIn) ? [...sections.low] : [...dispRaw.low].sort(sortLow);
   dispRaw.working.sort(byVideoTime);
   dispRaw.done = sameRows(dispRaw.done, doneIn) ? [...sections.done] : [...dispRaw.done].sort(byVideoTime);
 
@@ -697,7 +709,7 @@ export function buildUnifiedRail(
 
 function rowSignature(row: RailRow): string {
   return JSON.stringify([
-    row.key, row.threadOrder, row.at, row.displayAt, row.mark ?? null, row.place,
+    row.key, row.threadOrder, row.requestLabel ?? null, row.at, row.displayAt, row.mark ?? null, row.place,
     row.label, row.rawLabel ?? null, row.editKind ?? null,
     row.stretch ? [row.stretch.start, row.stretch.end] : null,
     row.clipIds ?? null, row.overlayClipIds ?? null, row.brollSectionId ?? null,
@@ -793,6 +805,7 @@ export class RailStore {
   private linger = new ReviewLinger();
   private lowShown = false;
   private doneShown = false;
+  private lowSort: SafeEditsSort = "time";
   private prevHeldKeys = new Set<string>();
   /** The rows that have just arrived, each with the rows that arrived with it: those share one timer, so their flag clears in one change. */
   private arrived = new Map<string, { keys: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
@@ -823,6 +836,18 @@ export class RailStore {
     if (this.doneShown === open) return;
     this.doneShown = open;
     this.cachedView = undefined;
+  }
+
+  /** Sort order for Safe edits ("time" default: pure timeline order; "request": newest request first). */
+  getLowSort(): SafeEditsSort {
+    return this.lowSort;
+  }
+
+  setLowSort(sort: SafeEditsSort, notify = true) {
+    if (this.lowSort === sort) return;
+    this.lowSort = sort;
+    if (notify) this.changed();
+    else this.cachedView = undefined;
   }
 
   private clearArrived(key: string) {
@@ -1010,7 +1035,7 @@ export class RailStore {
         return held;
       },
       arrived: this.arrived.size ? new Set(this.arrived.keys()) : undefined,
-    }, structured ? this.unifiedRows() : undefined));
+    }, structured ? this.unifiedRows() : undefined, this.lowSort));
   }
 
   total(section: Exclude<RailSection, "low"> | "optional") {

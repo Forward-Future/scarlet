@@ -9857,7 +9857,7 @@ it("merges review items from multiple requests in timeline order in the fixed bo
   expect(openTitle()).toBe("wrap");
 });
 
-it("surfaces a newer request's confident edits at the top of Confident edits, with no Show → link in the chat", async () => {
+it("orders Safe edits by video time by default and switches to newest-request-first with dividers on By request, with no Show → link in the chat", async () => {
   earlierRequestOnly(true);
   const later = laterRequest("chg_mographs", true);
   const at = new Date().toISOString();
@@ -9880,12 +9880,25 @@ it("surfaces a newer request's confident edits at the top of Confident edits, wi
   await act(async () => {});
 
   const dock = editsColumn()!;
-  // Flagged edit from the earlier request stays pinned at top; newer mographs appear first under Safe edits (4).
+  // Flagged edit from the earlier request stays pinned at top; Safe edits default to video timeline order.
   expect(dock.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (4)");
   expect(dock.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 4 safe edits");
   expect(editRows().map(r => r.querySelector(".simple-pass-words")?.textContent))
-    .toEqual(["wrap", "Model A title", "Model B title", "music bed", "captions"]);
+    .toEqual(["wrap", "music bed", "captions", "Model A title", "Model B title"]);
   expect(waitingCount()).toBe("1 needs you");
+
+  // Switching to By request surfaces the newer request's safe edits at the top under quiet request dividers.
+  const byRequest = buttonIn(dock, "By request")!;
+  expect(byRequest).toBeTruthy();
+  await act(async () => byRequest.click());
+  await act(async () => {});
+  expect(editRows().map(r => r.querySelector(".simple-pass-words")?.textContent))
+    .toEqual(["wrap", "Model A title", "Model B title", "music bed", "captions"]);
+  expect([...dock.querySelectorAll(".review-request-sep")].map(el => el.textContent)).toEqual([
+    "Add title cards for the models.",
+    "Tighten the wrap, add music bed and captions",
+  ]);
+  await act(async () => buttonIn(dock, "By time")!.click());
 
   // The chat has no Show → link after what the request made.
   expect(buttonIn(turnFor("chg_mographs"), "Show →")).toBeFalsy();

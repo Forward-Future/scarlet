@@ -877,8 +877,8 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // One unified <ol> inside Safe edits, ordered newest request first, combining add+move on Opus into one row, and
-    // every other edit a row of its own.
+    // One unified <ol> inside Safe edits, ordered by video time by default, combining add+move on Opus into one row,
+    // using short edit titles, and keeping every other edit a row of its own.
     const lowBody = container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
     expect(lowBody.querySelectorAll("ol")).toHaveLength(1);
     const lowRows = [...lowBody.querySelectorAll<HTMLButtonElement>("ol > li > button")];
@@ -887,7 +887,7 @@ describe("the workspace and its column of edits", () => {
       r.querySelector(".simple-pass-words")?.textContent,
       r.querySelector(".simple-edit-value")?.textContent,
     ])).toEqual([
-      ["0:18", "Moved the Opus 5.5 title to the bottom left.", "Graphic"],
+      ["0:18", "Opus 5.5 title", "Graphic"],
       ["1:02", "Fable 5.2 title", "Graphic"],
       ["1:59", "Haiku 5.5 title", "Graphic"],
     ]);

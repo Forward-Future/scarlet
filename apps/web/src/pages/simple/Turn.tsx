@@ -11,6 +11,7 @@ import { editGroups, useReviewed, useRevising, useThreadEdits } from "../../comp
 import { Icon } from "../../components/ui/primitives";
 import { TipButton } from "../../components/ui/TipButton";
 import { errorMessage } from "../../lib/client";
+import { editRowTitle } from "../../lib/editKind";
 import { clock as clockLabel, parseTimestamp } from "../../lib/format";
 import { editKey } from "../../lib/keptEdits";
 import { markedFrameUrl } from "../../lib/markedFramePictures";
@@ -639,7 +640,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       const fallback = fallbackRevisionTitle(aimTask, about ?? tag);
       const at = edit ? (edit as ThreadEdit).at ?? edit.range.start : anyCall?.start;
       const time = at !== undefined ? clockLabel(at) : fallback.time;
-      const title = edit ? ((edit.reason && edit.summary) || edit.label)
+      const title = edit ? editRowTitle(edit)
         : anyCall ? (anyCall.summary || anyCall.reason || fallback.title)
         : fallback.title;
       const needsReview = aimed ? (!!aimed.check && !reviewed(aimed) && !revising(aimed)) : anyCall?.state === "open";

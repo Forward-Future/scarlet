@@ -1,6 +1,24 @@
+import type { SafeEditsSort } from "./railStore";
 import type { OpenList } from "./types";
 
 const isOpenList = (list: unknown): list is NonNullable<OpenList> => list === "need" || list === "working" || list === "done";
+const SAFE_EDITS_SORT_KEY = "scarlet.safeEditsSort.v1";
+
+/** Remember whether the editor views Safe edits in timeline order (default) or grouped by request. */
+export function savedSafeEditsSort(): SafeEditsSort {
+  try {
+    return localStorage.getItem(SAFE_EDITS_SORT_KEY) === "request" ? "request" : "time";
+  } catch {
+    return "time";
+  }
+}
+
+export function saveSafeEditsSort(sort: SafeEditsSort) {
+  try {
+    if (sort === "request") localStorage.setItem(SAFE_EDITS_SORT_KEY, sort);
+    else localStorage.removeItem(SAFE_EDITS_SORT_KEY);
+  } catch { /* Without storage the preference lasts for this session only. */ }
+}
 
 /**
  * The list each request had open in the chat, kept per project: after Scarlet restarts the chat comes back as it was,

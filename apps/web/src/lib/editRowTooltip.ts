@@ -1,7 +1,7 @@
 import { clipRange, splitEditWords, transitionDetailLabel, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Transition } from "@scarlet/timeline";
 import { REVISED_CHECK, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { editDetail } from "./editDetail";
-import { editKindWord } from "./editKind";
+import { editKindWord, editRowTitle } from "./editKind";
 import { clockRange, lengthLabel, preciseRange } from "./format";
 import type { Revision } from "./passCalls";
 
@@ -260,9 +260,10 @@ function cutRemovedInfo(edit: EditLike, change?: Change): CutRemoval | undefined
     if (matches.length > 1) return { seconds: matches.reduce((acc, j) => acc + (j.removed.end - j.removed.start), 0) };
   }
   if (change.cutReasons?.length) {
-    const title = (edit.reason && edit.summary) || edit.label;
+    const title = editRowTitle(edit);
+    const summary = edit.summary?.trim();
     const matched = change.cutReasons.filter(r =>
-      r.end > r.start && (r.summary === title || r.reason === edit.reason || r.reason === title),
+      r.end > r.start && (r.summary === title || (!!summary && r.summary === summary) || r.reason === edit.reason || r.reason === title),
     );
     if (matched.length === 1) {
       const only = matched[0]!;
@@ -514,7 +515,7 @@ export function changeForEdit(thread: Pick<Thread, "changes" | "flagged"> | unde
  * for an edit row. Omits clip filenames and editorial rationale already shown in the title or on the edit card.
  */
 export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): RowTooltipInfo {
-  const title = (edit.reason && edit.summary) || edit.label;
+  const title = editRowTitle(edit);
   const isCut = !!edit.beforeCut || edit.kind === "cut";
   const span = Math.max(0, edit.range.end - edit.range.start);
   const hasSpan = span >= TOUCH;
