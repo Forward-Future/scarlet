@@ -89,3 +89,22 @@ it("checks the published edition from About and offers the same release as the n
   expect(open).toHaveBeenCalledExactlyOnceWith("https://github.com/Forward-Future/scarlet/releases/tag/v9.0.1");
   expect(git).not.toHaveBeenCalled();
 });
+
+it("shows a release found in Settings at the top right too, and one found there in Settings", async () => {
+  vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
+  fetchRelease.mockResolvedValueOnce(Response.json(release(__SCARLET_VERSION__)))
+    .mockResolvedValueOnce(Response.json(release("9.2.0")))
+    .mockResolvedValueOnce(Response.json(release("9.3.0")));
+  await act(async () => root.render(<><ReleaseUpdateNotice channel="stable" /><UpdateSettings /></>));
+  const corner = () => element.querySelector(".update-corner");
+  const labels = () => [...element.querySelectorAll(".about-updates button")].map(button => button.textContent);
+  expect(corner()).toBeNull();
+  expect(labels()).toEqual(["Check for updates"]);
+  await act(async () => element.querySelector<HTMLButtonElement>(".about-updates button")!.click());
+  expect(corner()!.textContent).toBe("Get Scarlet 9.2.0");
+  expect(labels()).toEqual(["Check for updates", "Get Scarlet 9.2.0"]);
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(corner()!.textContent).toBe("Get Scarlet 9.3.0");
+  expect(labels()).toEqual(["Check for updates", "Get Scarlet 9.3.0"]);
+  expect(element.querySelector(".about-updates [role=status]")!.textContent).toBe("Scarlet 9.3.0 is available.");
+});

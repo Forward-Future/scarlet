@@ -1,8 +1,6 @@
-import { clearUpdatePlace, saveUpdatePlace } from "../../lib/updatePlace";
-import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from "react";
-import { errorMessage } from "../../lib/client";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { useAppUpdate } from "../../lib/appUpdate";
 import { desktop } from "../../lib/desktop";
-import { buildPercent, refreshUpdateStatus, useUpdateStatus } from "../../lib/updateStatus";
 import { changesSince, parseChangelog, plainChange } from "../../lib/changelog";
 
 const RING = 2 * Math.PI * 5;
@@ -59,57 +57,16 @@ function UpdateHint({ id, revision, title, children }: { id: string; revision: s
   </span></span>;
 }
 
-// The restart belongs to the app, not to one copy of the control: it can only be started once.
-// `about` is the build a refusal was about, so the reason goes when the updater offers another.
-let restart = { restarting: false, error: "", about: null as string | null };
-const watchers = new Set<() => void>();
-const watch = (watcher: () => void) => { watchers.add(watcher); return () => { watchers.delete(watcher); }; };
-function setRestart(next: Partial<typeof restart>) {
-  restart = { ...restart, ...next };
-  watchers.forEach(watcher => watcher());
-}
-
 /**
  * The update, as one small control. It appears when the updater starts building a new version and shows how far along
  * the build is. Once the build is verified it becomes the button that restarts into it. A newer build takes over the control
- * while it is under way. It sits at the top right of the window.
+ * while it is under way. It sits at the top right of the window, and Settings › About says the same.
  */
 export function UpdateButton() {
-  const { ready, building, source } = useUpdateStatus();
-  const release = source === "release";
-  const { restarting, error: refused, about } = useSyncExternalStore(watch, () => restart);
-  const error = about === ready ? refused : "";
-  const [now, setNow] = useState(Date.now);
-  const showProgress = !!building && building.revision !== ready && !restarting;
+  const { ready, restarting, error, release, updating, percent, install, clearRefusal } = useAppUpdate();
   const hint = useId();
 
-  useEffect(() => {
-    if (!showProgress) return;
-    setNow(Date.now());
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, [showProgress]);
-
-  async function install() {
-    if (!ready || restart.restarting) return;
-    if (!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))) {
-      setRestart({ error: "Save your changes before restarting.", about: ready });
-      return;
-    }
-    setRestart({ restarting: true, error: "" });
-    try {
-      saveUpdatePlace();
-      await desktop.restartForUpdate(ready);
-    } catch (err) {
-      clearUpdatePlace();
-      setRestart({ restarting: false, error: errorMessage(err), about: ready });
-      refreshUpdateStatus();
-    }
-  }
-
-  // Leaving the control puts away why the restart was refused.
-  const clearRefusal = () => { if (error) setRestart({ error: "" }); };
-  if (restarting || (ready && !showProgress)) return <aside className="update-control update-corner" aria-label="Scarlet update"
+  if (restarting || (ready && !updating)) return <aside className="update-control update-corner" aria-label="Scarlet update"
     onPointerLeave={clearRefusal} onBlur={clearRefusal}>
     <button type="button" className="update-button" disabled={restarting} onClick={install}
       aria-describedby={ready && !error ? hint : undefined}>
@@ -121,8 +78,7 @@ export function UpdateButton() {
         <span>Restarting installs it and brings you back here. An edit Scarlet is working on picks up where it left off.</span>
       </UpdateHint>}
   </aside>;
-  if (!building) return null;
-  const percent = buildPercent(building, now);
+  if (!updating) return null;
   return <aside className="update-control update-corner" aria-label="Scarlet update">
     <span role="status" className="update-button" aria-label={`Updating Scarlet, ${percent}% ${release ? "downloaded" : "built"}`} aria-describedby={hint}>
       <svg className="update-button-ring" viewBox="0 0 14 14" aria-hidden="true">
@@ -132,7 +88,7 @@ export function UpdateButton() {
       Updating
       <span className="update-button-figure">{percent}%</span>
     </span>
-    <UpdateHint id={hint} revision={building.revision} title={release ? <>Updating to version {building.revision}</> : <>Updating to build {build(building.revision)}</>}>
+    <UpdateHint id={hint} revision={updating.revision} title={release ? <>Updating to version {updating.revision}</> : <>Updating to build {build(updating.revision)}</>}>
       <span>Scarlet is {release ? "downloading" : "building"} it in the background. Keep working: this becomes Restart to update when it’s ready.</span>
     </UpdateHint>
   </aside>;
