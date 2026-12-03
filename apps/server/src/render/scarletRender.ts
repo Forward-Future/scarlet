@@ -107,7 +107,14 @@ export const scarletRenderAdapter: RenderAdapter = {
   },
 
   async renderRange(project: Project, timeline: Timeline, range: TimeRange, outputPath: string, opts: RenderOptions) {
-    const { warnings } = await R.renderRange(project, timeline, range, outputPath, {
+    const resolved = opts.loudnessCacheDir && R.hasLoudnessEffects(timeline)
+      ? await R.resolveLoudness(await cacheInputs(project, timeline, opts.mediaRoot), timeline, opts.loudnessCacheDir, {
+          mediaRoot: opts.mediaRoot,
+          lutRoots: opts.lutRoots,
+          signal: opts.signal,
+        })
+      : timeline;
+    const { warnings } = await R.renderRange(project, resolved, range, outputPath, {
       pictureSource: opts.quality === "preview" ? opts.pictureSource ?? previewPictures(opts.mediaRoot) : undefined,
       mediaRoot: opts.mediaRoot,
       lutRoots: opts.lutRoots,
