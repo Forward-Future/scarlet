@@ -104,6 +104,10 @@ const StyleGuideGraphicObject = z.object({
   usageRule: z.string().trim().max(240).default(""),
 });
 
+/** Draft graphic item accepted by `style_guide_update`: existing graphics may omit `html` to preserve their saved HTML. */
+export const StyleGuideGraphicDraft = StyleGuideGraphicObject;
+export type StyleGuideGraphicDraft = z.infer<typeof StyleGuideGraphicDraft>;
+
 /** A reusable visual asset in a style guide: a sting, overlay/corner bug, intro/outro clip, or motion graphic. */
 export const StyleGuideGraphic = StyleGuideGraphicObject.refine(
   g => Boolean(g.assetId || g.html?.trim()),
@@ -264,7 +268,7 @@ export const TaskStyleGuideDraft = z.object({
   instructions: z.string().trim().min(1).max(128 * 1024).optional(),
   captionStyle: CaptionStyle.partial().optional().describe("Structured caption style matching this guide (fontFamily or attached .woff2/.ttf/.otf font path, fontWeight, fontSize, color, backgroundColor, borderRadius, backdropBlur, outlineColor, outlineWidth, shadow, y, align, maxWidth, uppercase, highlightColor, highlightStyle, animation)"),
   transitions: z.array(StyleGuideTransition).max(32).optional(),
-  graphics: z.array(StyleGuideGraphic).max(64).optional(),
+  graphics: z.array(StyleGuideGraphicDraft).max(64).optional(),
   sounds: z.array(StyleGuideSound).max(64).optional(),
   colorLook: StyleGuideColorLook.nullable().optional(),
 });

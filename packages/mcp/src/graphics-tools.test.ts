@@ -169,6 +169,37 @@ describe("graphic_render", () => {
     expect(texts(r)).toEqual(["Send html or path, not both."]);
     expect(sentTo("POST /projects/prj_1/graphics")).toEqual([]);
   });
+
+  it("instantiates a saved style graphic by styleGuideId, graphicId, and fields without sending html and reports reuse", async () => {
+    let form: FormData | undefined;
+    routes["POST /projects/prj_1/graphics"] = init => {
+      form = init?.body as FormData;
+      return renderResult({ reused: true, renderMs: 0 });
+    };
+    const c = await connect();
+    const r = await call(c, "graphic_render", {
+      styleGuideId: "sg_ff",
+      graphicId: "gfx_ff_full_article",
+      name: "CIRG statement",
+      duration: 7,
+      fields: { headline: "Cryptography Incident Review Group", highlight: ["Line 1", "Line 2"], byline: "" },
+    });
+    expect(r.isError).toBeFalsy();
+    expect(firstJson(r)).toMatchObject({ mediaId: "med_gfx", reused: true, renderSeconds: 0 });
+    expect(form!.get("html")).toBeNull();
+    expect(JSON.parse(String(form!.get("options")))).toMatchObject({
+      styleGuideId: "sg_ff",
+      graphicId: "gfx_ff_full_article",
+      name: "CIRG statement",
+      duration: 7,
+      fields: { headline: "Cryptography Incident Review Group", highlight: ["Line 1", "Line 2"], byline: "" },
+    });
+
+    const partial = await call(c, "graphic_render", { styleGuideId: "sg_ff" });
+    expect(partial.isError).toBe(true);
+    const conflict = await call(c, "graphic_render", { styleGuideId: "sg_ff", graphicId: "gfx_ff_full_article", html: "<p>x</p>" });
+    expect(conflict.isError).toBe(true);
+  });
 });
 
 describe("graphic_get", () => {

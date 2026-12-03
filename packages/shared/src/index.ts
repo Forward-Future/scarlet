@@ -8,6 +8,7 @@ export * from "./changes.js";
 export * from "./learnings.js";
 export * from "./usage.js";
 export * from "./graphics.js";
+export * from "./graphicTemplate.js";
 export * from "./skills.js";
 export * from "./transitions.js";
 export * from "./luts.js";
