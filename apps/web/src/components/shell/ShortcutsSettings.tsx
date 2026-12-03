@@ -212,6 +212,48 @@ export function ShortcutsSettings() {
 
   return (
     <div className="space-y-5" data-escape-owner={recordingId || naming ? "" : undefined}>
+      <section className="card transcription-preferences shortcuts-scroll-card" aria-labelledby="shortcuts-scroll-heading">
+        <div className="shortcuts-scroll-top">
+          <div className="transcription-heading">
+            <span className="transcription-glyph"><ScrollWheelIcon /></span>
+            <div>
+              <h2 id="shortcuts-scroll-heading">Timeline scrolling</h2>
+              <p>Choose how scrolling and modifier keys zoom or move along the timeline.</p>
+            </div>
+          </div>
+          {wheelCustomized && (
+            <button
+              type="button"
+              className="btn-ghost shortcuts-inline-btn"
+              onClick={resetTimelineScroll}
+            >
+              Reset scroll
+            </button>
+          )}
+        </div>
+        <div className="shortcuts-scroll-fields">
+          <div className="min-w-0">
+            <label className="label" htmlFor="timeline-wheel-zoom">Zoom timeline</label>
+            <PreferenceSelect
+              id="timeline-wheel-zoom"
+              value={wheelZoom}
+              options={wheelZoomOptions(mac)}
+              onChange={setWheelZoom}
+            />
+          </div>
+          <div className="min-w-0">
+            <label className="label" htmlFor="timeline-wheel-pan">Scroll along timeline</label>
+            <PreferenceSelect
+              id="timeline-wheel-pan"
+              value={wheelPan}
+              options={wheelPanOptions(mac)}
+              onChange={setWheelPan}
+            />
+          </div>
+        </div>
+        <p className="transcription-status text-muted">{timelineScrollSummary(wheelZoom, wheelPan, mac)}</p>
+      </section>
+
       <section className="card transcription-preferences shortcuts-preset-card" aria-labelledby="shortcuts-preset-heading">
         <div className="transcription-header">
           <div className="transcription-heading">
@@ -236,9 +278,6 @@ export function ShortcutsSettings() {
             />
           </div>
         </div>
-        <p className="transcription-status text-muted">
-          {builtIn ? SHORTCUT_PRESETS[preset].summary : "Your own preset, with its keys and timeline scrolling."}
-        </p>
         <div className="shortcuts-preset-actions">
           {naming ? (
             <form
@@ -293,48 +332,6 @@ export function ShortcutsSettings() {
         confirmLabel="Delete"
         danger
       />
-
-      <section className="card transcription-preferences shortcuts-scroll-card" aria-labelledby="shortcuts-scroll-heading">
-        <div className="shortcuts-scroll-top">
-          <div className="transcription-heading">
-            <span className="transcription-glyph"><ScrollWheelIcon /></span>
-            <div>
-              <h2 id="shortcuts-scroll-heading">Timeline scrolling</h2>
-              <p>Choose how scrolling and modifier keys zoom or move along the timeline.</p>
-            </div>
-          </div>
-          {wheelCustomized && (
-            <button
-              type="button"
-              className="btn-ghost shortcuts-inline-btn"
-              onClick={resetTimelineScroll}
-            >
-              Reset scroll
-            </button>
-          )}
-        </div>
-        <div className="shortcuts-scroll-fields">
-          <div className="min-w-0">
-            <label className="label" htmlFor="timeline-wheel-zoom">Zoom timeline</label>
-            <PreferenceSelect
-              id="timeline-wheel-zoom"
-              value={wheelZoom}
-              options={wheelZoomOptions(mac)}
-              onChange={setWheelZoom}
-            />
-          </div>
-          <div className="min-w-0">
-            <label className="label" htmlFor="timeline-wheel-pan">Scroll along timeline</label>
-            <PreferenceSelect
-              id="timeline-wheel-pan"
-              value={wheelPan}
-              options={wheelPanOptions(mac)}
-              onChange={setWheelPan}
-            />
-          </div>
-        </div>
-        <p className="transcription-status text-muted">{timelineScrollSummary(wheelZoom, wheelPan, mac)}</p>
-      </section>
 
       <section className="card shortcuts-editor-card" aria-label="Shortcut bindings">
         <div className="shortcuts-toolbar">
