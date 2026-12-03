@@ -4,6 +4,7 @@ import { useHostsStore } from "./hosts";
 import { useLutsStore } from "./luts";
 import { useSkillsStore } from "./skills";
 import { useStyleGuidesStore } from "./styleGuides";
+import { useLearnStore } from "./learn";
 import { useUiStore } from "./ui";
 import { useYouTubeStore } from "./youtube";
 
@@ -30,6 +31,7 @@ export function showThisComputer(on: boolean) {
     ({ customOpenaiModels, customClaudeModels, customGeminiModels, refreshingModels, refreshingQuota }));
   swap(useSkillsStore);
   swap(useStyleGuidesStore);
+  swap(useLearnStore);
   swap(useLutsStore);
   swap(useYouTubeStore);
   const current = sameComputer();
@@ -39,4 +41,5 @@ export function showThisComputer(on: boolean) {
   void useHostsStore.getState().load();
   void useSkillsStore.getState().load();
   void useStyleGuidesStore.getState().load();
+  void useLearnStore.getState().load();
 }

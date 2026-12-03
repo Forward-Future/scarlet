@@ -313,6 +313,7 @@ const tabGroups: SettingsTab[][] = [
   [
     { id: "tools", label: "Skills", to: "/settings/skills" },
     { id: "style-guides", label: "Styles", to: "/settings/styles" },
+    { id: "learn", label: "Learn", to: "/settings/learn" },
     { id: "kits", label: "Kits", to: "/settings/kits" },
     { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
   ],
@@ -336,6 +337,7 @@ export function SettingsPage() {
   const stylesMatch = useMatch("/settings/styles");
   const legacyStylesMatch = useMatch("/settings/style-guides");
   const styleGuides = stylesMatch || legacyStylesMatch;
+  const learn = useMatch("/settings/learn");
   const kits = useMatch("/settings/kits");
   // A section with something for the editor to do carries the amber dot, as the menus do.
   const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined };
@@ -351,7 +353,7 @@ export function SettingsPage() {
     else navigate(returnTo ?? "/", { replace: !!returnTo });
   });
   if (movedTabs[hash]) return <Navigate replace to={movedTabs[hash]} />;
-  const asked = skills ? "tools" : styleGuides ? "style-guides" : kits ? "kits" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash];
+  const asked = skills ? "tools" : styleGuides ? "style-guides" : learn ? "learn" : kits ? "kits" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash];
   const current = tabs.find(t => t.id === asked && listed(t)) ?? tabs[0]!;
   const tab = current.id;
   const backLabel = returnTo ? "Back to project" : "Projects";
@@ -426,7 +428,7 @@ export function SettingsPage() {
                 <EditingToolsSettings />
               </>
             )}
-            {(tab === "style-guides" || tab === "kits") && <Outlet />}
+            {(tab === "style-guides" || tab === "learn" || tab === "kits") && <Outlet />}
             {tab === "shortcuts" && <ShortcutsSettings />}
             {tab === "usage" && (
               <div className="usage-page">

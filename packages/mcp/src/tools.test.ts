@@ -1400,6 +1400,7 @@ describe("tool annotations", () => {
   const writes = ["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_check_repeats", "dialogue_review_save",
     "dialogue_revise_cut", "edit_flag", "note_reply", "note_resolve", "render_request", "screen_area", "task_log", "task_question", "hand_off", "learning_suggest", "skill_save_from_change", "skill_save_edit", "asset_add", "lut_create", "export_otio",
     "graphic_render", "style_guide_save", "style_guide_update", "style_guide_preview_render", "style_guide_preview_backdrop", "style_guide_sound_import", "style_guide_media_import", "transcript_fix",
+    "learn_save_draft", "learn_preview_render",
     "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"];
   const every = EDITING_TOOL_GROUPS.flatMap(g => [...g.tools] as string[]);
 
@@ -1499,9 +1500,14 @@ describe("tool annotations", () => {
     const task = Task.parse({ id: "skill-task", state: "running", projectId: "prj_test", kind: "skill_edit", agent: "codex", instruction: "Shorter pauses",
       context: { skillId: "skl_1" }, hostId: "host_a", createdBy: { type: "human", name: "Editor" } });
     const styleGuideTask = Task.parse({ ...task, id: "style-guide-task", kind: "style_guide_edit", instruction: "Warm editorial look", context: { styleGuideId: "sg_1" } });
+    const learnCodexTask = Task.parse({ ...task, id: "learn-codex-task", kind: "learn_from_video", instruction: "Study reference", context: { learnSessionId: "lrn_1" } });
+    const learnGeminiTask = Task.parse({ ...task, id: "learn-gemini-task", kind: "learn_from_video", agent: "gemini", instruction: "Study reference", context: { learnSessionId: "lrn_1" } });
     const check = Task.parse({ ...task, id: "check-task", kind: "learning_check", context: { checksTaskId: "asked-task" } });
     const edit = Task.parse({ ...task, id: "edit-task", kind: "edit", instruction: "Add B-roll", context: {} });
-    const sessions = [await hearing(), await connect({ agent: "codex", taskId: task.id, task }), await connect({ agent: "codex", taskId: styleGuideTask.id, task: styleGuideTask }), await connect({ agent: "codex", taskId: check.id, task: check }),
+    const sessions = [await hearing(), await connect({ agent: "codex", taskId: task.id, task }), await connect({ agent: "codex", taskId: styleGuideTask.id, task: styleGuideTask }),
+      await connect({ agent: "codex", taskId: learnCodexTask.id, task: learnCodexTask, listener: { agent: "gemini" }, watcher: { agent: "gemini" } }),
+      await connect({ agent: "gemini", taskId: learnGeminiTask.id, task: learnGeminiTask, capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false } }),
+      await connect({ agent: "codex", taskId: check.id, task: check }),
       await connect({ agent: "codex", taskId: edit.id, task: edit }), await connect({ taskId: edit.id, task: edit, listener: { agent: "gemini" }, watcher: { agent: "gemini" },
         taskModels: [{ id: "motion-graphics", name: "Motion graphics", by: { agent: "gemini" } }] }),
       await connect({ agent: "gemini", capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false } })];

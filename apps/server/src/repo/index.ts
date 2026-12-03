@@ -1,5 +1,5 @@
 import { z } from "zod/v3";
-import { ActivityEntry, Learning, QuickAction, Render, Skill, SkillVersion, StyleGuideRecord, Task, TaskEvent, type QueueTask } from "@scarlet/shared";
+import { ActivityEntry, Learning, LearnSession, QuickAction, Render, Skill, SkillVersion, StyleGuideRecord, Task, TaskEvent, type QueueTask } from "@scarlet/shared";
 import type { PriceLookup } from "./modelPrices.js";
 import { Author, Change, Note, Transcript } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
@@ -217,6 +217,11 @@ export function createRepos(db: Db, defaultProvider: DefaultProvider = "none", p
     styleGuides: new JsonStore<StyleGuideRecord>(db, "style_guides", StyleGuideRecord, (s) => ({
       name: s.name,
       is_default: s.isDefault ? 1 : 0,
+      created_at: s.createdAt ?? now(),
+      updated_at: s.updatedAt ?? now(),
+    })),
+    learnSessions: new JsonStore<LearnSession>(db, "learn_sessions", LearnSession, (s) => ({
+      name: s.name,
       created_at: s.createdAt ?? now(),
       updated_at: s.updatedAt ?? now(),
     })),

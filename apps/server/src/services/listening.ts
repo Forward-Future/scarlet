@@ -1,4 +1,4 @@
-import { agentCapabilities, canHear, chooseWatcher, isHandOff, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
+import { agentCapabilities, canHear, chooseWatcher, isHandOff, isLearnFromVideo, isProjectEditTask, chooseListener, workspaceCapabilities, WATCH_SECONDS, WATCH_SLOWEST, watchPlays, type AgentId, type Listener, type ListenResult, type Task, type WatchResult } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -14,6 +14,8 @@ const HOST_ONLINE_MS = 90_000;
 export interface ListenAsk {
   mediaId?: string;
   version?: string;
+  learnSessionId?: string;
+  learnVideoId?: string;
   from: number;
   to: number;
   voice?: "me" | "other voices";
@@ -53,14 +55,16 @@ function named(agents: ReturnType<typeof onlineAgents>, by: Listener | undefined
  * Work handed to another model goes by the same rule, on the model it was handed to.
  */
 export function listenerFor(ctx: Ctx, task: Task): Listener | undefined {
-  if (!isProjectEditTask(task) && !isHandOff(task)) return undefined;
+  if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   if (canHear(workspaceCapabilities(agentCapabilities(task.agent, env, task.model)))) return undefined;
   const agents = onlineAgents(ctx);
   return named(agents, chooseListener(agents, ctx.settings().listening));
 }
 
-const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.version === b.version && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
+const sameAsk = (a: ListenAsk, b: ListenAsk) => a.mediaId === b.mediaId && a.version === b.version
+  && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
+  && Math.abs(a.from - b.from) < 0.0005 && Math.abs(a.to - b.to) < 0.0005
   && a.voice === b.voice && a.question.trim() === b.question.trim();
 /** A finished check whose reply was no answer is asked again, as a failed one is. */
 const answered = (task: Task) => task.state !== "done" || "answer" in heardAnswer(task.summary);
@@ -91,10 +95,17 @@ function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fa
  */
 export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number, again = false): Promise<ListenResult> {
   const asker = ctx.repos.tasks.get(askerId);
-  if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker))) throw badRequest("invalid_task", "Only a request that edits the video can ask for a passage to be heard.");
-  if (!!ask.mediaId === !!ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
+  if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker) && !isLearnFromVideo(asker))) throw badRequest("invalid_task", "Only a request that edits or studies video can ask for a passage to be heard.");
+  const isLearnTarget = Boolean(ask.learnSessionId && ask.learnVideoId);
+  if (!isLearnTarget && !!ask.mediaId === !!ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
   let what: string;
-  if (ask.mediaId) {
+  if (isLearnTarget) {
+    const session = ctx.repos.learnSessions.get(ask.learnSessionId!);
+    const video = session?.videos.find(v => v.id === ask.learnVideoId);
+    if (!session || !video || video.status !== "ready") throw badRequest("invalid_media", "That reference video is not ready to listen to.");
+    if (video.hasAudio === false) throw badRequest("no_audio", `Reference video "${video.name}" has no sound.`);
+    what = video.name;
+  } else if (ask.mediaId) {
     const media = ctx.repos.projects.getMedia(ask.mediaId);
     if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
     if (media.hasAudio === false) throw badRequest("no_audio", `Media ${ask.mediaId} has no sound.`);
@@ -119,10 +130,10 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: listener.agent as AgentId, model: listener.model,
       instruction: `Hear ${what} from ${ask.from} s to ${ask.to} s`,
-      context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), listenCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(ask.voice && { voice: ask.voice }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
-    ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
+    ctx.log(`[listen] ${asker.id}: ${listener.agent}${listener.model ? `/${listener.model}` : ""} hears ${ask.learnVideoId ?? ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);
   }
   const by: Listener = named(onlineAgents(ctx), { agent: check.agent, ...(check.model && { model: check.model }) })!;
   const deadline = Date.now() + waitMs;
@@ -164,6 +175,8 @@ const mixOf = (asker: Task): Pick<Task["context"], "branch"> => asker.context.br
 export interface WatchAsk {
   mediaId?: string;
   version?: string;
+  learnSessionId?: string;
+  learnVideoId?: string;
   from: number;
   to: number;
   /** How many times slower it plays, for a closer look. */
@@ -176,7 +189,7 @@ export interface WatchAsk {
  * has one signed in that can. Follows the editor's Vision setting (`watching`, `chooseWatcher`).
  */
 export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
-  if (!isProjectEditTask(task) && !isHandOff(task)) return undefined;
+  if (!isProjectEditTask(task) && !isHandOff(task) && !isLearnFromVideo(task)) return undefined;
   const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
   const caps = workspaceCapabilities(agentCapabilities(task.agent, env, task.model));
   if (caps.videoFiles && caps.files) return undefined;
@@ -184,7 +197,9 @@ export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
   return named(agents, chooseWatcher(agents, ctx.settings().watching));
 }
 
-const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version && (a.slow ?? 1) === (b.slow ?? 1) && Math.abs(a.from - b.from) < 0.0005
+const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version
+  && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
+  && (a.slow ?? 1) === (b.slow ?? 1) && Math.abs(a.from - b.from) < 0.0005
   && Math.abs(a.to - b.to) < 0.0005 && a.question.trim() === b.question.trim();
 
 /**
@@ -195,13 +210,19 @@ const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.ver
  */
 export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs: number, again = false): Promise<WatchResult> {
   const asker = ctx.repos.tasks.get(askerId);
-  if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker))) throw badRequest("invalid_task", "Only a request that edits the video can ask for a stretch to be watched.");
-  if (ask.mediaId && ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
+  if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker) && !isLearnFromVideo(asker))) throw badRequest("invalid_task", "Only a request that edits or studies video can ask for a stretch to be watched.");
+  const isLearnTarget = Boolean(ask.learnSessionId && ask.learnVideoId);
+  if (!isLearnTarget && ask.mediaId && ask.version) throw badRequest("bad_request", "Choose a recording (mediaId) or a version of the edit, not both.");
   const slow = Math.round(ask.slow ?? 1);
   if (!(slow >= 1 && slow <= WATCH_SLOWEST)) throw badRequest("bad_request", `Slow it by 1 to ${WATCH_SLOWEST} times.`);
   if (!(ask.to > ask.from) || watchPlays({ ...ask, slow }) > WATCH_SECONDS + 0.05) throw badRequest("bad_range", `Choose a stretch that plays for up to ${WATCH_SECONDS / 60} minutes.`);
   let what: string;
-  if (ask.mediaId) {
+  if (isLearnTarget) {
+    const session = ctx.repos.learnSessions.get(ask.learnSessionId!);
+    const video = session?.videos.find(v => v.id === ask.learnVideoId);
+    if (!session || !video || video.status !== "ready") throw badRequest("invalid_media", "That reference video is not ready to watch.");
+    what = video.name;
+  } else if (ask.mediaId) {
     const media = ctx.repos.projects.getMedia(ask.mediaId);
     if (!media || media.projectId !== asker.projectId) throw badRequest("invalid_media", `Media ${ask.mediaId} is not in this project.`);
     if (media.kind !== "video") throw badRequest("no_video", `Media ${ask.mediaId} has no picture to watch.`);
@@ -226,7 +247,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
     check = createTask(ctx, {
       projectId: asker.projectId, kind: "listen_check", agent: watcher.agent as AgentId, model: watcher.model,
       instruction: `Watch ${what} from ${ask.from} s to ${ask.to} s${slow > 1 ? `, ${slow} times slower` : ""}`,
-      context: { checksTaskId: asker.id, ...mixOf(asker), watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
+      context: { checksTaskId: asker.id, ...mixOf(asker), watchCheck: { ...(ask.mediaId && { mediaId: ask.mediaId }), ...(ask.version && { version: ask.version }), ...(ask.learnSessionId && { learnSessionId: ask.learnSessionId }), ...(ask.learnVideoId && { learnVideoId: ask.learnVideoId }), from: ask.from, to: ask.to, ...(slow > 1 && { slow }), question: ask.question.trim() } },
       createdBy: asker.createdBy,
     });
     ctx.log(`[watch] ${asker.id}: ${watcher.agent}${watcher.model ? `/${watcher.model}` : ""} watches ${ask.mediaId ?? ask.version} ${ask.from}–${ask.to} s as ${check.id}`);

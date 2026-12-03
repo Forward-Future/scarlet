@@ -734,7 +734,7 @@ export function computeWorkspaceState(
   let handOffsOut: WorkspaceTaskItem[] | undefined;
   if (!opts.summaryOnly && (include.has("tasks") || include.has("handOffs"))) {
     const visibleMainTasks = snap.allTasks.filter(
-      t => !["skill_edit", "style_guide_edit", "learning_check", "area_check", "listen_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
+      t => !["skill_edit", "style_guide_edit", "learn_from_video", "learning_check", "area_check", "listen_check", "batch_summary", "hand_off", "broll_make"].includes(t.kind),
     );
     const branchFilteredTasks = allMixes
       ? visibleMainTasks

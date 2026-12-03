@@ -686,7 +686,7 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Kits", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Learn", "Kits", "Shortcuts"], ["Usage", "Advanced", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; what it signs in to and the footage have sections of their own.

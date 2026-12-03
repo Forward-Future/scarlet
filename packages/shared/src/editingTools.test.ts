@@ -11,6 +11,14 @@ describe("the editing tools inventory", () => {
       "style_guide_preview_render",
       "style_guide_preview_get",
       "style_guide_preview_backdrop",
+      "learn_session_get",
+      "learn_video_frame",
+      "learn_video_clip",
+      "learn_video_audio",
+      "learn_watch",
+      "learn_listen",
+      "learn_save_draft",
+      "learn_preview_render",
     ]);
     expect(new Set(all).size).toBe(all.length);
     expect(SCARLET_TOOL_NAMES).toEqual(all.filter(name => !authoringOnly.has(name)));

@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -95,14 +95,21 @@ export interface PromptContext {
     previewBackdropPosterPath?: string;
     earlier?: Array<{ asked: string; replied?: string }>;
   };
+  /** The Learn session a learn_from_video task studies and drafts Style + Skill for. Edits no project video. */
+  learnSession?: {
+    session: LearnSession;
+    earlier?: Array<{ asked: string; replied?: string }>;
+    watcher?: Listener;
+    listener?: Listener;
+  };
   /** What a learning_check task reads. Such a task edits no video, so its prompt is about the request alone. */
   learningCheck?: LearningCheckContext;
   /** What an area_check task looks at. Such a task edits no video, so its prompt is about one frame. */
   areaCheck?: { mediaId: string; at: number };
   /** What a listen_check task hears for a request whose model can't. Such a task edits no video, so its prompt is about one passage. */
-  listenCheck?: { mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
+  listenCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; voice?: "me" | "other voices"; question: string };
   /** What a listen_check task watches instead, for a request whose model can't watch video. Its prompt is about one stretch. */
-  watchCheck?: { mediaId?: string; version?: string; from: number; to: number; slow?: number; question: string };
+  watchCheck?: { mediaId?: string; version?: string; learnSessionId?: string; learnVideoId?: string; from: number; to: number; slow?: number; question: string };
   /** The editor's setting for which of a pass's cuts they are asked to check. Omitted = balanced. */
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
@@ -531,42 +538,131 @@ function buildAreaCheckPrompt(check: { mediaId: string; at: number }, prefix: st
 
 function buildListenCheckPrompt(check: NonNullable<PromptContext["listenCheck"]>, caps: AgentCapabilities): string {
   const prefix = caps.toolPrefix ?? "";
-  const where = check.mediaId ? `recording \`${check.mediaId}\`` : `the edit (version \`${check.version}\`) as the viewer will hear it`;
-  const clock = check.mediaId ? "the recording's own seconds" : "seconds on the edit's timeline";
-  const target = check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`;
-  const voice = check.voice ? `, and \`voice\` "${check.voice}"` : "";
+  const isLearn = Boolean(check.learnSessionId && check.learnVideoId);
+  const where = isLearn ? `reference video \`${check.learnVideoId}\`` : check.mediaId ? `recording \`${check.mediaId}\`` : `the edit (version \`${check.version}\`) as the viewer will hear it`;
+  const clock = isLearn ? "the reference video's seconds" : check.mediaId ? "the recording's own seconds" : "seconds on the edit's timeline";
+  const target = isLearn ? `\`videoId\` "${check.learnVideoId}"` : check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`;
+  const toolName = isLearn ? "learn_video_audio" : "source_audio";
+  const voice = !isLearn && check.voice ? `, and \`voice\` "${check.voice}"` : "";
   // A model that hears audio in a tool's result takes a few seconds at a time: the passage comes in consecutive parts.
   const most = caps.audio ? SOURCE_AUDIO_IN_RESULT : SOURCE_AUDIO_MOST;
   const parts: Array<[number, number]> = [];
   for (let at = check.from; at < check.to - 1e-6; at += most) parts.push([+at.toFixed(3), +Math.min(check.to, at + most).toFixed(3)]);
-  const calls = parts.map(([from, to]) => `\`${prefix}source_audio\` with ${target}, \`from\` ${from} and \`to\` ${to}${voice}`);
+  const calls = parts.map(([from, to]) => `\`${prefix}${toolName}\` with ${target}, \`from\` ${from} and \`to\` ${to}${voice}`);
   const call = calls.length === 1 ? `Call ${calls[0]}` : `Call, in turn, ${calls.join("; then ")}`;
   const hear = caps.audio
     ? `${call}: each part comes back as audio in its result.`
     : `${call}: Scarlet writes the passage as a WAV file to your folder and says where. Open that file with your own file viewer to hear it.`;
   return [
-    `# You are listening to one passage of ${check.mediaId ? "a recording" : "the edit"} for Scarlet, a video editor`,
-    `Another model is editing this video and can't hear. It reads ${check.mediaId ? "the recording" : "the edit"} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a cut that jumps, a hum, a breath, a click.`,
+    `# You are listening to one passage of ${isLearn ? "a reference video" : check.mediaId ? "a recording" : "the edit"} for Scarlet, a video editor`,
+    `Another model is ${isLearn ? "studying this reference video" : "editing this video"} and can't hear. It reads measurements and still frames, which miss what an editor hears: pacing, pauses, vocal energy, music bed, sound effects, and transitions.`,
     `It asked you to listen to ${where} from ${check.from} s to ${check.to} s and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
     `${hear} Use only that tool, and edit nothing.`,
-    `First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound, and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question. Give each thing you name its time in ${clock} (the passage starts at ${check.from} s). If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way. Say plainly what you are unsure of.`,
-    "If the file wouldn't open or you heard no sound, make the first line of your reply NOT HEARD and say what happened: don't guess from the question. Your reply is your answer, and it is all the editing model gets.",
+    `First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in ${clock} (the passage starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`,
+    "If the file wouldn't open or you heard no sound, make the first line of your reply NOT HEARD and say what happened: don't guess from the question. Your reply is your answer, and it is all the asking model gets.",
   ].join("\n\n");
 }
 
 function buildWatchCheckPrompt(check: NonNullable<PromptContext["watchCheck"]>, prefix: string): string {
-  const where = check.mediaId ? `recording \`${check.mediaId}\`` : `the edit (version \`${check.version}\`) as the viewer will see and hear it`;
-  const clock = check.mediaId ? "the recording's own seconds" : "seconds on the edit's timeline";
+  const isLearn = Boolean(check.learnSessionId && check.learnVideoId);
+  const where = isLearn ? `reference video \`${check.learnVideoId}\`` : check.mediaId ? `recording \`${check.mediaId}\`` : `the edit (version \`${check.version}\`) as the viewer will see and hear it`;
+  const clock = isLearn ? "the reference video's seconds" : check.mediaId ? "the recording's own seconds" : "seconds on the edit's timeline";
   const slowed = check.slow && check.slow > 1;
-  const call = `\`${prefix}watch_video\` with ${check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`}, \`from\` ${check.from}${slowed ? `, \`to\` ${check.to} and \`slow\` ${check.slow}` : ` and \`to\` ${check.to}`}`;
+  const toolName = isLearn ? "learn_video_clip" : "watch_video";
+  const target = isLearn ? `\`videoId\` "${check.learnVideoId}"` : check.mediaId ? `\`mediaId\` ${check.mediaId}` : `\`version\` ${check.version}`;
+  const call = `\`${prefix}${toolName}\` with ${target}, \`from\` ${check.from}${slowed ? `, \`to\` ${check.to} and \`slow\` ${check.slow}` : ` and \`to\` ${check.to}`}`;
   return [
     "# You are watching one stretch of video for Scarlet, a video editor",
-    "Another model is editing this video and can't watch video. It sees still frames and reads a transcript, which miss how a moment plays: what happens on screen between the stills, whether a graphic lands with the words, whether a cut feels abrupt, how someone delivers a line, how the edit holds together.",
+    `Another model is ${isLearn ? "studying this reference video" : "editing this video"} and can't watch video. Still frames miss how a moment plays: pacing, transition motion, how graphics enter and leave, camera movement, and delivery rhythm.`,
     `It asked you to watch ${where} from ${check.from} s to ${check.to} s${slowed ? `, played ${check.slow} times slower for a closer look,` : ""} and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
-    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Each picture shows its time in its top-left corner, in ${clock}. Use only that tool, and edit nothing.`,
-    `First write down what you watched${slowed ? "" : " and heard"}: what happens on screen and what is said, quoting speech and on-screen text word for word where it matters. Then answer the question. Give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too. Say plainly what you are unsure of.`,
-    "If the file wouldn't open or played nothing, make the first line of your reply NOT SEEN and say what happened: don't guess from the question. Your reply is your answer, and it is all the editing model gets.",
+    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Use only that tool, and edit nothing.`,
+    `First write down what you watched${slowed ? "" : " and heard"}: cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in ${clock} (the stretch starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`,
+    "If the file wouldn't open or played nothing, make the first line of your reply NOT SEEN and say what happened: don't guess from the question. Your reply is your answer, and it is all the asking model gets.",
   ].join("\n\n");
+}
+
+function buildLearnPrompt(ctx: PromptContext, learn: NonNullable<PromptContext["learnSession"]>): string {
+  const { session, earlier, watcher, listener } = learn;
+  const caps = ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model);
+  const canWatchDirect = Boolean(caps.videoFiles && caps.files);
+  const canHearDirect = Boolean(caps.audio || (caps.audioFiles && caps.files));
+  const starterSfxList = BUILT_IN_STYLE_SOUNDS
+    .map(s => `  - \`${s.id}\` ("${s.name}", ${s.duration} s, default ${s.defaultVolumeDb} dB — ${s.defaultUsageRule})`)
+    .join("\n");
+
+  const videoLines = session.videos.map((v, i) => {
+    const m = v.measurements;
+    const stats = [
+      v.duration !== undefined ? `${v.duration.toFixed(1)}s` : undefined,
+      v.width && v.height ? `${v.width}×${v.height}` : undefined,
+      m?.cutsPerMinute !== undefined ? `${m.cutsPerMinute} cuts/min (median shot ${m.medianShotSeconds ?? "?"}s)` : undefined,
+      m?.integratedLufs !== undefined ? `${m.integratedLufs} LUFS (LRA ${m.loudnessRangeLu ?? "?"} LU, peak ${m.truePeakDbfs ?? "?"} dBFS)` : undefined,
+      m?.pausesPerMinute !== undefined ? `${m.pausesPerMinute} pauses/min (median ${m.medianPauseSeconds ?? "?"}s, ${m.pausesOver1s ?? 0} ≥1s)` : undefined,
+    ].filter(Boolean).join(" · ");
+    const frames = v.keyFrames.length
+      ? `  Key frames: ${v.keyFrames.map(f => `${f.id} (${f.time.toFixed(1)}s${f.label ? ` ${f.label}` : ""})`).join(", ")}`
+      : "  Key frames: none extracted yet";
+    return `${i + 1}. "${v.name}" (videoId \`${v.id}\`, status: ${v.status}${stats ? ` — ${stats}` : ""})\n${frames}`;
+  });
+
+  const inspectionTools = [
+    "- `learn_session_get` reads the latest videos, measurements, key frames, and current Style/Skill drafts.",
+    "- `learn_video_frame` opens any key frame (`frameId`) or arbitrary second (`t`) as an image so you can inspect typography, exact colors, lower thirds, callout boxes, captions, framing, and color look.",
+    canWatchDirect
+      ? "- `learn_video_clip` saves a compact MP4 stretch to your task folder so you can watch transitions, pacing, motion curves, and audio directly."
+      : watcher
+        ? `- \`learn_watch\` asks Scarlet's vision helper (${watcher.label ?? watcher.agent}) to watch a stretch of a reference video and describe motion, pacing, transitions, and delivery.`
+        : undefined,
+    canHearDirect
+      ? "- `learn_video_audio` extracts a WAV stretch so you can hear vocal pacing, breaths, pauses, sound effects, and music bed."
+      : listener
+        ? `- \`learn_listen\` asks Scarlet's listening helper (${listener.label ?? listener.agent}) to listen to a passage and describe pacing, pauses, sound effects, and music bed.`
+        : undefined,
+    "- `learn_save_draft` saves the session's suggested slug `name`, `style` (description, instructions, captionStyle, transitions, reusable HTML graphics, sounds, colorLook), and `skill` (description, instructions).",
+    "- `learn_preview_render` draws a 16:9 visual Style preview showing the recreated look in action so the editor can compare it directly against their reference frames.",
+    "- `task_question` asks the editor a crisp clarifying question (with short clickable `choices`) when multiple reference videos disagree on a noticeable stylistic choice.",
+    "- `task_log` posts one brief plain-English progress line while you study.",
+  ].filter(Boolean).join("\n");
+
+  const s = session.styleDraft;
+  const k = session.skillDraft;
+  const slug = session.name || "learned-style";
+
+  const sections: string[] = [
+    `# You are studying reference videos in Scarlet Learn mode
+
+Your job is to watch, listen to, and measure the editor's reference videos, then distill their **transferable editing style** into two linked drafts:
+1. A **Style** (\`@${slug}\`) — reusable visual & audio building blocks: typography, exact palette, captions (\`captionStyle\`), transitions, reusable HTML motion graphics (with \`data-slot="name"\` and \`data-slot-lines="name"\` placeholders so Scarlet fills them automatically on future videos), sound effects, and camera color look.
+2. A **Skill** (\`/${slug}\`) — plain-English editing instructions covering pacing, shot length rhythm, hook/intro/outro structure, pause handling, camera framing/punch-ins, graphic placement & cadence, and audio loudness/mix targets, referencing \`@${slug}\`.
+
+## Tools available
+${inspectionTools}
+
+## How to study accurately
+- Ground pacing, loudness, and pause targets in Scarlet's deterministic FFmpeg measurements first — never invent numbers you did not measure.
+- Inspect frames across the **beginning, middle visual highlights, and closing/outro** of each video with \`learn_video_frame\` so you see every recurring title card, lower third, callout, caption style, and color look.
+- ${canWatchDirect || watcher ? "Watch at least one representative opening/mid stretch" : "Inspect closely spaced frames across a transition"} and ${canHearDirect || listener ? "listen to a representative audio stretch" : "check the audio measurements"} so you catch motion timing, transitions, sound effects, and delivery rhythm — not just static layouts.
+- **Zero topic leakage**: Every rule, graphic template, caption sample, and preview card must work on ANY future video. Never copy speaker names, channel names, episode topics, products, URLs, or quotes from the reference videos into the Style, Skill, or preview — use generic placeholder text (e.g. "Speaker Name", "Key Takeaway", "Section Title").
+- **Compare across multiple videos**: When 2+ reference videos are present, capture what stays consistent across them. If they noticeably disagree on an important choice (e.g. one uses bold captions and another doesn't, or one has a music bed and another is dry), ask 1–2 concise \`task_question\` prompts with clear \`choices\` rather than guessing.
+- **Render the Style preview**: After saving your draft with \`learn_save_draft\`, render a clean 16:9 Style preview with \`learn_preview_render\` showcasing the learned lower third, callout/chapter graphic, and caption look over a neutral dark studio backdrop (using generic placeholder copy), and visually inspect the returned image to make sure typography, spacing, and contrast match the reference.
+- Built-in starter sound effects available for \`style.sounds\`:
+${starterSfxList}
+
+End with 2–3 short, plain-English sentences summarizing what you learned and inviting the editor to tweak anything or save. No jargon, no tool names, no raw dumps.`,
+    [
+      `# Learn study: ${session.name ? `@${session.name} / /${session.name}` : "Untitled"}`,
+      `Reference videos:\n${videoLines.length ? videoLines.join("\n") : "(none added yet)"}`,
+      `Current Style draft:\n- Description: ${s.description || "(none yet)"}\n- Graphics: ${s.graphics.length ? s.graphics.map(g => `${g.name} (${g.kind})`).join(", ") : "(none)"}\n- Transitions: ${s.transitions.length ? s.transitions.map(t => `${t.name} (${t.type})`).join(", ") : "(none)"}\n- Sounds: ${s.sounds.length ? s.sounds.map(x => `${x.name} (${x.volumeDb} dB)`).join(", ") : "(none)"}\n- Caption style: ${s.captionStyle && Object.keys(s.captionStyle).length ? JSON.stringify(s.captionStyle) : "(none)"}\n- Color look: ${s.colorLook ? s.colorLook.name : "(none)"}\n- Visual rules:\n${s.instructions || "(none yet)"}`,
+      `Current Skill draft:\n- Description: ${k.description || "(none yet)"}\n- Instructions:\n${k.instructions || "(none yet)"}`,
+    ].join("\n\n"),
+  ];
+
+  if (earlier?.length) {
+    const turns = earlier.map((e, i) => `${i + 1}. Editor: "${e.asked}"${e.replied ? `\n   You replied: ${e.replied}` : ""}`);
+    sections.push(`# Earlier in this Learn chat\n\n${turns.join("\n")}`);
+  }
+  sections.push(...earlierAnswers(ctx.qa));
+  return sections.join("\n\n");
 }
 
 function buildLearningCheckPrompt(check: LearningCheckContext): string {
@@ -653,6 +749,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   }
   if (ctx.editSkill) return buildSkillEditPrompt(ctx, ctx.editSkill);
   if (ctx.editStyleGuide) return buildStyleGuideEditPrompt(ctx, ctx.editStyleGuide);
+  if (ctx.learnSession) return buildLearnPrompt(ctx, ctx.learnSession);
   if (ctx.learningCheck) return buildLearningCheckPrompt(ctx.learningCheck);
   if (ctx.areaCheck) return buildAreaCheckPrompt(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckPrompt(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");

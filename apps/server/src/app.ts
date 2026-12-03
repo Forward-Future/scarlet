@@ -28,6 +28,7 @@ import { settingsRoutes } from "./routes/settings.js";
 import { youtubeRoutes } from "./routes/youtube.js";
 import { skillRoutes } from "./routes/skills.js";
 import { styleGuideRoutes } from "./routes/styleGuides.js";
+import { learnRoutes } from "./routes/learn.js";
 import { transitionRoutes } from "./routes/transitions.js";
 import { kitRoutes } from "./routes/kits.js";
 import { lutRoutes } from "./routes/luts.js";
@@ -342,6 +343,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   api.route("/", hostRoutes(ctx));
   api.route("/", skillRoutes(ctx));
   api.route("/", styleGuideRoutes(ctx));
+  api.route("/", learnRoutes(ctx));
   api.route("/", transitionRoutes(ctx));
   api.route("/", lutRoutes(ctx));
   api.route("/", kitRoutes(ctx));

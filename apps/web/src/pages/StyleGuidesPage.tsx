@@ -163,6 +163,9 @@ export function StyleGuidesPage() {
       <div {...dropProps} className="relative">
         <SectionTitle right={
           <div className="flex items-center gap-2">
+            <Link className="btn-ghost" to="/settings/learn/new">
+              <Icon name="film" size={12} /> Learn from videos
+            </Link>
             <button type="button" className="btn-ghost" disabled={importing} onClick={() => void pickFile()}>
               <Icon name="upload" size={12} /> {importing ? "Importing…" : "Import file"}
             </button>

@@ -1430,4 +1430,274 @@ export class MockClient implements ScarletApi {
     found.phase = "cancelled";
     return this.latency({ upload: { ...found } }, 60);
   }
+
+  // Learn mode (mock)
+  private mockSvgDataUrl(svg: string) {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
+  }
+  async learnSessions() {
+    this.requireAuth();
+    return this.latency({ learnSessions: this.store.db.learnSessions.map(s => ({ ...s })) }, 60);
+  }
+  async learnSession(learnId: string) {
+    this.requireAuth();
+    const found = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!found) throw notFound("Learn study");
+    const edits = this.store.db.tasks.filter(t => t.kind === "learn_from_video" && t.context.learnSessionId === learnId);
+    return this.latency({ learnSession: { ...found }, edits }, 60);
+  }
+  async createLearnSession(body: import("@scarlet/shared").CreateLearnSessionRequest = {}) {
+    this.requireAuth();
+    const ts = now();
+    const session: import("@scarlet/shared").LearnSession = {
+      id: newId("lrn"),
+      name: body.name ?? "",
+      videos: [],
+      styleDraft: { description: "", instructions: "", transitions: [], graphics: [], sounds: [] },
+      skillDraft: { description: "", instructions: "" },
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.store.db.learnSessions.unshift(session);
+    this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+    return this.latency({ learnSession: { ...session } }, 80);
+  }
+  async updateLearnSession(learnId: string, body: import("@scarlet/shared").UpdateLearnSessionRequest) {
+    this.requireAuth();
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!session) throw notFound("Learn study");
+    if (body.name !== undefined) session.name = body.name;
+    if (body.styleDraft) {
+      const s = body.styleDraft;
+      if (s.description !== undefined) session.styleDraft.description = s.description;
+      if (s.instructions !== undefined) session.styleDraft.instructions = s.instructions;
+      if (s.transitions !== undefined) session.styleDraft.transitions = s.transitions;
+      if (s.graphics !== undefined) session.styleDraft.graphics = s.graphics;
+      if (s.sounds !== undefined) session.styleDraft.sounds = s.sounds;
+      if (s.captionStyle === null) delete session.styleDraft.captionStyle;
+      else if (s.captionStyle !== undefined) session.styleDraft.captionStyle = s.captionStyle;
+      if (s.colorLook === null) delete session.styleDraft.colorLook;
+      else if (s.colorLook !== undefined) session.styleDraft.colorLook = s.colorLook;
+    }
+    if (body.skillDraft) {
+      if (body.skillDraft.description !== undefined) session.skillDraft.description = body.skillDraft.description;
+      if (body.skillDraft.instructions !== undefined) session.skillDraft.instructions = body.skillDraft.instructions;
+    }
+    session.updatedAt = now();
+    this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+    return this.latency({ learnSession: { ...session } }, 80);
+  }
+  async deleteLearnSession(learnId: string): Promise<Record<string, never>> {
+    this.requireAuth();
+    this.store.db.learnSessions = this.store.db.learnSessions.filter(s => s.id !== learnId);
+    this.store.emit({ type: "learn_session.deleted", learnSessionId: learnId });
+    return this.latency({});
+  }
+  async uploadLearnVideo(learnId: string, file: Blob | { path: string }, name?: string) {
+    this.requireAuth();
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!session) throw notFound("Learn study");
+    const ts = now();
+    const fileName = name ?? (file instanceof Blob ? (typeof File !== "undefined" && file instanceof File ? file.name : "reference.mp4") : file.path.split(/[\\/]/).pop() || "reference.mp4");
+    const video: import("@scarlet/shared").LearnVideo = {
+      id: newId("lv"),
+      name: fileName,
+      source: "upload",
+      duration: 240,
+      width: 1920,
+      height: 1080,
+      hasAudio: true,
+      size: file instanceof Blob ? file.size : 48_000_000,
+      status: "ready",
+      posterUpdatedAt: ts,
+      measurements: { cutsPerMinute: 12.5, medianShotSeconds: 4.6, sceneCount: 50, integratedLufs: -14.2, loudnessRangeLu: 6.0, truePeakDbfs: -1.1, pausesPerMinute: 2.1, medianPauseSeconds: 0.48, pausesOver1s: 1 },
+      keyFrames: [{ id: newId("lf"), time: 2.0, label: "Opening" }, { id: newId("lf"), time: 64.0, label: "Scene 1" }],
+      createdAt: ts,
+    };
+    session.videos = [...session.videos, video];
+    session.updatedAt = ts;
+    this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+    return this.latency({ video, learnSession: { ...session } }, 120);
+  }
+  async addLearnVideoUrl(learnId: string, body: import("@scarlet/shared").AddLearnVideoUrlRequest) {
+    this.requireAuth();
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!session) throw notFound("Learn study");
+    const ts = now();
+    let label = "Web reference video";
+    try { label = new URL(body.url).hostname.replace(/^www\./, "") + " reference"; } catch { /* keep default */ }
+    const video: import("@scarlet/shared").LearnVideo = {
+      id: newId("lv"),
+      name: label,
+      source: "url",
+      sourceUrl: body.url,
+      duration: 310,
+      width: 1920,
+      height: 1080,
+      hasAudio: true,
+      status: "ready",
+      posterUpdatedAt: ts,
+      measurements: { cutsPerMinute: 13.1, medianShotSeconds: 4.4, sceneCount: 68, integratedLufs: -14.0, loudnessRangeLu: 5.9, truePeakDbfs: -1.0, pausesPerMinute: 1.9, medianPauseSeconds: 0.44, pausesOver1s: 1 },
+      keyFrames: [{ id: newId("lf"), time: 2.0, label: "Opening" }, { id: newId("lf"), time: 88.0, label: "Highlight" }],
+      createdAt: ts,
+    };
+    session.videos = [...session.videos, video];
+    session.updatedAt = ts;
+    this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+    return this.latency({ video, learnSession: { ...session } }, 140);
+  }
+  async deleteLearnVideo(learnId: string, videoId: string) {
+    this.requireAuth();
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!session) throw notFound("Learn study");
+    session.videos = session.videos.filter(v => v.id !== videoId);
+    session.updatedAt = now();
+    this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+    return this.latency({ learnSession: { ...session } }, 60);
+  }
+  learnVideoPosterUrl(_learnId: string, videoId: string) {
+    const label = videoId.endsWith("2") ? "EPISODE 02" : "EPISODE 01";
+    return this.mockSvgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1b1c20"/><stop offset="100%" stop-color="#0d0e11"/></linearGradient></defs>
+      <rect width="640" height="360" fill="url(#g)"/>
+      <circle cx="320" cy="148" r="56" fill="#27272a"/>
+      <path d="M220 310c14-64 56-94 100-94s86 30 100 94" fill="#232327"/>
+      <rect x="32" y="264" width="210" height="58" rx="6" fill="#111111" fill-opacity="0.88"/>
+      <rect x="32" y="264" width="4" height="58" rx="2" fill="#f59e0b"/>
+      <text x="48" y="290" fill="#f4f4f5" font-family="Inter,system-ui,sans-serif" font-size="16" font-weight="600">${label}</text>
+      <text x="48" y="310" fill="#a1a1aa" font-family="Inter,system-ui,sans-serif" font-size="12">Studio reference</text>
+    </svg>`);
+  }
+  learnVideoKeyFrameUrl(_learnId: string, _videoId: string, frameId: string) {
+    const isStat = frameId.includes("3");
+    const isOutro = frameId.includes("4");
+    return this.mockSvgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+      <defs><radialGradient id="bg" cx="50%" cy="38%" r="65%"><stop offset="0%" stop-color="#222328"/><stop offset="100%" stop-color="#0c0d10"/></radialGradient></defs>
+      <rect width="1280" height="720" fill="url(#bg)"/>
+      <ellipse cx="640" cy="290" rx="115" ry="125" fill="#2b2c32"/>
+      <path d="M415 720c28-180 112-265 225-265s197 85 225 265" fill="#23242a"/>
+      <rect x="64" y="544" width="380" height="104" rx="10" fill="#111111" fill-opacity="0.9"/>
+      <rect x="64" y="544" width="5" height="104" rx="2" fill="#f59e0b"/>
+      <text x="92" y="592" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="30" font-weight="600">Alex Rivera</text>
+      <text x="92" y="626" fill="#a1a1aa" font-family="Inter,system-ui,sans-serif" font-size="20">Studio Host · Reference</text>
+      ${isStat ? `<rect x="860" y="64" width="356" height="148" rx="14" fill="#111111" fill-opacity="0.9" stroke="#ffffff" stroke-opacity="0.14"/>
+      <text x="892" y="108" fill="#f59e0b" font-family="Inter,system-ui,sans-serif" font-size="18" font-weight="600" letter-spacing="1.4">BENCHMARK</text>
+      <text x="892" y="172" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="52" font-weight="700">3.2× faster</text>` : ""}
+      ${isOutro ? `<rect x="440" y="596" width="400" height="58" rx="10" fill="#000000" fill-opacity="0.72"/>
+      <text x="640" y="633" text-anchor="middle" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="26" font-weight="500">Thanks for watching</text>` : ""}
+    </svg>`);
+  }
+  learnPreviewUrl(learnId: string) {
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    const title = session?.name ? `@${session.name}` : "Style preview";
+    return this.mockSvgDataUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+      <defs><linearGradient id="pbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#17181c"/><stop offset="100%" stop-color="#0b0b0d"/></linearGradient></defs>
+      <rect width="1280" height="720" fill="url(#pbg)"/>
+      <rect x="64" y="64" width="320" height="54" rx="8" fill="#18181b" stroke="#ffffff" stroke-opacity="0.1"/>
+      <circle cx="92" cy="91" r="5" fill="#f59e0b"/>
+      <text x="112" y="98" fill="#e4e4e7" font-family="Inter,system-ui,sans-serif" font-size="20" font-weight="500">01 · Section Title</text>
+      <rect x="856" y="64" width="360" height="156" rx="14" fill="#111111" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12"/>
+      <text x="888" y="110" fill="#f59e0b" font-family="Inter,system-ui,sans-serif" font-size="16" font-weight="600" letter-spacing="1.6">KEY METRIC</text>
+      <text x="888" y="176" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="54" font-weight="700">3.2× faster</text>
+      <rect x="64" y="458" width="400" height="106" rx="10" fill="#111111" fill-opacity="0.92"/>
+      <rect x="64" y="458" width="5" height="106" rx="2" fill="#f59e0b"/>
+      <text x="92" y="506" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="30" font-weight="600">Speaker Name</text>
+      <text x="92" y="540" fill="#a1a1aa" font-family="Inter,system-ui,sans-serif" font-size="20">Role or Subtitle · ${title}</text>
+      <rect x="348" y="608" width="584" height="58" rx="10" fill="#000000" fill-opacity="0.74"/>
+      <text x="640" y="645" text-anchor="middle" fill="#ffffff" font-family="Inter,system-ui,sans-serif" font-size="27" font-weight="500">Clean, readable captions centered at the foot</text>
+    </svg>`);
+  }
+  learnGraphicThumbnailUrl(learnId: string) {
+    return this.learnPreviewUrl(learnId);
+  }
+  async runLearn(learnId: string, body: import("@scarlet/shared").RunLearnRequest) {
+    this.requireAuth();
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!session) throw notFound("Learn study");
+    const home = this.store.db.projects[0];
+    if (!home) throw new ScarletApiError(409, "no_project", "Create a project first.");
+    const instruction = body.prompt.trim() || "Study the reference videos and build a matching Style and Skill.";
+    const task = this.store.makeTask(home.id, {
+      kind: "learn_from_video",
+      agent: body.agent ?? this.store.db.settings.defaultAgent,
+      model: body.model,
+      effort: body.effort,
+      serviceTier: body.serviceTier,
+      instruction,
+      context: { learnSessionId: session.id, ...(body.videoIds?.length && { learnVideoIds: body.videoIds }) },
+    });
+    setTimeout(() => {
+      const ts = now();
+      if (!session.name) session.name = "learned-style";
+      session.styleDraft = {
+        ...session.styleDraft,
+        description: session.styleDraft.description || "Dark neutral studio look with crisp lower thirds and clean caption styling.",
+        instructions: session.styleDraft.instructions || "Use high-contrast clean typography over subtle dark translucent plates with one warm accent.",
+        captionStyle: session.styleDraft.captionStyle ?? { fontFamily: "Inter", fontSize: 54, color: "#FFFFFF", backgroundColor: "#000000B8", y: 84 },
+        preview: { updatedAt: ts, width: 1920, height: 1080 },
+      };
+      session.skillDraft = {
+        description: session.skillDraft.description || `Match the studied pacing and @${session.name} look.`,
+        instructions: session.skillDraft.instructions || `Apply @${session.name} across titles, captions, and transitions.\n\n- Keep cuts crisp (~13 cuts/min) and trim dead pauses over 0.45s.\n- Target −14 LUFS voice loudness.`,
+      };
+      session.updatedAt = ts;
+      this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+      this.store.updateTask(task, {
+        state: "done",
+        resultLearnSessionId: session.id,
+        summary: `Updated @${session.name} and /${session.name} from your videos. Open Compare to verify against your reference frames.`,
+        finishedAt: ts,
+      });
+    }, 300);
+    return this.latency({ task }, 120);
+  }
+  async saveLearnToLibrary(learnId: string, body: import("@scarlet/shared").SaveLearnToLibraryRequest = {}) {
+    this.requireAuth();
+    const session = this.store.db.learnSessions.find(s => s.id === learnId);
+    if (!session) throw notFound("Learn study");
+    const slug = body.name || session.name || "learned-style";
+    const ts = now();
+    let styleGuide = session.styleGuideId ? this.store.db.styleGuides.find(g => g.id === session.styleGuideId) : undefined;
+    if (styleGuide) {
+      const updated = await this.updateStyleGuide(styleGuide.id, {
+        name: slug,
+        description: session.styleDraft.description,
+        instructions: session.styleDraft.instructions,
+        captionStyle: session.styleDraft.captionStyle ?? null,
+        transitions: session.styleDraft.transitions,
+        graphics: session.styleDraft.graphics,
+        sounds: session.styleDraft.sounds,
+        colorLook: session.styleDraft.colorLook ?? null,
+      });
+      styleGuide = updated.styleGuide;
+    } else {
+      const created = await this.createStyleGuide({
+        name: slug,
+        description: session.styleDraft.description,
+        instructions: session.styleDraft.instructions,
+        ...(session.styleDraft.captionStyle && { captionStyle: session.styleDraft.captionStyle }),
+        transitions: session.styleDraft.transitions,
+        graphics: session.styleDraft.graphics,
+        sounds: session.styleDraft.sounds,
+        ...(session.styleDraft.colorLook && { colorLook: session.styleDraft.colorLook }),
+      });
+      styleGuide = created.styleGuide;
+    }
+    const skillContent = `---\nname: ${slug}\ndescription: ${JSON.stringify(session.skillDraft.description || `Learned style using @${slug}`)}\ncategory: "Learned styles"\n---\n\n${session.skillDraft.instructions}\n`;
+    let skill = session.skillId ? this.store.db.skills.find(s => s.id === session.skillId) : undefined;
+    if (skill) {
+      const res = await this.updateSkill(skill.id, { name: slug, description: session.skillDraft.description, content: skillContent });
+      skill = res.skill;
+    } else {
+      const res = await this.createSkill({ name: slug, description: session.skillDraft.description, content: skillContent, scope: "team" });
+      skill = res.skill;
+    }
+    session.name = slug;
+    session.styleGuideId = styleGuide.id;
+    session.skillId = skill.id;
+    session.savedAt = ts;
+    session.updatedAt = ts;
+    this.store.emit({ type: "learn_session.updated", learnSession: { ...session } });
+    return this.latency({ learnSession: { ...session }, styleGuide, skill }, 150);
+  }
 }

@@ -46,6 +46,7 @@ export const TaskKind = z.enum([
   "skill_from_change", // write a SKILL.md capturing an approved change
   "skill_edit", // revise one skill as the editor described; not part of a project's conversation
   "style_guide_edit", // design or update one style guide in chat; not part of a project's conversation
+  "learn_from_video", // study reference videos in Learn mode to draft a linked style and skill; not part of a project's conversation
   "learning_check", // read one request for a standing rule to offer; started with the request, beside it
   "area_check", // look at one frame of a recording and say what of it viewers may see; started when a save needs it
   "listen_check", // hear one passage of a recording and say what it heard, for a request whose model can't hear; started by its `listen` call
@@ -128,6 +129,10 @@ export const Task = z.object({
       skillId: Id.optional(),
       /** The style guide the editor asked Scarlet to design or revise. */
       styleGuideId: Id.optional(),
+      /** The Learn session the editor asked Scarlet to study or refine. */
+      learnSessionId: Id.optional(),
+      /** Reference videos attached to this Learn turn. */
+      learnVideoIds: z.array(Id).max(12).optional(),
       /** The learning this skill edit saves, when the editor approved one. */
       learningId: Id.optional(),
       /** The request a learning_check task reads. A rule it offers is that request's. */
@@ -138,11 +143,11 @@ export const Task = z.object({
       areaCheck: z.object({ mediaId: Id, at: Seconds }).optional(),
       /**
        * The passage a listen_check task hears, and what the request that asked wants to know of it: a recording in its own
-       * seconds (`mediaId`), or the edit as the viewer hears it in timeline seconds (`version`).
+       * seconds (`mediaId`), the edit as the viewer hears it in timeline seconds (`version`), or a Learn reference video.
        */
-      listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000) }).optional(),
-      /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, or the edit's (`version`). */
-      watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(WATCH_SLOWEST).optional(), question: z.string().min(1).max(2000) }).optional(),
+      listenCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, voice: z.enum(["me", "other voices"]).optional(), question: z.string().min(1).max(2000) }).optional(),
+      /** What a listen_check watches instead, for a request whose model can't watch video: a recording's stretch, the edit's (`version`), or a Learn reference video. */
+      watchCheck: z.object({ mediaId: Id.optional(), version: Id.optional(), learnSessionId: Id.optional(), learnVideoId: Id.optional(), from: Seconds, to: Seconds, slow: z.number().int().min(1).max(WATCH_SLOWEST).optional(), question: z.string().min(1).max(2000) }).optional(),
       /**
        * The kind of work a hand_off task does for the request in `checksTaskId`, as the editor named it in Task models,
        * and what the model running that request asked of it.
@@ -191,6 +196,8 @@ export const Task = z.object({
   resultSkillId: Id.optional(),
   /** The style guide a style_guide_edit task updated. */
   resultStyleGuideId: Id.optional(),
+  /** The Learn session a learn_from_video task updated. */
+  resultLearnSessionId: Id.optional(),
   /**
    * What the pass's latest repeat check measured, on the version it read: evidence kept with the request for the window
    * and the evals. It holds nothing open: a pass that says it is done is done (2026-11-21).
@@ -377,6 +384,13 @@ export function styleGuideEditTarget(task: Task, projectId: string) {
   return { styleGuideId: task.context.styleGuideId, hostId: task.hostId };
 }
 
+/** The one Learn session a live learn_from_video task may update: the one the editor asked about. */
+export function learnSessionTarget(task: Task, projectId: string) {
+  if (task.kind !== "learn_from_video" || task.projectId !== projectId || !task.hostId ||
+      (task.state !== "claimed" && task.state !== "running") || !task.context.learnSessionId) return undefined;
+  return { learnSessionId: task.context.learnSessionId, hostId: task.hostId };
+}
+
 /** A request to revise a skill. It isn't about the project it runs in. */
 export function isSkillEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "skill_edit";
@@ -385,6 +399,11 @@ export function isSkillEdit(task: Pick<Task, "kind">): boolean {
 /** A request to design or revise a style guide. It isn't about the project it runs in. */
 export function isStyleGuideEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "style_guide_edit";
+}
+
+/** A request to study reference videos in Learn mode. It isn't about the project it runs in. */
+export function isLearnFromVideo(task: Pick<Task, "kind">): boolean {
+  return task.kind === "learn_from_video";
 }
 
 /** The check that reads a request for a standing rule. It runs beside the request and edits nothing. */
@@ -426,7 +445,7 @@ export function isBatchSummary(task: Pick<Task, "kind">): boolean {
  * check, an area check or a listen check), or a hand-off, whose edits are the request's that handed it the work.
  */
 export function isAsideTask(task: Pick<Task, "kind">): boolean {
-  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
 }
 
 /**

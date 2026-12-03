@@ -61,6 +61,7 @@ import {
   type ToolResult,
 } from "./tool-result.js";
 import { readArtifact, removeSessionFiles, writeArtifact } from "./workspace-files.js";
+import { registerLearnTools } from "./learn-tools.js";
 import { registerWorkspaceTools } from "./workspace-tools.js";
 
 export { SCARLET_TOOL_NAMES, type ScarletToolName } from "@scarlet/shared";
@@ -80,6 +81,19 @@ const STYLE_GUIDE_EDIT_TOOLS: ReadonlySet<string> = new Set([
   "style_guide_preview_get",
   "style_guide_preview_backdrop",
 ]);
+const LEARN_TOOLS: ReadonlySet<string> = new Set([
+  "task_log",
+  "task_question",
+  "skills_list",
+  "learn_session_get",
+  "learn_video_frame",
+  "learn_video_clip",
+  "learn_video_audio",
+  "learn_watch",
+  "learn_listen",
+  "learn_save_draft",
+  "learn_preview_render",
+]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
@@ -98,7 +112,7 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
  * tools briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
  */
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
-const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "learning_check", "skill_edit", "style_guide_edit", "skill_from_change"]);
+const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
 const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
@@ -207,7 +221,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const harness = ctx.capabilities ?? agentCapabilities(ctx.agent, undefined, ctx.author?.model);
   // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
   // hand-off edits the video for its request, with the tools a request has.
-  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "hand_off") ? workspaceCapabilities(harness) : harness;
+  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
 
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(
@@ -220,6 +234,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes the tools for revising one of the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "style_guide_edit"
         ? "Scarlet exposes the tools for designing a style guide and its preview; an empty MCP resource list is normal."
+        : ctx.task?.kind === "learn_from_video"
+        ? "Scarlet exposes the tools for studying reference videos and drafting a linked style and skill; an empty MCP resource list is normal."
         : ctx.task?.kind === "learning_check"
         ? "Scarlet exposes the tools for reading the editor’s skills and offering a rule for one; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
@@ -263,6 +279,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.kind === "skill_edit" && !SKILL_EDIT_TOOLS.has(name)) return false;
     // A request to design or update a style guide edits no video. It gets chat, file reading, and preview rendering tools.
     if (ctx.task?.kind === "style_guide_edit" && !STYLE_GUIDE_EDIT_TOOLS.has(name)) return false;
+    if (ctx.task?.kind === "learn_from_video" && !LEARN_TOOLS.has(name)) return false;
     // A rule approved in Learnings is saved with no one to answer a question: what the save can't settle goes back to
     // the editor beside the rule, in its closing words.
     if (name === "task_question" && ctx.task?.kind === "skill_edit" && ctx.task.context.learningId) return false;
@@ -270,7 +287,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // edits doesn't offer rules as well, so the editor never gets the same rule twice in two wordings.
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
-    if (ctx.task?.kind === "listen_check" && !(ctx.task.context.watchCheck ? WATCH_CHECK_TOOLS : LISTEN_CHECK_TOOLS).has(name)) return false;
+    if (ctx.task?.kind === "listen_check") {
+      if (ctx.task.context.watchCheck?.learnSessionId) return name === "learn_video_clip";
+      if (ctx.task.context.listenCheck?.learnSessionId) return name === "learn_video_audio";
+      if (!(ctx.task.context.watchCheck ? WATCH_CHECK_TOOLS : LISTEN_CHECK_TOOLS).has(name)) return false;
+    }
     // A hand-off does one piece of a request's work for the model running it. Nobody waits on its questions: what it
     // can't settle goes back in its closing words. Neither a hand-off nor a version spawned by another request creates more versions.
     if (ctx.task?.kind === "hand_off" && (name === "task_question" || name === "hand_off" || name === "version_create")) return false;
@@ -533,6 +554,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       tool, client, projectId, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, author: ctx.author, caps,
       readArtifact: async path => readArtifact(await artifactDir(), path),
       writeArtifact: async (path, data) => writeArtifact(await artifactDir(), path, data),
+    });
+
+    registerLearnTools({
+      tool, client, projectId, taskId: ctx.taskId, agent: ctx.agent, task: ctx.task, caps,
+      listener: ctx.listener, watcher: ctx.watcher, fetchImpl, writeArtifact: writeFile,
     });
 
     registerExportAndTaskTools({

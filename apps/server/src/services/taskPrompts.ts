@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { buildSystemPrompt, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
+import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
@@ -8,6 +8,8 @@ import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
 import { learningCheckContext } from "./learnings.js";
+import { learnEdits } from "./learn.js";
+import { listenerFor, watcherFor } from "./listening.js";
 import { assistantSkills } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
@@ -67,6 +69,22 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   if (isSkillEdit(task) && !editSkill) throw notFound("the skill this request revises");
   const editGuideRecord = isStyleGuideEdit(task) ? ctx.repos.styleGuides.get(c.styleGuideId ?? "") : undefined;
   if (isStyleGuideEdit(task) && !editGuideRecord) throw notFound("the style guide this request updates");
+  const learnRecord = isLearnFromVideo(task) ? ctx.repos.learnSessions.get(c.learnSessionId ?? "") : undefined;
+  if (isLearnFromVideo(task) && !learnRecord) throw notFound("the Learn study this request is about");
+  const learnSession = learnRecord
+    ? {
+        session: learnRecord,
+        watcher: watcherFor(ctx, task),
+        listener: listenerFor(ctx, task),
+        earlier: learnEdits(ctx, learnRecord.id)
+          .filter(t => t.id !== task.id && (!task.createdAt || !t.createdAt || t.createdAt < task.createdAt))
+          .slice(-6)
+          .map(t => ({
+            asked: clipped(t.instruction.trim() || "Study reference videos", CHAT.asked),
+            ...(t.summary?.trim() && { replied: clipped(t.summary, CHAT.message) }),
+          })),
+      }
+    : undefined;
   const editStyleGuide = editGuideRecord
     ? {
         guide: editGuideRecord,
@@ -139,7 +157,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
     && agentCapabilities(task.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).plan;
-  const listens = isListenCheck(task);
+  const listens = isListenCheck(task) || isLearnFromVideo(task);
   const told = { ...task, instruction };
   const activeSkills = aside ? [] : assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), c.skillIds, true);
   const systemPrompt = buildSystemPrompt({
@@ -166,6 +184,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     skills: activeSkills,
     editSkill: editSkill ?? undefined,
     editStyleGuide,
+    learnSession,
     learningCheck: isLearningCheck(task) ? learningCheckContext(ctx, task) : undefined,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,

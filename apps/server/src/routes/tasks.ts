@@ -70,6 +70,7 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "skill_from_change") throw badRequest("use_skill_from_change", "Create this task from an approved change with /skills/from-change");
     if (body.kind === "skill_edit") throw badRequest("use_skill_edit", "Ask for a change to a skill with /skills/:skillId/edit");
     if (body.kind === "style_guide_edit") throw badRequest("use_style_guide_edit", "Ask for a change to a style guide with /style-guides/:styleGuideId/edit");
+    if (body.kind === "learn_from_video") throw badRequest("use_learn_run", "Run Learn mode studies with /learn/:learnId/run");
     if (body.kind === "learning_check") throw badRequest("not_a_request", "Scarlet starts this check itself, with each request.");
     if (body.kind === "area_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when a save needs it.");
     if (body.kind === "listen_check") throw badRequest("not_a_request", "Scarlet starts this itself, when a request asks to hear a passage.");
@@ -155,7 +156,7 @@ export function taskRoutes(ctx: Ctx) {
     const state = c.req.query("state");
     // A skill edit and a learning check only borrow the project to run in. Neither is part of its conversation, and a
     // hand-off's edits are the request's that handed it the work.
-    const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learning_check', 'area_check', 'listen_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
+    const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
       state ? [project.id, TaskState.parse(state)] : [project.id], "created_at DESC");
     const conversation = c.req.query("events") === "conversation"
       ? ctx.repos.taskEvents.conversations(tasks.filter(t => t.kind !== "transcribe").map(t => t.id)) : undefined;
@@ -422,7 +423,7 @@ export function taskRoutes(ctx: Ctx) {
     const requests = `kind IN ${PROJECT_EDIT_KINDS} AND project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL AND editing_paused = 0)`;
     // Quitting stops a skill Scarlet writes or revises too, and it carries on at the next launch as a request does.
     // A learning check isn't run again, and the request it reads is counted already.
-    const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','skill_from_change') AND ${live}`;
+    const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','learn_from_video','skill_from_change') AND ${live}`;
     // A request held for Continue, an answer or calls will wait for the editor after a quit too.
     const queued = ctx.repos.tasks.select(`state = 'queued' AND ${requests}`);
     let waiting = 0;

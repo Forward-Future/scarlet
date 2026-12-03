@@ -45,9 +45,14 @@ export function SkillsPage() {
   return (
     <section aria-label="Skills">
       <SectionTitle right={
-        <Link className="btn-primary" to="/settings/skills/new">
-          <Icon name="plus" size={12} /> New skill
-        </Link>
+        <div className="flex items-center gap-2">
+          <Link className="btn-ghost" to="/settings/learn/new">
+            <Icon name="film" size={12} /> Learn from videos
+          </Link>
+          <Link className="btn-primary" to="/settings/skills/new">
+            <Icon name="plus" size={12} /> New skill
+          </Link>
+        </div>
       }>
         Skills
       </SectionTitle>

@@ -5,13 +5,14 @@ import {
   ensureBranchSettings,
   ensureColumn,
   ensureGraphics,
+  ensureLearnSessions,
   ensureLookupIndexes,
   ensureProjectRowRevision,
   ensureReadIndexes,
   migrate,
 } from "./dbMigrations.js";
 
-export { ensureColumn, ensureGraphics, migrate } from "./dbMigrations.js";
+export { ensureColumn, ensureGraphics, ensureLearnSessions, migrate } from "./dbMigrations.js";
 
 /**
  * Thin wrapper over Node's built-in SQLite (no native addon, so the engine can
@@ -181,6 +182,7 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   ensureReadIndexes(db);
   ensureLookupIndexes(db, log);
   ensureGraphics(db);
+  ensureLearnSessions(db);
   db.exec(`CREATE TABLE IF NOT EXISTS show_areas (
     media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE, at REAL NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY (media_id, at)
