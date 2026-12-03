@@ -182,6 +182,7 @@ function Row({
   trailing,
   hint,
   pressed,
+  badge,
   chips,
   rule,
   detail,
@@ -197,7 +198,10 @@ function Row({
   /** What a press does, said on hover. */
   hint: string;
   pressed?: boolean;
-  chips: ReactNode;
+  /** A small tag beside the name, such as Default. */
+  badge?: ReactNode;
+  /** The row's facts (kind, length, level, sound), read as one quiet line under the name. */
+  chips?: ReactNode;
   rule?: string;
   detail?: string;
   locked: boolean;
@@ -209,16 +213,17 @@ function Row({
       <button type="button" className="sg-item-main" title={hint} aria-pressed={pressed} onClick={onPress}>
         {leading ?? (
           <span className="sg-item-play" aria-hidden="true">
-            <Icon name={icon} size={11} />
+            <Icon name={icon} size={12} />
           </span>
         )}
-        <div className="min-w-0 flex-1">
+        <div className="sg-item-text">
           <div className="sg-item-title-line">
             <span className="sg-item-name">{name}</span>
-            {chips}
+            {badge}
           </div>
+          {chips && <div className="sg-item-meta">{chips}</div>}
           {rule && <div className="sg-item-rule">{rule}</div>}
-          {detail && <div className="sg-item-rule tnum">{detail}</div>}
+          {detail && <div className="sg-item-rule is-detail tnum">{detail}</div>}
         </div>
         {trailing}
       </button>
@@ -249,6 +254,8 @@ export function StyleStage({
   disabled,
   player,
   graphics,
+  glowUrl,
+  zoomable = false,
   onSave,
   onGuideUpdated,
 }: {
@@ -257,6 +264,10 @@ export function StyleStage({
   player: StyleSoundPlayer;
   /** The style's graphics preview, which the picture shows whenever no row is playing or showing in it. */
   graphics: ReactNode;
+  /** The style's preview picture, blurred behind the viewer's picture as a soft light in the style's own colours. */
+  glowUrl?: string;
+  /** Whether a click on the overview opens it full size, which the viewer says while the overview shows. */
+  zoomable?: boolean;
   onSave(patch: Pick<UpdateStyleGuideRequest, "transitions" | "graphics" | "sounds" | "colorLook">): Promise<void>;
   onGuideUpdated(next: StyleGuideRecord): void;
 }) {
@@ -421,6 +432,9 @@ export function StyleStage({
   const playingSound = Boolean(soundRow && player.playingId === soundRow);
   const hasSelection = Boolean(playback.transition || shownGraphic || showingLook || playingSound);
   const holds = transitions.length + graphicItems.length + sounds.length + (look ? 1 : 0);
+  /** What the picture shows, said at the viewer's top. */
+  const showingName = playback.transition?.name ?? shownGraphic?.name ?? (showingLook ? look?.name || "Camera look" : "Overview");
+  const showingOverview = !playback.transition && !shownGraphic && !showingLook;
   const backdropPosterUrl = guide?.previewBackdrop
     ? computerApi().styleGuidePreviewBackdropUrl(guide.id, "poster", guide.previewBackdrop.updatedAt)
     : undefined;
@@ -501,10 +515,10 @@ export function StyleStage({
         name={tr.name}
         active={playback.transition?.id === tr.id}
         hint="Play this transition"
+        badge={tr.isDefault && <span className="style-guide-default-badge">Default</span>}
         chips={
           <>
-            {tr.isDefault && <span className="style-guide-default-badge">Default</span>}
-            <span className="sg-meta-chip">{transitionKind(tr, guide)} · {tr.duration.toFixed(2)}s</span>
+            <span className="sg-meta-chip tnum">{transitionKind(tr, guide)} · {tr.duration.toFixed(2)}s</span>
             {paired ? (
               <span className="sg-meta-chip">
                 <Icon name="audio" size={10} /> {paired}
@@ -631,23 +645,38 @@ export function StyleStage({
   })();
 
   return (
-    <div ref={shellRef} className="sg-stage-shell">
-      <div className="style-guide-preview-stage">
-        {playback.transition
-          ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
-          : shownGraphic && guide
-            ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
-            : showingLook
-              ? <ColorLookPreview look={look} backdropUrl={backdropPosterUrl} />
-              : graphics}
+    <div ref={shellRef} className={`sg-stage-shell ${holds > 0 ? "has-list" : ""}`}>
+      {/* A viewer round the picture: what it shows at the top, the picture as large as fits, lit softly by the style's
+          own preview, and the style's description and preview footage at its foot (the editor chose it on 2026-12-03). */}
+      <div className="style-guide-preview-stage sg-viewer">
+        <div className="sg-viewer-head">
+          <span className="sg-viewer-showing">{showingName}</span>
+          {zoomable && showingOverview && <span className="sg-viewer-tip">Click the picture to see it full size</span>}
+        </div>
+        <div className="sg-viewer-mid">
+          <div className="sg-viewer-pic">
+            {glowUrl && <img className="sg-viewer-glow" src={glowUrl} alt="" aria-hidden="true" />}
+            <div className="sg-viewer-frame">
+              {playback.transition
+                ? <TransitionPreview transition={playback.transition} phase={playback.phase} guide={guide} />
+                : shownGraphic && guide
+                  ? <GraphicPreview guide={guide} graphic={shownGraphic} playNonce={graphicPlayNonce} onEnded={() => setShownGraphicId(null)} />
+                  : showingLook
+                    ? <ColorLookPreview look={look} backdropUrl={backdropPosterUrl} />
+                    : graphics}
+            </div>
+          </div>
+        </div>
         {guide && (
-          <PreviewBackdropBar
-            guide={guide}
-            disabled={locked}
-            onBackdropChanged={handleBackdropChanged}
-          />
+          <div className="sg-viewer-foot">
+            {guide.description && <p className="style-guide-preview-caption">{guide.description}</p>}
+            <PreviewBackdropBar
+              guide={guide}
+              disabled={locked}
+              onBackdropChanged={handleBackdropChanged}
+            />
+          </div>
         )}
-        {guide?.description && <p className="style-guide-preview-caption">{guide.description}</p>}
       </div>
 
       <InlineError>{err}</InlineError>
@@ -669,42 +698,48 @@ export function StyleStage({
         />
       )}
 
-      {/* The picture stays where it is and only the list scrolls, so a row far down a long list still plays in view. */}
-      {holds > SEARCH_FROM && (
-        <div className="sg-stage-search">
-          <Icon name="search" size={12} />
-          <input
-            className="field"
-            type="search"
-            placeholder="Search this style…"
-            aria-label="Search this style"
-            value={query}
-            spellCheck={false}
-            onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === "Escape" && query) {
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-          />
+      {/* The picture stays where it is and only the list scrolls, so a row far down a long list still plays in view.
+          In a wide pane the list stands beside the picture; in a narrow one, under it. */}
+      <div className="sg-stage-side">
+        {holds > SEARCH_FROM && (
+          <div className="sg-stage-search">
+            <Icon name="search" size={12} />
+            <input
+              className="field"
+              type="search"
+              placeholder="Search this style…"
+              aria-label="Search this style"
+              value={query}
+              spellCheck={false}
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === "Escape" && query) {
+                  e.stopPropagation();
+                  setQuery("");
+                }
+              }}
+            />
+          </div>
+        )}
+
+        <div className="sg-stage-list">
+          {searching && groups.length === 0 && <p className="sg-stage-empty">Nothing in this style matches “{query.trim()}”.</p>}
+          {groups.map(group => (
+            <section key={group.name} className="sg-item-group" aria-label={group.name}>
+              <div className="sg-item-group-head">
+                <h3 className="sg-item-group-name">{group.name}</h3>
+                <span className="sg-item-group-count tnum" aria-hidden="true">{group.rows.length}</span>
+              </div>
+              <ul className="sg-item-list">{group.rows}</ul>
+            </section>
+          ))}
+
+          <p className="sg-stage-hint">
+            {holds > 0
+              ? "To add or change anything, ask Scarlet in the chat or drop a file."
+              : "Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
+          </p>
         </div>
-      )}
-
-      <div className="sg-stage-list">
-        {searching && groups.length === 0 && <p className="sg-stage-empty">Nothing in this style matches “{query.trim()}”.</p>}
-        {groups.map(group => (
-          <section key={group.name} className="sg-item-group" aria-label={group.name}>
-            <h3 className="sg-item-group-name">{group.name}</h3>
-            <ul className="sg-item-list">{group.rows}</ul>
-          </section>
-        ))}
-
-        <p className="sg-stage-hint">
-          {holds > 0
-            ? "To add or change anything, ask Scarlet in the chat or drop a file."
-            : "Transitions, graphics, sounds and a color look show here once this style has them. Ask Scarlet in the chat or drop a file."}
-        </p>
       </div>
     </div>
   );

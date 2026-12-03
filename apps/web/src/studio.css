@@ -1962,28 +1962,132 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 20px 28px 28px;
+  padding: 24px 32px 20px;
   overflow: auto;
+  container: sg-pane / inline-size;
 }
+/* Narrow: the picture over the list, one column, both the same width so their edges line up. */
 .sg-stage-shell {
   width: 100%;
-  max-width: 960px;
+  max-width: 760px;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 22px;
 }
-/* The picture keeps one size whatever it shows (the graphics, a transition, the color look), and stays put while the list under it scrolls. */
+/* The picture keeps one size whatever it shows (the graphics, a transition, the color look), and stays put while the list scrolls. */
 .style-guide-preview-stage {
   flex: none;
   width: 100%;
-  max-width: 640px;
-  align-self: center;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 12px;
+}
+/* The viewer: a dark well round the picture, what it shows at its top, its description and footage at its foot. */
+.sg-viewer {
+  gap: 0;
+  border: 1px solid #262626;
+  border-radius: 14px;
+  background: #0a0a0a;
+  overflow: hidden;
+}
+.sg-viewer-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px 10px;
+  font-size: 12px;
+}
+.sg-viewer-showing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-muted);
+  font-weight: 500;
+}
+.sg-viewer-tip {
+  flex: none;
+  color: var(--color-dim);
+}
+.sg-viewer-mid {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 24px 12px;
+}
+.sg-viewer-pic {
+  position: relative;
+  width: 100%;
+}
+.sg-viewer-frame {
+  position: relative;
+  z-index: 1;
+}
+/* A soft light in the style's own colours: its preview, blurred and dimmed behind the picture. Still, never moving. */
+.sg-viewer-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(56px) saturate(1.2);
+  opacity: 0.32;
+  transform: scale(1.06);
+  pointer-events: none;
+  user-select: none;
+}
+.sg-viewer-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px 12px;
+}
+.sg-stage-side {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* Wide: the picture on the left, large, and the list beside it, which scrolls on its own. */
+@container sg-pane (min-width: 940px) {
+  .sg-stage-shell.has-list {
+    max-width: 1560px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: 36px;
+    row-gap: 12px;
+  }
+  .sg-stage-shell.has-list > .style-guide-preview-stage {
+    grid-column: 1;
+    grid-row: 1;
+    min-height: 0;
+  }
+  /* In the wide layout the viewer fills its column's height, and the picture is as large as fits both ways. */
+  .sg-stage-shell.has-list .sg-viewer-mid {
+    flex: 1;
+    min-height: 0;
+    padding: 8px 40px;
+    container-type: size;
+  }
+  .sg-stage-shell.has-list .sg-viewer-pic {
+    width: min(100cqw, 100cqh * 16 / 9);
+  }
+  .sg-stage-shell.has-list > .sg-stage-side {
+    grid-column: 2;
+    grid-row: 1;
+  }
 }
 .sg-drop-overlay {
   position: absolute;
@@ -2120,10 +2224,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 5px 6px 5px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--color-line);
-  background: var(--color-panel);
+  padding: 8px 0 0;
+  border-top: 1px solid #222;
+  background: transparent;
   min-height: 34px;
 }
 .sg-backdrop-status {
@@ -2397,26 +2500,29 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  overflow: hidden;
 }
 /* A long list's little search box sits over it, outside the scroll, so it stays in reach. */
 .sg-stage-search {
   position: relative;
-  align-self: flex-start;
-  margin-bottom: -8px;
+  flex: none;
   color: var(--color-dim);
 }
 .sg-stage-search svg {
   position: absolute;
-  left: 8px;
+  left: 10px;
   top: 50%;
   transform: translateY(-50%);
   pointer-events: none;
 }
 .sg-stage-search input {
-  width: 220px;
-  padding-block: 4px;
-  padding-left: 26px;
+  width: 100%;
+  height: 32px;
+  padding-block: 0;
+  padding-left: 30px;
 }
 .sg-stage-empty {
   margin: 0;
@@ -2430,70 +2536,92 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 22px;
 }
-/* A kind's rows sit under its quiet heading, set as a dropdown's group names are. The heading stays at the list's top
-   while its rows scroll by, so a long list still says which kind is in view. */
+/* A kind's rows sit in one panel under its quiet heading, set as a dropdown's group names are. The heading stays at
+   the list's top while its rows scroll by, so a long list still says which kind is in view. */
 .sg-item-group {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
-.sg-item-group-name {
+.sg-item-group-head {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 2px 0 6px;
-  margin-bottom: -6px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 2px 8px;
   background: #101010;
-  margin-top: 0;
+}
+.sg-item-group-name {
+  margin: 0;
   font-size: 11px;
   font-weight: 500;
   letter-spacing: .06em;
   text-transform: uppercase;
   color: var(--color-dim);
 }
+.sg-item-group-count {
+  font-size: 11px;
+  color: var(--color-dim);
+  opacity: 0.6;
+}
 .sg-item-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--color-line);
-  background: var(--color-panel);
-  transition: border-color 120ms ease, background 120ms ease;
+  padding: 10px 10px 10px 10px;
+  background: transparent;
+  transition: background 120ms ease;
 }
-.sg-item-row:hover,
-.sg-item-row.is-active {
-  border-color: var(--color-muted);
+.sg-item-row + .sg-item-row {
+  border-top: 1px solid var(--color-line);
+}
+.sg-item-row:hover {
   background: var(--color-raised);
+}
+.sg-item-row.is-active {
+  background: var(--color-raised);
+  box-shadow: inset 2px 0 0 var(--color-fg);
 }
 .sg-item-main {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   border: 0;
   background: transparent;
-  padding: 2px;
+  padding: 0;
   color: inherit;
   text-align: left;
   cursor: pointer;
 }
+.sg-item-main:focus-visible {
+  outline: 1px solid var(--color-focus);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+/* Every row leads with the same 16:9 tile, so names line up down the list: a graphic's picture, or play. */
 .sg-item-play {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
+  width: 56px;
+  height: 32px;
+  border-radius: 6px;
   border: 1px solid var(--color-line);
-  background: var(--color-bg);
-  color: var(--color-fg);
+  background: #0c0c0c;
+  color: var(--color-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
   transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.sg-item-row:hover .sg-item-play {
+  color: var(--color-fg);
+  border-color: var(--color-muted);
 }
 .sg-item-row.is-active .sg-item-play {
   border-color: var(--color-fg);
@@ -2502,7 +2630,7 @@
 }
 .sg-sound-wave {
   position: relative;
-  width: 158px;
+  width: 132px;
   height: 28px;
   flex: none;
   margin-left: 8px;
@@ -2566,16 +2694,23 @@
 }
 .sg-item-thumb {
   position: relative;
-  width: 44px;
-  height: 26px;
-  border-radius: 5px;
+  width: 56px;
+  height: 32px;
+  border-radius: 6px;
   border: 1px solid var(--color-line);
-  background: var(--color-bg);
+  background: #0c0c0c;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
+  transition: border-color 120ms ease;
+}
+.sg-item-row:hover .sg-item-thumb {
+  border-color: var(--color-muted);
+}
+.sg-item-row.is-active .sg-item-thumb {
+  border-color: var(--color-fg);
 }
 .sg-item-thumb.is-alpha {
   background-color: #1c1c1c;
@@ -2599,12 +2734,12 @@
 }
 .sg-item-thumb-badge {
   position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 13px;
-  height: 13px;
+  right: 3px;
+  bottom: 3px;
+  width: 15px;
+  height: 15px;
   border-radius: 999px;
-  background: rgba(10, 10, 10, 0.72);
+  background: rgba(10, 10, 10, 0.78);
   color: var(--color-fg);
   display: inline-flex;
   align-items: center;
@@ -2699,16 +2834,42 @@
   align-items: center;
   justify-content: center;
 }
+.sg-item-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .sg-item-title-line {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 .sg-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
   color: var(--color-fg);
+}
+.sg-item-title-line .style-guide-default-badge {
+  font-size: 10.5px;
+  line-height: 14px;
+  padding: 0 6px;
+  color: var(--color-muted);
+}
+/* A row's facts read as one quiet line, kind · length · sound, not a row of boxes. */
+.sg-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--color-dim);
 }
 .sg-meta-chip {
   display: inline-flex;
@@ -2721,10 +2882,39 @@
   color: var(--color-muted);
   font-size: 11px;
 }
-.sg-item-rule {
-  font-size: 12px;
+.sg-item-meta .sg-meta-chip {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
   color: var(--color-dim);
+  font-size: 11.5px;
+}
+.sg-item-meta .sg-meta-chip + .sg-meta-chip::before {
+  content: "·";
+  margin: 0 3px 0 2px;
+  opacity: 0.7;
+}
+.sg-item-rule {
   margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+/* The row playing in the picture says all of its use. */
+.sg-item-row.is-active .sg-item-rule {
+  -webkit-line-clamp: unset;
+  line-clamp: none;
+}
+.sg-item-rule.is-detail {
+  margin-top: 0;
+  color: var(--color-dim);
 }
 /* A row's × shows while the pointer or the keyboard is on the row, and always where there is no pointer to rest. */
 .sg-item-actions {
@@ -2744,6 +2934,7 @@
 }
 .sg-stage-hint {
   margin: 0;
+  padding: 0 2px 4px;
   font-size: 12px;
   color: var(--color-dim);
 }
@@ -2976,9 +3167,11 @@
 }
 .style-guide-preview-caption {
   margin: 0;
-  font-size: 12.5px;
-  color: var(--color-dim);
-  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-muted);
+  text-align: left;
+  text-wrap: pretty;
 }
 .style-guide-lightbox {
   background: #101010;

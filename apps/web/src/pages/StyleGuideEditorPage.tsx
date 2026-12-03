@@ -760,6 +760,8 @@ export function StyleGuideEditorPage() {
             player={player}
             onSave={saveStylePart}
             onGuideUpdated={handleGuideUpdated}
+            glowUrl={previewUrl}
+            zoomable={Boolean(previewUrl)}
             graphics={previewUrl ? (
               <button
                 type="button"
