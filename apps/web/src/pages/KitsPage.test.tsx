@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { KitChoices, KitPlan } from "@scarlet/shared";
+import { StyleGuideRecord, type KitChoices, type KitPlan, type ProjectSummary } from "@scarlet/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ const choices: KitChoices = {
     { id: "sk_2", kind: "skill", name: "cuts", selected: true, uses: [] },
     { id: "sk_3", kind: "skill", name: "dialogue-pass", selected: false, uses: [] },
     { id: "sg_1", kind: "style", name: "neon", selected: true, uses: [], fonts: ["Gotham"] },
+    { id: "tp_1", kind: "transition", name: "Stepped wipe", selected: true, uses: [] },
     { id: "lut_1", kind: "lut", name: "Teal", selected: true, uses: [] },
   ],
   preferences: [{ key: "talkingToYou", selected: true }, { key: "checkIn", selected: false }],
@@ -39,7 +40,12 @@ let el: HTMLDivElement, root: Root;
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-  vi.spyOn(api, "styleGuides").mockResolvedValue({ styleGuides: [] });
+  vi.spyOn(api, "styleGuides").mockResolvedValue({ styleGuides: [StyleGuideRecord.parse({ id: "sg_1", name: "neon", preview: { updatedAt: "2026-12-01T00:00:00.000Z", width: 640, height: 360 } })] });
+  vi.spyOn(api, "styleGuidePreviewUrl").mockImplementation(id => `http://engine/styles/${id}`);
+  vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `http://engine/transitions/${id}`);
+  vi.spyOn(api, "luts").mockResolvedValue({ luts: [{ id: "lut_1", name: "Teal", fileName: "teal.cube", path: "teal.cube", createdAt: "" }] });
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [{ poster: { mediaId: "med_1", time: 2 } } as ProjectSummary] });
+  vi.spyOn(api, "frameUrl").mockImplementation((id, _t, _w, lut) => `http://engine/media/${id}?lut=${lut}`);
   vi.spyOn(api, "kitChoices").mockResolvedValue(choices);
   el = document.createElement("div");
   document.body.append(el);
@@ -56,31 +62,48 @@ const button = (name: string, within: ParentNode = document) =>
   [...within.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent)!.trim() === name)!;
 const press = (target: HTMLElement) => act(async () => target.click());
 const box = (name: string) => (document.querySelector("dialog") ?? document).querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${name}"]`)!;
-const row = (name: string) => box(name).closest("li")!;
 const select = (name: string) => document.querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${name}"]`)!;
 const openKit = async () => {
   vi.spyOn(desktop, "pickFile").mockResolvedValue("/kits/Matt.scarlet-kit");
   vi.spyOn(api, "inspectKit").mockResolvedValue(plan);
-  await press(button("Open a kit…"));
+  await press(button("Open it…"));
 };
 
-it("saves the editor's own items, with what they use, where they choose", async () => {
+it("says what goes in the kit, and saves it as named in the Save window", async () => {
   const url = vi.spyOn(api, "kitUrl").mockReturnValue("http://engine/api/kits/export");
   vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 4, path: "/out/Mine.scarlet-kit" });
   const finish = vi.spyOn(desktop, "finishVideoExport").mockResolvedValue("/out/Mine.scarlet-kit");
-  expect([...el.querySelectorAll<HTMLInputElement>("input:checked")].map(i => i.ariaLabel ?? i.getAttribute("aria-label")))
-    .toEqual(["/talking-head", "/cuts", "@neon", "Teal", "Talking to you"]);
-  expect(row("/talking-head").textContent).toContain("files on this computer");
-  expect(row("@neon").textContent).toContain("Gotham");
-  // Taken out, a skill that another chosen one uses still goes, and says why.
-  await press(box("/cuts"));
-  expect(box("/cuts").checked).toBe(true);
-  expect(row("/cuts").textContent).toContain("Used by /talking-head");
-  await press(box("Teal"));
+  expect(el.textContent).toContain("3 looks, 2 skills and 1 preference");
+  expect(el.querySelector("input")).toBeNull();
   await press(button("Save kit…"));
-  expect(url).toHaveBeenCalledWith({ name: expect.any(String), items: ["sk_1", "sk_2", "sg_1"], preferences: ["talkingToYou"] });
+  expect(url).toHaveBeenCalledWith({ name: "Mine", items: ["sk_1", "sk_2", "sg_1", "tp_1", "lut_1"], preferences: ["talkingToYou"] });
   expect(finish).toHaveBeenCalledWith(4, "http://engine/api/kits/export");
   expect(el.textContent).toContain("Saved Mine.scarlet-kit");
+  // What couldn't go with it, before it is sent on.
+  expect(el.textContent).toContain("Gotham");
+  expect(el.textContent).toContain("files on this computer that /talking-head mentions");
+});
+
+it("shows each look as it looks: the style's preview, the transition's video and the LUT on the editor's footage", async () => {
+  const pictures = () => [...el.querySelectorAll("img, video")].map(p => p.getAttribute("src"));
+  expect(pictures()).toEqual([expect.stringContaining("sg_1"), expect.stringContaining("tp_1"), expect.stringMatching(/med_1.*teal\.cube/)]);
+  await press(button("Change"));
+  await press(box("Teal"));
+  expect(pictures()).toHaveLength(2);
+});
+
+it("lets the editor change what goes in, and keeps what a chosen item uses", async () => {
+  await press(button("Change"));
+  await press(box("/cuts"));
+  expect(box("/cuts").checked).toBe(true);
+  expect(box("/cuts").closest("li")!.textContent).toContain("Used by /talking-head");
+  await press(box("/talking-head"));
+  expect(box("/cuts").checked).toBe(false);
+  await press(box("Talking to you"));
+  expect(el.textContent).toContain("3 looks");
+  expect(el.textContent).not.toContain("1 preference");
+  await press(button("Done"));
+  expect(el.querySelector("input")).toBeNull();
 });
 
 it("shows what a kit changes before anything does, and keeps both unless told otherwise", async () => {
@@ -129,7 +152,7 @@ it("shows both versions of a conflict side by side", async () => {
 it("says why a kit couldn't be opened or brought in", async () => {
   vi.spyOn(desktop, "pickFile").mockResolvedValue("/x.zip");
   vi.spyOn(api, "inspectKit").mockRejectedValueOnce(new Error("That file isn’t a kit Scarlet can read."));
-  await press(button("Open a kit…"));
+  await press(button("Open it…"));
   expect(el.querySelector('[role="alert"]')!.textContent).toContain("isn’t a kit");
   await openKit();
   vi.spyOn(api, "importKit").mockRejectedValue(new Error("That kit changed since you opened it."));
