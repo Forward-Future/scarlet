@@ -439,8 +439,6 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   position: absolute; inset: var(--ruler-height) 0 0; display: flex; flex-direction: column; overflow: hidden;
   border-radius: 7px; background: #1c1c1c; pointer-events: none; isolation: isolate;
 }
-.timeline-media { display: flex; flex-direction: column; width: 100%; height: 100%; transform-origin: left center; }
-.timeline-media + .timeline-media { position:absolute; inset:0; }
 .timeline-filmstrip { flex: 1 1 auto; min-height: 0; display: grid; grid-auto-flow: column; grid-template-rows: minmax(0, 1fr); grid-auto-columns: minmax(0, 1fr); overflow: hidden; }
 .timeline-waveform { flex: 0 0 var(--wave-height); min-height: 0; width: 100%; color: rgb(255 255 255 / 65%); background: #171717; }
 .timeline-waveform > svg { display: block; }
@@ -455,7 +453,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 }
 /* While the picture loads, its frame slots wait under the same two glows as the ripple, stretched to the lane's height
    and started at the same point (--wave-phase), so one wave crosses both lanes whichever finishes first. */
-.timeline-filmstrip { position: relative; }
+.timeline-filmstrip { position: relative; isolation: isolate; }
 .filmstrip-wait {
   position: absolute; inset: 0; z-index: 1; pointer-events: none; opacity: 0; transition: opacity .3s ease;
   background: repeating-linear-gradient(90deg, var(--color-raised) 0 calc(100% / var(--frames, 1) - 1px), transparent 0 calc(100% / var(--frames, 1)));
@@ -526,6 +524,13 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-sheet-cell > span { flex: none; position: relative; overflow: hidden; }
 .timeline-sheet-cell img { position: absolute; top: 0; max-width: none; object-fit: fill; }
 .timeline-filmstrip:not(.is-loading) img[data-loaded] { opacity: 1; }
+/* While the timeline zooms, the pictures it has move with it on a canvas under the slots, which step aside. Where it stops
+   they come back over it, and the new stretch's own pictures fade in as they land. */
+.timeline-filmstrip > canvas { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; }
+.timeline-filmstrip.is-backed > div { background: transparent; }
+.timeline-filmstrip > div:not(.filmstrip-held, .filmstrip-wait) { transition: opacity .2s ease; }
+.timeline-filmstrip.is-moving > div { opacity: 0; transition: none; }
+.timeline-filmstrip.is-backed.is-arriving img { transition-delay: 0s; }
 /* A rebuilt lane keeps the stills it replaced over its slots until its own land, then fades them out as those fade in. */
 .filmstrip-held {
   position: absolute; inset: 0; z-index: 1; pointer-events: none;

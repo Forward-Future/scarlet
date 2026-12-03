@@ -16,10 +16,12 @@ function matchesWheelMod(event: WheelEvent, mod: WheelZoomBinding | WheelPanBind
 interface TimeWindow { from: number; span: number }
 
 interface ZoomFrame {
+  /** What the timeline shows now. */
   view: TimeWindow;
+  /** The stretch whose pictures and sound it loads: where a zoom is going, or where a gesture last rested. */
   samples: TimeWindow;
+  /** Where a zoom on its way is going. */
   target?: TimeWindow;
-  blend?: number;
 }
 
 /** How far off the middle the playhead stays after each doubling of a zoom in on it. */
@@ -97,9 +99,8 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
       if (current.target || current.samples !== origin) settle();
       return;
     }
-    const samples = current.target && (current.blend ?? 0) >= 0.5 ? current.target : current.samples;
     if (mode === "gesture") {
-      paint({ view: next, samples });
+      paint({ view: next, samples: current.samples });
       timer.current = window.setTimeout(settle, 140);
       return;
     }
@@ -112,7 +113,7 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
     const ratio = next.span / origin.span;
     const duration = Math.min(480, 240 + 32 * Math.abs(Math.log2(ratio)));
     const began = performance.now();
-    paint({ view: origin, samples, target: next, blend: 0 });
+    paint({ view: origin, samples: next, target: next });
     function tick(now: number) {
       const t = clamp((now - began) / duration, 0, 1);
       if (t === 1) {
@@ -120,12 +121,13 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
         settle();
         return;
       }
-      const blend = t * t * (3 - 2 * t);
-      const span = origin.span * ratio ** blend;
+      // It moves at once and slows into place, so pressing again on the way carries on instead of starting over.
+      const progress = 1 - (1 - t) ** 3;
+      const span = origin.span * ratio ** progress;
       // At every scale, keep the zoom anchor in the same place on the ruler.
-      const travel = ratio === 1 ? blend : (span - origin.span) / (next.span - origin.span);
+      const travel = ratio === 1 ? progress : (span - origin.span) / (next.span - origin.span);
       const from = origin.from + (next.from - origin.from) * travel;
-      paint({ view: { from, span }, samples, target: next, blend });
+      paint({ view: { from, span }, samples: next, target: next });
       animation.current = requestAnimationFrame(tick);
     }
     animation.current = requestAnimationFrame(tick);

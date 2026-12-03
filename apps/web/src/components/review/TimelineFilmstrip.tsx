@@ -5,6 +5,7 @@ import { TimelineWaveform, type WaveformMedia } from "./TimelineWaveform";
 import { QueuedImg, useStillTurn } from "./QueuedImg";
 import { timelineFrameUrl } from "./thumbs";
 import { useArrival, useLaneHold, wavePhase } from "./laneLoading";
+import { drawStrips, fillSlots, keepStrip, type ShownStrip } from "./shownStills";
 
 export type FrameAt = (time: number, exact?: boolean) => string | undefined;
 
@@ -46,7 +47,9 @@ export interface HeldStills { subject: string; built: string; view: string; cell
  * hands on whatever it shows, its own stills and the held ones in the slots its own haven't reached: a pass saves a new
  * cut every few seconds, and on 2026-11-21 no lane finished before the next replaced it, so the timeline stayed empty.
  */
-interface Carry { subject: string; built: string; start: number; duration: number; held: RefObject<HeldStills | undefined> }
+interface Carry { subject: string; built: string; start: number; duration: number; held: RefObject<HeldStills | undefined>;
+  /** The strips this footage has shown, which a zoom moves until the new stretch's own pictures land. */
+  strips: RefObject<ShownStrip[]> }
 export const HeldStillsContext = createContext<Carry | null>(null);
 
 /** Stills shown by the timeline this one was built in place of: not a zoom's other window, which shows another stretch. */
@@ -55,8 +58,8 @@ function heldFor(carry: Carry | null, view: string) {
   return carry && held && held.subject === carry.subject && held.built !== carry.built && held.view === view ? held : undefined;
 }
 
-const Filmstrip = memo(function Filmstrip({ start, duration, pictureAspect, frameAt, preview, hold, onLoading }: {
-  start: number; duration: number; pictureAspect: number; frameAt: FrameAt; preview?: PreviewStrip | null;
+const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visibleSpan, pictureAspect, frameAt, preview, hold, onLoading }: {
+  start: number; duration: number; visibleStart: number; visibleSpan: number; pictureAspect: number; frameAt: FrameAt; preview?: PreviewStrip | null;
   /** Keep the stills back a moment while the sound lane is about to land, so both arrive together. */
   hold?: boolean; onLoading?(loading: boolean): void;
 }) {
@@ -155,6 +158,41 @@ const Filmstrip = memo(function Filmstrip({ start, duration, pictureAspect, fram
       carry.held.current = undefined;
     }
   }, [carry, complete, view, held, aligned, ownPictured]);
+  // A zoom shows the strips so far, drawn where the view is now. They stay under this one's slots until its own
+  // pictures have landed: slots that never get one go back to empty, as they would with nothing under them.
+  const backdrop = useRef<HTMLCanvasElement>(null);
+  const [opened] = useState(() => !!carry?.strips.current.length);
+  const backed = opened && (!complete || ownPictured.every(Boolean));
+  const off = visibleStart !== start || visibleSpan !== duration;
+  const moving = off && !!carry?.strips.current.length;
+  useLayoutEffect(() => {
+    const el = backdrop.current, ctx = el?.getContext("2d");
+    if (!carry || !ctx || !carry.strips.current.length || !(moving || opened)) return;
+    const { clientWidth: width, clientHeight: height } = el!;
+    const density = window.devicePixelRatio || 1;
+    const across = Math.round(width * density), down = Math.round(height * density);
+    if (el!.width !== across) el!.width = across;
+    if (el!.height !== down) el!.height = down;
+    ctx.setTransform(density, 0, 0, density, 0, 0);
+    // A new working cut is a little longer or shorter: the whole timeline's strip is still the whole timeline's.
+    drawStrips(ctx, width, height, { from: visibleStart, span: visibleSpan },
+      carry.strips.current.map(s => s.full ? { ...s, from: carry.start, span: carry.duration } : s));
+  }, [carry, visibleStart, visibleSpan, moving, opened]);
+  // After the drawing: what it shows now dissolves into this strip, which only the next zoom moves.
+  useLayoutEffect(() => {
+    if (!carry || off || waiting) return;
+    if (complete && !hasPicture) {
+      carry.strips.current = [];
+      return;
+    }
+    if (!hasPicture) return;
+    const cells = strip.current!.querySelectorAll(":scope > div:not(.filmstrip-wait, .filmstrip-held)");
+    const slots = stills.flatMap(still => Array.from({ length: still.span }, (_, index) => ({ index, frames: still.span }))).map((slot, i) => {
+      const img = ownPictured[i] ? cells[i]?.querySelector("img") : undefined;
+      return img ? { ...slot, img } : undefined;
+    });
+    carry.strips.current = keepStrip(carry.strips.current, { from: start, span: duration, full: view === "full", stills: fillSlots(slots) });
+  }, [carry, off, waiting, complete, hasPicture, stills, ownPictured, start, duration, view]);
   // Once the lane's own stills are shown, the held ones fade out over them, then go.
   useEffect(() => {
     if (!held || !reveal) return;
@@ -163,9 +201,10 @@ const Filmstrip = memo(function Filmstrip({ start, duration, pictureAspect, fram
   }, [held, reveal]);
   // The glow starts at the shared wave's current point, so it moves with the sound lane's ripple.
   const phase = useMemo(() => waiting ? wavePhase() : undefined, [waiting]);
-  return <div ref={strip} className={`timeline-filmstrip${waiting ? " is-loading" : ""}${arriving ? " is-arriving" : ""}`} aria-hidden="true"
+  return <div ref={strip} className={`timeline-filmstrip${waiting ? " is-loading" : ""}${arriving ? " is-arriving" : ""}${backed ? " is-backed" : ""}${moving ? " is-moving" : ""}`} aria-hidden="true"
     style={{ "--frames": Math.max(1, count), "--wave-phase": phase } as CSSProperties}>
-    {drawn && wanted.length > 0 && !held && <div className="filmstrip-wait"><i /></div>}
+    <canvas ref={backdrop} />
+    {drawn && wanted.length > 0 && !held && !opened && <div className="filmstrip-wait"><i /></div>}
     {held && <div ref={overlay} className="filmstrip-held" data-leaving={reveal || undefined} />}
     {stills.map((still, i) => {
       // After a wait the stills fade in from left to right.
@@ -188,7 +227,7 @@ export function MediaLanes({ start, duration, pictureAspect, frameAt, preview, w
   const picture = useCallback((loading: boolean) => report("picture", loading), [report]);
   const sound = useCallback((loading: boolean) => report("sound", loading), [report]);
   return <>
-    <Filmstrip start={start} duration={duration} pictureAspect={pictureAspect} frameAt={frameAt} preview={preview} hold={held === "picture"} onLoading={picture} />
+    <Filmstrip key={`${start}/${duration}`} start={start} duration={duration} visibleStart={visibleStart} visibleSpan={visibleSpan} pictureAspect={pictureAspect} frameAt={frameAt} preview={preview} hold={held === "picture"} onLoading={picture} />
     {waveform && <TimelineWaveform {...waveform} start={start} duration={duration} visibleStart={visibleStart} visibleSpan={visibleSpan}
       hold={held === "sound"} onLoading={sound} />}
   </>;

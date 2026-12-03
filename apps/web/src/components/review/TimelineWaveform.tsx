@@ -128,7 +128,7 @@ export function cachedPeaks(spans: Span[], start: number, end: number) {
   for (const [id, { from, to, track }] of windows) {
     let best: { value: WaveformResponse; density: number } | undefined;
     for (const entry of peakCache.values()) {
-      if (entry.id !== id || entry.track !== track || !entry.value || entry.from > from || entry.to < to) continue;
+      if (entry.id !== id || entry.track !== track || !entry.value || entry.from > from + 1e-6 || entry.to < to - 1e-6) continue;
       const density = entry.points / Math.max(1e-6, entry.to - entry.from);
       if (!best || density > best.density) best = { value: entry.value, density };
     }
@@ -334,30 +334,61 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
       .then(waves => { if (!stale && !preparing) setLoaded({ spans, waves }); });
     return () => { stale = true; };
   }, [spans, shown, preparing, start, duration, mediaPaused]);
+  const settled = loaded?.spans === spans;
+  // A zoom or a scroll is drawn where it is now from the peaks read so far, and so is the stretch it stops on until its
+  // own are in: the bars keep their place and width while the sound moves under them, and only get finer.
+  const moving = visibleStart !== start || visibleSpan !== duration;
+  const drawn = useRef<{ from: number; span: number; scale: number }>(undefined);
   const paths = useMemo(() => {
-    if (!count || loaded?.spans !== spans) return;
-    const { body, clipped } = waveformBars(shown, loaded.waves, start, duration, count);
-    const other = reference.length ? waveformBars(reference, loaded.waves, start, duration, count).body : undefined;
-    const scale = waveformScale(body, other);
-    return waveformPaths(body, scale, clipped);
-  }, [loaded, spans, shown, reference, count, start, duration]);
-  const loading = duration > 0 && shown.length > 0 && loaded?.spans !== spans && !(preparing && mediaPaused);
+    if (!count) return;
+    const last = drawn.current;
+    const step = visibleSpan / count;
+    // Scrolled at one scale, each bar stays on its own moment instead of measuring a new one every frame.
+    const shift = moving && last?.span === visibleSpan && step > 0 ? (((visibleStart - last.from) / step) % 1 + 1) % 1 : 0;
+    const from = visibleStart - shift * step;
+    const across = shift ? count + 1 : count;
+    let here = shown, other = reference, waves = loaded?.waves;
+    if (moving || !settled) {
+      if (preparing) return;
+      const until = visibleStart + visibleSpan;
+      if (moving) {
+        here = audioSpans({ timeline: audioFrom ?? timeline, source, media, original }, visibleStart, until);
+        other = scaleWith && !source ? audioSpans({ timeline: scaleWith, media }, visibleStart, until) : NO_SPANS;
+      }
+      const heard = [...here, ...other].filter(span => Math.min(until, span.end) - Math.max(visibleStart, span.start) > 1e-6);
+      const known = cachedPeaks(heard, visibleStart, until);
+      // A read that failed stays silent, as it was before the move.
+      if (heard.some(span => !known.has(span.id) && !(loaded?.spans.some(s => s.id === span.id) && !loaded.waves.has(span.id)))) return;
+      waves = known;
+    }
+    if (!waves) return;
+    const { body, clipped } = waveformBars(here, waves, from, across * step, across);
+    const against = other.length ? waveformBars(other, waves, from, across * step, across).body : undefined;
+    const fit = waveformScale(body, against);
+    // The height follows the loudest moment in view. On the way it eases, so one leaving the edge doesn't make the rest jump.
+    const scale = moving && last ? last.scale + (fit - last.scale) * .2 : fit;
+    return { ...waveformPaths(body, scale, clipped), scale, shift };
+  }, [loaded, settled, shown, reference, preparing, count, moving, visibleStart, visibleSpan, timeline, audioFrom, source, media, original, scaleWith]);
+  useLayoutEffect(() => {
+    if (!paths) return;
+    const last = drawn.current;
+    const scrolled = moving && last?.span === visibleSpan;
+    drawn.current = { from: scrolled ? last.from : visibleStart, span: visibleSpan, scale: paths.scale };
+  }, [paths, moving, visibleStart, visibleSpan]);
+  const loading = duration > 0 && shown.length > 0 && !settled && !paths && !(preparing && mediaPaused);
   useLayoutEffect(() => onLoading?.(loading), [onLoading, loading]);
   const waiting = loading || !!hold;
   const arriving = useArrival(waiting);
   // Each ripple starts at the shared wave's current point, so it moves with the picture lane's glow.
   const phase = useMemo(() => waiting ? wavePhase() : undefined, [waiting]);
-  // Project the sampled bars through the moving viewport while retaining their on-screen stroke width.
-  const scale = duration > 0 ? visibleSpan / duration : 1;
-  const x = duration > 0 ? (visibleStart - start) / duration * count : 0;
   return <div ref={lane} className={`timeline-waveform${waiting ? " is-loading" : ""}`}
     role={waiting ? "img" : undefined} aria-label={waiting ? "Loading audio waveform" : undefined} aria-hidden={waiting ? undefined : true}>
     {waiting ? <div className="waveform-ripple" style={{ "--wave-phase": phase } as CSSProperties} /> :
       // After a wait the bars grow out of the line the ripple ran along.
-      <svg className={arriving ? "is-arriving" : undefined} width="100%" height="100%" viewBox={`${x} 0 ${(count || 1) * scale} 100`} preserveAspectRatio="none">
-        <path d={paths?.bars} stroke="currentColor" strokeWidth={0.7 * scale} />
-        {paths?.clips && <path className="waveform-clip" d={paths.clips} stroke="var(--color-bad)" strokeWidth={0.7 * scale} />}
-        <line x2={count} y1="50" y2="50" stroke="currentColor" opacity=".25" vectorEffect="non-scaling-stroke" />
+      <svg className={arriving ? "is-arriving" : undefined} width="100%" height="100%" viewBox={`${paths?.shift ?? 0} 0 ${count || 1} 100`} preserveAspectRatio="none">
+        <path d={paths?.bars} stroke="currentColor" strokeWidth={0.7} />
+        {paths?.clips && <path className="waveform-clip" d={paths.clips} stroke="var(--color-bad)" strokeWidth={0.7} />}
+        <line x1={paths?.shift} x2={count + (paths?.shift ?? 0)} y1="50" y2="50" stroke="currentColor" opacity=".25" vectorEffect="non-scaling-stroke" />
       </svg>}
   </div>;
 });
