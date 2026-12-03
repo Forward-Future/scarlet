@@ -3,6 +3,55 @@ import type { DeviceProjects, LinkedDevicesView, ProjectMove } from "@scarlet/sh
 import { errorMessage, IS_DESKTOP, IS_MOCK, localApi, loggedFetch } from "./client";
 import { rememberDevice } from "./deviceScope";
 
+const CACHE_KEY = "scarlet.devices.cache.v1";
+const CACHE_TTL_MS = 5 * 60_000;
+
+interface CachedDevices {
+  view: LinkedDevicesView | null;
+  peers: DeviceProjects[];
+  at: number;
+}
+
+let memoryCache: CachedDevices | null = null;
+const cacheListeners = new Set<() => void>();
+
+function readCache(): CachedDevices {
+  const now = Date.now();
+  if (memoryCache && now - memoryCache.at < CACHE_TTL_MS) return memoryCache;
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CachedDevices>;
+      if (typeof parsed.at === "number" && now - parsed.at < CACHE_TTL_MS) {
+        memoryCache = {
+          view: parsed.view ?? null,
+          peers: Array.isArray(parsed.peers) ? parsed.peers : [],
+          at: parsed.at,
+        };
+        return memoryCache;
+      }
+    }
+  } catch { /* sessionStorage is optional. */ }
+  return { view: null, peers: [], at: 0 };
+}
+
+function writeCache(patch: { view?: LinkedDevicesView | null; peers?: DeviceProjects[] }) {
+  const prev = readCache();
+  const next: CachedDevices = {
+    view: patch.view !== undefined ? patch.view : prev.view,
+    peers: patch.peers !== undefined ? patch.peers : prev.peers,
+    at: Date.now(),
+  };
+  memoryCache = next;
+  try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(next)); } catch { /* sessionStorage is optional. */ }
+  for (const listener of cacheListeners) listener();
+}
+
+export function clearDeviceCache() {
+  memoryCache = null;
+  try { sessionStorage.removeItem(CACHE_KEY); } catch { /* sessionStorage is optional. */ }
+}
+
 export async function deviceCall<T>(path:string, method="GET", body?:unknown):Promise<T> {
   const cx=localApi();
   const r=await loggedFetch(cx.url("/devices"+path), {method, headers:{
@@ -19,42 +68,75 @@ export const devicesAvailable = IS_DESKTOP && !IS_MOCK;
  * list of computers and their projects looks again straight after.
  */
 export async function reconnectDevice(id?: string) {
-  try { return await deviceCall<LinkedDevicesView>("/reconnect", "POST", id ? { id } : {}); }
+  try {
+    const view = await deviceCall<LinkedDevicesView>("/reconnect", "POST", id ? { id } : {});
+    writeCache({ view });
+    return view;
+  }
   finally { window.dispatchEvent(new Event("scarlet:device-change")); }
 }
 
+function isReconnecting(view: LinkedDevicesView | null, peers: DeviceProjects[]): boolean {
+  if (view?.state === "starting" || view?.state === "signingIn") return true;
+  if (view?.peers.some(p => p.status === "reconnecting")) return true;
+  if (peers.some(p => p.status === "reconnecting")) return true;
+  return false;
+}
+
 export function useDeviceList(catalog = false) {
-  const [view,setView]=useState<LinkedDevicesView|null>(null);
-  const [peers,setPeers]=useState<DeviceProjects[]>([]);
+  const initial = devicesAvailable ? readCache() : { view: null, peers: [], at: 0 };
+  const [view,setView]=useState<LinkedDevicesView|null>(initial.view);
+  const [peers,setPeers]=useState<DeviceProjects[]>(catalog ? initial.peers : []);
   const [error,setError]=useState("");
   const [revision,setRevision]=useState(0);
   const refresh=useCallback(()=>setRevision(n=>n+1),[]);
+
+  useEffect(() => {
+    if (!devicesAvailable) return;
+    const sync = () => {
+      const cached = readCache();
+      setView(cached.view);
+      if (catalog) setPeers(cached.peers);
+    };
+    cacheListeners.add(sync);
+    return () => { cacheListeners.delete(sync); };
+  }, [catalog]);
+
+  const fastPoll = isReconnecting(view, peers);
   useEffect(()=>{
     if(!devicesAvailable) return;
     let live=true, busy=false, queued=false;
     async function load() {
-      if (busy) { queued=true; return; }
+      if (busy) { queued = true; return; }
       busy=true;
+      queued=false;
       try {
-        const v=await deviceCall<LinkedDevicesView>("");
+        const viewReq = deviceCall<LinkedDevicesView>("");
+        const projectsReq = catalog
+          ? deviceCall<{devices:DeviceProjects[]}>("/projects?cached=1").catch(() => null)
+          : Promise.resolve(null);
+        const [v, pReply] = await Promise.all([viewReq, projectsReq]);
         if (!live) return;
-        setView(v); v.peers.forEach(rememberDevice);
-        if(catalog) {
-          const p=v.peers.length ? (await deviceCall<{devices:DeviceProjects[]}>("/projects")).devices : [];
-          if(live) setPeers(p);
+        v.peers.forEach(rememberDevice);
+        if (catalog) {
+          const nextPeers = v.peers.length ? (pReply?.devices ?? readCache().peers) : [];
+          writeCache({ view: v, peers: nextPeers });
+        } else {
+          writeCache({ view: v, ...(v.peers.length === 0 ? { peers: [] } : {}) });
         }
         if(live) setError("");
       } catch(e) { if(live) setError(errorMessage(e)); }
       finally {
         busy=false;
-        if (queued && live) { queued=false; void load(); }
+        if (queued && live) { queued = false; void load(); }
       }
     }
     void load();
-    const timer=window.setInterval(load,catalog?8000:5000);
+    const intervalMs = fastPoll ? 1500 : catalog ? 10000 : 5000;
+    const timer=window.setInterval(load, intervalMs);
     window.addEventListener("scarlet:device-change",load);
     return ()=>{ live=false; clearInterval(timer); window.removeEventListener("scarlet:device-change",load); };
-  },[catalog,revision]);
+  },[catalog,revision,fastPoll]);
   return {view,peers,refresh,error};
 }
 export function useProjectMoves(sources: string[], completed:()=>void) {

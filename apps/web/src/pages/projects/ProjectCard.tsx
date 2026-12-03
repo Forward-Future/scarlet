@@ -148,10 +148,11 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
 }) {
   const { items, start, startPaths, dismiss } = useUploader(p.id, p);
   const pending = useImportCount(p.id);
-  const poster = usePoster(p.id, p.offline ? 0 : p.mediaCount, p.offline ? null : p.poster,p.device?.id);
+  const unavailable = !!p.offline || !!p.reconnecting;
+  const poster = usePoster(p.id, unavailable ? 0 : p.mediaCount, unavailable ? null : p.poster,p.device?.id);
   const [drop,setDrop]=useState("");
   async function addRemote(sources:ImportSource[]) {
-    if (!p.device || p.offline) return;
+    if (!p.device || unavailable) return;
     try { setDrop("Adding files…"); await addDeviceFiles(p.device.id,p.id,sources); setDrop(""); refresh?.(); }
     catch(e) { setDrop(errorMessage(e)); }
   }
@@ -172,7 +173,8 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     if (p.device) seedRemoteProjectHint(p.device.id, p.device.name, p);
   }
   const deviceName = here ? p.device?.name ?? here.name : "";
-  const deviceLabel = here ? `${deviceName}${p.offline ? " · Offline" : ""}` : "";
+  const deviceStatus = p.reconnecting ? " · Reconnecting…" : p.offline ? " · Offline" : "";
+  const deviceLabel = here ? `${deviceName}${deviceStatus}` : "";
   const contents = <>
     <div className="project-still">
       {showsPoster ? <>
@@ -188,14 +190,15 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
       {here && <span className="device-pill" title={deviceLabel}>
         <span className="device-pill-name">{deviceName}</span>
-        {p.offline && <span className="device-pill-status"> · Offline</span>}
+        {deviceStatus && <span className="device-pill-status">{deviceStatus}</span>}
       </span>}
       <ProjectActivityLine p={p} />
     </div>
     {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor.
-        While the computer it is on is offline, the project stays listed as it last was, and this says Reconnect instead. */}
+        While Scarlet is reconnecting to that computer, this says Reconnecting…; once confirmed offline, it says Reconnect instead. */}
     <div className="project-review" id={`project-review-${p.id}`}>
-      {p.offline && p.device ? <ReconnectButton device={p.device.id} name={p.device.name} onReconnected={refresh} />
+      {p.reconnecting ? <span className="device-reconnecting" role="status"><i aria-hidden />Reconnecting…</span>
+        : p.offline && p.device ? <ReconnectButton device={p.device.id} name={p.device.name} onReconnected={refresh} />
         : p.pendingChanges > 0
         ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} {p.pendingChanges === 1 ? "needs" : "need"} you</span>
         : <span className="sr-only">Nothing needs you</span>}
@@ -203,17 +206,17 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     <time className="project-date" dateTime={p.updatedAt} title={absTime(p.updatedAt)}>{relTime(p.updatedAt)}</time>
   </>;
   return (
-    <Dropzone onFiles={p.device ? fs=>void addRemote(Array.from(fs)) : start} onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : ""}${selected ? " is-selected" : ""}`}>
+    <Dropzone onFiles={p.device ? fs=>void addRemote(Array.from(fs)) : start} onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : p.reconnecting ? " device-reconnecting-card" : ""}${selected ? " is-selected" : ""}`}>
       <div className="project-entry" {...flip}>
         <label className="project-selector" title={`Select ${p.name} · Shift-click to select a range`}>
           <input ref={checkbox} id={checkboxId} type="checkbox" aria-label={`Select ${p.name}`} checked={selected}
             onChange={e => onSelect((e.nativeEvent as MouseEvent).shiftKey)} />
         </label>
-        {p.offline ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
+        {unavailable ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
           : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`}
               aria-describedby={`project-meta-${p.id}${p.activity?.length ? ` project-activity-${p.id}` : ""} project-review-${p.id}`} onClick={onRowClick}>{contents}</Link>}
-        {!selecting && !p.offline && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
+        {!selecting && !unavailable && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
       </div>
       {drop && <small role="status">{drop}</small>}
       {moving && move && <div className="project-move" role="status">Moving to {homes?.find(d=>d.id===move.destination)?.name ?? "device"} · {move.state==="finishing"?"Finishing…":move.total?Math.floor(100*move.copied/move.total)+"%":"Preparing…"}

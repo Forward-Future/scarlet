@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 2, 2026
 
+- Linked computers now keep persistent connections alive in the background so returning to Projects no longer flashes them as offline, and show Reconnecting… while re-establishing a connection instead of Offline unless the computer is truly unreachable.
 - Opening Scarlet on a project hosted on another computer now shows its last remembered workspace greyed out with a Reconnecting overlay and a Go to Projects button while reconnecting, then opens straight into the live project as soon as that computer connects.
 - Offline computer labels and Reconnect status messages in the Projects list no longer get cut off or crowd the Last edited column.
 - The Projects list now hides the All devices filter and per-project device names unless multiple computers are set up, clears previously linked computers when you sign out, and resets the device filter automatically if a linked computer is removed.

@@ -16,6 +16,7 @@ interface Client {
 const LOCAL_ONLY_WS_EVENTS = new Set<WsEvent["type"]>([
   "youtube.connection.updated",
   "youtube.upload.updated",
+  "devices.updated",
   "host.updated",
   "host.quota_refresh",
   "render.settings.updated",

@@ -131,6 +131,11 @@ function useRemoteReconnect(args: {
       setDetail(undefined);
       return { online: false };
     }
+    if (peer.status === "reconnecting") {
+      setStatus("reconnecting");
+      setDetail(undefined);
+      return { online: false, nextDelayMs: 1500 };
+    }
     if (!peer.online) {
       setStatus("offline");
       setDetail(undefined);

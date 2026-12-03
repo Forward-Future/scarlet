@@ -168,10 +168,21 @@ export function ProjectsPage() {
   const peerDevices = useMemo(() => (devices?.peers ?? []).filter(d => d.id !== devices?.device.id), [devices]);
   const hasMultipleDevices = peerDevices.length > 0;
   const activeFilter = hasMultipleDevices && (filter === "local" || peerDevices.some(d => d.id === filter)) ? filter : "all";
-  const list = useMemo<LibraryProject[]>(()=>hasMultipleDevices && peers.length
-    ? [...localList,...peers.filter(d=>d.id!==devices?.device.id).flatMap(d=>d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:!d.online})))]
-      .sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""))
-    : localList,[localList,peers,hasMultipleDevices,devices?.device.id]);
+  const list = useMemo<LibraryProject[]>(()=>{
+    if (!hasMultipleDevices || !peers.length) return localList;
+    const statusOf = (d: (typeof peers)[number]) => {
+      if (d.status) return d.status;
+      if (d.online) return "online";
+      const fromView = peerDevices.find(p => p.id === d.id)?.status;
+      if (fromView) return fromView;
+      if (devices?.state === "starting" && !devices.error) return "reconnecting";
+      return "offline";
+    };
+    return [...localList,...peers.filter(d=>d.id!==devices?.device.id).flatMap(d=>{
+      const status = statusOf(d);
+      return d.projects.map(p=>({...p,device:{id:d.id,name:d.name},offline:status==="offline",reconnecting:status==="reconnecting"}));
+    })].sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
+  },[localList,peers,hasMultipleDevices,peerDevices,devices?.device.id,devices?.state,devices?.error]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
   const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peers.filter(p=>p.online && p.id !== devices.device.id)] : [];
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);

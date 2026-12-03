@@ -379,6 +379,13 @@ input[type="range"] {
 .device-pill-status { flex: none; white-space: pre; }
 /* A project on a computer that is offline stays listed, dimmed, with Reconnect where its review would be, at full strength. */
 .device-offline .project-link > :not(.project-review) { opacity: .55; }
+/* While Scarlet is reconnecting to that computer, soften the row lightly and show a quiet Reconnecting… status. */
+.device-reconnecting-card .project-link > :not(.project-review) { opacity: .82; }
+.device-reconnecting { display: inline-flex; align-items: center; gap: 6px; color: var(--color-muted); font-size: 12px; white-space: nowrap; }
+.device-reconnecting i { width: 6px; height: 6px; border-radius: 999px; background: var(--color-warn); animation: pulse-dot 1.2s ease-in-out infinite; flex-shrink: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .device-reconnecting i { animation: pulse-dot 2.4s ease-in-out infinite !important; }
+}
 .reconnect { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .reconnect-note { color: var(--color-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .reconnect-note:empty { display: none; }

@@ -111,6 +111,14 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).not.toContain("Now sign in on your other computers");
   });
 
+  it("shows Reconnecting… with no Reconnect button while actively reconnecting to a peer", async () => {
+    await show({ state: "starting", device, peers: [{ ...studio, online: false, status: "reconnecting", projects: 3 }] });
+    expect(text()).toContain("Mac StudioReconnecting…");
+    expect(text()).not.toContain("Mac StudioOffline");
+    expect(button("Reconnect")).toBeUndefined();
+    expect(el.querySelector(".linked-setting-row.is-offline")).toBeNull();
+  });
+
   it("opens sign-in again when Reconnect finds this computer has to sign in", async () => {
     await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: false }] });
     state.reconnected = { state: "signingIn", authURL: "https://login.tailscale.com/a/again", device, peers: [{ ...studio, online: false }] };
