@@ -83,7 +83,7 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
   }, [parkedAt, fps, start, end, duration, reparked]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, parkedAt]);
   return <div hidden={hidden} className="absolute inset-0">
-    <FramedVideo ref={video} src={url} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
+    <FramedVideo ref={video} src={url} parked={parkedAt !== undefined} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
       onClick={() => player.toggle()} onError={e => recover(e.currentTarget)} onPause={() => { resume.current = false; }}
       onEnded={e => {
         if (parkedAt === undefined && end !== undefined && duration !== undefined && player.endOfWindow(e.currentTarget, end) && end < duration - 0.5 / fps)

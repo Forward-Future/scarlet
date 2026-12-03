@@ -4,7 +4,7 @@ import { parkVideo } from "./parkVideo";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it("decodes silently up to the first frame, pauses there and restores the user's media settings on handoff", async () => {
+it("decodes up to the first frame, pauses there and restores the playback speed on handoff", async () => {
   const video = document.createElement("video");
   video.playbackRate = 1.5;
   vi.spyOn(video, "readyState", "get").mockReturnValue(3);
@@ -16,12 +16,12 @@ it("decodes silently up to the first frame, pauses there and restores the user's
   const stop = parkVideo(video, 4, 30, seek);
   await Promise.resolve();
   expect(play).toHaveBeenCalledOnce();
-  expect([video.muted, video.playbackRate, video.currentTime]).toEqual([true, 1, 3.55]);
+  expect([video.playbackRate, video.currentTime]).toEqual([1, 3.55]);
   video.currentTime = 4;
   frame(450);
   expect(pause).toHaveBeenCalledOnce();
   stop();
-  expect([video.muted, video.playbackRate, video.currentTime]).toEqual([false, 1.5, 4]);
+  expect([video.playbackRate, video.currentTime]).toEqual([1.5, 4]);
 });
 
 it("keeps the queued decoder parked across equivalent cut coordinates", () => {
@@ -56,9 +56,8 @@ it("gives the visible decoder two frames before seeking the side that just playe
   stop();
 });
 
-it("cancels a park before metadata arrives without playing or restoring a different mute setting", () => {
+it("cancels a park before metadata arrives without playing", () => {
   const video = document.createElement("video");
-  video.muted = true;
   const play = vi.spyOn(video, "play");
   const seek = vi.fn();
   const stop = parkVideo(video, 2, 30, seek);
@@ -66,5 +65,4 @@ it("cancels a park before metadata arrives without playing or restoring a differ
   video.dispatchEvent(new Event("loadedmetadata"));
   expect(play).not.toHaveBeenCalled();
   expect(seek).not.toHaveBeenCalled();
-  expect(video.muted).toBe(true);
 });

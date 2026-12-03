@@ -47,6 +47,7 @@ import { failureReason } from "../lib/threads";
 import { editPlaybackRange } from "../lib/editPlaybackRange";
 import { momentRange } from "../lib/editMoments";
 import { editKey } from "../lib/keptEdits";
+import { MuteButton } from "./watch/MuteButton";
 import { MAX_RATE, MIN_RATE, PlaybackSpeed, RATE_STEP, stepPlaybackRate, toggleFastPlaybackRate } from "./watch/PlaybackSpeed";
 import { ImportPreview } from "./watch/ImportPreview";
 import { CutSide, SelectedCutFrame } from "./watch/SelectedCutFrame";
@@ -810,6 +811,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}
           {(source || cut || change || draftVersion) && <div className="monitor-controls">
+            <MuteButton />
             <PlaybackSpeed playable={playable} />
             <button className="btn-icon" onClick={e => { blurOnPointerClick(e); void toggleFullscreen(); }} aria-label={expanded ? "Exit full screen" : "Full screen"} title={expanded ? "Exit full screen" : "Full screen"}>
               <Icon name="fullscreen" size={15} />

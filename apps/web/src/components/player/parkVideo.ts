@@ -3,13 +3,11 @@ import { CUT_DECODER_PREROLL_SECONDS } from "@scarlet/timeline";
 
 export const decoderLeadIn = (target: number) => Math.max(0, target - CUT_DECODER_PREROLL_SECONDS);
 
-/** Decode up to the start of the listen while the standby layer is covered and muted.
+/** Decode up to the start of the listen while the standby layer is covered. `FramedVideo` keeps a parked video muted.
  * Pausing a running decoder at the requested frame keeps that frame ready for handoff. */
 export function parkVideo(video: HTMLVideoElement, target: number, fps: number, seek: (time: number) => void,
   playingSide?: () => HTMLVideoElement | null) {
   const rate = video.playbackRate;
-  const muted = video.muted;
-  video.muted = true;
   let stopped = false;
   let tick = 0;
   let other: HTMLVideoElement | null = null;
@@ -67,6 +65,5 @@ export function parkVideo(video: HTMLVideoElement, target: number, fps: number, 
     cancelAnimationFrame(tick);
     if (!video.paused) video.pause();
     if (video.playbackRate !== rate) video.playbackRate = rate;
-    if (video.muted !== muted) video.muted = muted;
   };
 }

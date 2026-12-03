@@ -361,7 +361,7 @@ function CloseIcon() {
   );
 }
 
-export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions"
+export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions"
   | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 const iconPaths: Record<IconName, ReactNode> = {
@@ -403,6 +403,8 @@ const iconPaths: Record<IconName, ReactNode> = {
   history: <path d="M2 7a6 6 0 1 1 1.5 5M2 3v4h4m2-3v4l2.5 1.5" />,
   clock: <><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></>,
   stack: <path d="m8 2 6 3.5L8 9 2 5.5 8 2Zm-6 7 6 3.5L14 9m-12 3 6 3.5 6-3.5" />,
+  sound: <path d="M2 6v4h2.5L8 13V3L4.5 6zm8.5 0a3 3 0 0 1 0 4m2-6a6 6 0 0 1 0 8" />,
+  "sound-off": <path d="M2 6v4h2.5L8 13V3L4.5 6zm8.75.25 3.5 3.5m0-3.5-3.5 3.5" />,
   audio: <path d="M2 6v4m3-7v10m3-8v6m3-10v14m3-9v4" />,
   image: <><rect x="2" y="2" width="12" height="12" rx="2" /><path d="m3 12 4-4 2 2 2-3 3 4" /><circle cx="5.5" cy="5.5" r=".6" /></>,
   arrow: <path d="M3 8h10m-5-5 5 5-5 5" />,

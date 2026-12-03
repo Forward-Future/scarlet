@@ -196,3 +196,15 @@ it("is the player's video while it is on the page, and toggles on a click", asyn
   await act(async () => root.render(null));
   expect(detach).toHaveBeenCalled();
 });
+
+it("follows the player's mute, and keeps a parked video silent whatever it says", async () => {
+  await show();
+  expect(video().muted).toBe(false);
+  await act(async () => usePlayerStore.getState().setMuted(true));
+  expect(video().muted).toBe(true);
+  await show({ parkedAt: 4 });
+  await act(async () => usePlayerStore.getState().setMuted(false));
+  expect(video().muted).toBe(true);
+  await show();
+  expect(video().muted).toBe(false);
+});
