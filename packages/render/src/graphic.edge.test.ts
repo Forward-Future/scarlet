@@ -3,8 +3,9 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { capturePage, graphicCoverage, graphicOver, hasChrome, renderGraphic, renderGraphicStill, runCapture } from "./index.js";
+import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
 import { resolveFfmpeg } from "./exec.js";
 
 let dir: string;
@@ -152,5 +153,78 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([120, 60]);
     expect(missingFonts).toEqual([]);
     expect(problems).toEqual([]);
+  });
+
+  it("isolates graphic HTML from parent files, file:// URLs, and other loopback HTTP services", async () => {
+    const secretFile = path.join(dir, "top-secret.txt");
+    await fs.writeFile(secretFile, "SCARLET_SECRET_VALUE");
+    const gfxDir = path.join(dir, "isolated-gfx");
+    await fs.mkdir(gfxDir, { recursive: true });
+    await fs.writeFile(path.join(gfxDir, "allowed.txt"), "ALLOWED_ASSET");
+    let localServerHits = 0;
+    const localApi = http.createServer((_req, res) => {
+      localServerHits++;
+      res.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" });
+      res.end("LOCAL_API_SECRET");
+    });
+    await new Promise<void>(resolve => localApi.listen(0, "127.0.0.1", resolve));
+    const apiPort = (localApi.address() as AddressInfo).port;
+    try {
+      const html = path.join(gfxDir, "probe.html");
+      // Draws green ONLY if allowed.txt loaded AND all three isolation probes (file://, ../secret, local HTTP) were blocked.
+      await fs.writeFile(html, `<!doctype html><html><body style="margin:0;width:64px;height:64px;background:#ff0000"><script>
+        window.scarletSeek = async () => {
+          const okOwn = await fetch("allowed.txt").then(r => r.ok ? r.text() : "").catch(() => "");
+          const fileRead = await fetch(${JSON.stringify(pathToFileURL(secretFile).href)}).then(r => r.text()).catch(() => "BLOCKED");
+          const parentRead = await fetch("../top-secret.txt").then(r => r.ok ? r.text() : "BLOCKED").catch(() => "BLOCKED");
+          const localRead = await fetch("http://127.0.0.1:${apiPort}/secret").then(r => r.ok ? r.text() : "BLOCKED").catch(() => "BLOCKED");
+          const safe = okOwn === "ALLOWED_ASSET"
+            && !fileRead.includes("SCARLET_SECRET_VALUE")
+            && !parentRead.includes("SCARLET_SECRET_VALUE")
+            && !localRead.includes("LOCAL_API_SECRET");
+          document.body.style.background = safe ? "#00ff00" : "#ff0000";
+        };
+      </script></body></html>`);
+      const { png } = await renderGraphicStill({ htmlFile: html, width: 64, height: 64, time: 0 });
+      const out = path.join(dir, "isolated-probe.png");
+      await fs.writeFile(out, png);
+      const [r, g, b] = await pixel(out, 32, 32);
+      expect(g).toBeGreaterThan(230);
+      expect(Math.max(r, b)).toBeLessThan(25);
+      expect(localServerHits).toBe(0);
+    } finally {
+      await new Promise<void>(resolve => localApi.close(() => resolve()));
+    }
+  });
+
+  it("blocks private, loopback, Tailscale CGNAT, and file:// targets when publicOnly is enabled", async () => {
+    await expect(capturePage({ url: `${base}/article`, width: 200, height: 100, publicOnly: true })).rejects.toThrow(/ERR_BLOCKED_BY_CLIENT/);
+    await expect(capturePage({ url: "file:///etc/hosts", width: 200, height: 100, publicOnly: true })).rejects.toThrow(/ERR_BLOCKED_BY_CLIENT/);
+    expect(isPublicIp("127.0.0.1")).toBe(false);
+    expect(isPublicIp("100.64.0.1")).toBe(false);
+    expect(isPublicIp("169.254.169.254")).toBe(false);
+    expect(isPublicIp("::1")).toBe(false);
+    expect(isPublicIp("::ffff:127.0.0.1")).toBe(false);
+    expect(isPublicIp("64:ff9b::127.0.0.1")).toBe(false);
+    expect(isPublicIp("2002:7f00:1::1")).toBe(false);
+    expect(isPublicIp("93.184.216.34")).toBe(true);
+    expect(isPublicIp("2606:2800:220:1:248:1893:25c8:1946")).toBe(true);
+
+    const proxy = await startPublicWebProxy();
+    try {
+      for (const blockedUrl of [`${base}/article`, "http://100.64.0.1:43872/hello", "http://169.254.169.254/latest/meta-data/"]) {
+        const status = await new Promise<number>((resolve, reject) => {
+          const req = http.request({ host: "127.0.0.1", port: proxy.port, method: "GET", path: blockedUrl }, res => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          });
+          req.on("error", reject);
+          req.end();
+        });
+        expect(status, blockedUrl).toBe(403);
+      }
+    } finally {
+      await proxy.close();
+    }
   });
 });

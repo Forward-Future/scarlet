@@ -97,6 +97,8 @@ export function mappedTokens(value: string, ids: Record<string,string>) {
   return value.replace(/[a-zA-Z0-9_-]+/g, word => Object.hasOwn(ids, word) ? ids[word]! : word);
 }
 
+const IDLE_TASK_STATES = new Set(["waiting_for_user", "done", "failed", "cancelled"]);
+
 export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
   const id = ids[m.project] ?? m.project;
   if (!m.rows.projects || m.rows.projects.length !== 1 || m.rows.projects[0]!.id !== m.project || m.rows.projects[0]!.deleted_at)
@@ -104,6 +106,7 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
   const tasks = new Set(m.rows.tasks?.map(r => r.id));
   const media = new Set(m.rows.media?.map(r => r.id));
   const mapped = (v: string) => mappedTokens(v, ids);
+  const projectDir = `projects/${m.project}`;
   function portable(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(portable);
     if (value && typeof value === "object") {
@@ -111,15 +114,22 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
       const result = Object.fromEntries(Object.entries(obj).map(([k,v]) => [mapped(k), portable(v)]));
       if (obj.storage === "linked" && typeof obj.path === "string") {
         const name = m.external[obj.path];
-        if (!name) throw new Error("Linked footage was not included.");
+        if (!name || basename(name) !== name) throw new Error("Linked footage was not included.");
+        relativeFile(name);
         result.path = mapped(name); delete result.storage;
       }
       return result;
     }
     if (typeof value !== "string") return value;
-    if (Object.hasOwn(m.external, value)) return mapped(m.external[value]!);
+    if (Object.hasOwn(m.external, value)) {
+      const name = m.external[value]!;
+      if (basename(name) !== name) throw new Error("Invalid linked footage filename.");
+      relativeFile(name);
+      return mapped(name);
+    }
     for (const slash of ["/","\\"]) if (value.startsWith(m.sourceRoot + slash)) {
       const rel = relativeFile(value.slice(m.sourceRoot.length + 1).split(slash).join("/"));
+      if (rel !== projectDir && !rel.startsWith(projectDir + "/")) throw new Error("A project record points outside its own folder.");
       return join(ctx.paths.root, mapped(rel));
     }
     return mapped(value);
@@ -134,6 +144,18 @@ export function installRows(ctx: Ctx, m: Manifest, ids: Record<string,string>) {
       if (Object.keys(row).length !== cols.length || !cols.every(c => Object.hasOwn(row,c))) throw new Error("The devices use different project formats. Update Scarlet on both.");
       if ("project_id" in row && row.project_id !== m.project || "task_id" in row && !tasks.has(row.task_id) ||
         "media_id" in row && !media.has(row.media_id)) throw new Error("This record belongs to a different project.");
+      if (table === "tasks") {
+        if (typeof row.state !== "string" || !IDLE_TASK_STATES.has(row.state)) {
+          throw new Error("Cannot move a project with active or queued tasks.");
+        }
+        if (typeof row.json === "string") {
+          let parsed: { state?: unknown };
+          try { parsed = JSON.parse(row.json) as { state?: unknown }; } catch { throw new Error("Invalid task record."); }
+          if (typeof parsed?.state === "string" && !IDLE_TASK_STATES.has(parsed.state)) {
+            throw new Error("Cannot move a project with active or queued tasks.");
+          }
+        }
+      }
       insert.run(...cols.map(c => {
         const v = row[c];
         if (["ingest_pid","worker_pid","worker_seen_at","host_id"].includes(c)) return null;

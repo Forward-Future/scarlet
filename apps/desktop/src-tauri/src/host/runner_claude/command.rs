@@ -18,6 +18,19 @@ pub const CLAUDE_WORKSPACE_TOOLS: [&str; 8] = ["Bash", "Read", "Write", "Edit", 
 /// looks it up. Without it every definition is sent on every turn and a description is cut at 4,096 characters
 /// (`CLAUDE_TOOL_SEARCH` in the TypeScript runner says more).
 pub const CLAUDE_TOOL_SEARCH: &str = "ToolSearch";
+/// Credential stores and Scarlet's own data directories that a sandboxed shell must never read.
+pub const CLAUDE_SENSITIVE_DENY_READ: [&str; 10] = [
+    "~/.ssh",
+    "~/.aws",
+    "~/.gnupg",
+    "~/.kube",
+    "~/.codex",
+    "~/.config/gh",
+    "~/.netrc",
+    "~/.npmrc",
+    "~/Library/Application Support/com.forwardfuture.scarlet/data",
+    "~/.local/share/com.forwardfuture.scarlet/data",
+];
 
 /// MCP config JSON for Claude Code (`--mcp-config`).
 pub fn mcp_config_json(mcp: &McpSpec) -> String {
@@ -160,16 +173,19 @@ pub fn build_claude_command(model: Option<&str>, effort: Option<&str>, service_t
     }
     // A request's shell runs in Claude Code's sandbox, writing only in the task folder; it reaches any web address
     // (`WebFetch(domain:*)` opens the sandbox's proxy to every host) and reads nothing outside the task folder but the
-    // programs its launchers point at. The control files, which hold Scarlet's token, are closed to every tool.
-    // Insisting on the sandbox (`failIfUnavailable`) failed every run on a machine where it can't start, so where it
-    // can't, the run goes on without it.
+    // programs its launchers point at. The control files (which hold Scarlet's token) and local credential stores are
+    // closed to every tool. When the shell is enabled, `failIfUnavailable` refuses to fall back silently to an
+    // unsandboxed shell (the runner falls back to no-shell mode instead).
     let mut settings = json!({ "sandbox": { "enabled": true, "allowUnsandboxedCommands": false } });
     if let Some(ws) = workspace {
         let control = tmp_dir.to_string_lossy().replace('\\', "/");
         settings["sandbox"]["autoAllowBashIfSandboxed"] = json!(true);
+        settings["sandbox"]["failIfUnavailable"] = json!(true);
         // A shell's `curl` was refused every host until the sandbox's own list named them all (2026-11-21).
         settings["sandbox"]["network"] = json!({ "allowedDomains": ["*"] });
-        settings["sandbox"]["filesystem"] = json!({ "denyRead": [tmp_dir.to_string_lossy()] });
+        let mut deny_read: Vec<String> = vec![tmp_dir.to_string_lossy().into_owned()];
+        deny_read.extend(CLAUDE_SENSITIVE_DENY_READ.iter().map(|p| (*p).to_string()));
+        settings["sandbox"]["filesystem"] = json!({ "denyRead": deny_read });
         if !ws.read_dirs.is_empty() {
             settings["sandbox"]["filesystem"]["allowRead"] = json!(ws.read_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>());
         }

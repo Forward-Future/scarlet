@@ -408,6 +408,82 @@ export interface PreviewDocumentOptions {
   token: string;
 }
 
+const RAW_TEXT_TAGS = new Set(["script", "style", "title", "textarea", "noscript"]);
+
+/** Find the closing `>` of an HTML opening tag starting at `start` (`<`), respecting quoted attributes. */
+function findTagEnd(html: string, start: number): number {
+  let quote = "";
+  for (let i = start + 1; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Walk top-level HTML tokens while skipping comments (`<!-- ... -->`), declarations (`<!...>`),
+ * quoted attribute values, and raw-text element bodies (`<script>`, `<style>`, `<title>`, etc.)
+ * so spoofed tags inside comments or strings can never bypass CSP injection.
+ */
+function scanHtmlTags(html: string): {
+  firstOpen: Partial<Record<"html" | "head" | "body", { start: number; end: number }>>;
+  lastClose: Partial<Record<"body" | "html", number>>;
+} {
+  const firstOpen: Partial<Record<"html" | "head" | "body", { start: number; end: number }>> = {};
+  const lastClose: Partial<Record<"body" | "html", number>> = {};
+  const lower = html.toLowerCase();
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    if (lower.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end < 0) break;
+      i = end + 3;
+      continue;
+    }
+    if (html[lt + 1] === "!" || html[lt + 1] === "?") {
+      const end = html.indexOf(">", lt + 2);
+      if (end < 0) break;
+      i = end + 1;
+      continue;
+    }
+    const closeMatch = /^<\/([a-z][a-z0-9-]*)\b[^>]*>/i.exec(html.slice(lt));
+    if (closeMatch) {
+      const name = closeMatch[1]!.toLowerCase();
+      if (name === "body" || name === "html") lastClose[name] = lt;
+      i = lt + closeMatch[0].length;
+      continue;
+    }
+    const openMatch = /^<([a-z][a-z0-9-]*)(?=[\s/>])/i.exec(html.slice(lt));
+    if (!openMatch) {
+      i = lt + 1;
+      continue;
+    }
+    const tagEnd = findTagEnd(html, lt);
+    if (tagEnd < 0) break;
+    const name = openMatch[1]!.toLowerCase();
+    if ((name === "html" || name === "head" || name === "body") && !firstOpen[name]) {
+      firstOpen[name] = { start: lt, end: tagEnd };
+    }
+    if (RAW_TEXT_TAGS.has(name) && !html.slice(lt, tagEnd).endsWith("/>")) {
+      const closeRe = new RegExp(`</${name}\\b[^>]*>`, "gi");
+      closeRe.lastIndex = tagEnd;
+      const rawEnd = closeRe.exec(html);
+      i = rawEnd ? rawEnd.index + rawEnd[0].length : html.length;
+    } else {
+      i = tagEnd;
+    }
+  }
+  return { firstOpen, lastClose };
+}
+
 /**
  * Wrap or augment a style guide graphic's HTML document with:
  * - a strict Content-Security-Policy blocking network access inside the sandboxed iframe,
@@ -424,29 +500,27 @@ export function buildGraphicPreviewDocument(opts: PreviewDocumentOptions): strin
     token: opts.token,
   })}</script>`;
 
-  const trimmed = opts.html.trim();
-  const hasHtmlShell = /<html\b/i.test(trimmed) || /<head\b/i.test(trimmed) || /<body\b/i.test(trimmed);
+  const { firstOpen } = scanHtmlTags(opts.html);
+  const hasHtmlShell = Boolean(firstOpen.html || firstOpen.head || firstOpen.body);
   if (!hasHtmlShell) {
     return `<!doctype html><html><head><meta charset="utf-8">${headInject}</head><body>${opts.html}${bodyInject}</body></html>`;
   }
 
   let out = opts.html;
-  if (/<head\b[^>]*>/i.test(out)) {
-    out = out.replace(/<head\b[^>]*>/i, match => `${match}${headInject}`);
-  } else if (/<html\b[^>]*>/i.test(out)) {
-    out = out.replace(/<html\b[^>]*>/i, match => `${match}<head>${headInject}</head>`);
+  if (firstOpen.head) {
+    out = `${out.slice(0, firstOpen.head.end)}${headInject}${out.slice(firstOpen.head.end)}`;
+  } else if (firstOpen.html) {
+    out = `${out.slice(0, firstOpen.html.end)}<head>${headInject}</head>${out.slice(firstOpen.html.end)}`;
   } else {
     out = `<head>${headInject}</head>${out}`;
   }
 
-  const lower = out.toLowerCase();
-  const bodyClose = lower.lastIndexOf("</body>");
-  if (bodyClose >= 0) {
-    out = `${out.slice(0, bodyClose)}${bodyInject}${out.slice(bodyClose)}`;
+  const { lastClose } = scanHtmlTags(out);
+  const insertAt = lastClose.body ?? lastClose.html;
+  if (insertAt !== undefined) {
+    out = `${out.slice(0, insertAt)}${bodyInject}${out.slice(insertAt)}`;
   } else {
-    const htmlClose = lower.lastIndexOf("</html>");
-    if (htmlClose >= 0) out = `${out.slice(0, htmlClose)}${bodyInject}${out.slice(htmlClose)}`;
-    else out = `${out}${bodyInject}`;
+    out = `${out}${bodyInject}`;
   }
   return out;
 }

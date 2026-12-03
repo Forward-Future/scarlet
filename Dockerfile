@@ -19,6 +19,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=build /out/server ./server
 COPY --from=build /app/skills ./skills
+RUN mkdir -p /data && chown -R node:node /app /data
 ENV SCARLET_DATA=/data \
     SCARLET_HOST=0.0.0.0 \
     SCARLET_PORT=4000 \
@@ -26,4 +27,5 @@ ENV SCARLET_DATA=/data \
     NODE_ENV=production
 VOLUME ["/data"]
 EXPOSE 4000
+USER node
 CMD ["node", "server/dist/cli.js"]

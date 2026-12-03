@@ -35,6 +35,7 @@ import {
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
 import { isImagePath } from "./probe.js";
+import { isAllowedPublicRequestUrl, startPublicWebProxy } from "./publicWebProxy.js";
 
 export { ChromeNotFound, chromeCandidates, findChrome, hasChrome, pdfPageCount, pdfPages, renderPdfDocument, type GraphicPageOptions };
 
@@ -355,7 +356,14 @@ const OPAQUE_ROOT = String.raw`(() => {
 })()`;
 
 function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, signal?: AbortSignal): Promise<CdpPage> {
-  return openPage(browser, url, size, signal, { beforeNavigateScript: GRAPHIC_CLOCK_GUARD });
+  const allowedOrigin = new URL(url).origin;
+  return openPage(browser, url, size, signal, {
+    beforeNavigateScript: GRAPHIC_CLOCK_GUARD,
+    allowRequest: reqUrl => {
+      if (reqUrl === "about:blank" || reqUrl.startsWith("data:") || reqUrl.startsWith("blob:")) return true;
+      try { return new URL(reqUrl).origin === allowedOrigin; } catch { return false; }
+    },
+  });
 }
 
 async function prepare(browser: Browser, page: CdpPage) {
@@ -739,6 +747,8 @@ export interface PageCaptureOptions {
   /** The whole page down to its end, up to `maxHeight`, instead of the window alone. */
   fullPage?: boolean;
   maxHeight?: number;
+  /** Enforce public-internet-only routing via a DNS-pinning proxy and block all private/loopback/file requests. */
+  publicOnly?: boolean;
   chromePath?: string;
   signal?: AbortSignal;
 }
@@ -772,20 +782,31 @@ const PAGE_FACTS = String.raw`(() => {
  * page gets a moment after it loads for what it draws late (fonts, embeds), and keeps its own background.
  */
 export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture> {
-  return inBrowser(opts, async browser => {
-    const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale: 1 }, opts.signal)
-      .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
-    await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
-    await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
-    const facts = await evaluate<{ title: string; url: string; text: string; height: number;
-      headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
-    const height = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
-    const { data } = await browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!opts.fullPage,
-      clip: { x: 0, y: 0, width: opts.width, height, scale: 1 } }, page.sessionId) as { data: string };
-    const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
-      left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
-    return { png: Buffer.from(data, "base64"), title: facts.title, url: facts.url, text: facts.text, width: opts.width, height, headings };
-  });
+  const proxy = opts.publicOnly ? await startPublicWebProxy() : undefined;
+  const allowRequest = opts.publicOnly
+    ? isAllowedPublicRequestUrl
+    : (reqUrl: string) => reqUrl === "about:blank" || /^(https?|data|blob):/i.test(reqUrl);
+  try {
+    return await inBrowser({
+      ...opts,
+      ...(proxy && { extraArgs: [`--proxy-server=${proxy.url}`, "--proxy-bypass-list=<-loopback>"] }),
+    }, async browser => {
+      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale: 1 }, opts.signal, { allowRequest })
+        .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
+      await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
+      await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
+      const facts = await evaluate<{ title: string; url: string; text: string; height: number;
+        headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
+      const height = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
+      const { data } = await browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!opts.fullPage,
+        clip: { x: 0, y: 0, width: opts.width, height, scale: 1 } }, page.sessionId) as { data: string };
+      const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
+        left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
+      return { png: Buffer.from(data, "base64"), title: facts.title, url: facts.url, text: facts.text, width: opts.width, height, headings };
+    });
+  } finally {
+    await proxy?.close();
+  }
 }
 
 /** Where the drawn part of each frame is, as fractions of the frame: the box around its pixels that aren't transparent. */

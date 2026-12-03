@@ -182,6 +182,23 @@ func TestLogin(t *testing.T) {
 	}
 }
 
+// Non-loopback coordination server URLs are rejected so env injection cannot redirect a user's tailnet identity.
+func TestControlURLMustBeLoopback(t *testing.T) {
+	for _, ok := range []string{"", "http://127.0.0.1:12345", "http://[::1]:12345", "https://localhost:8443"} {
+		if err := validateControlURL(ok); err != nil {
+			t.Fatalf("expected %q to be allowed, got %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"https://evil.example", "http://100.64.0.1:8080", "file:///etc/passwd", "not-a-url"} {
+		if err := validateControlURL(bad); err == nil {
+			t.Fatalf("expected %q to be rejected", bad)
+		}
+	}
+	if _, err := Start(Config{Dir: t.TempDir(), Hostname: "scarlet-test", Token: strings.Repeat("t", 32), Forward: "127.0.0.1:1", ControlURL: "https://evil.example"}); err == nil {
+		t.Fatal("Start accepted non-loopback ControlURL")
+	}
+}
+
 // go test -run TestServe -timeout 0 -args -serve <file>: a coordination server for checking Scarlet by hand.
 func TestServe(t *testing.T) {
 	if *serve == "" {

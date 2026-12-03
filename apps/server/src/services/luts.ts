@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
-import { lutProblem } from "@scarlet/render";
+import { fileInDirectory, lutProblem } from "@scarlet/render";
 import { SavedLut } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -16,7 +16,21 @@ import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
 
 export const MAX_LUT_BYTES = 64 * 1024 * 1024;
+const ALLOWED_LUT_EXT = new Set([".cube", ".3dl"]);
 const LUT_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+/** Check that a LUT's id and filename stay a regular .cube/.3dl file and can never collide with index.json or escape the folder. */
+export function isValidLutFilename(id: string, filename: string): boolean {
+  if (!LUT_ID_RE.test(id) || id.toLowerCase() === "index") return false;
+  if (basename(filename) !== filename) return false;
+  const ext = extname(filename);
+  return ALLOWED_LUT_EXT.has(ext.toLowerCase()) && filename === `${id}${ext}`;
+}
+
+function lutFile(ctx: Pick<Ctx, "paths">, lut: Pick<SavedLut, "id" | "path">): string | undefined {
+  if (!isValidLutFilename(lut.id, lut.path)) return undefined;
+  return fileInDirectory(ctx.paths.luts, lut.path);
+}
 
 const manifestPath = (ctx: Pick<Ctx, "paths">) => join(ctx.paths.luts, "index.json");
 
@@ -28,7 +42,7 @@ export function listLuts(ctx: Pick<Ctx, "paths">): SavedLut[] {
     if (!Array.isArray(raw)) return [];
     return raw.flatMap(item => {
       const parsed = SavedLut.safeParse(item);
-      return parsed.success && existsSync(join(ctx.paths.luts, parsed.data.path)) ? [parsed.data] : [];
+      return parsed.success && lutFile(ctx, parsed.data) ? [parsed.data] : [];
     });
   } catch {
     return [];
@@ -62,7 +76,10 @@ export async function importLut(ctx: Pick<Ctx, "paths" | "log">, input: { filena
   const problem = lutProblem(input.text, extension);
   if (problem) throw badRequest("bad_lut", problem);
   const name = (input.name?.trim() || friendlyName(input.filename)).slice(0, 120);
-  const same = listLuts(ctx).find(l => l.name === name && readFileSync(join(ctx.paths.luts, l.path), "utf8") === input.text);
+  const same = listLuts(ctx).find(l => {
+    const file = lutFile(ctx, l);
+    return l.name === name && !!file && readFileSync(file, "utf8") === input.text;
+  });
   if (same) return same;
   mkdirSync(ctx.paths.luts, { recursive: true, mode: 0o700 });
   const id = newId("lut");
@@ -84,14 +101,16 @@ export async function importLut(ctx: Pick<Ctx, "paths" | "log">, input: { filena
 }
 
 export async function deleteLut(ctx: Pick<Ctx, "paths" | "log">, lutId: string): Promise<void> {
-  const existing = LUT_ID_RE.test(lutId) ? listLuts(ctx).find(l => l.id === lutId) : undefined;
-  if (!existing) throw notFound("LUT");
-  await rm(join(ctx.paths.luts, existing.path), { force: true });
+  const existing = LUT_ID_RE.test(lutId) && lutId.toLowerCase() !== "index" ? listLuts(ctx).find(l => l.id === lutId) : undefined;
+  const file = existing && lutFile(ctx, existing);
+  if (!existing || !file) throw notFound("LUT");
+  await rm(file, { force: true });
   await updateManifest(ctx, luts => luts.filter(l => l.id !== lutId));
   ctx.log(`[luts] deleted ${lutId}`);
 }
 
 /** Publish a verified file received from a linked device through the normal serialized manifest writer. */
 export function setLinkedLut(ctx: Pick<Ctx, "paths">, lut: SavedLut) {
+  if (!lutFile(ctx, lut)) throw badRequest("bad_lut", "Invalid LUT file.");
   return updateManifest(ctx, current => [lut, ...current.filter(item => item.id !== lut.id)]);
 }

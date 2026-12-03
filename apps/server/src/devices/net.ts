@@ -65,6 +65,32 @@ export function netHostname(name: string): string {
   return ("scarlet-" + (slug || "computer")).slice(0, 60).replace(/-+$/, "");
 }
 
+const NET_HELPER_ENV_ALLOWLIST = [
+  "PATH", "HOME", "USER", "LOGNAME",
+  "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+  "SYSTEMROOT", "WINDIR", "COMSPEC",
+  "TMPDIR", "TEMP", "TMP",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+  "SSL_CERT_FILE", "SSL_CERT_DIR",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+  "LANG", "LC_ALL", "TZ",
+  "SCARLET_NET_CONTROL_URL", "SCARLET_NET_VERBOSE",
+] as const;
+
+function netHelperEnv(options: NetOptions): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of NET_HELPER_ENV_ALLOWLIST) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  env.SCARLET_NET_DIR = options.dir;
+  env.SCARLET_NET_HOSTNAME = options.hostname;
+  env.SCARLET_NET_TOKEN = options.token;
+  env.SCARLET_NET_FORWARD = options.forward;
+  env.TS_NO_LOGS_NO_SUPPORT = "true";
+  return env;
+}
+
 /** scarlet-net as a child of the engine. It is started on first use and again if it stops. */
 export class TailnetNet implements LinkNet {
   private child?: ChildProcess;
@@ -75,10 +101,9 @@ export class TailnetNet implements LinkNet {
   private port(): Promise<number> {
     if (this.stopped) return Promise.reject(new HttpError(503, "devices_off", "Linking is off."));
     if (this.ready) return this.ready;
-    const { dir, hostname: name, token, forward, log } = this.options;
+    const { log } = this.options;
     const child = spawn(this.binary, [], {
-      env: { ...process.env, SCARLET_NET_DIR: dir, SCARLET_NET_HOSTNAME: name, SCARLET_NET_TOKEN: token, SCARLET_NET_FORWARD: forward,
-        TS_NO_LOGS_NO_SUPPORT: "true" },
+      env: netHelperEnv(this.options),
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     });
     this.child = child;

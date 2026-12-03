@@ -257,16 +257,45 @@ fn apt_install_command(package: &Path) -> Vec<std::ffi::OsString> {
     command
 }
 
-/// Install the verified .deb, asking for the editor's password with Ubuntu's own prompt (pkexec).
-fn apt_install(bytes: &[u8]) -> Result<(), String> {
+/// Stage the verified `.deb` inside a private 0700 directory with read-only (0400) file permissions so no other
+/// local user can inspect or tamper with the package while `pkexec` prompts and `apt-get` installs it.
+fn stage_deb_package(bytes: &[u8]) -> Result<(tempfile::TempDir, std::path::PathBuf), String> {
     if !bytes.starts_with(b"!<arch>\ndebian-binary") {
         return Err("the release's Ubuntu download isn't a Debian package".into());
     }
-    // apt installs a local package only from a path that ends in .deb.
-    let mut package = tempfile::Builder::new().prefix("scarlet-update-").suffix(".deb").tempfile()
+    let dir = tempfile::Builder::new().prefix("scarlet-update-").tempdir()
         .map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    package.write_all(bytes).and_then(|()| package.flush()).map_err(|e| format!("couldn’t stage the update: {e}"))?;
-    let status = std::process::Command::new("pkexec").args(apt_install_command(package.path()))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    }
+    // apt installs a local package only from a path that ends in .deb.
+    let path = dir.path().join("scarlet-update.deb");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&path).map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400))
+            .map_err(|e| format!("couldn’t stage the update: {e}"))?;
+    }
+    Ok((dir, path))
+}
+
+/// Install the verified .deb, asking for the editor's password with Ubuntu's own prompt (pkexec).
+fn apt_install(bytes: &[u8]) -> Result<(), String> {
+    let (_staging_dir, package_path) = stage_deb_package(bytes)?;
+    let status = std::process::Command::new("pkexec").args(apt_install_command(&package_path))
         .stdin(std::process::Stdio::null()).status().map_err(|e| format!("couldn’t start pkexec: {e}"))?;
     match status.code() {
         Some(0) => Ok(()),
@@ -562,6 +591,15 @@ mod tests {
         assert_eq!(words, ["/usr/bin/apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confnew", "/tmp/scarlet-update-x.deb"]);
         assert!(apt_install(b"<html>not a package</html>").unwrap_err().contains("isn't a Debian package"));
+        let (dir, path) = stage_deb_package(b"!<arch>\ndebian-binary\n").unwrap();
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("deb"));
+        assert!(path.starts_with(dir.path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o400);
+        }
     }
 
     #[test]

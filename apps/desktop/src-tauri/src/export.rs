@@ -473,15 +473,25 @@ fn load_linked_media_allowlist(library: &Path) -> std::collections::HashSet<Path
     entries.into_iter().filter_map(|p| Path::new(&p).canonicalize().ok()).collect()
 }
 
+/// Subfolders of Scarlet's library that may supply files for a hand-off folder export. Root credential and state
+/// files (`access-token`, `youtube-auth.json`, `scarlet.db`, `linked-computers/`) are never copyable.
+fn allowed_library_handoff_roots(library: &Path) -> Vec<PathBuf> {
+    ["projects", "transitions", "luts", "style-guides", "tmp/handoff", "tmp/linked-handoffs"]
+        .iter()
+        .filter_map(|rel| library.join(rel).canonicalize().ok())
+        .collect()
+}
+
 /// Write the hand-off folder at `dest`: built beside it under a hidden name and renamed into place once whole, so the
-/// chosen name never holds half a folder. Copies come only from Scarlet's library or its linked media allow-list. On an
-/// APFS volume a copy is a clone.
+/// chosen name never holds half a folder. Copies come only from allowlisted asset folders in Scarlet's library or its
+/// linked media allow-list. On an APFS volume a copy is a clone.
 pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: &Path, demo: bool) -> Result<(), String> {
     if dest.symlink_metadata().is_ok() {
         return Err("Something with that name is already there. Export again and choose another name.".into());
     }
     let parent = dest.parent().ok_or("Unsupported save destination")?;
     let library = library.canonicalize().map_err(|e| format!("Scarlet's library is unavailable ({})", e.kind()))?;
+    let allowed_roots = allowed_library_handoff_roots(&library);
     let linked_media = load_linked_media_allowlist(&library);
     let stem = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let staging = tempfile::Builder::new().prefix(&format!(".{stem}.scarlet-")).tempdir_in(parent)
@@ -497,7 +507,8 @@ pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: 
             }
             HandoffFile::Copy { source, .. } => {
                 let from = Path::new(source).canonicalize().map_err(|e| format!("Could not copy the footage ({})", e.kind()))?;
-                if !from.starts_with(&library) && !linked_media.contains(&from) {
+                let in_allowed_library = allowed_roots.iter().any(|root| from.starts_with(root));
+                if !in_allowed_library && !linked_media.contains(&from) {
                     return Err("The export named a file outside Scarlet's library".into());
                 }
                 fs::copy(&from, &target).map_err(|e| format!("Could not copy the footage ({})", e.kind()))?;
@@ -592,18 +603,33 @@ mod tests {
     #[test]
     fn writes_a_handoff_folder_from_the_library_only() {
         let library = tempfile::tempdir().unwrap();
-        std::fs::write(library.path().join("cam.mov"), b"footage").unwrap();
+        let media_dir = library.path().join("projects").join("prj_1").join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let cam = media_dir.join("cam.mov");
+        std::fs::write(&cam, b"footage").unwrap();
+        std::fs::write(library.path().join("access-token"), b"secret-token").unwrap();
+        std::fs::write(library.path().join("youtube-auth.json"), b"{\"refresh_token\":\"x\"}").unwrap();
+        std::fs::create_dir_all(library.path().join("linked-computers")).unwrap();
+        std::fs::write(library.path().join("linked-computers").join("tailscaled.state"), b"ts-key").unwrap();
         let out = tempfile::tempdir().unwrap();
         let dest = out.path().join("Interview");
         let files = vec![
             HandoffFile::Text { path: "Interview.fcpxml".into(), text: "<fcpxml/>".into() },
-            HandoffFile::Copy { path: "Media/cam.mov".into(), source: library.path().join("cam.mov").to_string_lossy().into_owned() },
+            HandoffFile::Copy { path: "Media/cam.mov".into(), source: cam.to_string_lossy().into_owned() },
         ];
         write_handoff_folder(&dest, &files, library.path(), false).unwrap();
         assert_eq!(std::fs::read(dest.join("Media/cam.mov")).unwrap(), b"footage");
         assert_eq!(std::fs::read_to_string(dest.join("Interview.fcpxml")).unwrap(), "<fcpxml/>");
-        // Never over something already there, never from outside the library, never outside the folder.
+        // Never over something already there, never from outside the library, never library secrets, never outside the folder.
         assert!(write_handoff_folder(&dest, &files, library.path(), false).is_err());
+        for forbidden in [
+            library.path().join("access-token"),
+            library.path().join("youtube-auth.json"),
+            library.path().join("linked-computers").join("tailscaled.state"),
+        ] {
+            let secret_copy = vec![HandoffFile::Copy { path: "Media/leak".into(), source: forbidden.to_string_lossy().into_owned() }];
+            assert!(write_handoff_folder(&out.path().join("Leak"), &secret_copy, library.path(), false).is_err());
+        }
         let outside = out.path().join("secret.txt");
         std::fs::write(&outside, b"no").unwrap();
         let stray = vec![HandoffFile::Copy { path: "Media/x".into(), source: outside.to_string_lossy().into_owned() }];
