@@ -22,7 +22,7 @@ async function openExternal(url: string) {
 
 function computerLine(peer: LinkedComputer) {
   if (!peer.online) return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
-  return "Linked" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
+  return "Connected" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
 }
 
 /**
@@ -73,9 +73,17 @@ export function LinkedDevicesSettings() {
       </div>
     </div>
     {view.state === "on" && <div className="linked-computers">
-      <div className="linked-setting-row"><span><strong>{view.device.name}</strong><small>This computer</small></span></div>
+      <div className="linked-setting-row">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="size-2 rounded-full shrink-0 bg-ok" aria-hidden />
+          <span className="min-w-0"><strong>{view.device.name}</strong><small>Connected · This computer</small></span>
+        </div>
+      </div>
       {view.peers.map(peer => <div key={peer.id} className={`linked-setting-row${peer.online ? "" : " is-offline"}`}>
-        <span><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
+        <div className="flex items-center gap-3 min-w-0">
+          <span className={`size-2 rounded-full shrink-0 ${peer.online ? "bg-ok" : "bg-bad"}`} aria-hidden />
+          <span className="min-w-0"><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
+        </div>
         <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
       </div>)}
       {!view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}

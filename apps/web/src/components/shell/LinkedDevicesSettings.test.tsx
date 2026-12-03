@@ -56,16 +56,22 @@ describe("LinkedDevicesSettings", () => {
     expect(state.calls).toEqual(["POST /sign-out"]);
   });
 
-  it("lists this computer, says what to do next, and lists the others as they sign in", async () => {
+  it("lists this computer, says what to do next, and lists the others with live connected/offline status", async () => {
     await show({ state: "on", account: "you@gmail.com", device, peers: [] });
-    expect(text()).toContain("MacBook ProThis computer");
+    expect(text()).toContain("MacBook ProConnected · This computer");
     expect(text()).toContain("Now sign in on your other computers with the same account.");
     expect(text()).toContain("Signed in as you@gmail.com");
+    const rows = () => [...el.querySelectorAll(".linked-setting-row")];
+    expect(rows()[0]!.querySelector(".bg-ok")).not.toBeNull();
     await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 1 }] });
-    expect(text()).toContain("Mac StudioLinked · 1 project");
+    expect(text()).toContain("Mac StudioConnected · 1 project");
     expect(text()).not.toContain("Now sign in on your other computers");
+    expect(rows()[1]!.querySelector(".bg-ok")).not.toBeNull();
+    expect(rows()[1]!.querySelector(".bg-bad")).toBeNull();
     await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: false, lastSeen: new Date(Date.now() - 2 * 3600e3).toISOString() }] });
     expect(text()).toContain("Mac StudioOffline · last seen 2h ago");
+    expect(rows()[1]!.querySelector(".bg-bad")).not.toBeNull();
+    expect(rows()[1]!.querySelector(".bg-ok")).toBeNull();
   });
 
   it("asks before removing a computer, and signs out in one press", async () => {
