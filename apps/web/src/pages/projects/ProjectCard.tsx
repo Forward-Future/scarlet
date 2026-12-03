@@ -12,6 +12,7 @@ import { useProjectStore } from "../../stores/project";
 import { interactiveFrameUrl } from "../../components/review/thumbs";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
+import { ReconnectButton } from "../../components/shell/ReconnectButton";
 import { ConfirmDialog, Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
 
 /**
@@ -183,9 +184,11 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       {here && <span className="device-pill">{p.device?.name ?? here.name}{p.offline && " · Offline"}</span>}
       <ProjectActivityLine p={p} />
     </div>
-    {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor. */}
+    {/* The count and the words of the project's workspace: open calls, flagged edits, to-dos, questions and suggestions that wait on the editor.
+        While the computer it is on is offline, the project stays listed as it last was, and this says Reconnect instead. */}
     <div className="project-review" id={`project-review-${p.id}`}>
-      {p.pendingChanges > 0
+      {p.offline && p.device ? <ReconnectButton device={p.device.id} name={p.device.name} onReconnected={refresh} />
+        : p.pendingChanges > 0
         ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} {p.pendingChanges === 1 ? "needs" : "need"} you</span>
         : <span className="sr-only">Nothing needs you</span>}
     </div>

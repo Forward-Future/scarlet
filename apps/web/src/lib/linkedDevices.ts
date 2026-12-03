@@ -13,6 +13,16 @@ export async function deviceCall<T>(path:string, method="GET", body?:unknown):Pr
 }
 export const devicesAvailable = IS_DESKTOP && !IS_MOCK;
 
+/**
+ * Reconnect to one of the editor's other computers (every one, with no id): the engine tries it now, brings this
+ * computer's own link back up if it dropped, and says where to sign in again if this computer's key expired. Every
+ * list of computers and their projects looks again straight after.
+ */
+export async function reconnectDevice(id?: string) {
+  try { return await deviceCall<LinkedDevicesView>("/reconnect", "POST", id ? { id } : {}); }
+  finally { window.dispatchEvent(new Event("scarlet:device-change")); }
+}
+
 export function useDeviceList(catalog = false) {
   const [view,setView]=useState<LinkedDevicesView|null>(null);
   const [peers,setPeers]=useState<DeviceProjects[]>([]);

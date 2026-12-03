@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
+import { activeDevice } from "../../lib/client";
+import { deviceName } from "../../lib/deviceScope";
+import { reconnectRealtime } from "../../lib/realtime";
 import { useUiStore } from "../../stores/ui";
+import { ReconnectButton } from "./ReconnectButton";
 
 type Tone = "warn" | "bad";
 
@@ -33,7 +37,10 @@ export function ConnectionStatus() {
 
   if (!visible || ws === "open") return null;
   const reconnecting = ws === "connecting";
-  return (
+  // A project open from another computer stays on screen when that computer goes offline, with Reconnect beside this.
+  const reconnect = activeDevice && !reconnecting
+    ? <ReconnectButton device={activeDevice} name={deviceName(activeDevice)} onReconnected={reconnectRealtime} /> : null;
+  return (<>
     <span
       role="status"
       className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[12px] ${reconnecting ? "bg-warn/10 text-warn" : "bg-bad/10 text-bad"}`}
@@ -42,5 +49,6 @@ export function ConnectionStatus() {
       <Dot tone={reconnecting ? "warn" : "bad"} pulse={reconnecting} />
       {reconnecting ? "Reconnecting to Scarlet…" : "Offline: live updates paused"}
     </span>
-  );
+    {reconnect}
+  </>);
 }

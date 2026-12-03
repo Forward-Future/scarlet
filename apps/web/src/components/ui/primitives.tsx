@@ -38,7 +38,7 @@ export function EmptyState({ title, body, action, icon = "film" }: { title: stri
   );
 }
 
-export function ErrorState({ title = "Something went wrong", body, onRetry }: { title?: string; body?: string; onRetry?: () => void }) {
+export function ErrorState({ title = "Something went wrong", body, onRetry, retryLabel = "Retry" }: { title?: string; body?: string; onRetry?: () => void; retryLabel?: string }) {
   return (
     <div role="alert" className="m-4 rounded-lg border border-bad/40 bg-bad/5 p-4">
       <div className="text-bad font-medium">{title}</div>
@@ -46,7 +46,7 @@ export function ErrorState({ title = "Something went wrong", body, onRetry }: { 
       <div className="flex flex-wrap gap-2 mt-3">
         {onRetry && (
           <button className="btn-ghost" onClick={onRetry}>
-            Retry
+            {retryLabel}
           </button>
         )}
         <ReportLink about={body ? `${title}: ${body}` : title} />

@@ -179,6 +179,37 @@ it("links computers signed in to one account, edits live, lists projects while o
   mark("signed out");
 },60000);
 
+it("keeps a computer and its projects listed, offline, when it drops out of the account or this computer's link goes down, and reconnects",async()=>{
+  const {studio,laptop,account}=await paired();
+  const {project}=await studio.client.createProject({name:"Studio interview"});
+  expect((await laptop.links.catalogs())[0]).toMatchObject({online:true,projects:[{id:project.id}]});
+  const nets=[...account.computers.values()];
+  const studioNet=nets.find(c=>c.options.hostname==="scarlet-mac-studio")!, laptopNet=nets.find(c=>c.options.hostname==="scarlet-macbook-pro")!;
+  // Tailscale stops listing it (its key expired, or it left the account for a while): offline, never gone.
+  studioNet.signedIn=false;
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false,projects:1}]);
+  expect(await laptop.links.catalogs()).toMatchObject([{online:false,projects:[{id:project.id}]}]);
+  // This computer's own link goes down: the computers it knows stay listed, offline.
+  const status=laptopNet.status.bind(laptopNet);
+  laptopNet.status=()=>Promise.reject(new Error("link down"));
+  expect(await laptop.links.view()).toMatchObject({state:"starting",peers:[{name:"Mac Studio",online:false,projects:1}]});
+  expect(await laptop.links.catalogs()).toMatchObject([{online:false,projects:[{id:project.id}]}]);
+  laptopNet.status=status;
+  studioNet.signedIn=true;
+  // Didn't answer a moment ago: left alone for half a minute, unless Reconnect is pressed.
+  const answer=Computer.prototype.proxy; studioNet.proxy=()=>Promise.reject(new Error("asleep"));
+  await expect(laptop.remote(studio.links).projects()).rejects.toThrow();
+  expect((await laptop.links.view()).peers).toMatchObject([{name:"Mac Studio",online:false}]);
+  studioNet.proxy=answer;
+  await studio.client.updateProject(project.id,{name:"Revised cut"});
+  expect((await laptop.links.reconnect(studio.links.id)).peers).toMatchObject([{name:"Mac Studio",online:true,projects:1}]);
+  expect(await laptop.links.catalogs()).toMatchObject([{online:true,projects:[{name:"Revised cut"}]}]);
+  await expect(laptop.links.reconnect("33333333-3333-4333-8333-333333333333")).rejects.toThrow();
+  // Removed is the one way out of the list, short of signing out.
+  await laptop.links.remove(studio.links.id);
+  expect((await laptop.links.view()).peers).toEqual([]);
+},60000);
+
 it("says when this build can't link computers",async()=>{
   const {ctx}=createApp({dataDir:await mkdtemp(join(tmpdir(),"scarlet-linked-")),log:()=>{},env:{}});
   clean.push(()=>ctx.close());

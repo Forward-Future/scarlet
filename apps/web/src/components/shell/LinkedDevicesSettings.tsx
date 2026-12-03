@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import type { LinkedComputer } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
 import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
 import { ConfirmDialog, InlineError } from "../ui/primitives";
+import { openExternal, ReconnectButton } from "./ReconnectButton";
 
 function ComputersMark() {
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden>
@@ -15,11 +15,6 @@ function ComputersMark() {
   </svg>;
 }
 
-async function openExternal(url: string) {
-  if (isDesktop()) await desktop.openUrl(url);
-  else window.open(url, "_blank", "noopener,noreferrer");
-}
-
 function computerLine(peer: LinkedComputer) {
   if (!peer.online) return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
   return "Connected" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
@@ -28,7 +23,8 @@ function computerLine(peer: LinkedComputer) {
 /**
  * Settings → General → Your other computers (the editor's design of 2026-12-01: one sign-in on each computer, nothing
  * else). Sign in opens Tailscale's page in the browser; every computer signed in to the same account shows up here by
- * itself, and its projects in the Projects list. Built like the YouTube card beside it.
+ * itself, and its projects in the Projects list. Built like the YouTube card beside it. A computer that goes offline
+ * stays listed, with Reconnect, until it is removed or this one signs out, even while this computer's own link is down.
  */
 export function LinkedDevicesSettings() {
   const { view, refresh, error: readError } = useDeviceList();
@@ -72,11 +68,11 @@ export function LinkedDevicesSettings() {
         {waiting && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void signOut()}>Cancel</button>}
       </div>
     </div>
-    {view.state === "on" && <div className="linked-computers">
+    {(view.state === "on" || view.peers.length > 0) && <div className="linked-computers">
       <div className="linked-setting-row">
         <div className="flex items-center gap-3 min-w-0">
-          <span className="size-2 rounded-full shrink-0 bg-ok" aria-hidden />
-          <span className="min-w-0"><strong>{view.device.name}</strong><small>Connected · This computer</small></span>
+          <span className={`size-2 rounded-full shrink-0 ${view.state === "on" ? "bg-ok" : "bg-dim"}`} aria-hidden />
+          <span className="min-w-0"><strong>{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
         </div>
       </div>
       {view.peers.map(peer => <div key={peer.id} className={`linked-setting-row${peer.online ? "" : " is-offline"}`}>
@@ -84,9 +80,12 @@ export function LinkedDevicesSettings() {
           <span className={`size-2 rounded-full shrink-0 ${peer.online ? "bg-ok" : "bg-bad"}`} aria-hidden />
           <span className="min-w-0"><strong>{peer.name}</strong><small>{computerLine(peer)}</small></span>
         </div>
-        <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
+        <div className="flex items-center gap-1 shrink-0">
+          {!peer.online && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}
+          <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
+        </div>
       </div>)}
-      {!view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}
+      {view.state === "on" && !view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}
     </div>}
     <div className="transcription-status flex flex-wrap items-center justify-between gap-2 text-muted" role="status">
       <div className="flex items-center gap-2.5 min-w-0">

@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, calls: [] as string[], refresh: vi.fn(), opened: [] as string[] }));
+const state = vi.hoisted(() => ({ view: null as LinkedDevicesView | null, reconnected: null as LinkedDevicesView | null, calls: [] as string[], refresh: vi.fn(), opened: [] as string[] }));
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
   useDeviceList: () => ({ view: state.view, peers: [], refresh: state.refresh, error: "" }),
@@ -12,6 +12,7 @@ vi.mock("../../lib/linkedDevices", () => ({
     state.calls.push(method + " " + path);
     return path === "/sign-in" ? { ...state.view, state: "signingIn", authURL: "https://login.tailscale.com/a/abc" } : state.view;
   }),
+  reconnectDevice: vi.fn(async (id?: string) => { state.calls.push("POST /reconnect " + id); return state.reconnected ?? state.view; }),
 }));
 vi.mock("../../lib/desktop", () => ({ isDesktop: () => true, desktop: { openUrl: async (url: string) => { state.opened.push(url); } } }));
 const { LinkedDevicesSettings } = await import("./LinkedDevicesSettings");
@@ -26,7 +27,7 @@ const text = () => el.textContent?.replace(/\s+/g, " ") ?? "";
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  state.calls = []; state.opened = [];
+  state.calls = []; state.opened = []; state.reconnected = null; state.refresh.mockClear();
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -84,6 +85,37 @@ describe("LinkedDevicesSettings", () => {
     expect(state.calls).toEqual(["DELETE /peers/" + studio.id]);
     await act(async () => button("Sign out")!.click());
     expect(state.calls).toContain("POST /sign-out");
+  });
+
+  it("keeps an offline computer listed with Reconnect, which tries it now and says when it still doesn't answer", async () => {
+    const offline = { state: "on" as const, account: "you@gmail.com", device, peers: [{ ...studio, online: false, projects: 3 }] };
+    await show(offline);
+    expect(button("Remove")).toBeDefined();
+    await act(async () => button("Reconnect")!.click());
+    expect(state.calls).toEqual(["POST /reconnect " + studio.id]);
+    expect(text()).toContain("Still offline");
+    expect(state.refresh).not.toHaveBeenCalled();
+    state.reconnected = { ...offline, peers: [{ ...studio, online: true, projects: 3 }] };
+    await act(async () => button("Reconnect")!.click());
+    expect(state.refresh).toHaveBeenCalled();
+    // A connected computer has no Reconnect.
+    await show(state.reconnected);
+    expect(button("Reconnect")).toBeUndefined();
+  });
+
+  it("keeps the computers it knows listed, offline, while this computer's own link is down", async () => {
+    await show({ state: "starting", device, peers: [{ ...studio, online: false, projects: 3 }] });
+    expect(text()).toContain("MacBook ProNot connected · This computer");
+    expect(text()).toContain("Mac StudioOffline");
+    expect(button("Reconnect")).toBeDefined();
+    expect(text()).not.toContain("Now sign in on your other computers");
+  });
+
+  it("opens sign-in again when Reconnect finds this computer has to sign in", async () => {
+    await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: false }] });
+    state.reconnected = { state: "signingIn", authURL: "https://login.tailscale.com/a/again", device, peers: [{ ...studio, online: false }] };
+    await act(async () => button("Reconnect")!.click());
+    expect(state.opened).toEqual(["https://login.tailscale.com/a/again"]);
   });
 
   it("stays out of a build that can't link computers", async () => {
