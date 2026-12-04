@@ -2817,6 +2817,52 @@ describe("the workspace and its column of edits", () => {
     expect(multiPill.classList.contains("is-active")).toBe(false);
   });
 
+  it("ends the reply to a render request with Open Export, which opens Export instead of rendering from the chat", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const renderTask = Task.parse({
+      id: "task_render", projectId: PRJ, kind: "edit", agent: "claude", instruction: "render",
+      state: "done", createdBy: { type: "human", name: "Editor" }, context: { threadId: "thr_render" }, changeIds: [],
+      summary: "Press Open Export to render the video and save it where you choose.",
+      createdAt: "2026-12-01T10:00:00.000Z", finishedAt: "2026-12-01T10:00:08.000Z",
+    });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: structuredClone(db.timelines[project.head!]!), media: project.media, changes: [], notes: [],
+      renders: db.renders, tasks: [renderTask],
+      taskEvents: { task_render: [{ id: "ev_offer", taskId: "task_render", at: "2026-12-01T10:00:05.000Z", type: "log",
+        text: "Export renders the video and saves it where you choose.", data: { kind: "editor_progress", offer: "export" } }] },
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useUiStore.setState(oldUi, true);
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const turn = container.querySelector<HTMLElement>('.simple-turn[data-thread="thr_render"]')!;
+    // Scarlet's pointer is the button, not a second message saying the same.
+    expect(turn.textContent).not.toContain("Export renders the video and saves it where you choose.");
+    const pills = turn.querySelectorAll<HTMLButtonElement>(".reply-export-pill");
+    expect(pills).toHaveLength(1);
+    expect(pills[0]!.textContent).toBe("Open Export");
+    expect(pills[0]!.parentElement?.classList.contains("said-trail")).toBe(true);
+    expect(document.querySelector("dialog[open]")).toBeNull();
+    await act(async () => pills[0]!.click());
+    await act(async () => {});
+    expect(document.querySelector("dialog[open] .export-tabs")).not.toBeNull();
+  });
+
   it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;

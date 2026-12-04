@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
-import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
@@ -25,6 +25,7 @@ import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
 import { useChatSlots } from "./chatSlots";
+import { OpenExportPill } from "./OpenExportPill";
 import { ReplyJumpPill } from "./ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
@@ -500,7 +501,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     // Inline jump pill (`▶ 3:23` or `▶ N edits`) attached to the end of Scarlet's finished reply.
     const displayTimeOf = (edit: Omit<ThreadEdit, "at">) =>
       (!reviewed(edit) && !revising(edit) ? edit.reviewRange?.start : undefined) ?? ((edit as ThreadEdit).at ?? edit.range.start);
-    const jumpPill: ReactNode = inside || runIsActive(task) ? null : (() => {
+    const editPill: ReactNode = inside || runIsActive(task) ? null : (() => {
       if (run !== owner && final?.state !== "approved") return null;
       const groups = replyEdits.groups.get(run) ?? [];
       const calls = run === owner && pass ? pass.calls.filter(c => c.state === "open" || c.state === "revising") : [];
@@ -533,6 +534,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       }
       return null;
     })();
+    // Asked to render, Scarlet pointed the editor to Export: its reply ends with Open Export, beside any edits pill.
+    const exportPill: ReactNode = !inside && !runIsActive(task) && actions.openExport && run.attempts.some(t => (events[t.id] ?? []).some(offersExport))
+      ? <OpenExportPill onClick={actions.openExport} /> : null;
+    const jumpPill: ReactNode = editPill && exportPill ? <>{editPill}{exportPill}</> : editPill || exportPill;
     const closingEntries = entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [{ e, i }] : []);
     let lastInlineAgentIdx = -1;
     if (!closingEntries.length) {
@@ -588,7 +593,9 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const below = !inside && run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({ key, node: unit(about, true), needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
       version: nestVersion(about) }));
-    const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply, fallbackPill: pillOnReply ? undefined : jumpPill }) : undefined;
+    const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
+    // With no reply to end, Open Export still follows what Scarlet said.
+    if (exportPill && !pillOnReply) said.push(<div key="open-export" className="said-trail">{exportPill}</div>);
     // On narrow windows, the block holds the place above the message box while Scarlet is on it, or on a request drawn inside it.
     const isPinned = !inside && (pinned === run.root || (!!pinned && nests.length > 0 && nested.has(pinned)));
     // The heading is the editor's words, with no name or number: "Edit 14" anywhere is an edit Scarlet made. A request

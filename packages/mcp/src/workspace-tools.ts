@@ -11,6 +11,7 @@ import {
   BUILT_IN_STYLE_SOUNDS,
   CheckIn,
   DEFAULT_RESULT_CHARS,
+  EXPORT_OFFER,
   findBuiltInStyleSound,
   SkillSlug,
   StyleGuideColorLook,
@@ -28,6 +29,7 @@ import {
   type Skill,
   type StyleGuideRecord,
   type Task,
+  type TaskEvent,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -44,6 +46,8 @@ export interface WorkspaceToolsDeps {
   session: MediaSession;
   artifactDir(): Promise<string> | string;
   exported?(path: string): void;
+  /** Posts one of Scarlet's words to the editor on the task, as `task_log` does (`open_export`'s button). */
+  postEvent?(ev: Omit<TaskEvent, "taskId">): Promise<{ posted: boolean; error?: string }>;
 }
 
 function clipJson(payload: unknown, maxChars: number): string {
@@ -92,7 +96,7 @@ async function findSkill(client: ScarletClient, projectId: string, skillIdOrName
 }
 
 export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
-  const { tool, client, projectId, taskId, task, caps, session, artifactDir, exported } = deps;
+  const { tool, client, projectId, taskId, task, caps, session, artifactDir, exported, postEvent } = deps;
   const maxChars = caps.resultChars ?? DEFAULT_RESULT_CHARS;
   const currentTaskId = taskId ?? task?.id;
   const currentBranch = task?.context.branch;
@@ -1257,16 +1261,15 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "export_manage",
-    "Render video, export captions, compute YouTube chapters, or publish to YouTube. Actions: render_video (full or range with exportOptions), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_publish, or youtube_cancel.",
+    "Point the editor to Export, export captions, compute YouTube chapters, or publish to YouTube. Actions: open_export (when the editor asks to render, export or save the video: Scarlet doesn't render it from the chat; their reply gets an Open Export button), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_publish, or youtube_cancel.",
     {
-      action: z.enum(["render_video", "export_captions", "youtube_chapters", "youtube_publish", "youtube_cancel"]),
+      action: z.enum(["open_export", "export_captions", "youtube_chapters", "youtube_publish", "youtube_cancel"]),
       version: z.string().min(1).optional().describe("Timeline version id (defaults to current mix head)"),
-      quality: z.enum(["preview", "delivery"]).optional().describe("For render_video or youtube_publish (default delivery)"),
-      height: z.number().int().min(2).max(16384).optional().describe("Optional even output height in pixels (e.g. 1080, 2160)"),
-      omitCaptions: z.boolean().optional().describe("For render_video: burn no captions into the exported video"),
-      bestQuality: z.boolean().optional().describe("For render_video or youtube_publish: highest quality software encode"),
-      start: z.number().min(0).optional().describe("Optional range start in timeline seconds (render_video or export_captions)"),
-      end: z.number().min(0).optional().describe("Optional range end in timeline seconds (render_video or export_captions)"),
+      quality: z.enum(["preview", "delivery"]).optional().describe("For youtube_publish (default delivery)"),
+      height: z.number().int().min(2).max(16384).optional().describe("For youtube_publish: optional even output height in pixels (e.g. 1080, 2160)"),
+      bestQuality: z.boolean().optional().describe("For youtube_publish: highest quality software encode"),
+      start: z.number().min(0).optional().describe("For export_captions: optional range start in timeline seconds"),
+      end: z.number().min(0).optional().describe("For export_captions: optional range end in timeline seconds"),
       format: z.enum(["srt", "vtt"]).optional().describe("For export_captions: caption format (default srt)"),
       trackId: z.string().min(1).optional().describe("For export_captions: specific caption track id"),
       path: z.string().min(1).max(4096).optional().describe("For export_captions: output path inside the artifact folder"),
@@ -1284,24 +1287,14 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       };
 
       switch (args.action) {
-        case "render_video": {
-          const version = await resolveVersion();
-          const range = args.start !== undefined && args.end !== undefined ? { start: args.start, end: args.end } : undefined;
-          const exportOptions = (args.height !== undefined || args.omitCaptions !== undefined || args.bestQuality !== undefined)
-            ? {
-                ...(args.height !== undefined && { height: args.height }),
-                ...(args.omitCaptions !== undefined && { omitCaptions: args.omitCaptions }),
-                ...(args.bestQuality !== undefined && { bestQuality: args.bestQuality }),
-              }
-            : undefined;
-          const { render } = await client.requestRender(projectId, {
-            kind: exportOptions ? "export" : range ? "segment" : "full",
-            version,
-            ...(range && { range }),
-            quality: args.quality ?? "delivery",
-            ...(exportOptions && { exportOptions }),
-          });
-          return json({ action: "render_video", render });
+        case "open_export": {
+          // The file is the editor's to name and place, in Export's Save dialog, which also says where it went.
+          const posted = postEvent
+            ? await postEvent({ type: "log", text: "Export renders the video and saves it where you choose.", data: { kind: "editor_progress", offer: EXPORT_OFFER } })
+            : { posted: false };
+          return text(posted.posted
+            ? "Your reply to the editor now ends with an Open Export button. Don't render the video yourself. In one short sentence, tell them to press Open Export: Export renders the video and saves it where they choose, and shows it in its folder when it's done."
+            : "Don't render the video yourself. Tell the editor, in one short sentence, to open Export from the ⋯ menu: it renders the video and saves it where they choose.");
         }
         case "export_captions": {
           const version = await resolveVersion();

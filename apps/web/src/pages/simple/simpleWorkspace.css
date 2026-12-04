@@ -160,7 +160,10 @@
 }
 [data-workspace] .reply-jump-play { width: 8px; height: 8px; flex: none; opacity: .78; }
 [data-workspace] .reply-jump-pill:is(:hover, :focus-visible, .is-active) .reply-jump-play { opacity: 1; }
-[data-workspace] .said-trail { display: flex; align-items: center; margin-top: 10px; }
+[data-workspace] .reply-export-pill { padding-left: 6.5px; }
+[data-workspace] .reply-export-pill > svg { flex: none; opacity: .78; }
+[data-workspace] .reply-export-pill:is(:hover, :focus-visible) > svg { opacity: 1; }
+[data-workspace] .said-trail { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 [data-workspace] .req-said > .said-trail { margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) {
   [data-workspace] .reply-jump-pill { transition: none; }

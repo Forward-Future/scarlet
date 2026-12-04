@@ -121,6 +121,14 @@ describe("buildThreads", () => {
       ["answer", "whole", "Keep it under two minutes"], ["progress", "whole", "Cutting the long pauses"]]);
   });
 
+  it("leaves Scarlet's pointer to Export to the reply's Open Export button, not a message of its own", () => {
+    const asked = task("render", "done", { instruction: "render", summary: "Press Open Export to render the video and save it where you choose.", finishedAt: at(3) });
+    const events = { render: [{ id: "e1", taskId: "render", at: at(2), type: "log" as const, text: "Export renders the video and saves it where you choose.",
+      data: { kind: "editor_progress", offer: "export" } }] };
+    const entries = threadConversation(buildThreads({ tasks: [asked], changes: [], notes: [] })[0]!, [], events).entries;
+    expect(entries.map(e => e.kind)).toEqual(["request", "agent"]);
+  });
+
   it("keeps the links in Scarlet's reply to a request that changed nothing", () => {
     // Scarlet's answer to "find both of those clips" was two links; the chat left out every sentence holding one (2026-11-23).
     const summary = "Found both clips in your doc. Kontorovich starts at 8:28: https://www.youtube.com/watch?v=zqzk43bSdDI&t=508s Ellenberg: [Watch from 1:26](https://www.youtube.com/watch?v=zqzk43bSdDI&t=86s)";
