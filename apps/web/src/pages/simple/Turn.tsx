@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
-import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
@@ -535,8 +535,12 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       return null;
     })();
     // Asked to render, Scarlet pointed the editor to Export: its reply ends with Open Export, beside any edits pill.
-    const exportPill: ReactNode = !inside && !runIsActive(task) && actions.openExport && run.attempts.some(t => (events[t.id] ?? []).some(offersExport))
-      ? <OpenExportPill onClick={actions.openExport} /> : null;
+    const exportOffer = !inside && !runIsActive(task) && actions.openExport
+      ? run.attempts.flatMap(t => events[t.id] ?? []).filter(offersExport).at(-1)
+      : undefined;
+    const exportRange = exportOffer ? exportOfferRange(exportOffer) : undefined;
+    const exportPill: ReactNode = exportOffer
+      ? <OpenExportPill range={exportRange} onClick={() => actions.openExport!(exportRange)} /> : null;
     const jumpPill: ReactNode = editPill && exportPill ? <>{editPill}{exportPill}</> : editPill || exportPill;
     const closingEntries = entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [{ e, i }] : []);
     let lastInlineAgentIdx = -1;

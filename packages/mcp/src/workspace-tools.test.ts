@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
+  exportOfferRange,
   offersExport,
   ScarletClient,
   type Skill,
@@ -696,6 +697,22 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       expect(whole.isError).toBe(true);
       expect(textOf(whole)).toContain("open_export");
       expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/renders"))).toBe(false);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("carries an optional timeline range on open_export so Export opens pre-filled with it", async () => {
+    const c = await connect({ taskId: "tsk_range", task: makeTask({ id: "tsk_range" }) });
+    try {
+      const told = textOf(await ok(c, "export_manage", { action: "open_export", start: 18.473, end: 20.977 }));
+      expect(told).toContain("pre-filled with that range");
+      expect(told).toContain("Don't render the video yourself");
+      const event = mock.state.events.find(e => e.taskId === "tsk_range" && e.data?.offer === "export");
+      expect(event).toMatchObject({ type: "log", data: { kind: "editor_progress", offer: "export", range: { start: 18.473, end: 20.977 } } });
+      expect(exportOfferRange(event!)).toEqual({ start: 18.473, end: 20.977 });
+      expect((await call(c, "export_manage", { action: "open_export", start: 18.473 })).isError).toBe(true);
+      expect((await call(c, "export_manage", { action: "open_export", start: 20.977, end: 18.473 })).isError).toBe(true);
     } finally {
       await c.close();
     }

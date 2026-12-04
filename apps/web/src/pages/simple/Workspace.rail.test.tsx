@@ -2982,6 +2982,53 @@ describe("the workspace and its column of edits", () => {
     await act(async () => pills[0]!.click());
     await act(async () => {});
     expect(document.querySelector("dialog[open] .export-tabs")).not.toBeNull();
+    expect(document.querySelector("dialog[open] #export-start")).toBeNull();
+  });
+
+  it("shows the requested range on Open Export and pre-fills Export's Custom range when clicked", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const rangeTask = Task.parse({
+      id: "task_render_range", projectId: PRJ, kind: "edit", agent: "claude", instruction: "4.473 to 10.25 to mp4",
+      state: "done", createdBy: { type: "human", name: "Editor" }, context: { threadId: "thr_render_range" }, changeIds: [],
+      summary: "Press Open Export to save 0:04–0:10 where you choose.",
+      createdAt: "2026-12-01T10:00:00.000Z", finishedAt: "2026-12-01T10:00:08.000Z",
+    });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: structuredClone(db.timelines[project.head!]!), media: project.media, changes: [], notes: [],
+      renders: db.renders, tasks: [rangeTask],
+      taskEvents: { task_render_range: [{ id: "ev_offer_range", taskId: "task_render_range", at: "2026-12-01T10:00:05.000Z", type: "log",
+        text: "Export renders the video and saves it where you choose.",
+        data: { kind: "editor_progress", offer: "export", range: { start: 4.473, end: 10.25 } } }] },
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useProjectStore.setState({ current: data, status: "ready" });
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const turn = container.querySelector<HTMLElement>('.simple-turn[data-thread="thr_render_range"]')!;
+    const pill = turn.querySelector<HTMLButtonElement>(".reply-export-pill")!;
+    expect(pill.textContent).toBe("Open Export · 0:04–0:10");
+    await act(async () => pill.click());
+    await act(async () => {});
+    expect(document.querySelector<HTMLInputElement>("dialog[open] #export-start")?.value).toBe("0:04.473");
+    expect(document.querySelector<HTMLInputElement>("dialog[open] #export-end")?.value).toBe("0:10.250");
+
+    // Closing Export clears the range so reopening from the ⋯ menu returns to Whole video.
+    const cancel = [...document.querySelectorAll<HTMLButtonElement>("dialog[open] button")].find(b => b.textContent === "Cancel")!;
+    await act(async () => cancel.click());
+    await act(async () => {});
+    expect(document.querySelector("dialog[open]")).toBeNull();
   });
 
   it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {

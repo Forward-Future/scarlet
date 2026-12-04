@@ -1,6 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "resources": { "binaries/whisper-gpu/": "whisper-gpu/", "binaries/speaker-gpu/": "speaker-gpu/" }
+    "resources": { "binaries/whisper-gpu/": "whisper-gpu/", "binaries/speaker-gpu/": "speaker-gpu/" },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
   }
 }

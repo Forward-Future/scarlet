@@ -1255,15 +1255,15 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "export_manage",
-    "Point the editor to Export, export captions, compute YouTube chapters, or publish to YouTube. Actions: open_export (when the editor asks to render, export or save the video: Scarlet doesn't render it from the chat; their reply gets an Open Export button), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_publish, or youtube_cancel.",
+    "Point the editor to Export, export captions, compute YouTube chapters, or publish to YouTube. Actions: open_export (when the editor asks to render, export or save the whole video or a specific time range/clip: Scarlet doesn't render user exports from the chat; pass start and end when they asked for a range, and their reply gets an Open Export button pre-filled with that range), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_publish, or youtube_cancel.",
     {
       action: z.enum(["open_export", "export_captions", "youtube_chapters", "youtube_publish", "youtube_cancel"]),
       version: z.string().min(1).optional().describe("Timeline version id (defaults to current mix head)"),
       quality: z.enum(["preview", "delivery"]).optional().describe("For youtube_publish (default delivery)"),
       height: z.number().int().min(2).max(16384).optional().describe("For youtube_publish: optional even output height in pixels (e.g. 1080, 2160)"),
       bestQuality: z.boolean().optional().describe("For youtube_publish: highest quality software encode"),
-      start: z.number().min(0).optional().describe("For export_captions: optional range start in timeline seconds"),
-      end: z.number().min(0).optional().describe("For export_captions: optional range end in timeline seconds"),
+      start: z.number().min(0).optional().describe("For open_export or export_captions: optional range start in timeline seconds"),
+      end: z.number().min(0).optional().describe("For open_export or export_captions: optional range end in timeline seconds"),
       format: z.enum(["srt", "vtt"]).optional().describe("For export_captions: caption format (default srt)"),
       trackId: z.string().min(1).optional().describe("For export_captions: specific caption track id"),
       path: z.string().min(1).max(4096).optional().describe("For export_captions: output path inside the artifact folder"),
@@ -1282,13 +1282,28 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
       switch (args.action) {
         case "open_export": {
+          let range: { start: number; end: number } | undefined;
+          if (args.start !== undefined || args.end !== undefined) {
+            if (args.start === undefined || args.end === undefined || !Number.isFinite(args.start) || !Number.isFinite(args.end) || args.end <= args.start) {
+              return errorText("For a range export, pass both start and end in timeline seconds with end > start.");
+            }
+            range = { start: args.start, end: args.end };
+          }
           // The file is the editor's to name and place, in Export's Save dialog, which also says where it went.
           const posted = postEvent
-            ? await postEvent({ type: "log", text: "Export renders the video and saves it where you choose.", data: { kind: "editor_progress", offer: EXPORT_OFFER } })
+            ? await postEvent({
+              type: "log",
+              text: "Export renders the video and saves it where you choose.",
+              data: { kind: "editor_progress", offer: EXPORT_OFFER, ...(range && { range }) },
+            })
             : { posted: false };
           return text(posted.posted
-            ? "Your reply to the editor now ends with an Open Export button. Don't render the video yourself. In one short sentence, tell them to press Open Export: Export renders the video and saves it where they choose, and shows it in its folder when it's done."
-            : "Don't render the video yourself. Tell the editor, in one short sentence, to open Export from the ⋯ menu: it renders the video and saves it where they choose.");
+            ? range
+              ? "Your reply to the editor now ends with an Open Export button pre-filled with that range. Don't render the video yourself. In one short sentence, tell them to press Open Export to pick the folder and filename — Export renders that range and shows the file in its folder when it's done."
+              : "Your reply to the editor now ends with an Open Export button. Don't render the video yourself. In one short sentence, tell them to press Open Export: Export renders the video and saves it where they choose, and shows it in its folder when it's done."
+            : range
+              ? "Don't render the video yourself. Tell the editor, in one short sentence, to open Export from the ⋯ menu and enter that custom range: it renders the video and saves it where they choose."
+              : "Don't render the video yourself. Tell the editor, in one short sentence, to open Export from the ⋯ menu: it renders the video and saves it where they choose.");
         }
         case "export_captions": {
           const version = await resolveVersion();

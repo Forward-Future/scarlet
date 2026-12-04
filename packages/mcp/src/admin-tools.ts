@@ -173,7 +173,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "render_request",
-    "Request a short quality check with a timeline range in seconds. Use preview for low resolution or full for delivery quality. It is for your own checks, never the editor's video: when the editor asks to render or export the video, call export_manage with action open_export instead. Proposing and approving edits do not require a render. Poll render_status with the returned id.",
+    "Request a short quality check with a timeline range in seconds. Use preview for low resolution or full for delivery quality. It is strictly for your own internal checks (saved in Scarlet's private render cache, never shown to the editor): NEVER call render_request when the editor asks to render, export or save the whole video OR a clip/time range — call export_manage with action open_export instead (passing start and end when they asked for a range). Proposing and approving edits do not require a render. Poll render_status with the returned id.",
     {
       kind: z.enum(["preview", "full"]).default("preview"),
       version: z.string().optional().describe("Default head"),

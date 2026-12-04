@@ -187,7 +187,12 @@ export function Workspace() {
   const [search, setSearch] = useSearchParams();
   // The rule a line in the chat opened Learnings at.
   const [learnFocus, setLearnFocus] = useState<string>();
+  // The custom range a chat reply's Open Export pill pre-fills in Export.
+  const [exportRange, setExportRange] = useState<TimeRange>();
   const [panel, setPanel] = useState<Panel>(() => (search.get("panel") === "media" ? "media" : null));
+  useEffect(() => {
+    if (panel !== "export") setExportRange(undefined);
+  }, [panel]);
   // The cut, edit or call that was open when Scarlet last closed arrives the same way, as ?open=, and is read once too.
   const [reopen, setReopen] = useState(() => search.get("open") ?? undefined);
   useEffect(() => {
@@ -1206,7 +1211,7 @@ export function Workspace() {
   } : undefined;
   const actions: ChatActions = {
     reviewLearning(id) { setLearnFocus(id); setPanel("learnings"); },
-    openExport() { setPanel("export"); },
+    openExport(range) { setExportRange(range); setPanel("export"); },
     atOnce: tasks.filter(t => isWorking(t.state) && t.kind !== "transcribe" && !isAsideTask(t)
       && !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined)).length,
     pass: openPassState,
@@ -3988,7 +3993,7 @@ export function Workspace() {
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
       hasCut={hasCut} cutDuration={cutDuration ?? 0} onBackToEdit={() => { backToVideo(); setPanel(null); }}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
-    {panel === "export" && <ExportSheet hasCut={hasCut} onClose={() => setPanel(null)} />}
+    {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
   </>;
   return <ReviewRailContext.Provider value={rail}><ChatSlotContext.Provider value={chatSlots}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>
       {page}
