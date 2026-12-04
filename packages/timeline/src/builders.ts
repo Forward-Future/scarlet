@@ -104,6 +104,15 @@ export function makeMediaClip(
   };
 }
 
+/** Extending or trimming a sound at its start moves its local keys in the opposite direction. */
+export function retimeAudioKeys(clip: MediaClip, timelineIn: number) {
+  const shift = clip.timelineIn - timelineIn;
+  return {
+    ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes.map(k => ({ ...k, time: k.time + shift })) }),
+    ...(clip.volumeKeyframes?.length && { volumeKeyframes: clip.volumeKeyframes.map(k => ({ ...k, time: k.time + shift })) }),
+  };
+}
+
 /**
  * Build a detached audio copy of a media clip for a dialogue audio track. The copy plays the same sound: the clip's
  * audio stream, and its level changes on the same footage, timed from the copy's own start.
@@ -127,12 +136,11 @@ export function detachedAudioClip(
       effects: [...clip.effects, ...trackEffects],
       ...(clip.reverse && { reverse: true }),
       ...(clip.freezeFrame && { freezeFrame: true }),
-      ...(clip.speedKeyframes?.length && { speedKeyframes: clip.speedKeyframes }),
+      ...retimeAudioKeys(clip, timelineIn),
       volume: clip.volume,
       audioFadeIn: overrides.audioFadeIn ?? clip.audioFadeIn,
       audioFadeOut: overrides.audioFadeOut ?? clip.audioFadeOut,
       ...(clip.audioTrack !== undefined && { audioTrack: clip.audioTrack }),
-      ...(clip.volumeKeyframes?.length && { volumeKeyframes: clip.volumeKeyframes.map(k => ({ ...k, time: k.time + clip.timelineIn - timelineIn })) }),
     },
   );
 }

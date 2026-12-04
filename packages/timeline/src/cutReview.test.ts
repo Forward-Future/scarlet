@@ -333,3 +333,16 @@ describe("a first cut of two recordings in sync", () => {
     expect(planCutReview(empty, lay(ranges), [both[0]!, { ...both[1]!, duration: undefined }], undefined, true)).toBeNull();
   });
 });
+
+it("combines neighboring descending cuts for review, and restores the same pieces on every preview", () => {
+  const base = timelineFromKeepRanges("project", "camera", [{ start: 0, end: 12 }]);
+  const ops = [[10, 12], [7, 8], [6, 7], [0, 1]].map(([start, end]) =>
+    ({ op: "rippleDelete" as const, start: start!, end: end! }));
+  const review = planCutReview(base, applyOps(base, ops), media, ops)!;
+  expect(review.cuts.map(({ at, removed }) => [at, removed.start, removed.end])).toEqual([[0, 0, 1], [5, 6, 8], [7, 10, 12]]);
+  const preview = reviewedTimeline(review, [0]);
+  expect(reviewedTimeline(review, [0])).toEqual(preview);
+  expect(preview.tracks[0]!.clips).toMatchObject([
+    { timelineIn: 0, sourceIn: 0, sourceOut: 6 }, { timelineIn: 6, sourceIn: 8, sourceOut: 10 },
+  ]);
+});

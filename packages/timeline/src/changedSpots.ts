@@ -1,6 +1,6 @@
 /** Content-based diffing between two timeline versions. */
 import type { TimeRange } from "./schemaBase.js";
-import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import type { CaptionClip, Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { clipEnd, JOIN_SLACK, meets, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
 import { stableStringify } from "./ids.js";
@@ -61,14 +61,15 @@ function sameLayers(a: LayerSample[], b: LayerSample[], fps: number) {
 }
 
 /** Keep source time separate so equivalent mappings can be compared before
- * rounding each layer to a display frame. */
-// Compare a clip at many boundaries (especially timed caption words) without
-// serializing its unchanged picture, sound or style at every sample.
+ * rounding each layer to a display frame. Cache each clip’s unchanged
+ * picture, sound and style across boundary samples. */
 function indexedLayers(timeline: Timeline) {
   return indexTracks(timeline).map(({ track, candidates }) => {
     const keys = new Map<Clip, string>();
     const captionStyle = track.kind === "caption" ? stableStringify(track.captionStyle ?? {}) : "";
     const trackEffects = track.effects?.length ? stableStringify(track.effects) : "";
+    const timedHighlight = (c: CaptionClip) => !!c.words?.length &&
+      !!(c.style?.highlightColor ?? track.captionStyle?.highlightColor ?? timeline.captionStyle?.highlightColor);
     const keyFor = (c: Clip) => {
       let key = keys.get(c);
       if (key !== undefined) return key;
@@ -89,14 +90,19 @@ function indexedLayers(timeline: Timeline) {
           ...(trackEffects && { trackEffects }),
         });
       } else if (c.kind === "caption") {
-        key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify(c.style ?? {})}`;
+        // A highlight follows word timing (including holds and pop animations). Compare
+        // once per cue, relative to its start so a ripple that moves the cue is unchanged.
+        const words = timedHighlight(c) ? c.words!.map(w => ({
+          text: w.text, start: roundedTime(w.start - c.timelineIn), end: roundedTime(w.end - c.timelineIn),
+        })) : undefined;
+        key = `${track.id}|c|${c.text}|${captionStyle}|${stableStringify({ style: c.style ?? {}, words })}`;
       } else {
         key = `${track.id}|k|${c.color}|${stableStringify({ transform: c.transform, mask: c.mask, opacity: c.opacity, blendMode: c.blendMode, ...(trackEffects && { trackEffects }) })}`;
       }
       keys.set(c, key);
       return key;
     };
-    return { track, candidates, keyFor };
+    return { track, candidates, keyFor, timedHighlight };
   });
 }
 
@@ -115,7 +121,7 @@ function signature(tracks: ReturnType<typeof indexedLayers>, t: number) {
   const video: LayerSample[] = [];
   const captions: LayerSample[] = [];
   const audio: LayerSample[] = [];
-  for (const { track, candidates, keyFor } of tracks) {
+  for (const { track, candidates, keyFor, timedHighlight } of tracks) {
     const visible = track.kind === "video" && !track.hidden;
     const audible = track.kind !== "caption" && !track.muted;
     for (const c of candidates(t, t + REBASE_EPS)) {
@@ -127,7 +133,8 @@ function signature(tracks: ReturnType<typeof indexedLayers>, t: number) {
         if (visible) video.push({ ...part, transition: transitionAt(candidates, c, t, end) });
         if (audible && c.volume > 0) audio.push(part);
       } else if (c.kind === "caption") {
-        if (track.kind === "caption" && !track.hidden) captions.push({ content: keyFor(c), source: 0 });
+        if (track.kind === "caption" && !track.hidden)
+          captions.push({ content: keyFor(c), source: timedHighlight(c) ? t - c.timelineIn : 0 });
       } else {
         if (visible) video.push({ content: keyFor(c), source: 0, transition: transitionAt(candidates, c, t, end) });
       }
@@ -151,7 +158,6 @@ function boundaries(tl: Timeline): number[] {
         // A transition changes the picture either side of its join.
         if (c.transitionIn) out.push(Math.max(0, c.timelineIn - c.transitionIn.duration / 2), c.timelineIn + c.transitionIn.duration / 2);
       }
-      if (c.kind === "caption" && c.words) for (const w of c.words) out.push(w.start, w.end);
     }
   }
   return out;

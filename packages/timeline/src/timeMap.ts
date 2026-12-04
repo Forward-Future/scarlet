@@ -201,13 +201,25 @@ export function sourceTimeMap(a: Timeline, b: Timeline, fps: number): TimeMap {
   const find = (k: number, x: Placed, s: number, t: number, side: "left" | "right"): number | null => {
     let best: { score: number[]; t: number } | null = null;
     for (const y of toClips[k]!.get(x.clip.mediaId)?.(s) ?? []) {
+      // A hold plays one source frame for its entire length. Its sourceOut encodes
+      // duration, not later footage. Only the same hold can carry an elapsed offset.
+      if (x.clip.freezeFrame || y.clip.freezeFrame) {
+        if (!x.clip.freezeFrame || !y.clip.freezeFrame || x.clip.id !== y.clip.id || !sameFrame(x.clip.sourceIn, y.clip.sourceIn, fps)) continue;
+        const at = y.clip.timelineIn + (t - x.clip.timelineIn);
+        const end = clipEnd(y.clip);
+        if (side === "right" ? at < end - REBASE_EPS : at <= end + REBASE_EPS)
+          return Math.min(end, Math.max(y.clip.timelineIn, at));
+        continue;
+      }
       const off = k === 0 ? (syncB.get(y.clip) ?? 0) : 0;
       const yIn = y.clip.sourceIn - off;
       const yOut = y.clip.sourceOut - off;
       if (s < yIn - halfFrame || s > yOut + halfFrame) continue;
       // A split can put the two sides of the same source frame on opposite
       // sides of a gap. Only a fragment containing the requested side counts.
-      if (side === "right" ? s >= yOut - REBASE_EPS : s <= yIn + REBASE_EPS) continue;
+      // On a reversed shot the footage to the right runs toward earlier source times.
+      const towardLaterSource = x.clip.reverse ? side === "left" : side === "right";
+      if (towardLaterSource ? s >= yOut - REBASE_EPS : s <= yIn + REBASE_EPS) continue;
       const at = sourceToTimeline(y.clip, Math.min(Math.max(s + off, y.clip.sourceIn), y.clip.sourceOut));
       const inside = s > yIn + REBASE_EPS && s < yOut - REBASE_EPS ? 0 : 1;
       const score = [y.clip.id === x.clip.id ? 0 : 1, y.track.id === x.track.id ? 0 : 1, inside, Math.abs(at - t)];

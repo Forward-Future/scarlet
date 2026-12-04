@@ -38,6 +38,7 @@ import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } fro
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
+import { clipSoundContext, masterSoundEffects, sectionMixSpan } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
@@ -360,6 +361,13 @@ async function writeFilterGraph(
   let stack = "[base]";
   const audioLabels: string[] = [];
   const includeAudio = !opts.singleFrame && !opts.pictureOnly;
+  // Standalone range renders need the same surrounding mix as playback. Audio-only callers
+  // already supply their expanded range and trim it themselves. Never widen the picture.
+  const firstSample = Math.round(R0 * SR), lastSample = Math.round(R1 * SR);
+  const span = includeAudio && !opts.audioOnly
+    ? sectionMixSpan(firstSample, lastSample, masterSoundEffects(timeline), SR) : undefined;
+  const mixRange = span && (span.from < firstSample || span.to > lastSample)
+    ? { start: span.from / SR, end: span.to / SR } : range;
   let directPicture: FilterGraph["directPicture"];
 
   const BLEND_MODE_FFMPEG: Record<Exclude<BlendMode, "normal">, string> = {
@@ -613,6 +621,7 @@ async function writeFilterGraph(
     explicitTrack: boolean,
     clipEffects: Effect[],
     srcDur: number,
+    trim: { skip: number; samples: number } | undefined,
     rampSlices?: SpeedRampSlice[],
   ) => {
     const speed = clip.speed ?? 1;
@@ -653,6 +662,8 @@ async function writeFilterGraph(
       postChain.push("asetpts=PTS-STARTPTS");
     }
     postChain.push(`aformat=sample_rates=${SR}:channel_layouts=${layout}`);
+    // Drop the neighboring samples only after the filters, fades and resampling have used them.
+    if (trim) postChain.push(`atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples}`, "asetpts=N/SR/TB");
     if (p.pos > 0) postChain.push(`adelay=${Math.round(p.pos * SR)}S:all=1`);
     const lbl = label("a");
 
@@ -722,9 +733,11 @@ async function writeFilterGraph(
     for (const clip of track.clips) {
       if (clip.enabled === false) continue;
       // Half a sample places a clip, so the sound of a sliver at the range's edge stays. Its picture needs a frame to be on.
-      const p = clipPlacement(clip, range, 0.5 / SR);
+      const picture = clipPlacement(clip, range, 0.5 / SR);
+      const heard = mixRange === range ? picture : clipPlacement(clip, mixRange, 0.5 / SR);
+      const p = picture ?? heard;
       if (!p) continue;
-      const showVideo = !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p);
+      const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p);
 
       if (clip.kind === "color") {
         if (showVideo) videoForColor(clip, p, track.effects);
@@ -746,7 +759,8 @@ async function writeFilterGraph(
       const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, still || freeze);
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
-      const audioSrcDur = still || freeze ? 0 : win.duration;
+      const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;
+      const audioSrcDur = !heard || still || freeze ? 0 : audioWindow.duration;
       const wantAudio = includeAudio && !freeze && !track.muted && clip.volume > 0 && !transitions.layers.has(clip.id) && holdsSample(audioSrcDur, SR) && (await hasAudio(asset, file));
       if (!wantVideo && !wantAudio) continue;
 
@@ -851,7 +865,7 @@ async function writeFilterGraph(
           directPicture = { file, start: pictureSeek, frames: Math.round(D * fps) };
         }
       }
-      if (wantAudio) {
+      if (wantAudio && heard) {
         // Seeking before a movie's first video keyframe can discard earlier
         // audio packets. Read that prefix from the beginning and trim by PTS.
         const selectedTrack = clip.audioTrack ?? asset.audioTrack;
@@ -859,25 +873,30 @@ async function writeFilterGraph(
           ?? (selectedTrack !== undefined ? (await verifiedProbe(asset))?.audioStreams?.length : undefined);
         // An effect that plays the sound late reads that much more of it (`audioForMedia`), so the input runs on too.
         const late = audioEffectDelay(clipEffects);
-        const audioRampSlices = ramped ? speedRampSlices(clip, p.local0, p.vis) : undefined;
-        const endSpeed = ramped ? speedAt(clip, p.local0 + p.vis) : speed;
+        const context = clipSoundContext(heard, clipEffects, SR);
+        const audio = context ? { ...heard, local0: Math.max(0, heard.local0 - context.before / SR),
+          vis: heard.vis + (context.before + context.after) / SR } : heard;
+        const sound = context ? mediaSourceWindow(clip, audio.local0, audio.vis) : audioWindow;
+        const audioRampSlices = ramped ? speedRampSlices(clip, audio.local0, audio.vis) : undefined;
+        const endSpeed = ramped ? speedAt(clip, audio.local0 + audio.vis) : speed;
         const lateSrc = late * endSpeed;
-        const audioSeek = reversed ? Math.max(0, win.start - lateSrc) : win.start;
+        const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sound.start;
         const skip = audioSeek < firstPicture ? audioSeek : 0;
         const readAudioDur = reversed
-          ? win.end - audioSeek
+          ? sound.end - audioSeek
           : ramped
-            ? win.duration + lateSrc
-            : (p.vis + late) * speed;
+            ? sound.duration + lateSrc
+            : (audio.vis + late) * speed;
         audioForMedia(
           clip,
           open(file, audioSeek - skip, true, readAudioDur + skip),
-          p,
+          audio,
           skip,
           resolveAudioTrack(selectedTrack, streamCount),
           selectedTrack !== undefined,
           clipEffects,
           readAudioDur,
+          context && { skip: context.before, samples: Math.round(heard.vis * SR) },
           audioRampSlices,
         );
       }
@@ -1003,7 +1022,16 @@ async function writeFilterGraph(
   if (includeAudio) {
     const masterAudioFilters = effectFilters(timeline.audioEffects, "audio", effectCtx);
     const masterLate = audioEffectDelay(timeline.audioEffects);
-    lines.push(audioMixLine(audioLabels, SR, layout, D, opts.audioSamples, masterAudioFilters, masterLate, opts.audioFilter));
+    if (span && mixRange !== range) {
+      const skip = firstSample - span.from;
+      const keep = opts.audioSamples ?? lastSample - firstSample;
+      const trim = `atrim=start_sample=${skip}:end_sample=${skip + keep},asetpts=N/SR/TB`;
+      const length = Math.max(span.to - span.from, skip + keep);
+      lines.push(audioMixLine(audioLabels, SR, layout, length / SR, length, masterAudioFilters, masterLate,
+        opts.audioFilter ? `${trim},${opts.audioFilter}` : trim));
+    } else {
+      lines.push(audioMixLine(audioLabels, SR, layout, D, opts.audioSamples, masterAudioFilters, masterLate, opts.audioFilter));
+    }
   }
 
   const graph = lines.join(";\n") + "\n";

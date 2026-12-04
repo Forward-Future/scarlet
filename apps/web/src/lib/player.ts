@@ -3,7 +3,7 @@
  * itself here; hotkeys, the transcript and the timeline strip call these
  * functions. Rendered state (time, playing, rate) lives in stores/player.
  */
-import type { TimeRange } from "@scarlet/timeline";
+import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { usePlayerStore } from "../stores/player";
 import type { JoinClock } from "./joinClock";
 import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
@@ -38,7 +38,7 @@ const mediaDuration = (el: HTMLVideoElement) => clock?.duration ?? stream?.durat
  * at its end, and from then on, or once the editor picks a point on the timeline, the video plays until they pause it.
  * Seeks go anywhere.
  */
-let passage: (TimeRange & { fps: number; skips?: TimeRange[] }) | undefined;
+let passage: (TimeRange & { fps: number; skipsAt?: RangeIndex }) | undefined;
 /** Playback ran to the passage's end and stopped there. The editor didn't pause it. */
 let ranOut = false;
 
@@ -58,7 +58,29 @@ export interface Audition extends TimeRange {
   /** The editor picked this listen's starting point on the timeline, so it plays on past `end`. */
   through?: boolean;
 }
-let audition: (Audition & { fps: number }) | undefined;
+function indexRanges<T extends TimeRange>(ranges: T[]) {
+  return intervalCandidates(ranges, r => r.start, r => r.end);
+}
+type RangeIndex = ReturnType<typeof indexRanges<TimeRange>>;
+
+// The clock can change while a listen stays open. Index its joins separately from the skips, which can also
+// include pending cuts still present in the media. Both lookups preserve the original order of overlapping cuts.
+const joinIndexes = new WeakMap<JoinClock, RangeIndex>();
+function joinsAt(clock: JoinClock, start: number, end = start) {
+  let find = joinIndexes.get(clock);
+  if (!find) {
+    find = indexRanges(clock.removed);
+    joinIndexes.set(clock, find);
+  }
+  return find(start, end);
+}
+
+function indexAudition(a: Audition, fps: number) {
+  const local = indexRanges(a.skips);
+  const all = a.beyond?.length ? indexRanges([...a.skips, ...a.beyond.map(r => ({ ...r, removed: true }))]) : local;
+  return { ...a, fps, local, all };
+}
+let audition: ReturnType<typeof indexAudition> | undefined;
 /** Playback stopped at the audition's end. Play carries on from there. */
 let finished = false;
 /**
@@ -66,10 +88,6 @@ let finished = false;
  * plays until they pause it: it stops at its end once, and never again while it is open.
  */
 let through = false;
-/** The listen's own skips and the removed footage beyond it. */
-const withBeyond = (a: Audition) => a.beyond?.length ? [...a.skips, ...a.beyond.map(r => ({ ...r, removed: true }))] : a.skips;
-/** Every passage After steps over: the listen's own skips, and once the editor plays on, the removed footage beyond it. */
-const stepped = (a: Audition) => through ? withBeyond(a) : a.skips;
 /** The frame rate of the listen or passage that's open, or 30 with neither. */
 const frameRate = () => audition?.fps ?? passage?.fps ?? 30;
 /** The clock at the previous reading while playing, to see playback cross a boundary. */
@@ -177,7 +195,8 @@ function readClock(el: HTMLVideoElement) {
     const prev = lastClock;
     lastClock = t;
     // Footage a waiting call takes out plays as Scarlet staged it: stepped over, as the video will run.
-    const skip = passage.skips?.find(s => t >= s.start - 0.5 / passage!.fps && t < s.end - 0.5 / passage!.fps);
+    const halfFrame = 0.5 / passage.fps;
+    const skip = passage.skipsAt?.(t, t + halfFrame).find(s => t >= s.start - halfFrame && t < s.end - halfFrame);
     if (skip) {
       playbackLog("transport step-over", { t, from: skip.start, to: skip.end, staged: true });
       player.seek(skip.end, true);
@@ -217,8 +236,11 @@ function auditionStep(t: number) {
   // The cut and the rendered join can be rounded to frames apart by a fraction of one: that is still the same cut.
   // Seeking the playing element there would flush its sound and say the start of the next word again.
   const sameCut = 0.5 / a.fps;
-  const skip = stepped(a).find(s => s.removed ? !clock?.removed.some(r => r.start <= s.start + sameCut && r.end >= s.end - sameCut)
-    && reach >= s.start && t < s.end - 0.5 / a.fps : !through && crossed(s.start));
+  // A long clock step can cross a shortened listen's entire skip between readings.
+  const nearby = through ? a.all(t, reach) : a.local(Math.min(prev ?? t, t), reach);
+  const skip = nearby.find(s => s.removed ? reach >= s.start && t < s.end - sameCut &&
+    !(clock && joinsAt(clock, s.start - sameCut, s.start + sameCut).some(r => r.start <= s.start + sameCut && r.end >= s.end - sameCut))
+    : !through && crossed(s.start));
   const last = through ? usePlayerStore.getState().duration || Infinity : a.end;
   if (skip && skip.end < last) {
     // A join made by seeking the playing element: the sound and picture break here until the seek lands.
@@ -370,7 +392,7 @@ export const player = {
     playbackLog("transport passage", { start: range.start, end: range.end, stillAt, again, resume, picked: picked || undefined, at: usePlayerStore.getState().time, by: calledBy(2) });
     this.pause();
     audition = undefined;
-    const owned = { start: range.start, end: range.end, fps, ...skips?.length && { skips } };
+    const owned = { start: range.start, end: range.end, fps, skipsAt: skips?.length ? indexRanges(skips) : undefined };
     passage = owned;
     ranOut = false;
     // The same passage set up again keeps what the editor did with it. A new one stops at its end, unless they
@@ -402,7 +424,7 @@ export const player = {
     passage = undefined;
     ranOut = false;
     endedPassage = false;
-    const owned = { ...next, fps };
+    const owned = indexAudition(next, fps);
     audition = owned;
     // The same listen set up again keeps what the editor did with it. A new one stops at its end, unless they
     // picked where it starts.
@@ -435,7 +457,7 @@ export const player = {
     if (audition) {
       // Removed footage closes up on After. A point inside it lands where the footage resumes,
       // or just before the cut when a key or reverse play steps back into it.
-      const removed = withBeyond(audition).find(s => s.removed && target > s.start && target < s.end);
+      const removed = audition.all(target).find(s => s.removed && target > s.start && target < s.end);
       if (removed) target = !st.scrubGesture && t < st.time ? removed.start : removed.end;
       finished = false;
     }
@@ -443,7 +465,7 @@ export const player = {
     // resumes. A key that stepped back onto a cut would land there again, and never get past it. It lands a frame
     // before the cut, so the next step goes on back.
     if (clock && !st.scrubGesture && t < st.time) {
-      const gone = clock.removed.find(r => target >= r.start && target < r.end);
+      const gone = joinsAt(clock, target).find(r => target >= r.start && target < r.end);
       if (gone) target = Math.max(passage?.start ?? 0, gone.start - 1 / frameRate());
     }
     ranOut = false;

@@ -1,4 +1,4 @@
-import { applyOps, cutSliverLimit, frameAlignedRemoval, makeTimeMap, mergeRanges, onFrame, removedJoins, snapRangeToCutJoins, sourceToTimeline, timelineCutJoins, timelineDuration, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
+import { applyOpInPlace, cutSliverLimit, frameAlignedRemoval, makeTimeMap, mergeRanges, onFrame, removedJoins, snapRangeToCutJoins, sourceToTimeline, timelineCutJoins, timelineDuration, type Timeline, type TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Task } from "./tasks.js";
 
 /**
@@ -124,8 +124,9 @@ export function boundedRippleOps(ops: readonly TimelineOp[], scope: TimeRange, f
   const runsToEnd = Math.abs(duration - end) < 1e-6;
   const drift = rippleDrift();
   const sliver = cutSliverLimit(fps);
-  let cur: Timeline | undefined = base;
-  return ops.map(op => {
+  // Only the next removal needs a working copy to locate its neighboring joins.
+  let cur = base && ops.length > 1 ? structuredClone(base) : base;
+  return ops.map((op, i) => {
     if (op.op !== "rippleDelete" || op.trackIds || op.end <= op.start || op.start < scope.start - 1e-6 || op.end > askedEnd + 1e-6)
       throw new Error("Ripple operations must stay inside the selected timeline range as it shortens.");
     const shifted = drift.place(op);
@@ -138,8 +139,8 @@ export function boundedRippleOps(ops: readonly TimelineOp[], scope: TimeRange, f
     if (met.snapped.some(s => s.side === "end")) aligned.end = Math.min(end, onFrame(met.range.end, fps));
     if (runsToEnd && Math.abs(met.range.end - end) < 1e-6) aligned.end = end;
     const nextOp = { ...op, ...aligned };
-    if (cur) {
-      try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+    if (cur && i + 1 < ops.length) {
+      try { cur = applyOpInPlace(cur, nextOp); } catch { cur = undefined; }
     }
     drift.removed(op, aligned);
     end -= aligned.end - aligned.start;

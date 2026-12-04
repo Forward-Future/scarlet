@@ -101,6 +101,34 @@ it("says what it caught up with once it stops, and keeps the playhead on the foo
   expect(usePlayerStore.getState().time).toBeCloseTo(18, 3);
 });
 
+it.each(["playback", "scrubbing"])("keeps the same footage when a save's timeline arrives after %s stops", action => {
+  vi.useFakeTimers();
+  const { project, timeline } = open();
+  showingWorkingCut(true);
+  usePlayerStore.getState().setTime(20);
+  if (action === "playback") usePlayerStore.getState().setPlaying(true);
+  else usePlayerStore.setState({ scrubGesture: new AbortController().signal });
+  const cur = useProjectStore.getState().current!;
+  const updated = { ...cur, project: { ...project, head: "v2" } };
+  useProjectStore.setState({ current: updated });
+  expect(useCaughtUpStore.getState().waiting).toBe(true);
+  usePlayerStore.setState({ playing: false, scrubGesture: undefined });
+  vi.advanceTimersByTime(SETTLE_MS);
+  expect(useShownCutStore.getState()).toMatchObject({ head: project.head, timeline });
+  expect(useCaughtUpStore.getState().waiting).toBe(false); // Already paused.
+
+  // A later save overtakes this read. Don't briefly map to the superseded timeline.
+  const v2 = { ...applyOps(timeline, [{ op: "rippleDelete", start: 5, end: 6 }]), version: "v2" };
+  const latest = { ...updated, project: { ...project, head: "v3" } };
+  useProjectStore.setState({ current: { ...latest, timeline: v2 } });
+  expect(useShownCutStore.getState().head).toBe(project.head);
+  const v3 = { ...applyOps(timeline, [{ op: "rippleDelete", start: 5, end: 7 }]), version: "v3" };
+  useProjectStore.setState({ current: { ...latest, timeline: v3 } });
+  expect(useShownCutStore.getState()).toMatchObject({ head: "v3", timeline: v3 });
+  expect(useCaughtUpStore.getState()).toMatchObject({ waiting: false, caughtUp: { from: timeline, to: v3 } });
+  expect(usePlayerStore.getState().time).toBeCloseTo(18, 3);
+});
+
 it("says nothing of a working cut that came in while the video was paused", () => {
   open();
   save("v2");

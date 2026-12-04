@@ -6,12 +6,12 @@ import { clipEnd, mediaSourceWindow, sha256, snapToFrame, stableStringify, timel
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
-import { clipPlacement } from "./graphTransform.js";
+import { clipPlacement, type Placement } from "./graphTransform.js";
 import { isImagePath } from "./probe.js";
 
-/** The most and the least sound before a section that it is mixed with, in seconds. */
-export const MASTER_PRE_ROLL_MAX = 10;
-const MASTER_PRE_ROLL_MIN = 0.25;
+/** History for adaptive filters without a finite settling time, and the shortest warmup, in seconds. */
+const ADAPTIVE_HISTORY = 10;
+const MIN_HISTORY = 0.25;
 /** More of the sound after a section than its effects look ahead to, in seconds. */
 const POST_ROLL_MARGIN = 0.005;
 /** Raise when how a section's sound is made changes: sections played with the old sound aren't reused. */
@@ -64,14 +64,28 @@ export function audibleTimeline(timeline: Timeline, media: Map<string, MediaAsse
  * still hear and on as far as they look ahead (`audioEffectReach`), so their envelopes, echoes and lookahead play the
  * section as the whole video has them there. The section itself when they reach nothing.
  */
-export function sectionMixSpan(start: number, end: number, effects: readonly Effect[], sampleRate: number): { from: number; to: number } {
+export function sectionMixSpan(start: number, end: number, effects: readonly Effect[], sampleRate: number, maxHistory = Infinity): { from: number; to: number } {
   const { memory, ahead } = audioEffectReach(effects);
-  const back = memory > 0 ? Math.ceil(Math.min(MASTER_PRE_ROLL_MAX, Math.max(MASTER_PRE_ROLL_MIN, memory)) * sampleRate) : 0;
+  const history = Number.isFinite(memory) ? memory : ADAPTIVE_HISTORY;
+  const back = history > 0 ? Math.ceil(Math.min(maxHistory, Math.max(MIN_HISTORY, history)) * sampleRate) : 0;
   return { from: Math.max(0, start - back), to: ahead > 0 ? end + Math.ceil((ahead + POST_ROLL_MARGIN) * sampleRate) : end };
 }
 
+/**
+ * A track's filters run on each clip before mixing. Feed them the neighboring samples of that same
+ * clip, just as a full render does. Never cross a real edit to warm a compressor. Return sample
+ * counts so the graph and its cache keys agree even at fractional frame boundaries.
+ */
+export function clipSoundContext(p: Placement, effects: readonly Effect[], sampleRate: number) {
+  if (!effects.length || (p.local0 <= 0 && p.vis >= p.clipDur)) return;
+  const start = Math.round(p.local0 * sampleRate), end = Math.round((p.local0 + p.vis) * sampleRate);
+  const { from, to } = sectionMixSpan(start, end, effects, sampleRate);
+  const before = start - from, after = Math.max(0, Math.min(to, Math.round(p.clipDur * sampleRate)) - end);
+  return before || after ? { before, after } : undefined;
+}
+
 /** Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same. */
-export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>): unknown[] {
+export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix = false): unknown[] {
   const { sampleRate } = project.settings;
   return timeline.tracks.flatMap(track => track.clips.flatMap(clip => {
     if (clip.kind !== "media" || clip.freezeFrame) return [];
@@ -86,8 +100,11 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
       graphicStill: asset?.kind === "graphic" ? isImagePath(asset.path) : undefined,
       videoStart: asset?.previewClock?.videoStart, volume: clip.volume, speed: clip.speed,
       ...(clip.reverse ? { reverse: true } : {}),
-      ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes, sourceDuration: fnum(win.duration) } : {}),
+      ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes,
+        localStart: !previousMix && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
+        sourceDuration: fnum(win.duration) } : {}),
       seek: fnum(win.start), visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate),
+      context: previousMix ? undefined : clipSoundContext(p, mergedEffects, sampleRate),
       effects: mergedEffects.filter(effect => effectKind(effect.type) !== "video"),
       fades: clip.audioFadeIn || clip.audioFadeOut ? [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur] : undefined,
       // The level a keyframe gives is timed from the clip's start, so the section's place in the clip goes with it.
@@ -157,33 +174,13 @@ export function trackLoudnessScope(
   };
 }
 
-/**
- * Whether the sound mixed for `range` uses any track- or clip-level `loudnorm`, and therefore needs
- * `renderSectionSound` to resolve loudness across the full track or clip.
- */
-export function rangeUsesScopedLoudness(
-  project: Project,
-  audible: Timeline,
-  range: TimeRange,
-  masterEffects: readonly Effect[],
-): boolean {
-  const eps = 0.5 / project.settings.sampleRate;
-  const whole = masterEffects.some(isLoudnessEffect);
-  return audible.tracks.some(track => {
-    if (!track.clips.length) return false;
-    const relevant = whole ? track.clips : track.clips.filter(clip => clipPlacement(clip, range, eps) !== undefined);
-    if (!relevant.length) return false;
-    return (track.effects?.some(isLoudnessEffect) ?? false) ||
-      relevant.some(clip => clip.kind === "media" && clip.effects.some(isLoudnessEffect));
-  });
-}
-
 function scopedLoudnessKeyInputs(
   project: Project,
   audible: Timeline,
   range: TimeRange,
   masterEffects: readonly Effect[],
   media: Map<string, MediaAsset>,
+  previousMix: boolean,
 ): unknown[] | undefined {
   const eps = 0.5 / project.settings.sampleRate;
   const whole = masterEffects.some(isLoudnessEffect);
@@ -195,22 +192,16 @@ function scopedLoudnessKeyInputs(
     if (!relevant.length) continue;
     if (track.effects?.some(isLoudnessEffect)) {
       const scope = trackLoudnessScope(project, audible, track, clips);
-      if (scope) deps.push(["track", soundInputs(project, scope.timeline, scope.range, media)]);
+      if (scope) deps.push(["track", soundInputs(project, scope.timeline, scope.range, media, previousMix)]);
     } else {
       for (const clip of relevant) {
         if (!clip.effects.some(isLoudnessEffect)) continue;
         const scope = clipLoudnessScope(audible, track, clip);
-        if (scope) deps.push(["clip", soundInputs(project, scope.timeline, scope.range, media)]);
+        if (scope) deps.push(["clip", soundInputs(project, scope.timeline, scope.range, media, previousMix)]);
       }
     }
   }
   return deps.length ? deps : undefined;
-}
-
-/** Whether a section's own mix is not the video's sound there, and is mixed as `renderSectionSound` does. */
-export function mixesSectionSound(effects: readonly Effect[], start: number, end: number, sampleRate: number): boolean {
-  const { from, to } = sectionMixSpan(start, end, effects, sampleRate);
-  return from < start || to > end || effects.some(isLoudnessEffect);
 }
 
 /**
@@ -219,17 +210,20 @@ export function mixesSectionSound(effects: readonly Effect[], start: number, end
  * track, or clip its gain is measured from. Undefined when the section's own mix is the video's sound there.
  */
 export function sectionSoundKey(project: Project, timeline: Timeline, range: TimeRange,
-  media = new Map(project.media.map(asset => [asset.id, asset]))): string | undefined {
+  media = new Map(project.media.map(asset => [asset.id, asset])), previousMix = false): string | undefined {
   const effects = masterSoundEffects(timeline);
   const { sampleRate } = project.settings;
   const start = Math.round(range.start * sampleRate), end = Math.round(range.end * sampleRate);
-  const masterMixes = effects.length > 0 && mixesSectionSound(effects, start, end, sampleRate);
-  const { from, to } = masterMixes ? sectionMixSpan(start, end, effects, sampleRate) : { from: start, to: end };
+  const { from, to } = sectionMixSpan(start, end, effects, sampleRate, previousMix ? 10 : Infinity);
+  const whole = effects.some(isLoudnessEffect) ? wholeVideo(project, timeline) : undefined;
+  const masterMixes = from < start || to > end || !!whole;
   const audible = audibleTimeline(timeline, media);
-  const scoped = scopedLoudnessKeyInputs(project, audible, { start: from / sampleRate, end: to / sampleRate }, effects, media);
+  const scoped = scopedLoudnessKeyInputs(project, audible, { start: from / sampleRate, end: to / sampleRate }, effects, media, previousMix);
   if (!masterMixes && !scoped) return undefined;
-  const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media) : [];
+  const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media, previousMix) : [];
   return sha256(stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
-    effects.some(isLoudnessEffect) ? soundInputs(project, audible, wholeVideo(project, timeline), media) : null,
+    whole ? soundInputs(project, audible, whole, media, previousMix) : null,
+    // The loudness measurement includes silence at the end, even if the last clip has no sound.
+    ...(whole && !previousMix ? [{ samples: Math.round(whole.end * sampleRate) }] : []),
     ...(scoped ? [{ scopedLoudness: scoped }] : [])]));
 }

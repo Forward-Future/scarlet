@@ -20,9 +20,7 @@ function hwaccel(opts: RenderOptions): R.HwAccel {
   return h === "none" || h === "nvenc" || h === "qsv" || h === "amf" || h === "videotoolbox" ? h : "auto";
 }
 
-/** A stored hash identifies the current bytes only while its filesystem stamp matches.
- * Give unverified originals a file-local cache identity so they cannot reuse a different source’s picture. */
-export async function cacheInputs(project: Project, timeline: Timeline, root: string, range?: TimeRange): Promise<Project> {
+function rangeSources(timeline: Timeline, range?: TimeRange): Set<string> {
   // A transition shows its incoming and outgoing sources up to half its length outside their clips’ own spans
   // (planTransitions). Widening the range by the longest half keeps every source it can show, without planning twice.
   let reach = 0;
@@ -34,7 +32,14 @@ export async function cacheInputs(project: Project, timeline: Timeline, root: st
   for (const track of timeline.tracks) for (const clip of track.clips) {
     if (clip.kind === "media" && clip.enabled !== false && (!window || rangesOverlap(clipRange(clip), window))) used.add(clip.mediaId);
   }
-  const media = await Promise.all(project.media.filter(asset => used.has(asset.id)).map(async asset => {
+  return used;
+}
+
+/** Verify only the files this job reads. Keep the other catalog entries for segment planning and
+ * identifying sources without sound. A stored hash identifies the bytes only while its stamp matches. */
+export async function cacheInputs(project: Project, root: string, used: ReadonlySet<string>): Promise<Project> {
+  const media = await Promise.all(project.media.map(async asset => {
+    if (!used.has(asset.id)) return asset;
     const file = R.mediaFilePath(root, asset);
     const info = await stat(file).catch(() => undefined);
     const recorded = asset.fingerprintStamp;
@@ -108,14 +113,14 @@ export const scarletRenderAdapter: RenderAdapter = {
 
   async renderRange(project: Project, timeline: Timeline, range: TimeRange, outputPath: string, opts: RenderOptions) {
     const resolved = opts.loudnessCacheDir && R.hasLoudnessEffects(timeline)
-      ? await R.resolveLoudness(await cacheInputs(project, timeline, opts.mediaRoot), timeline, opts.loudnessCacheDir, {
+      ? await R.resolveLoudness(await cacheInputs(project, opts.mediaRoot, rangeSources(timeline)), timeline, opts.loudnessCacheDir, {
           temporaryLevels: opts.temporaryLevels,
           mediaRoot: opts.mediaRoot,
           lutRoots: opts.lutRoots,
           signal: opts.signal,
         })
       : timeline;
-    const { warnings } = await R.renderRange(project, resolved, range, outputPath, {
+    const { warnings, captionFallback } = await R.renderRange(project, resolved, range, outputPath, {
       pictureSource: opts.quality === "preview" ? opts.pictureSource ?? previewPictures(opts.mediaRoot) : undefined,
       mediaRoot: opts.mediaRoot,
       lutRoots: opts.lutRoots,
@@ -128,27 +133,27 @@ export const scarletRenderAdapter: RenderAdapter = {
       onProgress: opts.onProgress,
       signal: opts.signal,
     });
+    if (captionFallback) opts.onCaptionFallback?.();
     for (const warning of warnings) opts.onWarning?.(warning);
   },
 
   async renderPlaybackSegment(project, timeline, range, cacheDir, output, opts) {
     // The playback window includes footage outside the range when a transition needs its handles.
-    const inputs = await cacheInputs(project, timeline, opts.mediaRoot);
+    const inputs = await cacheInputs(project, opts.mediaRoot, rangeSources(timeline));
     // A renderer that reports nothing for a playback section resolves with nothing.
-    const result = (await R.renderPlaybackSegment(inputs, timeline, range, cacheDir, output, {
+    const result = await R.renderPlaybackSegment(inputs, timeline, range, cacheDir, output, {
       ...opts, pictureSource: previewPictures(opts.mediaRoot), previewSound: previewSound(opts.mediaRoot),
-    })) as { warnings?: string[] } | undefined;
+    });
     for (const warning of result?.warnings ?? []) (opts as RenderOptions).onWarning?.(warning);
+    return result;
   },
 
   async renderFullCached(project, timeline, cacheDir, outputPath, opts) {
-    const inputs = await cacheInputs(project, timeline, opts.mediaRoot, opts.exportRange);
-    if (opts.exportRange) {
-      // Segment boundaries and the audio mix plan use media kinds across the timeline.
-      const verified = new Map(inputs.media.map(asset => [asset.id, asset]));
-      inputs.media = project.media.map(asset => verified.get(asset.id) ?? asset);
-    }
-    const { encoder, rendered, warnings } = await R.renderFullCached(inputs, timeline, cacheDir, outputPath, {
+    // A partial export can still measure sound outside its picture range.
+    const wholeMix = R.hasLoudnessEffects(timeline) || R.masterSoundEffects(timeline).length > 0;
+    const used = opts.sectionSources ?? rangeSources(timeline, wholeMix ? undefined : opts.exportRange);
+    const inputs = await cacheInputs(project, opts.mediaRoot, used);
+    const { encoder, rendered, warnings, captionFallback } = await R.renderFullCached(inputs, timeline, cacheDir, outputPath, {
       temporaryLevels: opts.temporaryLevels,
       exportHeight: opts.exportHeight,
       exportRange: opts.exportRange,
@@ -171,6 +176,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       signal: opts.signal,
       concurrency: opts.concurrency,
     });
+    if (captionFallback) opts.onCaptionFallback?.();
     for (const warning of warnings) opts.onWarning?.(warning);
     return { encoder, rendered };
   },

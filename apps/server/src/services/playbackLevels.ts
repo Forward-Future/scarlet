@@ -1,4 +1,4 @@
-import { hasLoudnessEffects, loudnessReady, resolveLoudness } from "@scarlet/render";
+import { hasLoudnessEffects, isAudibleClip, isLoudnessEffect, loudnessReady, resolveLoudness } from "@scarlet/render";
 import { stableStringify, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { cacheInputs } from "../render/scarletRender.js";
@@ -6,6 +6,22 @@ import { errorMessage, rememberLast } from "../util.js";
 import { editorFirst } from "./editorFirst.js";
 
 const mixKey = (id: string, version: string, settings: Project["settings"]) => stableStringify([id, version, settings]);
+
+/** Readiness spans the whole stream, but only recordings feeding a loudness measurement
+ * need their file stamps checked. A silent picture on another drive can stay asleep. */
+function measuredSources(project: Project, timeline: Timeline) {
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  const master = timeline.audioEffects?.some(isLoudnessEffect);
+  const used = new Set<string>();
+  for (const track of timeline.tracks) {
+    if (track.kind === "caption" || track.muted) continue;
+    const wholeTrack = master || track.effects?.some(isLoudnessEffect);
+    for (const clip of track.clips) {
+      if (isAudibleClip(clip, media) && (wholeTrack || clip.effects.some(isLoudnessEffect))) used.add(clip.mediaId);
+    }
+  }
+  return used;
+}
 
 /** A stream appends independently rendered fragments. Keep one gain until it closes, even if
  * the measurement finishes between fragments. A new stream checks the shared disk cache again. */
@@ -36,7 +52,7 @@ export class PlaybackLevels {
     if (!current) return false;
     const mediaRoot = ctx.paths.media(header.id);
     const dir = ctx.paths.segments(header.id);
-    const project = await cacheInputs({ ...current, settings: header.settings }, timeline, mediaRoot);
+    const project = await cacheInputs({ ...current, settings: header.settings }, mediaRoot, measuredSources(current, timeline));
     if (await loudnessReady(project, timeline, dir)) return false;
 
     // Only one background mix at a time. Keep recent review versions, independent of the

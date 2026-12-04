@@ -67,34 +67,34 @@ function stillOf(video: HTMLVideoElement | undefined) {
   return { canvas, video };
 }
 
-function holds(shown: ShownCut, now: ShownCut) {
-  const { playing, scrubGesture } = usePlayerStore.getState();
-  if ((!playing && !scrubGesture) || shown.projectId !== now.projectId || shown.branch !== now.branch) return false;
-  // Only a whole working cut is held: one whose timeline has been read.
-  return !!shown.head && shown.timeline?.version === shown.head;
-}
-
 function sync(force = false) {
   const shown = useShownCutStore.getState();
   const now = latest();
-  if (now.projectId === shown.projectId && now.branch === shown.branch && now.head === shown.head && now.timeline === shown.timeline) {
+  const sameBranch = now.projectId === shown.projectId && now.branch === shown.branch;
+  if (sameBranch && now.head === shown.head && now.timeline === shown.timeline) {
     // The working cut went back to the one on screen, as when an edit saved meanwhile was undone: nothing waits.
     heldBack = false;
     if (useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: false });
     return;
   }
-  // The same working cut read again is taken up at once, as is anything while nothing whole is on screen.
-  if (!force && holds(shown, now) && (now.head !== shown.head || now.timeline?.version !== shown.head)) {
-    heldBack = true;
-    if (!useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: true });
-    return;
+  // Only hold a complete cut. The save notification can arrive before its timeline. If playback stops in
+  // that gap, drop the pause reminder but keep the old clock until we can map directly to the latest footage.
+  if (!force && sameBranch && shown.head && shown.timeline?.version === shown.head &&
+      (now.head !== shown.head || now.timeline?.version !== shown.head)) {
+    const { playing, scrubGesture } = usePlayerStore.getState();
+    const waiting = playing || !!scrubGesture;
+    if (waiting || (heldBack && now.head && now.timeline?.version !== now.head)) {
+      heldBack = true;
+      if (useCaughtUpStore.getState().waiting !== waiting) useCaughtUpStore.setState({ waiting });
+      return;
+    }
   }
-  const caughtUp = heldBack && shown.projectId === now.projectId && shown.branch === now.branch && shown.timeline && now.timeline && now.timeline.version !== shown.timeline.version
+  const caughtUp = heldBack && sameBranch && shown.timeline && now.timeline && now.timeline.version !== shown.timeline.version
     ? { id: ++catchUps, from: shown.timeline, to: now.timeline, time: usePlayerStore.getState().time } : undefined;
   heldBack = false;
   if (useCaughtUpStore.getState().waiting) useCaughtUpStore.setState({ waiting: false });
   // Another project's or version's catch-up isn't this one's.
-  if ((shown.projectId !== now.projectId || shown.branch !== now.branch) && useCaughtUpStore.getState().caughtUp) useCaughtUpStore.setState({ caughtUp: undefined });
+  if (!sameBranch && useCaughtUpStore.getState().caughtUp) useCaughtUpStore.setState({ caughtUp: undefined });
   if (now.projectId !== shown.projectId) {
     clearVersionPlaces();
   } else if (now.projectId && shown.branch && now.branch && shown.branch !== now.branch) {

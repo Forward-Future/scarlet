@@ -16,6 +16,13 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - When you hand off a project with several audio tracks, Scarlet tells you which track you used or reminds you to check the mix after import.
 - The Move menu only offers computers you can move that project to directly.
 - All media keeps your other computers and their last known projects in view while Scarlet reconnects or waits for you to sign back in.
+- Pausing while Scarlet saves a cut keeps you on the same footage.
+- Long edits with lots of cuts and markers come together faster and play more smoothly.
+- The waveform follows reversed footage, speed changes and freezes.
+- Markers on held frames, individual caption words and volume changes across fades keep their timing when you edit.
+- Sound effects carry across preview and export sections without starting over at each join.
+- Changing the sound reuses the preview pictures, and trimming earlier footage can speed up your next export.
+- Short previews skip unrelated files on linked drives.
 - Notes on raw files now save words beginning with / or @ exactly as you typed them.
 - In Edits and conversations, opening “Needs your answer” shows the question and its choices.
 - In Edits and conversations, you can resume a paused project even with no conversation open.

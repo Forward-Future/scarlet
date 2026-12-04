@@ -17,7 +17,7 @@ import { quietProgress } from "./progressSave.js";
 import {
   assemblyRevision,
   computeRenderContentKey,
-  hearsWholeTimeline,
+  withoutOldMix,
   isVideoExport,
   playbackCoverage,
   renderFailure,
@@ -38,6 +38,13 @@ import {
 import { prepareSourceProxies } from "./sourcePreviews.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
+
+type SourceWindow = { ranges: readonly TimeRange[]; settings?: Project["settings"]; checkFullPreview?: boolean };
+
+function sourceWindow(input: Pick<RenderInput, "kind" | "range" | "projectSettings">): SourceWindow | undefined {
+  return (input.kind === "playback" || input.kind === "segment") && input.range
+    ? { ranges: [input.range], settings: input.projectSettings } : undefined;
+}
 
 const yieldCacheWorker = Symbol("yield cache worker");
 
@@ -123,10 +130,17 @@ export class RenderQueue {
   private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project), assembly = assemblyRevision(render)): void {
     const previousKey = render.previewContentKey;
     if (!previousKey) return;
-    if (!sameQueuedSource(previousKey, currentKey, assembly) &&
-        !sameQueuedSource(previousKey, this.contentKeyOf(render, project, true), assembly)) {
-      throw conflict("render_source_changed", "A source changed after this render was queued. Request a new render.");
+    if (sameQueuedSource(previousKey, currentKey, assembly) ||
+        sameQueuedSource(previousKey, this.contentKeyOf(render, project, true), assembly)) return;
+    if (assembly && !render.key.endsWith(assembly)) {
+      // The previous engine included more files for track loudness, and fewer timing details for
+      // speed ramps and filters. Recreate its digest solely to verify that the queued sources still match.
+      const input = { ...render, quality: render.quality ?? "preview" } as const;
+      const mode = previousKey.startsWith("local-v1-") ? "local" : undefined;
+      const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, false, this.sources, true);
+      if (sameQueuedSource(previousKey, previous, assembly)) return;
     }
+    throw conflict("render_source_changed", "A source changed after this render was queued. Request a new render.");
   }
 
   /**
@@ -230,9 +244,7 @@ export class RenderQueue {
     const effective = input.projectSettings ? { ...header, settings: input.projectSettings } : header;
     const entry = this.version(effective, input.version);
     if (entry.hasTransitions) return withSettings(this.ctx.repos.projects.get(input.projectId));
-    // A section's sound mixed from the whole timeline reads all of the timeline's sources (`hearsWholeTimeline`).
-    const { sourceIds } = hearsWholeTimeline(entry) ? entry
-      : windowRenderVersion(entry, playbackCoverage(input.range, effective.settings.fps));
+    const { sourceIds } = windowRenderVersion(entry, playbackCoverage(input.range, effective.settings.fps), effective.settings);
     return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
@@ -245,11 +257,23 @@ export class RenderQueue {
    * has gone, it takes seconds to answer, so they're looked up off the event loop (`statSourceFiles`). Undefined when
    * they're all in the project's own folder, which the engine reads on the spot as it does its database.
    */
-  private linkedSourceFiles(projectId: string, version: string): string[] | undefined {
+  private linkedSourceFiles(projectId: string, version: string, window?: SourceWindow): string[] | undefined {
     try {
       const header = this.ctx.repos.projects.header(projectId);
       if (!header) return undefined;
-      const assets = this.ctx.repos.projects.assets(projectId, this.version(header, version).sourceIds);
+      const entry = this.version(header, version);
+      const settings = window?.settings ?? header.settings;
+      let ids = entry.sourceIds;
+      if (window && !(window.checkFullPreview && this.fullCandidates({ id: projectId, settings }, version).some(r => this.available(r)))) {
+        // Transition planning needs the catalog lengths, without opening the files themselves.
+        const project = entry.hasTransitions ? { ...header, settings, media: this.ctx.repos.projects.assets(projectId, ids) } : undefined;
+        ids = new Set();
+        for (const range of window.ranges) {
+          const scope = windowRenderVersion(entry, playbackCoverage(range, settings.fps), settings, project);
+          for (const id of scope.sourceIds) ids.add(id);
+        }
+      }
+      const assets = this.ctx.repos.projects.assets(projectId, ids);
       if (!assets.some(isLinkedMedia)) return undefined;
       const root = this.ctx.paths.media(projectId);
       return assets.map(asset => mediaFilePath(root, asset));
@@ -270,8 +294,8 @@ export class RenderQueue {
    * up while a key is worked out, one on a sleeping drive would hold the whole engine. `fn` runs straight after the
    * lookup, so no key is named by an older one.
    */
-  async withSources<T>(projectId: string, version: string, fn: () => T): Promise<T> {
-    const files = this.linkedSourceFiles(projectId, version);
+  async withSources<T>(projectId: string, version: string, fn: () => T, window?: SourceWindow): Promise<T> {
+    const files = this.linkedSourceFiles(projectId, version, window);
     return this.withStats(files && await statSourceFiles(files), fn);
   }
 
@@ -279,9 +303,13 @@ export class RenderQueue {
     return this.renderContentKey(project, { projectId: project.id, version, kind: "full", quality: "preview", range: null }, undefined, "local");
   }
 
-  fullPreview(project: Pick<Project, "id" | "settings">, version: string): Render | undefined {
+  private fullCandidates(project: Pick<Project, "id" | "settings">, version: string) {
     const key = this.keyFor(project, { projectId: project.id, version, kind: "full", range: null, quality: "preview" });
-    const candidates = this.ctx.repos.renders.select("project_id = ? AND key = ? AND state = 'done'", [project.id, key]);
+    return this.ctx.repos.renders.select("project_id = ? AND key = ? AND state = 'done'", [project.id, key]);
+  }
+
+  fullPreview(project: Pick<Project, "id" | "settings">, version: string): Render | undefined {
+    const candidates = this.fullCandidates(project, version);
     let inputs: Project | null | undefined;
     return candidates.find(render => {
       if (!this.available(render)) return false;
@@ -290,15 +318,18 @@ export class RenderQueue {
     });
   }
 
-  coveringPreview(project: Project, version: string, range: TimeRange, minHeight: number) {
+  async coveringPreview(project: Project, version: string, range: TimeRange, minHeight: number) {
     const candidates = this.ctx.repos.renders.select(`project_id = ? AND version = ? AND state = 'done'
       AND kind IN ('full', 'playback', 'segment') AND json_extract(json, '$.quality') = 'preview'
       AND json_extract(json, '$.height') >= ?
       AND (kind = 'full' OR (json_extract(json, '$.range.start') <= ? AND json_extract(json, '$.range.end') >= ?))`,
       [project.id, version, minHeight, range.start, range.end],
       "coalesce(json_extract(json, '$.range.end') - json_extract(json, '$.range.start'), 1e20), created_at DESC");
-    return candidates.find(r => r.previewContentKey && r.projectSettings &&
-      stableStringify(r.projectSettings) === stableStringify(project.settings) && this.available(r) && this.isCurrent(r, project));
+    for (const r of candidates) {
+      if (!r.previewContentKey || !r.projectSettings || stableStringify(r.projectSettings) !== stableStringify(project.settings) || !this.available(r)) continue;
+      if (await this.withSources(project.id, version, () => this.isCurrent(r, project), sourceWindow(r))) return r;
+    }
+    return undefined;
   }
 
   /** The content key a saved render has now, in the format and project settings it was queued with. */
@@ -639,14 +670,16 @@ export class RenderQueue {
     let encoding: RenderEncoding | void = undefined;
     try {
       // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
-      const linked = this.linkedSourceFiles(render.projectId, render.version);
+      const assembly = assemblyRevision(render);
+      const upgrading = !!assembly && !render.key.endsWith(assembly);
+      const linked = this.linkedSourceFiles(render.projectId, render.version, upgrading ? undefined : sourceWindow(render));
       const sources = linked && await statSourceFiles(linked);
       if (signal.aborted) return;
       let queuedKey: string | undefined;
       const outer = this.sources;
       if (sources) this.sources = outer ? new Map([...outer, ...sources]) : sources;
       try {
-        const current = this.projectFor(render);
+        const current = upgrading ? this.ctx.repos.projects.get(render.projectId) : this.projectFor(render);
         if (!current) throw new Error("project not found");
         project = { ...current, settings: render.projectSettings ?? current.settings };
         // Queued jobs from older engines had no source stamps for range renders. Build
@@ -656,14 +689,12 @@ export class RenderQueue {
         const oldFull = render.kind === "full" && !render.previewContentKey;
         const previousKey = render.previewContentKey;
         if (oldRange || oldFull || previousKey) {
-          const assembly = assemblyRevision(render);
           const currentKey = this.contentKeyOf(render, project);
           if (previousKey && !(oldRange && currentKey)) {
             this.assertQueuedSourceUnchanged(render, project, currentKey, assembly);
           }
-          const upgradeAssembly = assembly && !render.key.endsWith(assembly);
-          if (upgradeAssembly || currentKey !== previousKey) {
-            const rekeyed = this.update(id, r => ({ key: upgradeAssembly ? r.key.replace(/(?:-mix3|-pts1)$/, "") + assembly : r.key, previewContentKey: currentKey }));
+          if (upgrading || currentKey !== previousKey) {
+            const rekeyed = this.update(id, r => ({ key: upgrading ? withoutOldMix(r.key) + assembly : r.key, previewContentKey: currentKey }));
             if (!rekeyed) return;
             render = rekeyed;
           }
@@ -680,15 +711,12 @@ export class RenderQueue {
         this.sources = outer;
       }
       const entry = this.version(project, render.version);
-      // The window holds what is rendered, the section as asked, and the frame-snapped range its cache key names. With
-      // sound effects on the whole mix the section's sound is mixed from the sound before and after it, and a loudness
-      // measured over the whole video (`hearsWholeTimeline`): it is rendered from the whole timeline.
-      const scope = render.kind === "playback" && render.range && !hearsWholeTimeline(entry)
-        ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project) : entry;
-      const { timeline } = scope;
+      const scope = (render.kind === "playback" || render.kind === "segment") && render.range
+        ? windowRenderVersion(entry, playbackCoverage(render.range, project.settings.fps), project.settings, project) : entry;
+      // A cut review still plans its section boundaries on the original timeline.
+      const timeline = render.kind === "playback" ? scope.timeline : entry.timeline;
       read = scope.sourceIds;
-      // Later preview sections of this cut read small proxies instead of the originals.
-      if ((render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, entry.sourceIds);
+      if ((render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, read);
       const dir = this.ctx.paths.renders(project.id);
       mkdirSync(dir, { recursive: true });
       const uniqueOutput = render.demandPid || render.kind === "full" || render.kind === "export" || ((render.kind === "segment" || render.kind === "playback") && render.quality === "preview");
@@ -719,7 +747,9 @@ export class RenderQueue {
       const lutRoots = this.ctx.paths.lutRoots;
       const fontDirs = [this.ctx.paths.styleGuidesLibrary, this.ctx.paths.attachments(project.id)];
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
-      const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal,
+      let captionFallback = false;
+      const onCaptionFallback = () => { captionFallback = true; };
+      const opts = { onCaptionFallback, mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal,
         ...(render.temporaryLevels && { temporaryLevels: true }) } as const;
       if (render.kind === "full" || render.kind === "export") {
         // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
@@ -739,7 +769,8 @@ export class RenderQueue {
           onRemainingSeconds,
         });
       } else if (render.kind === "playback" && render.range) {
-        await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, opts);
+        const result = await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, opts);
+        if (result?.captionFallback) onCaptionFallback();
       } else {
         const range = render.range ?? { start: 0, end: timelineDuration(timeline) };
         const sections = render.kind === "segment" && (render.quality ?? "preview") === "preview" && render.range
@@ -747,18 +778,18 @@ export class RenderQueue {
         // A preview window on whole sections is assembled from the section cache: only what isn't cached is encoded.
         const assembled = sections && Math.abs(sections.start - range.start) < 1e-6 && Math.abs(sections.end - range.end) < 1e-6 &&
           await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output,
-            { ...opts, exportRange: sections, concurrency: 1 }).then(() => true, (error: unknown) => {
+            { ...opts, exportRange: sections, sectionSources: read, concurrency: 1 }).then(() => true, (error: unknown) => {
             if (signal.aborted) throw error;
             this.ctx.log(`[render] ${id} couldn’t assemble its window from sections, rendering it whole: ${clip(errorMessage(error), 300)}`);
             rmSync(output, { force: true });
             return false;
           });
-        if (!assembled) await this.ctx.render.renderRange(project, timeline, range, output, { ...opts, loudnessCacheDir: this.ctx.paths.segments(project.id) });
+        if (!assembled) await this.ctx.render.renderRange(project, scope.timeline, range, output, { ...opts, loudnessCacheDir: this.ctx.paths.segments(project.id) });
       }
       if (signal.aborted) return;
       if (queuedKey) {
         const done = render;
-        const linkedNow = this.linkedSourceFiles(done.projectId, done.version);
+        const linkedNow = this.linkedSourceFiles(done.projectId, done.version, sourceWindow(done));
         const sourcesNow = linkedNow && await statSourceFiles(linkedNow);
         if (signal.aborted) return;
         const current = this.withStats(sourcesNow, () => {
@@ -770,7 +801,9 @@ export class RenderQueue {
       const size = statSync(output).size;
       if (size === 0) throw new Error("render produced an empty file");
       const duration = render.range ? render.range.end - render.range.start : timelineDuration(timeline);
-      this.finish(id, { state: "done", progress: 1, path: file, durationSeconds: duration, finishedAt: now() });
+      // Deliver the fallback to this caller, but retry the requested caption style next time.
+      const fallback = captionFallback ? { key: render.key + "-fallback", previewContentKey: render.previewContentKey && render.previewContentKey + "-fallback" } : {};
+      this.finish(id, { state: "done", progress: 1, path: file, durationSeconds: duration, finishedAt: now(), ...fallback });
       unpublished = undefined;
       if (encoding && isVideoExport(render)) {
         let mode: string;

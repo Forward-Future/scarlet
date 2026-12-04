@@ -1,6 +1,7 @@
 import { resolveLutFile } from "@scarlet/render";
 import { boundedRippleOps, cutAnchorOn, cutScope, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
+  applyOpInPlace,
   applyOps,
   assignSpots,
   bulkSweepOnly,
@@ -208,11 +209,15 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
   const clipTimes = ["timelineIn", "sourceIn", "sourceOut"];
   const pureGlobalRipples = body.ops.every(op => op.op === "rippleDelete" && !op.trackIds);
   const sliver = cutSliverLimit(fps);
-  let cur: Timeline | undefined = pureGlobalRipples ? resolveTimeline(ctx, project, version) : undefined;
+  // Only the next removal needs the updated joins. Own one scratch timeline
+  // for placement and validate the actual proposal once in persistProposal.
+  const base = pureGlobalRipples ? resolveTimeline(ctx, project, version) : undefined;
+  const count = body.ops.length;
+  let cur = base && count > 1 ? structuredClone(base) : base;
   // Each removal is written on the edit the earlier ones leave as asked. One that went onto frames took out a little
   // less, so a later one moves by that before it goes onto frames, or it lands early on the footage (rippleDrift).
   const drift = rippleDrift();
-  return { ...body, ops: body.ops.map(op => {
+  return { ...body, ops: body.ops.map((op, i) => {
     if (op.op === "rippleDelete" && typeof op.start === "number" && typeof op.end === "number") {
       duration ??= timelineDuration(cur ?? resolveTimeline(ctx, project, version));
       const placed = drift.place(op);
@@ -227,8 +232,8 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
         end: met.range.end >= duration - 1e-6 ? met.range.end : (endSnapped ? onFrame(met.range.end, fps) : aligned.end),
       };
       const nextOp = { ...op, ...removed };
-      if (cur) {
-        try { cur = applyOps(cur, [nextOp]); } catch { cur = undefined; }
+      if (cur && i + 1 < count) {
+        try { cur = applyOpInPlace(cur, nextOp); } catch { cur = undefined; }
       }
       if (!op.trackIds) {
         drift.removed(op, removed);

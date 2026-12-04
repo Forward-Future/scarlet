@@ -87,8 +87,7 @@ export function inspectionPictures(ctx: Ctx) {
     const key = JSON.stringify([identity, first, end, mode, count, focus]);
     const analysis = await sheets.get(key, demand => ctx.track((async () => {
       const signal = AbortSignal.any([projectSignal, demand]);
-      const cached = await ctx.renders.withSources(project.id, timeline.version, () =>
-        ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180)));
+      const cached = await ctx.renders.coveringPreview(project, timeline.version, range, mode === "activity" ? height : Math.min(height, 180));
       const file = cached?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), cached.path);
       if (file) {
         try {

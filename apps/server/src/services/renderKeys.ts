@@ -10,6 +10,9 @@ import {
   DELIVERY_AUDIO_REVISION,
   hasScopedLoudness,
   hasVisibleCaptions,
+  isAudibleClip,
+  isLoudnessEffect,
+  sectionMixSpan,
   lutFileStamps,
   masterSoundEffects,
   mediaFilePath,
@@ -131,17 +134,21 @@ export function isVideoExport(input: Pick<Render, "kind" | "quality">): boolean 
 
 // An assembly can expire independently of its encoded picture sections.
 export function assemblyRevision(input: Pick<Render, "kind" | "quality">): string {
-  if (isVideoExport(input) || input.kind === "full" || (input.kind === "segment" && input.quality === "preview")) {
+  if (isVideoExport(input) || input.kind === "full" || ((input.kind === "segment" || input.kind === "playback") && input.quality === "preview")) {
     return `-mix${DELIVERY_AUDIO_REVISION}`;
   }
   return "";
+}
+
+export function withoutOldMix(key: string): string {
+  return key.replace(/(?:-mix[34]|-pts1)(?=-clock\d+$|$)/, "");
 }
 
 // Old assemblies can be rebuilt against the same sources after a delivery mix or proxy clock upgrade.
 export function sameQueuedSource(previousKey: string, currentKey: string | undefined, assembly: string): boolean {
   if (!currentKey) return false;
   if (currentKey === previousKey) return true;
-  const priorAssembly = assembly.startsWith("-mix") ? previousKey.replace(/(?:-mix3|-pts1)(?=-clock\d+$|$)/, "") : previousKey;
+  const priorAssembly = assembly.startsWith("-mix") ? withoutOldMix(previousKey) : previousKey;
   const priorSourceKey = priorAssembly.replace(/-clock2$/, "");
   return [currentKey, currentKey.replace(assembly, "")].some(key =>
     key === priorAssembly || key === priorSourceKey + `-clock${PROXY_CLOCK_REVISION}`);
@@ -243,15 +250,29 @@ function transitionClipsIn(entry: RenderVersion, range: TimeRange, project?: Pro
   return clips;
 }
 
-export function windowRenderVersion(entry: RenderVersion, range: TimeRange, project?: Project) {
+/**
+ * Keep the pictures (including both sides of a transition) and just the sound a section reads.
+ * Clips stay whole for filter history and clip loudness. Track loudness needs that track's other
+ * audible clips. Only master loudness measures the entire program, including its duration.
+ */
+export function windowRenderVersion(entry: RenderVersion, range: TimeRange, settings: Project["settings"], project?: Project, pictureOnly = false) {
+  const effects = pictureOnly ? [] : masterSoundEffects(entry.timeline);
+  if (effects.some(isLoudnessEffect)) return entry;
+  const rate = settings.sampleRate;
+  const { from, to } = sectionMixSpan(Math.round(range.start * rate), Math.round(range.end * rate), effects, rate);
+  const start = Math.min(range.start, from / rate), end = Math.max(range.end, to / rate);
   const transitionClips = transitionClipsIn(entry, range, project);
-  const key = JSON.stringify([range, [...transitionClips]]);
+  const key = JSON.stringify([range, start, end, pictureOnly, [...transitionClips]]);
   const cached = entry.windows.get(key);
   if (cached) return cached;
   const clipsIn = entry.clipsIn ??= entry.timeline.tracks.map(track => intervalCandidates(track.clips, clip => clip.timelineIn, clipEnd));
   const sourceIds = new Set<string>();
   const tracks = entry.timeline.tracks.map((track, i) => {
-    let candidates = clipsIn[i]!(range.start, range.end);
+    const audible = (clip: Clip) => !pictureOnly && track.kind !== "caption" && !track.muted && isAudibleClip(clip);
+    const nearby = clipsIn[i]!(start, end);
+    const wholeTrack = track.effects?.some(isLoudnessEffect) &&
+      nearby.some(clip => audible(clip) && clip.timelineIn < end && clipEnd(clip) > start);
+    let candidates = wholeTrack ? track.clips : nearby;
     if (transitionClips.size) {
       // A join's clips can lie outside the window: the picture before it has ended, or the next one hasn't begun.
       const where = entry.clipsById ??= new Map(entry.timeline.tracks.flatMap((t, trackIdx) => t.clips.map((clip, index) => [clip.id, { track: trackIdx, index, clip }] as const)));
@@ -259,7 +280,9 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, proj
       if (extra.length) candidates = [...candidates, ...extra.map(found => found!.clip)].sort((a, b) => where.get(a.id)!.index - where.get(b.id)!.index);
     }
     const clips = candidates.filter(clip => {
-      if (clip.enabled === false || (!transitionClips.has(clip.id) && (clip.timelineIn >= range.end || clipEnd(clip) <= range.start))) return false;
+      if (clip.enabled === false) return false;
+      const visible = transitionClips.has(clip.id) || (clip.timelineIn < range.end && clipEnd(clip) > range.start);
+      if (!visible && !(audible(clip) && (wholeTrack || (clip.timelineIn < end && clipEnd(clip) > start)))) return false;
       if (clip.kind === "media") sourceIds.add(clip.mediaId);
       return true;
     });
@@ -315,15 +338,6 @@ export function projectCaptionFonts(ctx: Ctx, project: Pick<Project, "id">): Cap
   return captionFonts({ fontDirs: [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)] });
 }
 
-/**
- * Whether the whole mix has sound effects or any track/clip has loudness: a playback section's sound is then mixed
- * from the sound before and after it, and loudness measured across the whole video, track, or clip
- * (`renderSectionSound`), so it is rendered and keyed from the whole timeline.
- */
-export function hearsWholeTimeline(entry: Pick<RenderVersion, "timeline">): boolean {
-  return masterSoundEffects(entry.timeline).length > 0 || hasScopedLoudness(entry.timeline);
-}
-
 export function computeRenderContentKey(
   ctx: Ctx,
   versions: Map<string, RenderVersion>,
@@ -333,10 +347,11 @@ export function computeRenderContentKey(
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
+  previousMix = false,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
-      output, "export", legacyTransitions, sources);
+      output, "export", legacyTransitions, sources, previousMix);
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + assemblyRevision(input);
   }
   const full = input.kind === "full" && input.range === null;
@@ -347,13 +362,12 @@ export function computeRenderContentKey(
   const settings = ctx.settings().render;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings.height, input),
     encoder: output?.hwaccel ?? settings.hwaccel };
-  const window = full ? entry : windowRenderVersion(entry, range, legacyTransitions ? undefined : project);
-  // A range whose sound is mixed from the whole timeline (`hearsWholeTimeline`) is keyed by all of it: an edit
-  // elsewhere can change the sound before it or the loudness of the whole video.
-  const { timeline, sourceIds } = full || !hearsWholeTimeline(entry) ? window : entry;
+  const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix);
+  // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
+  const { timeline, sourceIds } = previousMix && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
   const captions = captionInputs(ctx, project, window.timeline, range);
   // The section content as that renderer draws it.
-  const drawn = captions ? { ...format, captionRenderer: captions.renderer } : format;
+  const drawn = { ...format, previousMix, ...(captions && { captionRenderer: captions.renderer }) };
   const root = ctx.paths.media(project.id);
   const assets = project.media.filter(asset => sourceIds.has(asset.id)).sort((a, b) => a.id.localeCompare(b.id));
   const luts = entry.hasLut ? lutFileStamps(window.timeline, root, ctx.paths.lutRoots) : [];
@@ -374,7 +388,7 @@ export function computeRenderContentKey(
   if (full) {
     // The source files and their mutable catalog rows need checking on every use. The
     // immutable version's track serialization and digest can be reused after that check.
-    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, captions ?? null])).digest("hex");
+    const signature = createHash("sha256").update(stableStringify([mode, project.settings, format, files, assets, luts, legacyTransitions, previousMix, captions ?? null])).digest("hex");
     const previous = entry.fullKeys.get(signature);
     if (previous) return previous;
     const content = segmentKey(local ? originals : project, timeline, range, drawn, undefined, legacyTransitions);

@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
 import { runCapture, resolveFfmpeg } from "./exec.js";
 import { loudnessReady, renderProgramAudio, resolveLoudness } from "./programAudio.js";
+import { sectionSoundKey } from "./masterSound.js";
+import { renderRange } from "./render.js";
 import { renderFullCached, renderPlaybackSegment } from "./segments.js";
 
 /**
@@ -69,6 +71,69 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(worst).toBeLessThan(0.25);
     expect(error).toBeLessThan(-30);
   }, 60_000);
+
+  it.each(["clip", "track"] as const)("keeps a %s compressor's release across playback and partial export boundaries", async scope => {
+    const effects: Effect[] = [{ type: "compressor", params: { thresholdDb: -30, ratio: 8, attack: 10, release: 1500 }, enabled: true }];
+    const timeline = withMaster([]);
+    const track = timeline.tracks[1]!;
+    if (scope === "track") track.effects = effects;
+    else track.clips = [makeMediaClip("tone", 0, 6, 0, { effects })];
+    const { worst, exported } = await compare(scope + "-release", timeline, 3, 5);
+    expect(worst).toBeLessThan(0.25);
+    const cache = path.join(dir, "cache-" + scope + "-release");
+    const partial = await samples(await renderProgramAudio(project, timeline, cache, {
+      mediaRoot: dir, exportRange: { start: 3, end: 5 },
+    }));
+    expect(level(partial, 0, SR / 50)).toBeCloseTo(level(exported, 3 * SR, 3 * SR + SR / 50), 0);
+  }, 60_000);
+
+  it("carries a clip compressor across an internal export join and trims a partial mix to the requested samples", async () => {
+    const timeline = withMaster([{ type: "limiter", params: { limitDb: -1 }, enabled: true }]);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 6, 7, { effects: [
+      { type: "compressor", params: { thresholdDb: -30, ratio: 8, attack: 10, release: 1500 }, enabled: true },
+    ] })];
+    const cache = path.join(dir, "cache-long-release");
+    await fs.mkdir(cache, { recursive: true });
+    const reference = await samples(await renderProgramAudio(project, timeline, cache, { mediaRoot: dir }));
+    // Compare the same AAC starting point. Its first packet differs from the middle of a continuous encode.
+    const options = { mediaRoot: dir, exportRange: { start: 10, end: 12 } };
+    const excerpt = await samples(await renderProgramAudio(project, timeline, cache, options));
+    // Force the long mix path and a boundary at ten seconds, just after the level drops.
+    timeline.tracks[0]!.clips = Array.from({ length: 16 }, (_, i) =>
+      makeMediaClip("tone", 0, 0.1, 10 + i, { volume: 0.000001 }));
+    const full = await samples(await renderProgramAudio(project, timeline, cache, { mediaRoot: dir }));
+    const part = await samples(await renderProgramAudio(project, timeline, cache, options));
+    expect(part.length).toBe(2 * SR);
+    for (const offset of [0, SR / 2, SR, 2 * SR - SR / 50]) {
+      const at = 10 * SR + offset;
+      const expected = level(reference, at, at + SR / 50);
+      expect(Math.abs(level(full, at, at + SR / 50) - expected)).toBeLessThan(0.25);
+      const partialLevel = level(part, offset, offset + SR / 50);
+      expect(Math.abs(partialLevel - level(excerpt, offset, offset + SR / 50))).toBeLessThan(0.25);
+      expect(Math.abs(partialLevel - expected)).toBeLessThan(offset === 0 ? 0.5 : 0.25);
+    }
+  }, 60_000);
+
+  it("keeps the previous clip's effect on a standalone range without extending its output", async () => {
+    const timeline = withMaster([{ type: "compressor", params: { thresholdDb: -30, ratio: 8, release: 1500 }, enabled: true }]);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 3, 0), makeMediaClip("tone", 3, 6, 3)];
+    const cache = path.join(dir, "cache-direct");
+    await fs.mkdir(cache, { recursive: true });
+    const full = await samples(await renderProgramAudio(project, timeline, cache, { mediaRoot: dir }));
+    const file = path.join(dir, "direct.mp4");
+    await renderRange(project, timeline, { start: 3, end: 5 }, file, { mediaRoot: dir, hwaccel: "none" });
+    const part = await samples(file);
+    expect(part.length).toBe(2 * SR);
+    expect(level(part, SR / 10, SR / 5)).toBeCloseTo(level(full, 3.1 * SR, 3.2 * SR), 0);
+  });
+
+  it("includes a silent ending in a whole-program loudness measurement", () => {
+    const timeline = withMaster([{ type: "loudnorm", params: {}, enabled: true }]);
+    const range = { start: 0, end: 2 };
+    const before = sectionSoundKey(project, timeline, range);
+    timeline.tracks[0]!.clips.push(makeMediaClip("tone", 0, 1, 6, { volume: 0 }));
+    expect(sectionSoundKey(project, timeline, range)).not.toBe(before);
+  });
 
   it("sets the video's loudness once, for the player and the export alike", async () => {
     const timeline = withMaster([{ type: "loudnorm", params: { i: -16 }, enabled: true }]);

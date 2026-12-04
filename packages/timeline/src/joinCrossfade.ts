@@ -1,8 +1,10 @@
-import { detachedAudioClip, makeTrack } from "./builders.js";
+import { detachedAudioClip, makeTrack, retimeAudioKeys } from "./builders.js";
 import { applyOps, type TimelineOp } from "./ops.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Timeline, Track } from "./timelineSchema.js";
 import { clipDuration, clipEnd, isGlobalRippleDelete, uniqueId } from "./time.js";
+import { intervalCandidates } from "./intervals.js";
+import { sourceOffsetAt } from "./speedRamp.js";
 import { plays, type Placed } from "./audible.js";
 
 /**
@@ -56,6 +58,18 @@ function dialogueTrackId(timeline: Timeline, track: Track): { id: string; exists
   }
 }
 
+/** Extend each end in playback order. A reversed clip reads the upper source edge first. */
+function extendedSource(clip: Placed["clip"], pre: number, post: number) {
+  const before = -sourceOffsetAt(clip, -pre);
+  const after = clip.speedKeyframes?.length && post
+    ? sourceOffsetAt(clip, clipDuration(clip) + post) - (clip.sourceOut - clip.sourceIn)
+    : post * clip.speed;
+  return {
+    sourceIn: clip.sourceIn - (clip.reverse ? after : before),
+    sourceOut: clip.sourceOut + (clip.reverse ? before : after),
+  };
+}
+
 /** Plans crossfades one join at a time. `assets` absent: replaying fades already checked against the media. */
 function crossfadePlanner(timeline: Timeline, assets: Map<string, MediaAsset> | undefined) {
   const plans = new Map<string, { placed: Placed; pre: number; post: number }>();
@@ -72,8 +86,8 @@ function crossfadePlanner(timeline: Timeline, assets: Map<string, MediaAsset> | 
     if ((side === "pre" ? clip.audioFadeIn || planned?.pre : clip.audioFadeOut || planned?.post)) return { clipId: clip.id, reason: "fade" };
     const asset = assets?.get(clip.mediaId);
     if (assets && (!asset || !(asset.kind === "audio" || asset.hasAudio))) return { clipId: clip.id, reason: "audio" };
-    const sourceIn = clip.sourceIn - pre * clip.speed, sourceOut = clip.sourceOut + post * clip.speed;
-    if (sourceIn < -EPS || clip.timelineIn - pre < -EPS || (post && assets && (asset!.duration === undefined || sourceOut > asset!.duration + EPS)))
+    const { sourceIn, sourceOut } = extendedSource(clip, pre, post);
+    if (sourceIn < -EPS || clip.timelineIn - pre < -EPS || (sourceOut > clip.sourceOut && assets && (asset!.duration === undefined || sourceOut > asset!.duration + EPS)))
       return { clipId: clip.id, reason: "handles" };
     const fadeIn = pre ? 2 * pre : clip.audioFadeIn, fadeOut = post ? 2 * post : clip.audioFadeOut;
     if (fadeIn + fadeOut > clipDuration(clip) + pre + post + EPS) return { clipId: clip.id, reason: "short" };
@@ -103,10 +117,10 @@ function crossfadePlanner(timeline: Timeline, assets: Map<string, MediaAsset> | 
       for (const { placed: { clip, track }, pre, post } of plans.values()) {
         const audioFadeIn = pre ? 2 * pre : clip.audioFadeIn;
         const audioFadeOut = post ? 2 * post : clip.audioFadeOut;
-        const patch = { timelineIn: Math.max(0, clip.timelineIn - pre), sourceIn: Math.max(0, clip.sourceIn - pre * clip.speed),
-          sourceOut: clip.sourceOut + post * clip.speed, audioFadeIn, audioFadeOut };
+        const { sourceIn, sourceOut } = extendedSource(clip, pre, post);
+        const patch = { timelineIn: Math.max(0, clip.timelineIn - pre), sourceIn: Math.max(0, sourceIn), sourceOut, audioFadeIn, audioFadeOut };
         if (track.kind === "audio") {
-          ops.push({ op: "updateClip", clipId: clip.id, patch });
+          ops.push({ op: "updateClip", clipId: clip.id, patch: { ...patch, ...retimeAudioKeys(clip, patch.timelineIn) } });
           continue;
         }
         const target = dialogueTrackId(timeline, track);
@@ -160,24 +174,32 @@ export function audioCrossfadeOps(timeline: Timeline, media: MediaAsset[], joins
 }
 
 /** The audible clips that meet at a time with a cut between them, on each track. Sound that runs on through a time is no join. */
-function joinsAt(clips: Placed[], at: number, trackId?: string): Array<{ left: Placed; right: Placed }> {
-  const found: Array<{ left: Placed; right: Placed }> = [];
+function indexJoins(clips: Placed[]) {
+  // Each join needs only clips touching it. Keep track and clip order for stacked sound.
   const tracks = new Map<Track, Placed[]>();
   for (const placed of clips) {
-    if (trackId !== undefined && placed.track.id !== trackId) continue;
     const list = tracks.get(placed.track);
     if (list) list.push(placed);
     else tracks.set(placed.track, [placed]);
   }
-  for (const list of tracks.values()) {
-    const left = list.find(p => Math.abs(clipEnd(p.clip) - at) < EPS);
-    const right = list.find(p => p !== left && Math.abs(p.clip.timelineIn - at) < EPS);
-    if (!left || !right) continue;
-    const continuous = left.clip.mediaId === right.clip.mediaId && left.clip.speed === right.clip.speed &&
-      Math.abs(left.clip.sourceOut - right.clip.sourceIn) < EPS;
-    if (!continuous) found.push({ left, right });
-  }
-  return found;
+  const indexed = [...tracks].map(([track, list]) => ({
+    track, near: intervalCandidates(list, p => p.clip.timelineIn, p => clipEnd(p.clip)),
+  }));
+  return (at: number, trackId?: string) => {
+    const found: Array<{ left: Placed; right: Placed }> = [];
+    for (const { track, near } of indexed) {
+      if (trackId !== undefined && track.id !== trackId) continue;
+      const list = near(at - EPS, at + EPS);
+      const left = list.find(p => Math.abs(clipEnd(p.clip) - at) < EPS);
+      const right = list.find(p => p !== left && Math.abs(p.clip.timelineIn - at) < EPS);
+      if (!left || !right) continue;
+      const end = left.clip.reverse ? left.clip.sourceIn : left.clip.sourceOut;
+      const start = right.clip.reverse ? right.clip.sourceOut : right.clip.sourceIn;
+      const continuous = left.clip.mediaId === right.clip.mediaId && left.clip.speed === right.clip.speed && Math.abs(end - start) < EPS;
+      if (!continuous) found.push({ left, right });
+    }
+    return found;
+  };
 }
 
 /**
@@ -194,14 +216,14 @@ export function crossfadeJoins(timeline: Timeline, media: MediaAsset[] | undefin
   } = {}): { timeline: Timeline; fades: JoinFade[]; report: JoinFadeReport } {
   const report: JoinFadeReport = { faded: [], plain: [] };
   if (!times.length && !only?.length) return { timeline, fades: [], report };
-  const clips = [...audibleClips(timeline).values()];
+  const joinsAt = indexJoins([...audibleClips(timeline).values()]);
   const planner = crossfadePlanner(timeline, media && new Map(media.map(asset => [asset.id, asset])));
   const fades: JoinFade[] = [];
   const wanted = only ? only.map(f => ({ at: f.at, trackId: f.trackId as string | undefined, overlap: f.duration ?? duration }))
     : [...new Set(times)].sort((a, b) => a - b).map(at => ({ at, trackId: undefined as string | undefined, overlap: durations?.get(at) ?? duration }));
   for (const { at, trackId, overlap } of wanted) {
     if (!(overlap > 0)) continue;
-    const pairs = joinsAt(clips, at, trackId);
+    const pairs = joinsAt(at, trackId);
     if (!pairs.length) continue;
     const reasons: string[] = [];
     for (const { left, right } of pairs) {

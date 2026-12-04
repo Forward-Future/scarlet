@@ -23,12 +23,6 @@ function enabledMediaClips(track: Track, audibleOnly: boolean): MediaClip[] {
     .sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
-function addJoin(joins: number[], at: number) {
-  if (!Number.isFinite(at) || at <= 1e-6) return;
-  if (joins.some(t => Math.abs(t - at) <= JOIN_DEDUP_SECONDS)) return;
-  joins.push(at);
-}
-
 /**
  * Timeline seconds where earlier cuts left a join on `tl`.
  * Video joins are collected first because they sit on exact cut boundaries without audio crossfade overhangs;
@@ -36,6 +30,19 @@ function addJoin(joins: number[], at: number) {
  */
 export function timelineCutJoins(tl: Timeline): number[] {
   const joins: number[] = [];
+  // Video wins over neighboring audio joins. Keep that insertion order while
+  // checking only the adjacent 5 ms buckets instead of every earlier join.
+  const buckets = new Map<number, number>();
+  const addJoin = (at: number) => {
+    if (!Number.isFinite(at) || at <= 1e-6) return;
+    const index = Math.floor(at / JOIN_DEDUP_SECONDS);
+    for (let offset = -1; offset <= 1; offset++) {
+      const other = buckets.get(index + offset);
+      if (other !== undefined && Math.abs(other - at) <= JOIN_DEDUP_SECONDS) return;
+    }
+    buckets.set(index, at);
+    joins.push(at);
+  };
   const main = mainFootage(tl);
 
   // 1. Video tracks: exact non-overlapped cut boundaries.
@@ -55,7 +62,7 @@ export function timelineCutJoins(tl: Timeline): number[] {
         // Two different recordings touching on an overlay track (e.g. a B-roll swap) aren't a dialogue cut.
         continue;
       }
-      addJoin(joins, aEnd > b.timelineIn ? (aEnd + b.timelineIn) / 2 : b.timelineIn);
+      addJoin(aEnd > b.timelineIn ? (aEnd + b.timelineIn) / 2 : b.timelineIn);
     }
   }
 
@@ -73,7 +80,7 @@ export function timelineCutJoins(tl: Timeline): number[] {
         const removed = (b.sourceIn - a.sourceOut) + Math.max(0, overlap) * (a.speed ?? 1);
         if (Math.abs(removed) < 0.01) continue;
       }
-      addJoin(joins, overlap > 0 ? (aEnd + b.timelineIn) / 2 : b.timelineIn);
+      addJoin(overlap > 0 ? (aEnd + b.timelineIn) / 2 : b.timelineIn);
     }
   }
 
