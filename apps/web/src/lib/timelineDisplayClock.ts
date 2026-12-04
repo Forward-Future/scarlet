@@ -142,6 +142,10 @@ export function buildDisplayClock(
       return;
     }
     if (Math.abs(wEnd - wStart) <= BOUNDARY_EPS) return;
+    // A card or music laid across a join runs on through the footage put back there, and plays those seconds again after
+    // it: there it reads as a later moment of the video, where other footage plays.
+    const back = toViewMap(wMid);
+    if (back !== null && Math.abs(back - mid) > 2 / Math.max(1, fps)) return;
     if (depth < (ramped ? 14 : 6) && Math.abs(wMid - (wStart + wEnd) / 2) > linearTol && v1 - v0 > 2 / Math.max(1, fps)) {
       collect(v0, mid, depth + 1);
       collect(mid, v1, depth + 1);

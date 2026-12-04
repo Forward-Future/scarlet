@@ -1,4 +1,4 @@
-import { reviewCopy, type Timeline } from "@scarlet/timeline";
+import { contentHash, cutsLineUp, putBackPassages, reviewCopy, stillLeftOut, type Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
@@ -7,6 +7,7 @@ import { storeVersion } from "./timeline.js";
 /** Each earlier version as it reads on a latest one, by project, version and latest version: null where it can't. */
 const copies = new Map<string, string | null>();
 const COPIES_KEEP = 4_000;
+const LAID = "Footage left out, for review, on the latest version";
 
 /**
  * The version a cut's review plays and shows is the latest video with the cut's footage put back, not the video as it
@@ -17,11 +18,86 @@ const COPIES_KEEP = 4_000;
 export function reviewOnLatest(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
   read: (version: string) => Timeline | undefined): ThreadEdit[] {
   if (!head.version || !edits.some(e => e.beforeCut)) return edits;
-  return edits.map(edit => {
+  const onLatest = edits.map(edit => {
     if (!edit.beforeCut || edit.beforeCut.version === head.version) return edit;
     const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, read);
     return version && version !== edit.beforeCut.version ? { ...edit, beforeCut: { ...edit.beforeCut, version } } : edit;
   });
+  return putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
+}
+
+/** How near two joins are for the cut at one to show round the other, in seconds on the video. */
+const ROUND = 8;
+
+type BeforeCut = NonNullable<ThreadEdit["beforeCut"]>;
+interface PlacedCut { at: number; shown: BeforeCut; own: BeforeCut }
+
+/** The cuts put back on a latest version, by project, version and the cuts asked about, in their order. */
+const strays = new Map<string, (BeforeCut | undefined)[]>();
+const STRAYS_KEEP = 500;
+
+/**
+ * A cut whose earlier version no longer runs beside the latest one round its join is on the latest video itself, with its
+ * footage put back there, and that of the cuts round it. A shot beside it made 0.2 s longer left the player nothing to
+ * line the two up by, and the cut showed as a line with none of its footage (2026-12-03).
+ */
+function putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, saved: ThreadEdit[], edits: ThreadEdit[],
+  read: (version: string) => Timeline | undefined): ThreadEdit[] {
+  const at: number[] = [], cuts: PlacedCut[] = [];
+  edits.forEach((edit, i) => {
+    if (!edit.beforeCut || edit.at === undefined || edit.rejected || edit.beforeCut.version === head.version) return;
+    at.push(i);
+    cuts.push({ at: edit.at, shown: edit.beforeCut, own: saved[i]!.beforeCut! });
+  });
+  if (!cuts.length) return edits;
+  const key = contentHash({ projectId, head: head.version, fps, cuts });
+  let found = strays.get(key);
+  if (!found) {
+    try {
+      found = placeStrays(ctx, projectId, head, fps, cuts, read);
+    } catch (err) {
+      ctx.log(`[edit] couldn’t put cuts’ footage back on the latest version ${head.version}: ${errorMessage(err)}`);
+      found = [];
+    }
+    if (strays.size >= STRAYS_KEEP) strays.delete(strays.keys().next().value!);
+    strays.set(key, found);
+  }
+  if (!found.some(Boolean)) return edits;
+  const result = [...edits];
+  found.forEach((beforeCut, n) => { if (beforeCut) result[at[n]!] = { ...edits[at[n]!]!, beforeCut }; });
+  return result;
+}
+
+function placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, cuts: PlacedCut[],
+  read: (version: string) => Timeline | undefined): (BeforeCut | undefined)[] {
+  const perVersion = <T>(make: (base: Timeline, head: Timeline, fps: number) => T) => {
+    const made = new Map<string, T | undefined>();
+    return (version: string) => {
+      if (!made.has(version)) {
+        const base = read(version);
+        made.set(version, base && make(base, head, fps));
+      }
+      return made.get(version);
+    };
+  };
+  const linesUp = perVersion(cutsLineUp), leftOut = perVersion(stillLeftOut);
+  const lost = new Set(cuts.filter(c => linesUp(c.shown.version)?.(c.shown.removed, c.at) === false));
+  const result: (BeforeCut | undefined)[] = cuts.map(() => undefined);
+  let left = cuts.flatMap((cut, n) => {
+    if (![...lost].some(s => Math.abs(s.at - cut.at) <= ROUND)) return [];
+    const base = read(cut.own.version), removed = leftOut(cut.own.version)?.(cut.own.removed, cut.at);
+    return base && removed ? [{ n, lost: lost.has(cut), base, removed, at: cut.at }] : [];
+  }).sort((a, b) => Number(b.lost) - Number(a.lost));
+  // Two cuts that meet at one join can hold the same footage, so each is on a version of its own.
+  while (left.some(p => p.lost)) {
+    const layer: typeof left = [], later: typeof left = [];
+    for (const p of left) (layer.some(l => Math.abs(l.at - p.at) <= 1.5 / fps) ? later : layer).push(p);
+    const { timeline, removed } = putBackPassages(head, layer, fps);
+    const version = storeVersion(ctx, projectId, timeline, { parent: head.version!, description: LAID }).version!;
+    layer.forEach((p, i) => { if (p.lost) result[p.n] = { version, removed: removed[i]! }; });
+    left = later;
+  }
+  return result;
 }
 
 function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, version: string, read: (version: string) => Timeline | undefined) {
@@ -32,7 +108,7 @@ function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, ve
     const base = read(version);
     const copy = base && reviewCopy(base, head, fps);
     if (copy) made = copy === head ? head.version! : storeVersion(ctx, projectId, copy,
-      { parent: head.version!, description: "Footage left out, for review, on the latest version" }).version!;
+      { parent: head.version!, description: LAID }).version!;
   } catch (err) {
     ctx.log(`[edit] couldn’t lay ${version} on the latest version ${head.version}: ${errorMessage(err)}`);
   }

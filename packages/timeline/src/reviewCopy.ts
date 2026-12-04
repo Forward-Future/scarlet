@@ -2,7 +2,8 @@ import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
 import { shiftClip, straightenCrossfades, trimHead, trimTail } from "./ops.js";
 import { firstIndex, intervalCandidates } from "./intervals.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, mainFootage, timelineDuration } from "./time.js";
+import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS } from "./cutReview.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
 import { sourceTimeMap } from "./timeMap.js";
 
@@ -33,6 +34,116 @@ export function reviewCopy(base: Timeline, head: Timeline, fps: number): Timelin
   if (!segments.some(s => s.shift !== null)) return;
   // Nothing left out and nothing moved: the latest version reads as it is.
   if (segments.every(s => s.shift !== null && Math.abs(s.shift) < 0.5 / fps)) return sameClock(base, head, fps) ? head : undefined;
+  const footage = footageOf(base);
+  const copy = layOut(head, segments, fps, () => footage);
+  return sameClock(base, copy, fps) ? copy : undefined;
+}
+
+/** Footage a cut took out of `base`, and where `head` joins over it. */
+export interface CutPassage { base: Timeline; removed: TimeRange; at: number }
+
+/**
+ * The latest video with the footage of these cuts put back at their joins, and nothing else about it changed. It's for a
+ * cut whose earlier version no longer runs beside the latest one (`cutsLineUp`): a shot next to it was made longer, or
+ * footage before it moved. `removed` is each passage on it, in the order given; a join holds one passage at most.
+ */
+export function putBackPassages(head: Timeline, passages: readonly CutPassage[], fps: number): { timeline: Timeline; removed: TimeRange[] } {
+  const segments: Segment[] = [], footage = new Map<Segment, BaseFootage>();
+  const removed: TimeRange[] = [], edges = pictureEdges(head);
+  // The video's sound can end a frame after its picture: the footage follows the picture.
+  const joins = passages.map(p => nearestEdge(edges, p.at, 1.5 / fps));
+  let from = 0, added = 0;
+  for (const i of passages.map((_, i) => i).sort((a, b) => joins[a]! - joins[b]!)) {
+    const { base, removed: cut } = passages[i]!;
+    const start = joins[i]! + added, length = cut.end - cut.start;
+    if (start > from) segments.push({ start: from, end: start, shift: -added });
+    const back: Segment = { start, end: start + length, shift: null };
+    segments.push(back);
+    footage.set(back, footageOf(base, cut, start - cut.start));
+    removed[i] = { start: back.start, end: back.end };
+    from = back.end;
+    added += length;
+  }
+  const end = timelineDuration(head) + added;
+  if (end > from) segments.push({ start: from, end, shift: -added });
+  return { timeline: layOut(head, segments, fps, s => footage.get(s)!), removed };
+}
+
+/** Where the picture cuts. Sound crossfades over a join, so its own edges sit a frame either side. */
+const pictureEdges = (timeline: Timeline) => [...new Set((mainFootage(timeline)?.clips ?? []).filter(playing).flatMap(c => [c.timelineIn, clipEnd(c)]))].sort((a, b) => a - b);
+
+/** The picture cut a saved time means: one that reads a hair inside a clip maps as that clip, not as the join. */
+function nearestEdge(edges: number[], at: number, within: number) {
+  const i = firstIndex(edges, t => t >= at);
+  const near = [edges[i - 1], edges[i]].filter((t): t is number => t !== undefined && Math.abs(t - at) <= within);
+  return near.sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0] ?? at;
+}
+
+/** How far a cut's edge can have moved since, as a join is smoothed or a picture slips for lip sync, and still be that edge. */
+const EDGE_SLIP = 0.5;
+
+/**
+ * The footage a cut on `base` still leaves out of `head` at its join, in whole frames: less what `head` plays again at
+ * either edge. None when all of it plays.
+ */
+export function stillLeftOut(base: Timeline, head: Timeline, fps: number): (cut: TimeRange, at: number) => TimeRange | undefined {
+  const back = sourceTimeMap(head, base, fps), edges = pictureEdges(head);
+  return (cut, join) => {
+    const at = nearestEdge(edges, join, 1.5 / fps);
+    const left = back(at, "left"), right = back(at, "right");
+    const start = left !== null && left > cut.start - EDGE_SLIP && left < cut.end ? left : cut.start;
+    const end = right !== null && right < cut.end + EDGE_SLIP && right > cut.start ? right : cut.end;
+    const frames = Math.round((end - start) * fps);
+    return frames > 0 ? { start, end: start + frames / fps } : undefined;
+  };
+}
+
+/**
+ * Whether `head` plays what `before` does round a cut, less the footage that came out: what its review needs to show the
+ * cut on `before` while `head` plays. `at` is the cut's join on `head`.
+ */
+export function cutsLineUp(before: Timeline, head: Timeline, fps: number): (cut: TimeRange, at: number) => boolean {
+  const back = sourceTimeMap(head, before, fps), forth = sourceTimeMap(before, head, fps);
+  const main = mainFootage(before)?.clips.filter(playing) ?? [];
+  /** Footage beside the cut `head` plays somewhere else now: its join jumps over a passage that only moved. */
+  const moved = (from: number, to: number) => to - from > 1.5 / fps && main.some(c => {
+    const a = Math.max(from, c.timelineIn), b = Math.min(to, clipEnd(c));
+    return b - a > 1 / fps && forth((a + b) / 2) !== null;
+  });
+  const end = timelineDuration(head), beforeEnd = timelineDuration(before), near = 0.5 / fps, frame = 1.5 / fps;
+  const edges = pictureEdges(head);
+  return (cut, join) => {
+    const at = nearestEdge(edges, join, frame);
+    const left = at <= near ? 0 : back(at, "left"), right = at >= end - near ? beforeEnd : back(at, "right");
+    if (left === null || right === null || left > cut.start + frame || right < cut.end - frame || moved(left, cut.start) || moved(cut.end, right)) return false;
+    const from = Math.max(0, at - CUT_LEAD_SECONDS), to = Math.min(end, at + CUT_TAIL_SECONDS);
+    const inside = edges.slice(firstIndex(edges, t => t > from), firstIndex(edges, t => t >= to));
+    let last = -Infinity, start = from;
+    for (const stop of [...inside, to]) {
+      if (stop - start < frame) continue;
+      const a = back(start, "right"), b = back(stop, "left");
+      if (a === null || b === null || Math.abs(b - a - (stop - start)) > near || a < last - frame) return false;
+      last = b;
+      start = stop;
+    }
+    return true;
+  };
+}
+
+interface BaseFootage { tracks: BaseTrack[]; media: Set<string> }
+
+/** What `base` plays, or what it plays through `passage`, `shift` seconds later. */
+function footageOf(base: Timeline, passage?: TimeRange, shift = 0): BaseFootage {
+  const tracks = base.tracks.map(track => {
+    const clips = track.clips.filter(playing);
+    const shown = passage ? clips.filter(c => clipEnd(c) > passage.start && c.timelineIn < passage.end).map(c => ({ ...c, timelineIn: c.timelineIn + shift })) : clips;
+    return { track, over: intervalCandidates(shown, c => c.timelineIn, clipEnd) };
+  });
+  return { tracks, media: new Set(base.tracks.flatMap(track => track.clips.filter(playing).map(clip => clip.mediaId))) };
+}
+
+/** `head` laid out in `segments`, with the footage each passage it left out had put back on every track. */
+function layOut(head: Timeline, segments: Segment[], fps: number, footage: (passage: Segment) => BaseFootage): Timeline {
   const near = 0.5 / fps;
   const source = structuredClone(head);
   // A crossfade on a join that comes apart goes back to the straight cut at its centre, as when the cut is put back.
@@ -62,9 +173,10 @@ export function reviewCopy(base: Timeline, head: Timeline, fps: number): Timelin
     copy.tracks.push(target);
     indexed.push(indexReviewTrack(target, laid, near));
   }
-  const baseMedia = new Set(base.tracks.flatMap(track => track.clips.filter(playing).map(clip => clip.mediaId)));
-  const baseTracks = base.tracks.map(track => ({ track, over: intervalCandidates(track.clips.filter(playing), c => c.timelineIn, clipEnd) }));
-  for (const s of segments) if (s.shift === null) putBackPassage(indexed, baseTracks, baseMedia, { start: s.start, end: s.end });
+  for (const s of segments) if (s.shift === null) {
+    const base = footage(s);
+    putBackPassage(indexed, base.tracks, base.media, { start: s.start, end: s.end });
+  }
   for (const { track, removed } of indexed) track.clips = rejoin(track.clips.filter(c => !removed.has(c)).sort((a, b) => a.timelineIn - b.timelineIn), near);
   copy.markers = source.markers.flatMap(m => {
     const time = onBase(segments, m.time, "right");
@@ -72,7 +184,7 @@ export function reviewCopy(base: Timeline, head: Timeline, fps: number): Timelin
     const end = m.end === undefined ? undefined : onBase(segments, m.end, "left");
     return [{ ...m, time, ...(m.end !== undefined && { end: end !== null && end !== undefined && end >= time ? end : time }) }];
   });
-  return sameClock(base, copy, fps) ? copy : undefined;
+  return copy;
 }
 
 /** Everything about a clip but where it sits, what footage it plays and the fades at its ends. */

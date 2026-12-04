@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Opening a cut always shows the footage it took out, even after you change the video right beside it. Before, some cuts showed only a thin line and said the footage around them had changed.
 - While a cut is open, the timeline no longer jumps away and back, or loses your zoom, each time Scarlet saves another edit or you move the cut’s edge.
 - The timeline’s pictures no longer go blank by themselves a little after you open a project.
 - Steer is gone from messages waiting their turn. Each one starts when the edit ahead of it is done.

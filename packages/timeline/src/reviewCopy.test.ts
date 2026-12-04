@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
-import { reviewCopy } from "./reviewCopy.js";
+import { cutsLineUp, putBackPassages, reviewCopy, stillLeftOut } from "./reviewCopy.js";
 import type { Clip, Timeline } from "./timelineSchema.js";
 import { clipEnd, timelineDuration } from "./time.js";
 
@@ -122,4 +122,51 @@ it("bridges captions and words across multiple restored passages even at floatin
   if (merged[0]!.kind === "caption") {
     expect(merged[0]!.words?.map(w => w.word)).toEqual(["Hello", "world", "again"]);
   }
+});
+
+/** The take without 5–8 s or 9–12 s, and a card over both joins; later the shot between them started `earlier` sooner. */
+function smoothed(earlier: number): Timeline {
+  const head = emptyTimeline("project");
+  head.version = `smoothed-${earlier}`;
+  head.tracks[0]!.clips = [makeMediaClip("camera", 0, 5, 0, { id: "c1" }), makeMediaClip("camera", 8 - earlier, 9, 5, { id: "c2" }),
+    makeMediaClip("camera", 12, 30, 6 + earlier, { id: "c3" })];
+  const card = makeTrack("video", "Card", "card");
+  card.clips = [makeMediaClip("graphic", 0, 6, 4, { id: "g", volume: 0 })];
+  head.tracks.push(card);
+  return head;
+}
+
+it("tells a cut whose earlier version still runs beside the latest one from one a shot beside it was lengthened on", () => {
+  // The version the second cut was made on: 5–8 s already out, so its 9–12 s is at 6–9 s.
+  const before = emptyTimeline("project");
+  before.tracks[0]!.clips = [makeMediaClip("camera", 0, 5, 0), makeMediaClip("camera", 8, 30, 5)];
+  expect(cutsLineUp(before, smoothed(0), FPS)({ start: 6, end: 9 }, 6)).toBe(true);
+  expect(cutsLineUp(before, smoothed(0.2), FPS)({ start: 6, end: 9 }, 6.2)).toBe(false);
+  // A join that jumps over footage the video plays elsewhere now isn't the cut's alone.
+  const moved = emptyTimeline("project");
+  moved.tracks[0]!.clips = [makeMediaClip("camera", 20, 25, 0), makeMediaClip("camera", 0, 18, 5), makeMediaClip("camera", 25, 30, 23)];
+  expect(cutsLineUp(take(), moved, FPS)({ start: 18, end: 20 }, 23)).toBe(false);
+});
+
+it("puts cuts' footage back on the latest video, with everything else about it as it is", () => {
+  const before = emptyTimeline("project");
+  before.tracks[0]!.clips = [makeMediaClip("camera", 0, 5, 0), makeMediaClip("camera", 8, 30, 5)];
+  const head = smoothed(0.2);
+  // The first cut took out 5–8 s, and the latest video plays its last 0.2 s again.
+  const first = stillLeftOut(take(), head, FPS)({ start: 5, end: 8 }, 5)!;
+  expect([round(first.start), round(first.end)]).toEqual([5, 7.8]);
+  const { timeline, removed } = putBackPassages(head, [{ base: before, removed: { start: 6, end: 9 }, at: 6.2 }, { base: take(), removed: first, at: 5 }], FPS);
+  expect(removed.map(r => [round(r.start), round(r.end)])).toEqual([[9, 12], [5, 7.8]]);
+  expect(spans(timeline, "v1")).toEqual([[0, 30, 0, 30]]);
+  expect(timeline.tracks.find(t => t.id === "card")!.clips.length).toBeGreaterThan(0);
+  for (const [i, at] of [6.2, 5].entries()) expect(cutsLineUp(timeline, head, FPS)(removed[i]!, at)).toBe(true);
+});
+
+it("puts back a cut at the end of a video whose sound ends a frame after its picture", () => {
+  const head = emptyTimeline("project");
+  head.version = "ending";
+  head.tracks[0]!.clips = [makeMediaClip("camera", 0, 20, 0, { id: "p", volume: 0 })];
+  head.tracks[1]!.clips = [makeMediaClip("camera", 0, 20 + 1 / FPS, 0, { id: "s" })];
+  const { timeline } = putBackPassages(head, [{ base: take(), removed: { start: 20, end: 30 }, at: 20 + 1 / FPS }], FPS);
+  expect(spans(timeline, "v1")).toEqual([[0, 30, 0, 30]]);
 });
