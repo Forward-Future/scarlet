@@ -44,11 +44,11 @@ function buildRows(
     const up = bindings.speedUp;
     const down = bindings.speedDown;
     if (up === "L" && down === "Shift+L") {
-      return [{ key: "speed", tokens: ["L"], what: `Speed up playback to ${speedUpRate}× (again for +0.5×, Shift slower)`, where: "Preview" }];
+      return [{ key: "speed", tokens: ["L"], what: `Play at 1×, then speed up to ${speedUpRate}× (again for +0.5×, Shift slower)`, where: "Preview" }];
     }
     const rows: ModalRow[] = [];
     if (down) rows.push({ key: "speedDown", tokens: bindingTokens(down, mac), what: "Slower playback", where: "Preview" });
-    if (up) rows.push({ key: "speedUp", tokens: bindingTokens(up, mac), what: `Speed up playback to ${speedUpRate}× (again for +0.5×)`, where: "Preview" });
+    if (up) rows.push({ key: "speedUp", tokens: bindingTokens(up, mac), what: `Play at 1×, then speed up to ${speedUpRate}× (again for +0.5×)`, where: "Preview" });
     return rows;
   };
   const zoomRow = (): ModalRow[] => {
