@@ -5258,6 +5258,26 @@ it("exports at Original quality as a software encode, and reopens on it", async 
   expect(sheet().querySelector(".export-progress-meta")!.textContent).toContain("Original quality");
 });
 
+it("opens Export on the quality the editor last picked", async () => {
+  await show();
+  const sheet = () => container.querySelector<HTMLDialogElement>("dialog[open]")!;
+  const picked = () => sheet().querySelector('#export-quality button[aria-pressed="true"]')!.textContent;
+  await openExport();
+  expect(picked()).toBe("High");
+  await click(buttonIn(sheet(), "Original quality")!);
+  await click(sheet().querySelector('button[aria-label="Close"]')!);
+  expect(sheet()).toBeNull();
+  await openExport();
+  expect(picked()).toBe("Original quality");
+  await click(buttonIn(sheet(), "Compressed")!);
+  await click(sheet().querySelector('button[aria-label="Close"]')!);
+  await openExport();
+  expect(picked()).toBe("Compressed");
+  // Going back to the default leaves nothing behind.
+  await click(buttonIn(sheet(), "High")!);
+  expect(localStorage.getItem("scarlet.exportQuality")).toBeNull();
+});
+
 it("updates ⋯ as an export job advances without drawing the player or chat again", async () => {
   const file = { name: "Interview.mp4", format: "mp4" as const, video: { kind: "full" as const, quality: "delivery" as const } };
   const context = fullRenderContext(data.project);
