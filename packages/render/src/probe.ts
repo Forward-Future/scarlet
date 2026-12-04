@@ -68,6 +68,8 @@ export interface ProbeResult {
   /** The video stream carries a display matrix: a rotation, a flip or both, applied when its frames are shown. */
   displayMatrix?: boolean;
   audioCodec?: string;
+  /** First sound relative to the container's seek origin. */
+  audioStart?: number;
   audioDuration?: number;
   pixFmt?: string;
   /** HDR or camera Log the video stream declares (`pictureColorOf`); absent for an ordinary BT.709 or untagged picture. */
@@ -271,9 +273,18 @@ export function cachedMediaHeaders(file: string, info: BigIntStats): FfprobeOutp
   return cachedHeaders(probeCacheKey(resolveFfprobe(), file), probeFileStamp(info));
 }
 
+/** A recording without a duration header was already timed on import. Only reuse that
+ * number for the same bytes. Match the millisecond precision of Node's ordinary stat. */
+function importedDuration(info: BigIntStats, asset?: Pick<MediaAsset, "duration" | "fingerprintStamp">) {
+  const saved = asset?.fingerprintStamp;
+  if (!saved || !asset?.duration || !Number.isFinite(asset.duration) || asset.duration <= 0) return;
+  const ms = (ns: bigint) => Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6;
+  if (saved.size === Number(info.size) && saved.mtimeMs === ms(info.mtimeNs) && saved.ctimeMs === ms(info.ctimeNs)) return asset.duration;
+}
+
 export async function probeMedia(
   file: string,
-  opts: { ffprobePath?: string; signal?: AbortSignal } = {},
+  opts: { ffprobePath?: string; signal?: AbortSignal; imported?: Pick<MediaAsset, "duration" | "fingerprintStamp"> } = {},
 ): Promise<ProbeResult> {
   const bin = resolveFfprobe(opts.ffprobePath);
   const key = probeCacheKey(bin, file);
@@ -288,7 +299,7 @@ export async function probeMedia(
   let job = pendingProbes.get(key);
   if (job?.stamp !== stamp || job.stop.signal.aborted) {
     const stop = new AbortController();
-    const result = readProbe(file, bin, key, stamp, stop.signal).finally(() => {
+    const result = readProbe(file, bin, key, stamp, stop.signal, importedDuration(info!, opts.imported)).finally(() => {
       if (pendingProbes.get(key)?.stop === stop) pendingProbes.delete(key);
     });
     job = { stamp, result, stop, readers: 0 };
@@ -311,7 +322,7 @@ export async function probeMedia(
   return { ...structuredClone(result), path: file };
 }
 
-async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal): Promise<ProbeResult> {
+async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal, savedDuration?: number): Promise<ProbeResult> {
   let json = cachedHeaders(key, stamp);
   if (!json) {
     const { stdout } = await runCapture(
@@ -362,7 +373,7 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     const kept = probeCache.get(key);
     if (kept?.stamp === stamp && kept?.measured !== undefined) duration = kept.measured;
     else {
-      duration = await measuredDuration(file, signal);
+      duration = savedDuration ?? await measuredDuration(file, signal);
       const entry = probeCache.get(key);
       if (entry && entry.stamp === stamp) entry.measured = duration;
     }
@@ -385,6 +396,7 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     if (camera) color = { ...color, ...camera };
   }
   const videoStart = Number(video?.start_time) - Number(json.format?.start_time);
+  const audioStart = Number(audio?.start_time) - Number(json.format?.start_time);
   return {
     path: file,
     // A chunk's zero-based clock can be mapped back to source frames only for
@@ -416,6 +428,7 @@ async function readProbe(file: string, bin: string, key: string, stamp?: string,
     rotation: Number.isFinite(rotation) ? rotation : 0,
     displayMatrix: video?.side_data_list?.some(data => data.side_data_type === "Display Matrix") ?? false,
     audioCodec: audio?.codec_name,
+    audioStart: Number.isFinite(audioStart) ? audioStart : undefined,
     audioDuration: Number(audio?.duration) || undefined,
     pixFmt: video?.pix_fmt,
     color,

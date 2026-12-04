@@ -4,7 +4,7 @@
  * content-addressed segment cache). The fallback in adapter.ts stays as a
  * minimal reference implementation and for tests that stub rendering.
  */
-import { previewPictures } from "../services/previewPictures.js";
+import { previewPictures, previewSound } from "../services/previewPictures.js";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import * as R from "@scarlet/render";
@@ -136,7 +136,7 @@ export const scarletRenderAdapter: RenderAdapter = {
     const inputs = await cacheInputs(project, timeline, opts.mediaRoot);
     // A renderer that reports nothing for a playback section resolves with nothing.
     const result = (await R.renderPlaybackSegment(inputs, timeline, range, cacheDir, output, {
-      ...opts, pictureSource: previewPictures(opts.mediaRoot),
+      ...opts, pictureSource: previewPictures(opts.mediaRoot), previewSound: previewSound(opts.mediaRoot),
     })) as { warnings?: string[] } | undefined;
     for (const warning of result?.warnings ?? []) (opts as RenderOptions).onWarning?.(warning);
   },
@@ -152,6 +152,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       temporaryLevels: opts.temporaryLevels,
       exportHeight: opts.exportHeight,
       exportRange: opts.exportRange,
+      previewSound: previewSound(opts.mediaRoot),
       onCachedRanges: opts.onCachedRanges,
       onReused: opts.onReused,
       onRemainingSeconds: opts.onRemainingSeconds,

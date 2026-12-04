@@ -81,6 +81,8 @@ describe("the whole mix's sound effects in the player and in the export", () => 
 
   it("plays before measurement, then reuses the picture with the exact export gain", async () => {
     const timeline = withMaster([{ type: "loudnorm", params: { i: -25, tp: -1 }, enabled: true }]);
+    // A much louder second passage outside the opening sample changes the final gain.
+    timeline.tracks[1]!.clips = [{ ...makeMediaClip("tone", 0, 6, 0), volume: 0.05 }, makeMediaClip("tone", 0, 6, 12)];
     const cache = path.join(dir, "deferred"), range = { start: 0, end: 4 };
     const opts = { mediaRoot: dir, height: 90, hwaccel: "none" as const };
     const play = async (name: string, temporaryLevels: boolean) => {
@@ -91,18 +93,24 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const first = await play("temporary", true);
     expect(first.length).toBe(4 * SR);
     expect(await loudnessReady(project, timeline, cache)).toBe(false);
-    expect((await fs.readdir(cache)).some(name => name.startsWith("loudness-"))).toBe(false);
-    // The source stays at its existing level, including the quiet tail.
-    expect(level(first, SR, 2 * SR)).toBeCloseTo(20 * Math.log10(0.8 / Math.SQRT2), 1);
+    // The opening is already near the requested level. Its quiet tail stays quiet.
+    expect(Math.abs(level(first, SR, 2 * SR) + 25)).toBeLessThan(2);
     expect(level(first, SR, 2 * SR) - level(first, 3 * SR, 4 * SR)).toBeCloseTo(20 * Math.log10(16), 0);
 
-    const delivery = await samples(await renderProgramAudio(project, timeline, cache, opts));
+    let lookups = 0;
+    const previewSound = async (asset: Project["media"][number]) => {
+      lookups++;
+      return { ...asset, path: "removed-copy.wav", hash: "unavailable" };
+    };
+    const delivery = await samples(await renderProgramAudio(project, timeline, cache, { ...opts, previewSound }));
+    expect(lookups).toBe(0);
     expect(await loudnessReady(project, timeline, cache)).toBe(true);
     const exact = await play("measured", false);
     expect(level(exact, SR, 2 * SR)).toBeCloseTo(level(delivery, SR, 2 * SR), 1);
     expect(level(exact, SR, 2 * SR)).toBeLessThan(level(first, SR, 2 * SR) - 10);
     const review = path.join(dir, "review.mp4");
-    const result = await renderFullCached(project, timeline, cache, review, { ...opts, exportRange: range, temporaryLevels: true });
+    const result = await renderFullCached(project, timeline, cache, review, { ...opts, exportRange: range, temporaryLevels: true, previewSound });
+    expect(lookups).toBe(1);
     expect(result.rendered).toBe(0);
     expect(level(await samples(review), SR, 2 * SR)).toBeCloseTo(level(first, SR, 2 * SR), 1);
     expect((await fs.readdir(cache)).filter(name => name.includes(".mp4.flac-"))).toHaveLength(2);
@@ -119,7 +127,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const before = JSON.stringify(timeline);
     const temporary = await resolveLoudness(project, timeline, cache, { mediaRoot: dir, temporaryLevels: true });
     expect(temporary.tracks[1]!.effects?.map(e => e.params.measured)).toEqual([-20, -70]);
-    expect(temporary.audioEffects?.[0]?.params.measured).toBe(-70);
+    expect(temporary.audioEffects?.[0]?.params.measured).toBeGreaterThan(-70);
     expect(JSON.stringify(timeline)).toBe(before);
     expect(await loudnessReady(project, timeline, cache)).toBe(false);
     await resolveLoudness(project, timeline, cache, { mediaRoot: dir });

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -32,6 +32,24 @@ it("reads the length of a recording whose container leaves it out, once for as l
       expect((await probeMedia(file)).duration).toBe(probe.duration);
       expect(spawnStats.ffmpeg + spawnStats.ffprobe).toBe(spawned);
     }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("skips the whole recording scan on reopen only while the imported file still matches", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-reopen-"));
+  try {
+    const file = join(dir, "voice.webm");
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "sine=duration=2.5", "-c:a", "libopus", "-f", "webm", "pipe:1"]);
+    await writeFile(file, stdout);
+    const { size, mtimeMs, ctimeMs } = await stat(file);
+    const imported = { duration: 2.5, fingerprintStamp: { size, mtimeMs, ctimeMs } };
+    const before = spawnStats.ffmpeg;
+    expect((await probeMedia(file, { imported })).duration).toBe(2.5);
+    expect((await probeMedia(file)).duration).toBe(2.5);
+    expect(spawnStats.ffmpeg).toBe(before);
+    await writeFile(file, Buffer.concat([stdout, Buffer.alloc(1)]));
+    expect((await probeMedia(file, { imported: { ...imported, duration: 99 } })).duration).toBeCloseTo(2.5, 1);
+    expect(spawnStats.ffmpeg).toBe(before + 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

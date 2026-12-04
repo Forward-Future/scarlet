@@ -5,7 +5,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_PREVIEW_HEIGHT, snapToFrame } from "@scarlet/timeline";
-import type { Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
+import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
 import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
@@ -28,8 +28,10 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 }
 
 export interface RenderOptions extends FontOptions {
-  /** Interactive playback only. Keep the existing gain and peak protection while loudness is measured. */
+  /** Interactive playback only. Estimate master gain while the full mix is measured. */
   temporaryLevels?: boolean;
+  /** A seekable sound copy for temporary playback. Exact mixes always read originals. */
+  previewSound?: (asset: MediaAsset, signal?: AbortSignal) => Promise<MediaAsset | undefined>;
   pictureSource?: GraphOptions["pictureSource"];
   transitions?: GraphOptions["transitions"];
   transitionPacks?: GraphOptions["transitionPacks"];

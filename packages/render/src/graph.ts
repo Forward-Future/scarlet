@@ -337,7 +337,7 @@ async function writeFilterGraph(
   const probeAsset = async (asset: MediaAsset) => {
     const cached = probes.get(asset.id);
     if (cached) return cached;
-    const result = await probeMedia(mediaPath(asset), { ffprobePath: opts.ffprobePath, signal: opts.signal });
+    const result = await probeMedia(mediaPath(asset), { ffprobePath: opts.ffprobePath, signal: opts.signal, imported: asset });
     probes.set(asset.id, result);
     return result;
   };
