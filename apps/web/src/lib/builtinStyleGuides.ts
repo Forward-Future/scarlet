@@ -420,7 +420,7 @@ export const BUILTIN_STYLE_GUIDES: readonly BuiltinStyleGuide[] = [
       "  4. **Picture-in-Picture (`PiP floating card` or full-screen + speaker PiP inset)**: Either float a sharp FF Light card with an FF Orange vertical leading bar directly over uninterrupted studio camera (no side rail) for fast proof hits, or pair a full-screen editorial stage with a compact speaker PiP inset in an open corner.",
       "",
       "## Motion & Sound",
-      "- Drive every frame deterministically via `window.scarletSeek(seconds)`: measured 280–360ms horizontal reveal with ease-out entry and ease-in exit, continuous seamless slow horizontal scrolling of the subtle background text rows, subtle continuous card scale life, line-by-line highlight sweep synced to speech, and clean exit.",
+      "- Drive every frame deterministically via `window.scarletSeek(seconds)`: measured 280–360ms horizontal reveal with ease-out entry, continuous seamless slow horizontal scrolling of the subtle background text rows, subtle continuous card scale life, and line-by-line highlight sweep synced to speech. Hold the card and backdrop at full presence through the final frame so they survive cleanly up to the cut — never fade or slide out before a cut (only pass `exitDuration` when a card leaves mid-shot well before the next cut).",
       "- Pair entrances sparingly with `paper-flip` or `airy-slide` and highlight sweeps with `marker-swipe`, kept quiet under speech.",
       "",
       "## Captions & Lower Thirds",

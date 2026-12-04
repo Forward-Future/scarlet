@@ -510,3 +510,231 @@ function fillsFrame(tl: Timeline, media: readonly MediaAsset[], canvas: { width:
 export const MET_RECORDING_CUT_NEXT = "Each edge in metRecordingCut ran past a cut in its recording by pictures that each played under a second, " +
   "so the viewer saw them for a moment before the picture changed again: Scarlet moved the listed clips' edges from `from` to `to`, onto the recording's cut " +
   "at `source` seconds of it, so the picture now changes there. Check the before/at-cut pictures below and watch a short stretch across the snapped cut (with watch_video or watch, using slow up to 30 for frame-by-frame playback) to confirm the moved cut plays cleanly and makes sense. " + KEEP_EDGES;
+
+/** Graphics that fade out or drop off within this window before a visible cut are reported so they survive until the cut. */
+export const GRAPHIC_CUT_GAP_SECONDS = 1;
+/** Short graphics up to this length that straddle an underlying cut are transition stings (like wipes), not content graphics fading out before a cut. */
+const STING_MAX_SECONDS = 1.5;
+
+/** A graphic or image clip that fades out or ends right before a visible cut instead of surviving until the cut. */
+export interface GraphicEndBeforeCut {
+  clip: string;
+  mediaId: string;
+  graphicEnd: number;
+  cutAt: number;
+  gap: number;
+  fade?: "clip" | "graphic" | "both";
+  videoFadeOut?: number;
+}
+
+/**
+ * Where a graphic or image fades out (via `videoFadeOut` or a baked-in HTML/CSS/JS exit fade) or ends early right
+ * before a visible cut (jump cut, framing/punch-in cut, shot switch, or hard cut to opaque B-roll/screen).
+ * A graphic should survive at full presence right up to the cut so the cut itself takes it off; short transition
+ * stings straddling a cut and mid-shot exits far from any cut are left alone.
+ */
+export function graphicEndsBeforeCut(
+  timeline: Timeline,
+  media: readonly MediaAsset[],
+  canvas: { width: number; height: number },
+  existingBrief?: readonly BriefPicture[],
+): GraphicEndBeforeCut[] {
+  const assets = new Map(media.map(m => [m.id, m]));
+  const opaqueLayers: Layer[] = [];
+  const graphics: Array<{ clip: MediaClip; order: number; asset: MediaAsset; end: number }> = [];
+  let timelineEnd = 0;
+
+  for (let order = 0; order < timeline.tracks.length; order++) {
+    const track = timeline.tracks[order]!;
+    if (track.kind !== "video" || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.enabled === false) continue;
+      const cEnd = clipEnd(clip);
+      if (cEnd > timelineEnd) timelineEnd = cEnd;
+      if (clip.kind !== "media" || clip.opacity <= 0) continue;
+      const asset = assets.get(clip.mediaId);
+      if (!asset) continue;
+      if (isOpaqueAsset(asset)) {
+        opaqueLayers.push({ clip, order, source: { width: asset.width || canvas.width, height: asset.height || canvas.height } });
+      }
+      if (asset.kind === "graphic" || asset.kind === "image") {
+        graphics.push({ clip, order, asset, end: cEnd });
+      }
+    }
+  }
+  if (!graphics.length || timelineEnd <= 0.1) return [];
+
+  opaqueLayers.sort((a, b) => b.order - a.order);
+  const opaqueEnds = opaqueLayers.map(l => clipEnd(l.clip));
+  const span = Math.max(timelineEnd, 1e-3) / Math.max(1, opaqueLayers.length);
+  const slots = Math.max(1, opaqueLayers.length);
+  const slotOf = (t: number) => Math.min(slots - 1, Math.max(0, Math.floor(t / span) || 0));
+  const bySlot: number[][] = Array.from({ length: slots }, () => []);
+  opaqueLayers.forEach((l, i) => {
+    for (let s = slotOf(l.clip.timelineIn), last = slotOf(opaqueEnds[i]!); s <= last; s++) bySlot[s]!.push(i);
+  });
+
+  const fills = (s: Shown) => s.box[0] <= 0.004 && s.box[1] <= 0.004 && s.box[2] >= 0.996 && s.box[3] >= 0.996 &&
+    s.clip.opacity >= 1 && !s.clip.transform?.rotation;
+  function pictureBelow(t: number, maxOrder: number): Shown[] {
+    if (t < 0 || t >= timelineEnd) return [];
+    const shown: Shown[] = [];
+    for (const i of bySlot[slotOf(t)]!) {
+      const { clip, order, source } = opaqueLayers[i]!;
+      if (order >= maxOrder || !(clip.timelineIn <= t && t < opaqueEnds[i]!)) continue;
+      const box = pictureBox(clip, t - clip.timelineIn, source, canvas);
+      if (box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) continue;
+      const entry: Shown = { clip, order, box };
+      shown.push(entry);
+      if (fills(entry)) break;
+    }
+    return shown;
+  }
+
+  const crop = (c: MediaClip) => [c.transform?.cropLeft ?? 0, c.transform?.cropTop ?? 0, c.transform?.cropRight ?? 0, c.transform?.cropBottom ?? 0];
+  const srcAt = (c: MediaClip, t: number) => c.sourceIn + (t - c.timelineIn) * (c.speed ?? 1);
+  const sameContinuous = (a: Shown[], b: Shown[], tBefore: number, tAfter: number) =>
+    a.length === b.length && a.every((x, i) => {
+      const y = b[i]!;
+      if (x.clip.mediaId !== y.clip.mediaId) return false;
+      if (Boolean(x.clip.freezeFrame) !== Boolean(y.clip.freezeFrame)) return false;
+      if (!x.box.every((v, k) => near(v, y.box[k]!, 0.003))) return false;
+      if (!crop(x.clip).every((v, k) => near(v, crop(y.clip)[k]!, 0.001))) return false;
+      if (x.clip === y.clip) return true;
+      // A jump cut between two clips of the same recording at the same framing still jumps in source time.
+      const jump = Math.abs(srcAt(y.clip, tAfter) - srcAt(x.clip, tBefore) - (tAfter - tBefore) * (x.clip.speed ?? 1));
+      return jump <= 0.05;
+    });
+
+  // Collect every candidate cut edge (clip boundaries and instantaneous hold-keyframe steps) strictly inside the timeline.
+  const candidateTimes: number[] = [];
+  for (const { clip } of opaqueLayers) {
+    const cEnd = clipEnd(clip);
+    if (clip.timelineIn > 0.05 && clip.timelineIn < timelineEnd - 0.05) candidateTimes.push(clip.timelineIn);
+    if (cEnd > 0.05 && cEnd < timelineEnd - 0.05) candidateTimes.push(cEnd);
+    const kfs = (clip.keyframes ?? []).filter(k => !k.mask || Object.keys(k.transform ?? {}).length > 0).sort((a, b) => a.time - b.time);
+    const dur = cEnd - clip.timelineIn;
+    for (let i = 1; i < kfs.length; i++) {
+      if ((kfs[i - 1]!.ease ?? "linear") !== "hold") continue;
+      const local = kfs[i]!.time;
+      if (local <= 1e-6 || local >= dur - 1e-6) continue;
+      const at = clip.timelineIn + local;
+      if (at > 0.05 && at < timelineEnd - 0.05) candidateTimes.push(at);
+    }
+  }
+  candidateTimes.sort((a, b) => a - b);
+  const cutClusters: Array<[number, number]> = [];
+  for (const t of candidateTimes) {
+    const last = cutClusters.at(-1);
+    if (last && t - last[1] < 1e-3) last[1] = t;
+    else cutClusters.push([t, t]);
+  }
+  if (!cutClusters.length) return [];
+
+  const isUnderlyingCut = (first: number, last: number, maxOrder: number): boolean => {
+    const tBefore = first - 1e-4, tAfter = last + 1e-4;
+    const before = pictureBelow(tBefore, maxOrder);
+    const after = pictureBelow(tAfter, maxOrder);
+    if (!before.length || !after.length) return false;
+    const blendedBelow = [...before, ...after].some(({ clip }) =>
+      (clip.transitionIn && near(clip.timelineIn, first, 0.002)) ||
+      (clip.videoFadeIn > 0 && near(clip.timelineIn, first, 0.002)) ||
+      (clip.videoFadeOut > 0 && near(clipEnd(clip), last, 0.002)));
+    return !blendedBelow && !sameContinuous(before, after, tBefore, tAfter);
+  };
+
+  const isHardCutToIncomingOpaque = (first: number, clip: MediaClip, gOrder: number): boolean =>
+    opaqueLayers.some(l =>
+      l.order >= gOrder &&
+      l.clip.id !== clip.id &&
+      near(l.clip.timelineIn, first, 0.002) &&
+      !l.clip.transitionIn &&
+      !clipFadesIn(l.clip, assets.get(l.clip.mediaId)) &&
+      fills({ clip: l.clip, order: l.order, box: pictureBox(l.clip, 0, l.source, canvas) }));
+
+  const found: GraphicEndBeforeCut[] = [];
+  for (const { clip, order, asset, end: gEnd } of graphics) {
+    if (gEnd >= timelineEnd - 0.05) continue;
+    const clipDur = gEnd - clip.timelineIn;
+    // Skip short transition stings (such as stepped wipes) centered across an underlying cut.
+    if (clipDur <= STING_MAX_SECONDS && cutClusters.some(([first, last]) =>
+      first > clip.timelineIn + 0.02 && last < gEnd - 0.02 && isUnderlyingCut(first, last, order))) {
+      continue;
+    }
+
+    const hasClipFade = clip.videoFadeOut > 0;
+    const hasGraphicFade = asset.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
+    const fades = hasClipFade || hasGraphicFade;
+
+    let cutAt: number | undefined;
+    for (const [first, last] of cutClusters) {
+      if (fades) {
+        if (first < gEnd - 0.05) continue;
+        if (first > gEnd + GRAPHIC_CUT_GAP_SECONDS + 1e-6) break;
+      } else {
+        if (first <= gEnd + 0.002) continue;
+        if (first >= gEnd + GRAPHIC_CUT_GAP_SECONDS - 1e-6) break;
+      }
+      if (isUnderlyingCut(first, last, order) || isHardCutToIncomingOpaque(first, clip, order)) {
+        cutAt = first;
+        break;
+      }
+    }
+    if (cutAt === undefined) continue;
+
+    // Avoid duplicating a finding already covered by briefPictures (e.g. throughFade between two graphics, or a
+    // non-fading full-screen graphic before a punch-in cut already reported as a brief picture).
+    const alreadyInBrief = existingBrief?.some(b =>
+      b.before.includes(clip.id) &&
+      near(b.from, gEnd, 0.005) &&
+      (b.throughFade
+        ? near(b.to, cutAt, 0.05) || (b.from <= cutAt + 0.005 && cutAt <= b.to + 0.005)
+        : near(b.to, cutAt, 0.005)));
+    if (alreadyInBrief) continue;
+
+    const gap = Math.max(0, round3(cutAt - gEnd));
+    const fade: GraphicEndBeforeCut["fade"] = hasClipFade && hasGraphicFade
+      ? "both"
+      : hasClipFade ? "clip" : hasGraphicFade ? "graphic" : undefined;
+    found.push({
+      clip: clip.id,
+      mediaId: clip.mediaId,
+      graphicEnd: round3(gEnd),
+      cutAt: round3(cutAt),
+      gap,
+      ...(fade && { fade }),
+      ...(hasClipFade && { videoFadeOut: round3(clip.videoFadeOut) }),
+    });
+  }
+
+  return found.sort((a, b) => a.graphicEnd - b.graphicEnd || a.cutAt - b.cutAt);
+}
+
+/** Graphic fade-outs or early drops before a cut introduced or changed by this save. */
+export function newGraphicEndsBeforeCut(
+  before: Timeline | null,
+  after: Timeline,
+  media: readonly MediaAsset[],
+  canvas: { width: number; height: number },
+): GraphicEndBeforeCut[] {
+  const sig = (f: GraphicEndBeforeCut) => `${f.clip}|${f.mediaId}|${f.gap}|${f.fade ?? ""}|${f.videoFadeOut ?? 0}`;
+  const hasGraphics = (tl: Timeline) => {
+    const assets = new Map(media.map(m => [m.id, m]));
+    return tl.tracks.some(t => t.kind === "video" && !t.hidden && t.clips.some(c => {
+      if (c.kind !== "media" || c.enabled === false || c.opacity <= 0) return false;
+      const kind = assets.get(c.mediaId)?.kind;
+      return kind === "graphic" || kind === "image";
+    }));
+  };
+  if (!hasGraphics(after)) return [];
+  const beforeBrief = before && hasGraphics(before) ? briefPictures(before, media, canvas) : undefined;
+  const had = new Set(before && hasGraphics(before) ? graphicEndsBeforeCut(before, media, canvas, beforeBrief).map(sig) : []);
+  const afterBrief = briefPictures(after, media, canvas);
+  return graphicEndsBeforeCut(after, media, canvas, afterBrief).filter(f => !had.has(sig(f)));
+}
+
+export const GRAPHIC_ENDS_BEFORE_CUT_NEXT =
+  "Each entry in graphicEndsBeforeCut is a graphic or image that fades out or ends right before a visible cut (`cutAt` in seconds of the edit). " +
+  "A graphic should survive at full presence right up to the cut so the cut itself takes it off: set `videoFadeOut: 0` when `fade` is \"clip\" or \"both\", " +
+  "re-render without an exit fade when `fade` is \"graphic\" or \"both\" (pass `fields: { exitDuration: 0 }` on a style template or remove the exit fade in HTML with `basedOn`), " +
+  "and extend the clip to `cutAt` when `gap > 0` (re-rendering longer if needed) unless the editor specifically asked for it to exit early.";

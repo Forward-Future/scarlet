@@ -200,6 +200,16 @@ describe("graphic_render", () => {
     const conflict = await call(c, "graphic_render", { styleGuideId: "sg_ff", graphicId: "gfx_ff_full_article", html: "<p>x</p>" });
     expect(conflict.isError).toBe(true);
   });
+
+  it("surfaces fadesOut and fadesOutNote when a rendered graphic fades out before its final frame", async () => {
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({
+      media: { id: "med_gfx", name: "Lower third", kind: "graphic", graphic: { source: "graphics/med_gfx/index.html", fadesOut: true } },
+    });
+    const c = await connect();
+    const out = firstJson(await call(c, "graphic_render", { html: "<p>fade</p>", name: "Lower third", duration: 4 }));
+    expect(out.fadesOut).toBe(true);
+    expect(out.fadesOutNote).toContain("survives at full presence until the cut");
+  });
 });
 
 describe("graphic_get", () => {

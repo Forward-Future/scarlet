@@ -234,4 +234,31 @@ describe("graphicTemplate", () => {
     expect(restored.html).not.toContain("display:none");
     expect(restored.html).toContain('<span class="ff-link" data-slot="link" data-slot-optional>cirg.org</span>');
   });
+
+  it("discovers and updates exitDuration for both EXIT_DUR and legacy exitDur script constants", () => {
+    const legacyWithExit = LEGACY_FF_ARTICLE.replace(
+      "const HL_END = 1.42;",
+      "const HL_END = 1.42;\n  const exitDur = 0.30;",
+    );
+    const legacySlots = extractGraphicSlots(legacyWithExit);
+    expect(legacySlots.find(s => s.name === "exitDuration")).toEqual({
+      name: "exitDuration",
+      kind: "number",
+      sample: 0.3,
+      optional: true,
+    });
+    const zeroed = instantiateGraphicTemplate(legacyWithExit, { fields: { exitDuration: 0 } });
+    expect(zeroed.unknownFields).toEqual([]);
+    expect(zeroed.html).toContain("const exitDur = 0;");
+    expect(extractGraphicSlots(zeroed.html).find(s => s.name === "exitDuration")?.sample).toBe(0);
+
+    const modern = LEGACY_FF_ARTICLE.replace(
+      "const HL_END = 1.42;",
+      "const HL_END = 1.42;\n  const EXIT_DUR = 0;",
+    );
+    expect(extractGraphicSlots(modern).find(s => s.name === "exitDuration")?.sample).toBe(0);
+    const withExit = instantiateGraphicTemplate(modern, { fields: { exitDuration: 0.25 } });
+    expect(withExit.unknownFields).toEqual([]);
+    expect(withExit.html).toContain("const EXIT_DUR = 0.25;");
+  });
 });

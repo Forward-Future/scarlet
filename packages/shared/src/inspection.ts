@@ -184,7 +184,7 @@ export const RETURN_FRAMING_SECONDS = 3;
 /** A picture finding the closing check lists, read by Scarlet's MCP server on the version checked. */
 export const PictureCheckFinding = z.object({
   id: z.string().min(1),
-  kind: z.enum(["brief", "returnFraming", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
+  kind: z.enum(["brief", "returnFraming", "graphicEndBeforeCut", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
   from: z.number().finite(), to: z.number().finite(),
 }).passthrough();
 export type PictureCheckFinding = z.infer<typeof PictureCheckFinding>;

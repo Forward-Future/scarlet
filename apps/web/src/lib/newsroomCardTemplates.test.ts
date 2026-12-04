@@ -82,5 +82,20 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(instantiated.html).toContain('<span data-slot="tag">MISSION</span>');
     expect(instantiated.html).toContain('<div class="ff-byline" data-slot="byline" data-slot-optional style="display:none !important"></div>');
     expect(instantiated.html).toContain("const DURATION = 6;");
+    expect(instantiated.html).toContain("const EXIT_DUR = 0;");
+  });
+
+  it("holds every newsroom card at full presence through its final frame by default and allows opting into exitDuration", () => {
+    for (const g of NEWSROOM_CARD_GRAPHICS) {
+      expect(g.html).toContain("const EXIT_DUR = 0;");
+      expect(g.html).not.toContain("const exitDur = 0.30;");
+      const exitSlot = extractGraphicSlots(g.html!).find(s => s.name === "exitDuration");
+      expect(exitSlot).toEqual({ name: "exitDuration", kind: "number", sample: 0, optional: true });
+    }
+    const withExit = instantiateGraphicTemplate(NEWSROOM_CARD_GRAPHICS[0]!.html!, {
+      fields: { exitDuration: 0.3 },
+    });
+    expect(withExit.unknownFields).toEqual([]);
+    expect(withExit.html).toContain("const EXIT_DUR = 0.3;");
   });
 });

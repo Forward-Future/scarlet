@@ -415,12 +415,60 @@ describe("drawing a graphic", () => {
         fadesOut: true,
       });
 
-      // Transparent lower third: low opaqueShare, so none of fullFrame/fadesIn/fadesOut are set.
+      // Transparent lower third: low opaqueShare, steady through the end, so none of fullFrame/fadesIn/fadesOut are set.
       drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
-        times.map(time => ({ time, box: { left: 0.05, top: 0.75, right: 0.55, bottom: 0.92 }, opaqueShare: 0.1 })));
+        times.map(time => ({ time, box: { left: 0.05, top: 0.75, right: 0.55, bottom: 0.92 }, opaqueShare: 0.1, alphaShare: 0.12 })));
       const overlay = await draw({ options: { duration: 3, name: "Lower third" } });
       expect((overlay.media as { graphic?: unknown })?.graphic).toEqual({
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+      });
+
+      // Transparent lower third that fades out at the final frame: records fadesOut without fullFrame or fadesIn.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time >= 2.95
+          ? { time, box: null }
+          : { time, box: { left: 0.05, top: 0.75, right: 0.55, bottom: 0.92 }, opaqueShare: 0.1, alphaShare: 0.12 }));
+      const fadingOverlay = await draw({ options: { duration: 3, name: "Fading lower third" } });
+      expect((fadingOverlay.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        fadesOut: true,
+      });
+
+      // Multi-beat overlay whose final beat is smaller than an earlier peak, but holds steady into the final frame: NOT fadesOut.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time < 2.0
+          ? { time, box: { left: 0.1, top: 0.2, right: 0.9, bottom: 0.8 }, opaqueShare: 0.35, alphaShare: 0.4 }
+          : { time, box: { left: 0.05, top: 0.75, right: 0.45, bottom: 0.9 }, opaqueShare: 0.06, alphaShare: 0.07 }));
+      const multiBeat = await draw({ options: { duration: 3, name: "Multi-beat" } });
+      expect((multiBeat.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+      });
+
+      // Full-screen opaque MP4 template with legacy `const exitDur = 0.30;` marks fadesOut even over an opaque backdrop;
+      // the same template with `const EXIT_DUR = 0;` does not.
+      drawing.renderGraphic.mockImplementation(async (opts: { output: string }) => {
+        const mp4 = opts.output.replace(/\.mov$/, ".mp4");
+        writeFileSync(mp4, "fake-mp4");
+        return { output: mp4, format: "mp4", frames: 90, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+      });
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => ({ time, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1, alphaShare: 1 })));
+      const legacyMp4 = await draw({
+        html: "<!doctype html><html><body><script>const DURATION = 3; const exitDur = 0.30;</script></body></html>",
+        options: { duration: 3, name: "Legacy full card" },
+      });
+      expect((legacyMp4.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        fullFrame: true,
+        fadesOut: true,
+      });
+      const heldMp4 = await draw({
+        html: "<!doctype html><html><body><script>const DURATION = 3; const EXIT_DUR = 0;</script></body></html>",
+        options: { duration: 3, name: "Held full card" },
+      });
+      expect((heldMp4.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+        fullFrame: true,
       });
     } finally {
       workspace.ctx.render.hashFile = origHash;

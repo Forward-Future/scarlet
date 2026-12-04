@@ -303,7 +303,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const opaqueProbe = await probeMedia(opaqueRes.output);
     expect(opaqueProbe).toMatchObject({ hasAlpha: false, width: 320, height: 180, fps: 10 });
     const opaqueCov = await graphicCoverage(opaqueRes.output, [0.5], { width: 320, height: 180 });
-    expect(opaqueCov[0]).toEqual({ time: 0.5, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1 });
+    expect(opaqueCov[0]).toEqual({ time: 0.5, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1, alphaShare: 1 });
   });
 
   it("autoFormat keeps ProRes 4444 with alpha for transparent animations", async () => {
@@ -316,6 +316,19 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(fadeRes.format).toBe("mov");
     expect(fadeRes.output).toMatch(/\.mov$/);
     expect((await probeMedia(fadeRes.output)).hasAlpha).toBe(true);
+
+    // graphicCoverage reports alphaShare so fade-outs on transparent overlays are measurable even before alpha hits 0.
+    const cardFadeHtml = path.join(dir, "card-fade.html");
+    await fs.writeFile(cardFadeHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:transparent}
+      .card{position:absolute;left:10%;top:60%;width:40%;height:20%;background:#111;animation:out 1s linear both}
+      @keyframes out{0%{opacity:1}50%{opacity:1}100%{opacity:0}}
+    </style></head><body><div class="card"></div></body></html>`);
+    const cardRes = await renderGraphic({ htmlFile: cardFadeHtml, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "card-fade.mov"), autoFormat: true });
+    expect(cardRes.format).toBe("mov");
+    const fadeCov = await graphicCoverage(cardRes.output, [0.5, 0.9], { width: 320, height: 180 });
+    expect(fadeCov[0]!.alphaShare!).toBeCloseTo(0.08, 2);
+    expect(fadeCov[1]!.alphaShare!).toBeLessThan(0.025);
   });
 
   it("isolates autoFormat probing from worker tabs and suppresses CSS transitions under window.scarletSeek", async () => {

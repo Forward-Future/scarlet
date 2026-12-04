@@ -18,7 +18,7 @@
  */
 import { clipEnd, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2 } from "./analysis.js";
-import type { BriefPicture } from "./brief-pictures.js";
+import type { BriefPicture, GraphicEndBeforeCut } from "./brief-pictures.js";
 import type { Corner } from "./framing.js";
 import type { FramedStretch } from "./framing-report.js";
 import type { ReturnFraming, ReturnFramingChange } from "./return-framing.js";
@@ -30,6 +30,7 @@ export type PictureFinding = {
   /**
    * `brief`: a picture on screen for under a second between two others.
    * `returnFraming`: full-screen B-roll or a full-screen graphic ends back onto a lower-track picture that then changes framing/zoom or jump-cuts shortly afterward.
+   * `graphicEndBeforeCut`: a graphic or image fades out or ends right before a visible cut instead of surviving until the cut.
    * `offPicture`: a recording laid over the main picture elsewhere is off picture here while it still shows what it showed beside it.
    * `moveAcrossCut`: a gliding zoom or pan runs across a switch to a new screen, page or demo.
    * `clippedText`: the frame's edge slices through lines of text or leaves out a passage being read aloud.
@@ -37,7 +38,7 @@ export type PictureFinding = {
    * `smallText`: text on screen is smaller than the readability bar at the video's size.
    * `blankScreen`: the framed screen shows almost nothing (blank or loading screen).
    */
-  kind: "brief" | "returnFraming" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
+  kind: "brief" | "returnFraming" | "graphicEndBeforeCut" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
   /** Timeline seconds. */
   from: number; to: number;
   /** For `brief`: the clips on screen through it, and the ones before and after it, top first. */
@@ -54,6 +55,11 @@ export type PictureFinding = {
   fromZoom?: number;
   toZoom?: number;
   moveTo?: number;
+  /** For `graphicEndBeforeCut`: the graphic clip, the cut time it should survive to, and how it fades out if it does. */
+  clip?: string;
+  cutAt?: number;
+  fade?: GraphicEndBeforeCut["fade"];
+  videoFadeOut?: number;
   /** Recording whose picture the finding is about. */
   mediaId?: string;
   /** For `offPicture` and `blankScreen`: lines of text shown there. */
@@ -84,14 +90,14 @@ interface HeardWord { mediaId: string; index: number; start: number; end: number
 
 const r2 = round2;
 const KIND_ORDER: Record<PictureFinding["kind"], number> = {
-  brief: 0, returnFraming: 1, offPicture: 2, moveAcrossCut: 3, blankScreen: 4, playerControls: 5, underCover: 6, clippedText: 7, smallText: 8,
+  brief: 0, returnFraming: 1, graphicEndBeforeCut: 2, offPicture: 3, moveAcrossCut: 4, blankScreen: 5, playerControls: 6, underCover: 7, clippedText: 8, smallText: 9,
 };
 
 /**
  * The picture findings on a version: its brief pictures, quick framing shifts or jump cuts after returning from
- * full-screen overlays, off-picture stretches where the recording still shows what it showed, and framing problems
- * across every framed or stand-in stretch (glides across screen changes, clipped text, content under an inset, small
- * unreadable text, and blank/loading screens).
+ * full-screen overlays, graphics fading out or dropping off right before a cut, off-picture stretches where the
+ * recording still shows what it showed, and framing problems across every framed or stand-in stretch (glides across
+ * screen changes, clipped text, content under an inset, small unreadable text, and blank/loading screens).
  */
 export function pictureFindings(
   tl: Timeline,
@@ -99,6 +105,7 @@ export function pictureFindings(
   framed: readonly FramedStretch[],
   words: readonly HeardWord[],
   returns: readonly ReturnFraming[] = [],
+  graphicEnds: readonly GraphicEndBeforeCut[] = [],
 ): PictureFinding[] {
   const mediaClips = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => ({ trackId: t.id, clip: c })));
   const clips = new Map(mediaClips.map(({ clip }) => [clip.id, clip] as const));
@@ -144,6 +151,23 @@ export function pictureFindings(
       ...(r.fromZoom !== undefined && { fromZoom: r.fromZoom }),
       ...(r.toZoom !== undefined && { toZoom: r.toZoom }),
       ...(r.moveTo !== undefined && { moveTo: r.moveTo }),
+    });
+  }
+
+  for (const g of graphicEnds) {
+    const clip = clips.get(g.clip);
+    const key = clip ? `${g.mediaId}@${clip.sourceOut.toFixed(1)}` : `${g.mediaId}@t${g.graphicEnd.toFixed(1)}`;
+    const from = g.videoFadeOut ? r2(Math.max(0, g.graphicEnd - g.videoFadeOut)) : r2(g.graphicEnd);
+    out.push({
+      id: uniqueId(`picture-graphic-end:${key}`),
+      kind: "graphicEndBeforeCut",
+      from,
+      to: r2(g.cutAt),
+      clip: g.clip,
+      mediaId: g.mediaId,
+      cutAt: g.cutAt,
+      ...(g.fade && { fade: g.fade }),
+      ...(g.videoFadeOut !== undefined && { videoFadeOut: g.videoFadeOut }),
     });
   }
 
