@@ -75,9 +75,10 @@ it("offers to switch back to the default library when a custom library drive is 
     expect(resetBtn.className).toBe("btn-primary");
     await act(async () => {
       resetBtn.click();
-      await vi.waitFor(() => expect(reconnect).toHaveBeenCalled());
+      await vi.dynamicImportSettled();
     });
     expect(change).toHaveBeenCalledWith("", "reset");
+    expect(reconnect).toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     vi.restoreAllMocks();
