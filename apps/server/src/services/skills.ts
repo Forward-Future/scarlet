@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -244,6 +244,29 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
       : onlyFavoriteChanged ? `${user.name} ${saved.favorite ? "favorited" : "unfavorited"} the skill ${quote(saved.name)}`
       : `${user.name} edited the skill ${quote(saved.name)}${version}` });
   return saved;
+}
+
+/** The editor's choice between two wordings of the same lines, edited on two computers. */
+export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest): Skill {
+  const asked = skill.conflicts?.find(c => c.createdAt === createdAt);
+  if (!asked) throw conflict("already_settled", "You already chose between these.");
+  const other = withOtherWording(skill, ctx.repos.skillVersions.list(skill.id), asked);
+  if (change && (change.version !== skill.version || change.of !== textChanges(skill.content, other).length || change.index >= change.of)) {
+    throw conflict("skill_changed", "This skill changed since you opened it. Open it again to see what differs now.");
+  }
+  const chosen = (i: number) => !change || i === change.index;
+  const content = use ? takeChanges(skill.content, other, chosen) : skill.content;
+  const left = use ? other : takeChanges(skill.content, other, i => !chosen(i));
+  // Nothing but empty lines left to choose between is nothing to ask.
+  const asks = content.replace(/\s+/g, "") !== left.replace(/\s+/g, "");
+  const conflicts = skill.conflicts!.filter(c => asks || c !== asked);
+  const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, {
+    content, ...(skill.description === parseFrontmatter(skill.content).description && { description: parseFrontmatter(content).description }) });
+  if (!asks) return saved;
+  const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
+  const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
+  ctx.bus.publish({ type: "skill.updated", skill: next });
+  return next;
 }
 
 /**

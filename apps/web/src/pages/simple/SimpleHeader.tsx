@@ -12,6 +12,7 @@ import { Icon } from "../../components/ui/primitives";
 import { ProgressLine } from "../../components/ui/ProgressLine";
 import { player } from "../../lib/player";
 import { plural } from "../../lib/format";
+import { useSkillConflict } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
 import type { Panel } from "./types";
 
@@ -59,7 +60,9 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const exportStatus = useExportStatus();
   const exportWarning = useExportWarning();
 
-  const warnings = [menuSays, exportWarning].filter(Boolean) as string[];
+  const skillConflict = useSkillConflict();
+
+  const warnings = [menuSays, exportWarning, skillConflict].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
   const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
   const summary = [...warnings, ...activity].join(". ") || undefined;
@@ -88,7 +91,8 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       <MenuItem onClick={() => { close(); setPanel("transitions"); }}><Icon name="transitions" />Transitions</MenuItem>
       <div role="separator" className="my-1 border-t border-line" />
       <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
-      <MenuItem to="/settings" onClick={close}><Icon name="settings" />App settings</MenuItem>
+      <MenuItem to={skillConflict ? "/settings/skills" : "/settings"} onClick={close} title={skillConflict}>
+        <Icon name="settings" />App settings{skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}</MenuItem>
     </>}
   </Dropdown>;
 }

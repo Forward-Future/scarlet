@@ -9,6 +9,7 @@ import { api } from "../lib/client";
 import { desktop } from "../lib/desktop";
 import { buildDb } from "../lib/mock/fixtures";
 import { useHostsStore } from "../stores/hosts";
+import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { SettingsPage } from "./SettingsPage";
 
@@ -727,4 +728,12 @@ it("gives the editor's other computers a section of their own, Connections, list
   await open("/settings#connections");
   expect(sections()).not.toContain("Connections");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
+});
+
+it("marks Skills while one was changed on two computers", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [{ ...buildDb().skills[0]!, name: "my-style", conflicts: [{ computer: "MacBook Pro", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] }] });
+  await open();
+  const marked = [...el.querySelectorAll(".settings-nav a")].filter(a => a.querySelector(".settings-nav-dot"));
+  expect(marked.map(a => [a.textContent, a.getAttribute("title")])).toEqual([["Skills", "“my-style” was changed on two computers"]]);
+  useSkillsStore.setState(useSkillsStore.getInitialState());
 });

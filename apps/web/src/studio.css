@@ -999,6 +999,9 @@
 .skill-details > .skill-version-text { grid-column: 1 / -1; }
 .skill-version-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .skill-version-text [data-changed] { box-shadow: -10px 0 0 -8px var(--color-muted); }
+/* Under each change another computer made to the same lines, the choice. */
+.skill-choose { display: flex; gap: 14px; padding: 4px 0 10px; font-family: var(--font-sans); font-size: 12.5px; }
+.skill-choose .simple-link { color: var(--color-fg); }
 /* "When to use it" is one line in a field: its marks say enough without the bar. */
 .skill-details > .skill-version-text [data-changed] { box-shadow: none; }
 .skill-version-text ins { text-decoration: none; border-radius: 2px; background: rgb(126 212 179 / 16%); }

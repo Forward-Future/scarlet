@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { archivedMixName, relocateBranchHistory, buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, ScarletApiError, isAsideTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
+import { archivedMixName, relocateBranchHistory, buildThreads, threadRevision, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, ScarletApiError, isAsideTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -32,6 +32,7 @@ import type {
   TaskAttachment,
   Task,
   TaskEvent,
+  SettleSkillConflictRequest,
   UpsertSkillRequest,
   User,
   VersionSummary,
@@ -971,6 +972,17 @@ export class MockClient implements ScarletApi {
     // The demo adds new tasks at the front. The page reads them in the order asked.
     const edits = this.store.db.tasks.filter(t => isSkillEdit(t) && t.context.skillId === skillId).map(t => ({ ...t })).reverse();
     return this.latency({ skill, versions: this.store.db.skillVersions[skillId] ?? [], edits });
+  }
+  async settleSkillConflict(skillId: string, { createdAt, use, change }: SettleSkillConflictRequest): Promise<{ skill: Skill }> {
+    this.requireAuth();
+    const asked = this.store.skillById(skillId).conflicts?.find(c => c.createdAt === createdAt);
+    if (!asked) throw new ScarletApiError(409, "already_settled", "You already chose between these.");
+    const skill = this.store.skillById(skillId), chosen = (i: number) => !change || i === change.index;
+    const content = use ? takeChanges(skill.content, asked.content, chosen) : skill.content;
+    const left = use ? asked.content : takeChanges(skill.content, asked.content, i => !chosen(i));
+    const rest = skill.conflicts!.flatMap(c => c !== asked ? c : content === left ? [] : { ...c, content: left });
+    skill.conflicts = rest.length ? rest : undefined;
+    return this.latency(updateSkill(this.store, skillId, { content }), 200);
   }
   async editSkill(skillId: string, body: EditSkillRequest): Promise<{ task: Task }> {
     this.requireAuth();

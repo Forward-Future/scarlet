@@ -10,18 +10,23 @@ import type { Ctx } from "../context.js";
 import { conflict, notFound } from "../errors.js";
 import { assertDiskSpace } from "../services/diskSpace.js";
 import { deleteLut, isValidLutFilename, listLuts, MAX_LUT_BYTES, setLinkedLut } from "../services/luts.js";
-import { deleteSkill, findDuplicateSkill, mirrorSkill, unmirrorSkill } from "../services/skills.js";
+import { deleteSkill, findDuplicateSkill, mirrorSkill, outOfBoxSkill, unmirrorSkill } from "../services/skills.js";
 import { deleteStyleGuide, findDuplicateStyleGuide, listStyleGuides } from "../services/styleGuides.js";
 import { deleteTransitionPack, isValidTransitionFilename, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, setLinkedTransition } from "../services/transitions.js";
 import { digest, FileEntry, Id, inside, listFiles, receiveFile, relativeFile } from "./files.js";
 import type { DeviceLinks } from "./links.js";
+import { callByOwnNames, mergeSkills, ownName, replaceSkill, type SkillCopy } from "./skillMerge.js";
 import { readReply } from "./transport.js";
 
 const Kind = z.enum(["skill","style","lut","transition"]);
 type Kind = z.infer<typeof Kind>;
-const Revision = z.object({kind:Kind,id:Id,time:z.number().int().nonnegative().safe(),origin:z.string().uuid(),deleted:z.boolean()});
+const Revision = z.object({kind:Kind,id:Id,time:z.number().int().nonnegative().safe(),origin:z.string().uuid(),deleted:z.boolean(),
+  /** On a delete: the time of the revision it deleted. An edit made after that one wasn't there to see. */
+  over:z.number().int().nonnegative().safe().optional()});
 type Revision = z.infer<typeof Revision>;
 type Saved = Revision & { fingerprint:string };
+/** The same skill, whatever it is called here and there. */
+const sameSkill = (a:Skill,b:Skill) => JSON.stringify(Skill.parse({...a,name:b.name})) === JSON.stringify(Skill.parse(b));
 type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
 type Local = {kind:Kind; item:Item};
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
@@ -38,6 +43,8 @@ const newer = (a:Revision,b:Revision|undefined) => !b || a.time > b.time || a.ti
 export class SharedLibrary {
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
+  /** A skill came in since names were last put right, or none were yet. */
+  private unchecked = true;
   constructor(private links:DeviceLinks) {
     this.ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_assets (kind TEXT NOT NULL,id TEXT NOT NULL,time INTEGER NOT NULL,
       origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id))`);
@@ -51,17 +58,19 @@ export class SharedLibrary {
   stop() { clearInterval(this.timer); this.timer = undefined; }
   private locals(): Local[] {
     return [
-      ...this.ctx.repos.skills.select("1=1").filter(s => s.source !== "bundled" && s.source !== "seed").map(item=>({kind:"skill" as const,item})),
+      ...this.ctx.repos.skills.select("1=1").filter(s => !outOfBoxSkill(s)).map(item=>({kind:"skill" as const,item})),
       ...listStyleGuides(this.ctx).map(item=>({kind:"style" as const,item})),
       ...listLuts(this.ctx).map(item=>({kind:"lut" as const,item})),
       ...listTransitionPacks(this.ctx).map(item=>({kind:"transition" as const,item})),
     ];
   }
   private record(r:Revision, item?:Item) {
-    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,r.deleted,item ? digest(JSON.stringify(item)) : "");
+    this.ctx.db.prepare("INSERT OR REPLACE INTO linked_assets VALUES(?,?,?,?,?,?)").run(r.kind,r.id,r.time,r.origin,Number(r.deleted),
+      item ? digest(JSON.stringify(item)) : String(r.over ?? ""));
   }
   private scan() {
-    const saved = new Map((this.ctx.db.prepare("SELECT * FROM linked_assets").all() as Saved[]).map(r => [itemKey(r.kind,r.id),{...r,deleted:!!r.deleted}]));
+    const saved = new Map<string,Saved>((this.ctx.db.prepare("SELECT * FROM linked_assets").all() as Saved[])
+      .map(r => [itemKey(r.kind,r.id),{...r,deleted:!!r.deleted,over:r.deleted && r.fingerprint ? Number(r.fingerprint) : undefined}]));
     const locals = this.locals();
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
@@ -74,8 +83,10 @@ export class SharedLibrary {
       const r = {kind,id:item.id,time:++time,origin:this.links.id,deleted:false,fingerprint:hash};
       this.record(r,item); saved.set(k,r);
     }
-    for (const [k,r] of saved) if (!r.deleted && !current.has(k)) {
-      const gone = {...r,time:++time,origin:this.links.id,deleted:true,fingerprint:""};
+    // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
+    const stock = new Set(this.ctx.repos.skills.select("1=1").filter(outOfBoxSkill).map(s => itemKey("skill",s.id)));
+    for (const [k,r] of saved) if (!r.deleted && !current.has(k) && !stock.has(k)) {
+      const gone = {...r,over:r.time,time:++time,origin:this.links.id,deleted:true,fingerprint:""};
       this.record(gone); saved.set(k,gone);
     }
     return {saved,current};
@@ -94,12 +105,15 @@ export class SharedLibrary {
       try {
         revisions = z.array(Revision).max(MAX_REVISIONS).parse(await readReply(await this.links.request(peer.id,"/library/index",{signal:AbortSignal.timeout(7000)})));
       } catch { continue; }
+      if (this.unchecked) this.restoreNames();
       const {saved} = this.scan();
-      for (const r of revisions) {
+      const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
+      // Skills are deleted last: one that took another's place brings along what used it.
+      for (const r of [...revisions.filter(r => !deleted.has(r.id)),...deleted.values()]) {
         if (r.time > Date.now() + MAX_FUTURE_SKEW_MS) continue;
         const k = itemKey(r.kind,r.id);
         if (!newer(r,saved.get(k))) continue;
-        try { await this.apply(peer.id,r,k); } catch(e) {
+        try { await this.apply(peer.id,r,k,deleted); } catch(e) {
           if (!this.ctx.shutdown.aborted) this.ctx.log("[devices] Couldn’t sync " + r.kind + ": " + (e as Error).message);
         }
       }
@@ -120,7 +134,7 @@ export class SharedLibrary {
   async receive(path:string,req:Request): Promise<Response> {
     if (req.method !== "GET") throw notFound("Shared asset");
     const {saved,current} = this.scan();
-    if (path === "/library/index") return Response.json([...saved.values()].map(({fingerprint,...r})=>r));
+    if (path === "/library/index") return Response.json([...saved].filter(([k,r]) => r.deleted || current.has(k)).map(([,r]) => r).map(({fingerprint,...r})=>r));
     const [, , rawKind, rawId, part] = path.split("/");
     const kind = Kind.parse(rawKind), id = Id.parse(rawId), key = itemKey(kind,id);
     const item = current.get(key), rev = saved.get(key);
@@ -132,13 +146,72 @@ export class SharedLibrary {
     const f = files[Number(part)]!;
     return new Response(Readable.toWeb(createReadStream(f.file)) as ReadableStream<Uint8Array>,{headers:{"content-length":String(f.size)}});
   }
-  private async apply(peer:string,revision:Revision,key:string) {
+  private computer(id:string) { return id === this.links.id ? this.links.name : this.links.peers().find(p => p.id === id)?.name ?? "another computer"; }
+  /** A revision of a skill as it is now, which every computer takes as newer than any it has. */
+  private touch(skill:Skill,after:number) {
+    this.record({kind:"skill",id:skill.id,time:Math.max(Date.now(),after + 1),origin:this.links.id,deleted:false},skill);
+  }
+  /**
+   * Saves a skill from another computer as the same skill here: one by its id, or by its name, which each computer may
+   * have made or customized for itself. `deleted` are those the other computer no longer has.
+   */
+  private placeSkill(skill:Skill,versions:SkillVersion[],revision:Revision,deleted:Map<string,Revision> = new Map()) {
+    const {saved} = this.scan();
+    const copyOf = (local:Skill):SkillCopy => ({skill:local,versions:this.ctx.repos.skillVersions.list(local.id),
+      computer:this.computer(saved.get(itemKey("skill",local.id))?.origin ?? this.links.id)});
+    const incoming:SkillCopy = {skill:{...skill,name:ownName(skill)},versions,computer:this.computer(revision.origin)};
+    const mine = this.ctx.repos.skills.get(skill.id), other = findDuplicateSkill(this.ctx,incoming.skill.name,skill.id);
+    let merged:Omit<SkillCopy,"computer"> = mine ? mergeSkills(incoming,copyOf(mine)) : incoming;
+    let id = skill.id, latest = revision.time;
+    if (other) {
+      const theirs = saved.get(itemKey("skill",other.id)), gone = deleted.get(other.id);
+      // A stock skill, or one deleted there as it last stood, gives way. Otherwise the two are one skill, under the id
+      // every computer picks.
+      if (!outOfBoxSkill(other) && theirs && !(gone && newer(gone,theirs) && (gone.over ?? gone.time) >= theirs.time)) {
+        const here = copyOf(other), there = {...merged,computer:incoming.computer};
+        merged = newer(revision,theirs) ? mergeSkills(there,here) : mergeSkills(here,there);
+        id = skill.id < other.id ? skill.id : other.id;
+        latest = Math.max(latest,theirs.time);
+      }
+    }
+    const placed = Skill.parse({...merged.skill,id});
+    const changed = !sameSkill(placed,skill) || merged.versions.length !== versions.length;
+    this.ctx.db.transaction(() => {
+      for (const old of [mine,other]) if (old && old.id !== id) replaceSkill(this.ctx,old,id);
+      for (const lost of [skill.id,other?.id]) if (lost && lost !== id && (lost === skill.id || saved.has(itemKey("skill",lost)))) {
+        this.record({kind:"skill",id:lost,time:Math.max(Date.now(),latest + 1),origin:this.links.id,deleted:true,over:latest});
+      }
+      const previous = this.ctx.repos.skills.get(id);
+      if (previous && previous.name !== placed.name) unmirrorSkill(this.ctx,previous);
+      mirrorSkill(this.ctx,placed); this.ctx.repos.skills.put(placed);
+      this.ctx.repos.skillVersions.removeAll(id);
+      for (const v of merged.versions) this.ctx.repos.skillVersions.append(id,v);
+      if (changed) this.touch(placed,latest); else this.record(revision,placed);
+    },"immediate")();
+    this.ctx.bus.publish({type:"skill.updated",skill:placed});
+  }
+  /** Gives skills an earlier Scarlet renamed as it synced them their names back. */
+  private restoreNames() {
+    const {saved} = this.scan();
+    for (const skill of this.ctx.repos.skills.select("1=1")) {
+      const revision = saved.get(itemKey("skill",skill.id));
+      if (revision && ownName(skill) !== skill.name) this.placeSkill(skill,this.ctx.repos.skillVersions.list(skill.id),revision);
+    }
+    callByOwnNames(this.ctx,[...saved.values()].filter(r => r.kind === "skill").map(r => r.id));
+    this.unchecked = false;
+  }
+  private async apply(peer:string,revision:Revision,key:string,deleted:Map<string,Revision>) {
     if (revision.time > Date.now() + MAX_FUTURE_SKEW_MS) throw new Error("Shared asset timestamp is too far in the future.");
     const {kind,id} = revision;
     const current = () => newer(revision,this.scan().saved.get(key));
     if (revision.deleted) {
       if (!current()) return;
-      if (kind === "skill") { const item=this.ctx.repos.skills.get(id); if(item) deleteSkill(this.ctx,item); }
+      if (kind === "skill") {
+        const item=this.ctx.repos.skills.get(id), local=this.scan().saved.get(key);
+        // Edited here before this computer heard of the delete: the edit stays, on both.
+        if (item && local && revision.over !== undefined && local.time > revision.over) return this.touch(item,revision.time);
+        if (item) deleteSkill(this.ctx,item);
+      }
       if (kind === "style") { const item=this.ctx.repos.styleGuides.get(id); if(item) deleteStyleGuide(this.ctx,item); }
       if (kind === "lut" && listLuts(this.ctx).some(l=>l.id===id)) await deleteLut(this.ctx,id);
       if (kind === "transition" && listTransitionPacks(this.ctx).some(l=>l.id===id)) await deleteTransitionPack(this.ctx,id);
@@ -170,17 +243,8 @@ export class SharedLibrary {
       }
       if (!current()) return;
       if (kind === "skill") {
-        const skill = Skill.parse(item), previous = this.ctx.repos.skills.get(id);
-        const other = findDuplicateSkill(this.ctx,skill.name,id);
-        if (other) skill.name += "-" + id.slice(-6).toLowerCase();
-        this.ctx.db.transaction(() => {
-          if (previous && previous.name !== skill.name) unmirrorSkill(this.ctx,previous);
-          mirrorSkill(this.ctx,skill); this.ctx.repos.skills.put(skill);
-          this.ctx.repos.skillVersions.removeAll(id);
-          for (const v of descriptor.versions) this.ctx.repos.skillVersions.append(id,v);
-          this.record(revision,skill);
-        },"immediate")();
-        this.ctx.bus.publish({type:"skill.updated",skill});
+        this.placeSkill(Skill.parse(item),descriptor.versions,revision,deleted);
+        this.unchecked = true;
       } else if (kind === "style") {
         const guide = StyleGuideRecord.parse(item);
         if (findDuplicateStyleGuide(this.ctx,guide.name,id)) guide.name += "-" + id.slice(-6).toLowerCase();

@@ -110,3 +110,4 @@ export * from "./editKind.js";
 export * from "./brollSections.js";
 export * from "./text.js";
 export * from "./workspaceState.js";
+export * from "./mergeText.js";

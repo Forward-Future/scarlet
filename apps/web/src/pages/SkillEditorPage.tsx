@@ -2,7 +2,7 @@ import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
-import { expectedQuestionOf, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
+import { expectedQuestionOf, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
@@ -50,7 +50,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const nameField = useRef<HTMLInputElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // The skill as it stands, to edit, or a version picked from the history, shown with what it changed.
-  const [viewVersion, setViewVersion] = useState<number | "current">("current");
+  // "other" is the wording another of the editor's computers gave lines that were changed on this one too.
+  const [viewVersion, setViewVersion] = useState<number | "current" | "other">("current");
   // The history lists the latest versions until the editor asks for the older ones.
   const [allVersions, setAllVersions] = useState(false);
   const me = useAuthStore(s => s.user?.id);
@@ -215,10 +216,20 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   }, [loaded, me]);
   const shownChoices = allVersions ? versionChoices : versionChoices.slice(0, LATEST_VERSIONS);
   const older = versionChoices.length - shownChoices.length;
-  const picked = viewVersion === "current" ? undefined : loaded?.versions.find(v => v.version === viewVersion);
+  const conflict = loaded?.skill.conflicts?.[0];
+  const picked = loaded?.versions.find(v => v.version === viewVersion);
   const pickedBefore = picked && loaded?.versions.filter(v => v.version < picked.version).at(-1);
+  const comparing = viewVersion === "other" && conflict;
   // A version picked from the history, as it read and with what it changed from the one before marked in it.
   const shownVersion = useMemo(() => {
+    if (comparing) {
+      // The whole skill, so every change can be chosen, less the part of its header that is the same.
+      const { content, description } = loaded!.skill, other = withOtherWording(loaded!.skill, loaded!.versions, comparing);
+      const all = diffLines(content, other), end = all.findIndex((l, i) => i > 0 && l.pieces.map(p => p.text).join("") === "---");
+      const body = all.filter((l, i) => l.changed || i > end);
+      return { description: diffLines(description, description), body, changes: textChanges(content, other).length,
+        searchableBody: body.filter(l => l.pieces.some(p => p.kind !== "del")).map(l => l.pieces.map(p => p.kind === "del" ? "" : p.text).join("")).join("\n") };
+    }
     if (!picked) return null;
     const now = splitFrontmatter(picked.content), was = pickedBefore ? splitFrontmatter(pickedBefore.content) : now;
     const searchableBody = normalizeSkillLines(now.body);
@@ -226,8 +237,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
       description: diffLines(was.frontmatter.description ?? "", now.frontmatter.description ?? ""),
       body: diffLines(normalizeSkillLines(was.body), searchableBody),
       searchableBody,
+      changes: 0,
     };
-  }, [picked, pickedBefore]);
+  }, [picked, pickedBefore, comparing, loaded]);
   const changesPane = useRef<HTMLDivElement>(null);
   const instructionsPane = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -377,6 +389,23 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     }
   };
 
+  const settleConflict = async (use: boolean, index?: number) => {
+    if (!conflict || !skillId || !loaded || !shownVersion) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const { skill } = await computerApi().settleSkillConflict(skillId, { createdAt: conflict.createdAt, use,
+        ...(index !== undefined && { change: { index, of: shownVersion.changes, version: loaded.skill.version } }) });
+      useSkillsStore.getState().apply(skill);
+      show(await computerApi().skill(skillId));
+      if (!skill.conflicts?.length) setViewVersion("current");
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const restore = (v: SkillVersion) => {
     const parsed = splitFrontmatter(v.content);
     setOriginal(parsed);
@@ -420,7 +449,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
         <div className="flex-1" />
         <AgentChip direction="down" variant="icon" />
         {versionChoices.length > 1 && (
-          <PreferenceSelect compact label="Version history" value={viewVersion} onChange={setViewVersion} options={shownChoices} valueLabel="History"
+          <PreferenceSelect compact label="Version history" value={viewVersion === "other" ? "current" : viewVersion} onChange={setViewVersion} options={shownChoices} valueLabel="History"
             more={older > 0 ? { label: `Show ${older} older ${older === 1 ? "version" : "versions"}`, onPick: () => setAllVersions(true) } : undefined} />
         )}
         {/* Delete is plain beside Save, and red only under the pointer: the dialog it opens is where the red is. */}
@@ -514,14 +543,25 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
           </div>
           <div className="skill-instructions-head">
             <span className="eyebrow">Instructions</span>
-            {picked ? <>
+            {comparing ? <>
+              <span className="skill-version-said">How {comparing.computer} has it</span>
+              <span className="flex-1" />
+              {shownVersion?.changes !== 1 && <>
+                <button type="button" className="simple-link" disabled={busy || working} onClick={() => void settleConflict(true)}>Accept all</button>
+                <button type="button" className="simple-link" disabled={busy || working} onClick={() => void settleConflict(false)}>Reject all</button>
+              </>}
+              <button type="button" className="simple-link" onClick={() => setViewVersion("current")}>Later</button>
+            </> : picked ? <>
               <span className="skill-version-said">{changedIn(picked, me)}</span>
               <span className="flex-1" />
               {picked.version === loaded?.skill.version
                 ? pickedBefore && <button type="button" className="simple-link" disabled={working} onClick={() => restore(pickedBefore)}>Undo this change</button>
                 : <button type="button" className="simple-link" disabled={working} onClick={() => restore(picked)}>Restore v{picked.version}</button>}
               <button type="button" className="simple-link" onClick={() => setViewVersion("current")}>Done</button>
-            </> : kept[0] && loaded && <span className="skill-kept" role="status">
+            </> : conflict ? <span className="skill-kept" role="status">
+              Also changed on {conflict.computer}, in the same place.
+              <button type="button" className="simple-link is-warn" onClick={() => setViewVersion("other")}>Compare</button>
+            </span> : kept[0] && loaded && <span className="skill-kept" role="status">
               {/* Edits set aside when others were brought back were made on the version that is saved now. */}
               {kept[0].version === loaded.skill.version ? "You have unsaved changes set aside." : `You have unsaved changes from before v${loaded.skill.version}.`}
               <button type="button" className="simple-link" disabled={working} onClick={bringBack}>Bring them back</button>
@@ -533,8 +573,11 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
             A skill tells Scarlet how you like to edit your videos. Describe what to keep, cut, or change in your own words.
           </p>}
           {shownVersion ? <div ref={changesPane} className="flex-1 min-h-0 w-full overflow-y-auto bg-bg p-3 font-mono text-[12.5px] leading-5 skill-version-text max-md:min-h-[250px]"
-            aria-label={`Skill markdown, v${picked!.version}`}>
-            <ChangedText lines={shownVersion.body} find={find} />
+            aria-label={comparing ? `Skill markdown, from ${comparing.computer}` : `Skill markdown, v${picked!.version}`}>
+            <ChangedText lines={shownVersion.body} find={find} choose={comparing ? change => <div className="skill-choose">
+              <button type="button" className="simple-link" disabled={busy || working} title={`Use ${comparing.computer}’s wording here`} onClick={() => void settleConflict(true, change)}>Accept</button>
+              <button type="button" className="simple-link" disabled={busy || working} title="Keep the wording here as it is" onClick={() => void settleConflict(false, change)}>Reject</button>
+            </div> : undefined} />
           </div> : <SkillInstructions
             className="flex-1 w-full bg-bg p-3 font-mono text-[12.5px] leading-5 resize-none max-md:min-h-[250px]"
             value={body}
