@@ -1,4 +1,4 @@
-import { ConversationButton, type ConversationList } from "./Conversations";
+import { ConversationButton, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -108,7 +108,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   if (lowSort !== undefined) store.setLowSort(lowSort, false);
   const activeLowSort = lowSort ?? store.getLowSort();
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
-  const host = useRef<HTMLElement>(null);
+  const host = useConversationListRef(conversations?.selected);
   useLeavingRows(host);
   useArrivingRows(host);
   const tipEl = useRef<HTMLDivElement>(null);
@@ -129,6 +129,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const combined = !!conversations;
   const previousTop = useRef<{ offset: number; count: number }>(undefined);
   useLayoutEffect(() => {
+    if (hidden) return;
     const scroll = host.current?.querySelector<HTMLElement>(".review-rail-scroll");
     const first = scroll?.querySelector<HTMLElement>(".review-rail-list > .simple-edits");
     const was = previousTop.current;
@@ -146,12 +147,11 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const done = display.done + doneQuestions.length;
   const hasYouRows = sections.you.length > 0 || reviewQuestions.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
-  const hasMultipleLowRequests = new Set(sections.low.map(r => r.latestThreadOrder)).size > 1;
-  const showSortToggle = showConfident && (hasMultipleLowRequests || activeLowSort === "request");
+  // Sorting belongs to Safe edits. Its visibility and the fold are independent of the chosen order.
+  const showSortToggle = combined ? optional > 0 : new Set(sections.low.map(r => r.latestThreadOrder)).size > 1;
   const chooseLowSort = (next: SafeEditsSort) => {
     if (onLowSort) onLowSort(next);
     else store.setLowSort(next);
-    if (!open.low) onOpen("low", true);
   };
   // Safe edits start folded under their heading; a press on it (or opening one of them) unfolds them.
   const lowShown = showConfident && !!open.low;
@@ -342,7 +342,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       const latest = store.view();
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);
     };
-    const showRequestDividers = key === "low" && activeLowSort === "request";
+    const showRequestDividers = key === "low" && showSortToggle && activeLowSort === "request";
     return <ol className={listClass} aria-label={SECTION_LABELS[key]}>
       {rows.map((row, idx) => {
         const showRequestSep = showRequestDividers
@@ -418,7 +418,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
               {row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
               {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
               <span className="simple-pass-words simple-edit-words">{request?.title ?? row.label}
-                {poster && !request && <small className="review-poster-time">{rowTime}</small>}
+                {poster && !request && <small className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</small>}
               </span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
@@ -515,6 +515,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     </>;
   };
 
+  const sortToggle = showSortToggle && <div className="review-sort-seg" role="group" aria-label="Sort safe edits" data-tauri-drag-region="false">
+    <button type="button" className={activeLowSort === "time" ? "is-active" : undefined} aria-pressed={activeLowSort === "time"}
+      title="Order safe edits by video time" onClick={letGo(() => chooseLowSort("time"))}>By time</button>
+    <button type="button" className={activeLowSort === "request" ? "is-active" : undefined} aria-pressed={activeLowSort === "request"}
+      title="Group safe edits newest request first" onClick={letGo(() => chooseLowSort("request"))}>By request</button>
+  </div>;
   const contents = <>
     {conversations && <header className="conversation-heading"><h2>Edits</h2>
       <button type="button" onClick={conversations.history}><Icon name="history" size={14} />History</button>
@@ -524,12 +530,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
         <span>Needs review</span>
         {need > 0 && <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>}
       </h2>
-      {showSortToggle && <div className="review-sort-seg" role="group" aria-label="Sort safe edits" data-tauri-drag-region="false">
-        <button type="button" className={activeLowSort === "time" ? "is-active" : undefined} aria-pressed={activeLowSort === "time"}
-          title="Order safe edits by video time" onClick={letGo(() => chooseLowSort("time"))}>By time</button>
-        <button type="button" className={activeLowSort === "request" ? "is-active" : undefined} aria-pressed={activeLowSort === "request"}
-          title="Group safe edits newest request first" onClick={letGo(() => chooseLowSort("request"))}>By request</button>
-      </div>}
+      {!combined && sortToggle}
     </header>
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">
@@ -542,6 +543,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
         ].filter(Boolean).join(" ")}>
           <button type="button" className="review-tier-label review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
             onClick={letGo(() => onOpen("low", !open.low))}><span>{optional > 0 ? `Safe edits (${optional})` : "Safe edits"}</span><Icon name="chevron" size={10} /></button>
+          {combined && sortToggle}
           {onDoneLow && optional > 0 && <button type="button" className="review-head-keep" title={doneLabel(optional)} aria-label={doneLabel(optional)}
             onClick={letGo(onDoneLow)}><Icon name="check" size={12} /><span>Keep {optional} safe {optional === 1 ? "edit" : "edits"}</span></button>}
         </div>}

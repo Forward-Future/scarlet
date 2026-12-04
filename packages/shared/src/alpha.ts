@@ -21,7 +21,7 @@ export type AlphaFeatureId = keyof AlphaFeatures;
 export const ALPHA_FEATURES: readonly AlphaFeatureMeta[] = [{
   id: "unifiedReview",
   name: "Edits and conversations",
-  description: "Put edits and questions in one list. Open a conversation beside it and mark answers done when you’ve reviewed them.",
+  description: "Keep edits and questions in one list. Open a conversation in the same column and mark answers done when you’ve reviewed them.",
 }];
 
 export const DEFAULT_ALPHA_FEATURES: AlphaFeatures = {};
