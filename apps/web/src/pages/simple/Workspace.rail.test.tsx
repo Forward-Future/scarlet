@@ -323,8 +323,15 @@ describe("the workspace and its column of edits", () => {
       useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] }, createTask });
       useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-      if (source === "safe") await click(".review-safe-shortcut");
-      else {
+      if (source === "safe") {
+        const done = () => container.querySelector(".review-done-head .review-sec")!.getAttribute("aria-expanded");
+        await click(".review-safe-shortcut");
+        expect(done()).toBe("true");
+        await click(".review-done-head .review-sec");
+        expect(done()).toBe("false");
+        expect(container.querySelector(".edit-card")?.textContent).toContain("Opening");
+        await click(".review-safe-shortcut");
+      } else {
         if (source === "done") await click(".review-rail-foot .review-sec:last-of-type");
         await click(origin + " button.simple-edit");
       }
