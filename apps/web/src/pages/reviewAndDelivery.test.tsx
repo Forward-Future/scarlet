@@ -1045,7 +1045,16 @@ it("uses the full monitor for landscape and fits the picture to the project or s
     expect(Number(monitor.style.getPropertyValue("--picture-aspect"))).toBe(aspect);
     expect(monitor.hasAttribute("data-landscape")).toBe(landscape);
   };
-  const frame = () => new URL(container.querySelector<HTMLImageElement>('img[alt="Selected edit frame"]')!.src).searchParams;
+  const frames = vi.fn<typeof fetch>(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", frames);
+  const frame = () => {
+    expect(container.querySelector('img[alt="Selected edit frame"]')).toBeTruthy();
+    // The selected frame is fetched directly. The stream's own poster carries an interactive priority.
+    const selected = frames.mock.calls.map(([url]) => new URL(String(url)).searchParams)
+      .findLast(params => params.get("view") === "monitor" && !params.has("priority"));
+    expect(selected).toBeDefined();
+    return selected!;
+  };
   await drawPlayerFormat();
   expectMonitor(16 / 9, true);
   await act(() => labeled("Position in the video").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));

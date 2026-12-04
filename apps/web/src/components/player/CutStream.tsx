@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { planPlaybackSegments, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
+import { fetchFrame } from "../review/previewFrame";
 import { cutFrameUrl, interactiveFrameUrl } from "../review/thumbs";
 import { player } from "../../lib/player";
 import { playbackLog } from "../../lib/playbackLog";
@@ -141,7 +142,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
 }
 
 /** The picture a paused stream showed last, so the one put up next at the same moment shows it until its own is in. */
-let shownPoster: { project: string; branch: string; time: number; url: string } | undefined;
+let shownPoster: { project: string; branch: string; time: number; picture: Blob } | undefined;
 
 /**
  * The picture a stream shows before it plays: the video at the playhead as it plays, with every layer, framing and
@@ -159,19 +160,27 @@ function usePoster(project: Project, timeline: Timeline, version: string, format
     const frame = last >= 0 ? cutFrameUrl(project, { ...timeline, version }, Math.max(0, Math.min(at, last)), true, true) : undefined;
     return { time, url: interactiveFrameUrl(frame) };
   }, [timeline, version, formatKey, branch]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [shown, setShown] = useState(() => shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3
-    ? shownPoster.url : wanted.url);
+  const [picture, setPicture] = useState(() => shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3
+    ? shownPoster.picture : undefined);
+  const { url, time } = wanted;
   useEffect(() => {
-    const { url, time } = wanted;
-    if (!url) return setShown(undefined);
-    const picture = new Image();
-    picture.onload = () => {
-      shownPoster = { project: project.id, branch, time, url };
-      setShown(url);
-    };
-    picture.onerror = () => setShown(url);
-    picture.src = url;
-    return () => { picture.onload = picture.onerror = null; };
-  }, [wanted, project.id, branch]);
-  return shown;
+    if (!url) return setPicture(undefined);
+    const request = new AbortController();
+    void fetchFrame(url, request.signal).then(picture => {
+      if (request.signal.aborted) return;
+      shownPoster = { project: project.id, branch, time, picture };
+      setPicture(picture);
+    }).catch(() => { if (!request.signal.aborted) setPicture(undefined); });
+    return () => request.abort();
+  }, [url, time, project.id, branch]);
+
+  // A remounted player can reuse the last picture. Only this video owns its temporary address.
+  const [poster, setPoster] = useState<string>();
+  useLayoutEffect(() => {
+    if (!picture) return setPoster(undefined);
+    const src = URL.createObjectURL(picture);
+    setPoster(src);
+    return () => URL.revokeObjectURL(src);
+  }, [picture]);
+  return poster;
 }

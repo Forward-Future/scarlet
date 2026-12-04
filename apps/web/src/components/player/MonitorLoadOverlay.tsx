@@ -1,3 +1,4 @@
+import { useCutFrame } from "../review/previewFrame";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { COMPARE_KEY } from "../../lib/hotkeys";
 
@@ -140,8 +141,9 @@ export function MonitorLoadOverlay({
   const [extended, setExtended] = useState(false);
   const [hintReady, setHintReady] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [stillUrl, setStillUrl] = useState<string>();
-  const [stillLoaded, setStillLoaded] = useState(false);
+  const [leadIn, setLeadIn] = useState<LeadInFrames>();
+  const [loaded, setLoaded] = useState<string>();
+  const [decodedSharp, setDecodedSharp] = useState<string>();
   const [heldVersion, setHeldVersion] = useState(0);
 
   const wasActive = useRef(false);
@@ -289,39 +291,23 @@ export function MonitorLoadOverlay({
   // Resolve and load the target moment's lead-in still (`scrubFrameUrl` fast, upgrading to `cutFrameUrl` sharp).
   const needsLeadIn = !disabled && (active || openingJoin);
   useEffect(() => {
-    if (!needsLeadIn) {
-      if (!leaving) {
-        setStillUrl(undefined);
-        setStillLoaded(false);
-      }
-      return;
+    if (needsLeadIn) setLeadIn(resolveLeadInRef.current());
+    else if (!leaving) {
+      setLeadIn(undefined);
+      setLoaded(undefined);
     }
-    const { fast, sharp } = resolveLeadInRef.current();
-    const initial = fast ?? sharp;
-    if (!initial) {
-      setStillUrl(undefined);
-      setStillLoaded(false);
-      return;
-    }
-    setStillUrl(prev => {
-      if (prev === initial || (sharp && prev === sharp)) return prev;
-      setStillLoaded(false);
-      return initial;
-    });
-    if (!sharp || sharp === initial) return;
-    let cancelled = false;
-    const img = new Image();
-    img.onload = () => {
-      if (cancelled) return;
-      setStillUrl(sharp);
-      setStillLoaded(true);
-    };
-    img.src = sharp;
-    return () => {
-      cancelled = true;
-      img.onload = null;
-    };
   }, [needsLeadIn, leaving, transitionKey]);
+
+  const sharp = useCutFrame(leadIn?.sharp);
+  useEffect(() => {
+    if (!sharp) return;
+    const img = new Image();
+    img.onload = () => setDecodedSharp(sharp);
+    img.src = sharp;
+    return () => { img.onload = null; };
+  }, [sharp]);
+  const stillUrl = sharp && sharp === decodedSharp ? sharp : leadIn?.fast;
+  const stillLoaded = !!stillUrl && (stillUrl === loaded || stillUrl === decodedSharp);
 
   const chromeVisible = active || leaving;
   // The outgoing frame holds until the lead-in still is on screen. A still that loads within the first 180ms isn't
@@ -371,8 +357,8 @@ export function MonitorLoadOverlay({
           draggable={false}
           className="monitor-load-still"
           data-loaded={stillLoaded || undefined}
-          onLoad={() => setStillLoaded(true)}
-          onError={() => setStillLoaded(false)}
+          onLoad={() => setLoaded(stillUrl)}
+          onError={() => setLoaded(undefined)}
           aria-hidden="true"
         />
       )}

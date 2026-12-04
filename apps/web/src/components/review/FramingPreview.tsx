@@ -1,3 +1,4 @@
+import { useCutFrame } from "./previewFrame";
 import { useEffect, useState } from "react";
 import type { Project, Timeline } from "@scarlet/timeline";
 import { player } from "../../lib/player";
@@ -41,11 +42,12 @@ export function FramingPreview({ project, timeline, original, duration, before, 
 
 function ComparisonFrame({ url, before }: { url: string; before: boolean }) {
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const frame = useCutFrame(status === "failed" ? undefined : url);
   if (status === "failed") return <span className="grid justify-items-center gap-2">{before ? "Couldn’t open Before." : "Couldn’t open After."}
     <button type="button" className="btn-ghost pointer-events-auto" onClick={() => setStatus("loading")}>Retry</button></span>;
   return <>
     {status === "loading" && before && <span role="status">Loading frame…</span>}
-    <img src={url} alt={before ? "Frame before the framing edit" : "Frame after the framing edit"}
+    <img src={frame} alt={before ? "Frame before the framing edit" : "Frame after the framing edit"}
       className="absolute inset-0 h-full w-full bg-black object-contain" style={{ visibility: status === "ready" ? "visible" : "hidden" }}
       draggable={false} onLoad={() => setStatus("ready")} onError={() => setStatus("failed")} />
   </>;

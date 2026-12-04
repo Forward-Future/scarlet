@@ -235,29 +235,54 @@ it("plays on through a new version of the working cut, from where the editor was
 
 it("shows the video as it plays before it plays: every layer at the playhead, not the top clip's footage", async () => {
   // A screen with the camera inset over it is the video's picture there. The camera's own footage is not.
+  const fetchFrame = vi.fn<typeof fetch>(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetchFrame);
   const framed = structuredClone(timeline);
   const camera = framed.tracks.find(t => t.kind === "video")!;
   framed.tracks.push({ ...camera, id: "inset", clips: camera.clips.map(c => ({ ...c, id: `${c.id}_inset`, transform: { x: 0.3, y: 0.3, scale: 0.3, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } })) });
   await act(async () => root.render(<CutStream project={project} timeline={framed} version="framed" onStart={onStart} />));
-  const poster = new URL(posterOf());
+  const poster = new URL(String(fetchFrame.mock.calls[0]![0]));
+  expect(posterOf()).toBeNull();
   expect(poster.pathname).toMatch(new RegExp(`/projects/${PRJ}/versions/framed/frame$`));
   expect(poster.searchParams.get("view")).toBe("monitor");
   expect(poster.searchParams.get("frame")).toBe(String(Math.floor(4 * project.settings.fps)));
 });
 
 it("keeps the picture up while a version saved during a pause loads its own", async () => {
-  const loads: HTMLImageElement[] = [];
-  const Picture = window.Image;
-  vi.stubGlobal("Image", class extends Picture { constructor() { super(); loads.push(this); } });
-  const loaded = (version: string) => act(async () => loads.findLast(p => p.src.includes(`/versions/${version}/`))!.onload?.(new Event("load")));
+  const first = new Blob(["before"]), second = new Blob(["after"]);
+  let finish!: (value: Response) => void;
+  const next = new Promise<Response>(resolve => { finish = resolve; });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({ ok: true, blob: async () => first }).mockReturnValueOnce(next));
+  const urls = vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:first").mockReturnValueOnce("blob:held").mockReturnValueOnce("blob:second");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   await act(async () => root.render(<CutStream project={project} timeline={timeline} version="before" onStart={onStart} />));
-  await loaded("before");
-  const before = posterOf();
-  // A save while the editor watches paused puts up a new player for the new version, at the same moment.
+  expect(posterOf()).toBe("blob:first");
   await act(async () => root.unmount());
+  expect(revoke).toHaveBeenCalledWith("blob:first");
   root = createRoot(container);
   await act(async () => root.render(<CutStream project={project} timeline={timeline} version="after" onStart={onStart} />));
-  expect(posterOf()).toBe(before);
-  await loaded("after");
-  expect(posterOf()).toMatch(/\/versions\/after\/frame/);
+  expect(posterOf()).toBe("blob:held");
+  expect(urls.mock.calls[1]![0]).toBe(first);
+  await act(async () => finish({ ok: true, blob: async () => second } as Response));
+  expect(posterOf()).toBe("blob:second");
+  expect(urls.mock.calls[2]![0]).toBe(second);
+  expect(revoke).toHaveBeenCalledWith("blob:held");
+});
+
+it("cancels superseded posters and releases the last one on returning to Projects", async () => {
+  const requests: AbortSignal[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((_, init) => {
+    requests.push(init!.signal!);
+    return new Promise(() => {});
+  }));
+  usePlayerStore.setState({ time: 8 });
+  for (let i = 0; i < 9; i++) {
+    await act(async () => root.render(<CutStream project={project} timeline={timeline} version={`save-${i}`} onStart={onStart} />));
+    expect(requests.filter(r => !r.aborted)).toHaveLength(1);
+    // The video must not make its own uncancellable request, even for the first picture.
+    expect(posterOf()).toBeNull();
+  }
+  expect(requests).toHaveLength(9);
+  await act(async () => root.render(null));
+  expect(requests.every(r => r.aborted)).toBe(true);
 });

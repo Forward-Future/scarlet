@@ -27,6 +27,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Notes on raw files now save words beginning with / or @ exactly as you typed them.
 - In Edits and conversations, opening “Needs your answer” shows the question and its choices.
 - In Edits and conversations, you can resume a paused project even with no conversation open.
+- When you return to Projects, thumbnails and editing status no longer wait for previews you left behind.
 - If you switch projects or conversations while removing a queued request, its words return to the original empty message box.
 - When no model is available, “Edit now instead” waits for an empty message box so you don’t lose what you’re typing or saying.
 - When a linked computer has an update, you can see what’s ready here and on your other computers, then update one or all of them together.

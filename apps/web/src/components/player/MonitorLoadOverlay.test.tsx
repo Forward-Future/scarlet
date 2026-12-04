@@ -258,3 +258,20 @@ it("captures and holds the outgoing video frame across openingJoin until the lea
   await act(async () => { still()!.dispatchEvent(new Event("load")); });
   expect(container.querySelector(".monitor-load-held")).toBeNull();
 });
+
+it("drops the previous cut's sharp preview on a switch and the last one when leaving the editor", async () => {
+  const calls: AbortSignal[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>((_, init) => {
+    calls.push(init!.signal!);
+    return new Promise(() => {});
+  }));
+  const show = (key: string) => render({ openingJoin: true, transitionKey: key,
+    leadIn: { fast: "/frames/fast.jpg", sharp: `/projects/p/versions/${key}/frame?frame=37` } });
+  await show("first");
+  await after(MONITOR_LOAD_GRACE_MS);
+  expect(still()?.getAttribute("src")).toBe("/frames/fast.jpg");
+  await show("next");
+  expect(calls.map(c => c.aborted)).toEqual([true, false]);
+  await act(async () => root.render(null));
+  expect(calls[1]!.aborted).toBe(true);
+});
