@@ -21,14 +21,6 @@
 [data-conversations] h2.review-sec { margin: 0; height: 37px; border-top: 1px solid var(--color-seam); cursor: default; }
 [data-conversations] h2.review-sec:not(.is-none) { color: var(--color-fg); }
 [data-conversations] .review-rail .review-rail-list { padding-top: 2px; }
-/* The shortcut opens the first safe edit even when Done is folded. */
-[data-conversations] .review-done-head { flex: none; position: relative; border-top: 1px solid var(--color-seam); }
-[data-conversations] .review-safe-shortcut {
-  position: absolute; left: 68px; top: 7px; height: 22px; padding: 0 7px; border-radius: 6px;
-  display: inline-flex; align-items: center; gap: 5px; background: rgb(255 255 255 / 5%);
-  color: var(--color-muted); font-size: 11.5px; font-weight: 500;
-}
-[data-conversations] .review-safe-shortcut:is(:hover, :focus-visible) { background: #303030; color: var(--color-fg); }
 [data-conversations] .review-rail .review-safe-group > .review-tier-sep {
   position: sticky; top: 0; z-index: 3; display: block; background: var(--color-panel);
   margin: 0; padding: 0; border: 0;

@@ -535,7 +535,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   </div>;
   const safeLabel = optional ? `${optional} safe ${optional === 1 ? "edit" : "edits"}` : "Safe edits";
   const reviewSafe = () => {
-    onOpen("done", true);
     onOpen("low", true);
     const reviewable = store.view().sections.low.filter(r => r.open && !r.rejected && !r.skipped);
     const first = reviewable.find(r => r.on) ?? reviewable[0];
@@ -583,21 +582,15 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   </>;
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
-    const toggle = <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-      onClick={letGo(() => {
-        if (combined && key === "done" && shown && lowShown) onOpen("low", false);
-        onOpen(key, !shown);
-      })}>
-      {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
-      {count > 0 && <Icon name="chevron" size={10} />}
-    </button>;
     return <>
-      {combined && key === "done" && showConfident ? <div className="review-done-head">
-        {toggle}
-        {!shown && optional > 0 && <button type="button" className="review-safe-shortcut" onClick={letGo(reviewSafe)}>
-          <Icon name="play" size={10} />Review {safeLabel}
-        </button>}
-      </div> : toggle}
+      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+        onClick={letGo(() => {
+          if (combined && key === "done" && shown && lowShown) onOpen("low", false);
+          onOpen(key, !shown);
+        })}>
+        {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
+        {count > 0 && <Icon name="chevron" size={10} />}
+      </button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
         {key === "done" && combined && safeList}
         {key === "done" && doneQuestions}

@@ -296,7 +296,7 @@ it("spotlights only the selected reply’s rows", async () => {
   }
 });
 
-it("counts safe edits in Done, opens review directly and keeps both sort choices stable", async () => {
+it("keeps the Done heading plain, offers safe review inside it and keeps both sort choices stable", async () => {
   const store = new RailStore();
   const onOpen = vi.fn();
   try {
@@ -306,24 +306,29 @@ it("counts safe edits in Done, opens review directly and keeps both sort choices
       graphic(2, 30, "Credits", { place: "done", decided: true }),
     ] });
     store.setLowSort("request");
-    const render = (low: boolean) => act(async () => root.render(
-      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: low, low }} onOpen={onOpen}
+    const render = (done: boolean, low = false) => act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done, low }} onOpen={onOpen}
         conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: t => `/frame/${t}`, threadForRun: () => undefined }} />,
     ));
     const sort = () => container.querySelector<HTMLElement>(".review-tier-sep [aria-label='Sort safe edits']")!;
     const selected = () => sort().querySelector('[aria-pressed="true"]')?.textContent;
     await render(false);
     expect(container.querySelector(".review-rail-list .review-low-body")).toBeNull();
-    expect(container.querySelector(".review-done-head .review-sec-num")?.textContent).toBe("3");
+    const heading = container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!;
+    expect(heading.textContent).toBe("Done3");
+    expect(container.textContent).not.toContain("Review 2 safe edits");
     expect(container.querySelector(".review-low-body img")).toBeNull();
-    const shortcut = container.querySelector<HTMLButtonElement>(".review-safe-shortcut")!;
-    expect(shortcut.textContent).toBe("Review 2 safe edits");
-    await act(async () => shortcut.click());
-    expect(first).toHaveBeenCalledOnce();
+    await act(async () => heading.click());
     expect(onOpen).toHaveBeenCalledWith("done", true);
+    await render(true);
+    expect(first).not.toHaveBeenCalled();
+    const review = container.querySelector<HTMLButtonElement>('[aria-label="Done"] .review-safe-toggle')!;
+    expect(review.textContent).toContain("Review");
+    await act(async () => review.click());
+    expect(first).toHaveBeenCalledOnce();
     expect(onOpen).toHaveBeenCalledWith("low", true);
     onOpen.mockClear();
-    await render(true);
+    await render(true, true);
     expect(container.querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!.hidden).toBe(false);
     expect(container.querySelector(".review-low-body .review-poster img")?.getAttribute("src")).toBe("/frame/10");
     expect(container.querySelector(".review-low-body .review-poster-meta")?.textContent).toBe("0:10 · Graphic");
