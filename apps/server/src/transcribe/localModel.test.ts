@@ -5,6 +5,15 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { speakerGpuRuntime } from "./speakerWorker.js";
+const inaccessible = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, statSync(path: string, ...args: []) {
+    if (inaccessible.has(path)) throw Object.assign(new Error("access denied"), { code: "EACCES" });
+    return fs.statSync(path, ...args);
+  } };
+});
 const hashing = vi.hoisted(() => ({ count: 0 }));
 vi.mock("@scarlet/render", async actual => {
   const render = await actual<typeof import("@scarlet/render")>();
@@ -76,6 +85,27 @@ it("finds the bundled whisper-cli beside the engine only when its program is rea
   expect(bundledWhisperCli({ SCARLET_BIN_DIR: dir })).toBeUndefined();
   // Only Windows has a separate GPU build.
   if (process.platform !== "win32") expect(bundledWhisperGpu({ SCARLET_BIN_DIR: dir })).toBeUndefined();
+});
+
+it("keeps the CPU runtime available on startup when access to optional Windows runtimes is denied", async () => {
+  const env = { SCARLET_BIN_DIR: dir };
+  const cpu = join(dir, "whisper-cli.exe");
+  await writeFile(cpu, "cpu");
+  const platform = process.platform;
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    inaccessible.add(join(dir, "whisper-gpu", "whisper-cli.exe"));
+    inaccessible.add(join(dir, "speaker-gpu", "sherpa-onnx.node"));
+    expect(bundledWhisperCli(env)).toBe(cpu);
+    expect(bundledWhisperGpu(env)).toBeUndefined();
+    expect(speakerGpuRuntime(env)).toBeUndefined();
+    // Even if the required binary is also locked, only transcription should be unavailable.
+    inaccessible.add(cpu);
+    expect(bundledWhisperCli(env)).toBeUndefined();
+  } finally {
+    inaccessible.clear();
+    Object.defineProperty(process, "platform", { value: platform });
+  }
 });
 
 it("falls back in dev to SCARLET_WHISPER_CLI or a usable whisper-cli on PATH, never in packaged SEA builds", async () => {
@@ -357,7 +387,47 @@ it("keeps partial bytes across failed get() calls and recovers on a later retry 
   expect(await readdir(dir)).toEqual(["test.bin"]);
 });
 
-it("deletes a resumed partial file if the assembled checksum is corrupt and parses Retry-After headers", async () => {
+it("restarts from byte zero when a resumed download fails its checksum", async () => {
+  await writeFile(join(dir, model.name + ".part"), Buffer.alloc(4));
+  const fetchModel = vi.fn()
+    .mockResolvedValueOnce(new Response(bytes.subarray(4), {
+      status: 206,
+      headers: { "Content-Range": `bytes 4-${bytes.length - 1}/${bytes.length}` },
+    }))
+    .mockResolvedValueOnce(new Response(bytes));
+  vi.stubGlobal("fetch", fetchModel);
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 2, retryDelayMs: 0 });
+  expect(await readFile(await cache.get(signal))).toEqual(bytes);
+  expect(fetchModel.mock.calls.map(([, init]) => init.headers?.Range)).toEqual(["bytes=4-", undefined]);
+  expect(await readdir(dir)).toEqual(["test.bin"]);
+});
+
+it("keeps a verified download after a blocked rename and installs it offline after restart", async () => {
+  const destination = join(dir, model.name);
+  await mkdir(destination); // Block the final rename on every platform.
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(bytes)));
+  const first = new LocalWhisperModel(dir, model, log, { maxAttempts: 1, renameRetries: 1 });
+  await expect(first.get(signal)).rejects.toThrow("Could not download");
+  expect(await readFile(destination + ".part")).toEqual(bytes);
+  await rm(destination, { recursive: true });
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 1 });
+  expect(await readFile(await cache.get(signal))).toEqual(bytes);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await readdir(dir)).toEqual(["test.bin"]);
+  expect(await cache.status()).toEqual({ state: "ready" });
+});
+
+it("replaces a full-size but corrupted partial file with a verified copy", async () => {
+  await writeFile(join(dir, model.name + ".part"), Buffer.alloc(bytes.length));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(bytes)));
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 1 });
+  expect(await readFile(await cache.get(signal))).toEqual(bytes);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await readdir(dir)).toEqual(["test.bin"]);
+});
+
+it("deletes a corrupt resumed partial file when out of attempts", async () => {
   const fetchModel = vi.fn()
     .mockResolvedValueOnce(new Response(bytes.subarray(0, 4), { status: 200 }))
     .mockResolvedValueOnce(new Response(Buffer.alloc(bytes.length - 4), {
@@ -365,10 +435,12 @@ it("deletes a resumed partial file if the assembled checksum is corrupt and pars
       headers: { "Content-Range": `bytes 4-${bytes.length - 1}/${bytes.length}` },
     }));
   vi.stubGlobal("fetch", fetchModel);
-  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 3, retryDelayMs: 0 });
+  const cache = new LocalWhisperModel(dir, model, log, { maxAttempts: 2, retryDelayMs: 0 });
   await expect(cache.get(signal)).rejects.toThrow("checksum mismatch");
   expect(await readdir(dir)).toEqual([]);
+});
 
+it("parses Retry-After headers", () => {
   expect(parseRetryAfterMs("5")).toBe(5000);
   expect(parseRetryAfterMs("999")).toBe(30_000);
   expect(parseRetryAfterMs(null)).toBeUndefined();

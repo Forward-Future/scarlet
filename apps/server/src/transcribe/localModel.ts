@@ -1,7 +1,7 @@
 import { hashFile } from "@scarlet/render";
 import type { LocalModelStatus } from "@scarlet/shared";
 import { createHash } from "node:crypto";
-import { accessSync, constants, createWriteStream, readFileSync, statSync, type WriteStream } from "node:fs";
+import { constants, createWriteStream, lstatSync, readFileSync, statSync, type WriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { isSea } from "node:sea";
@@ -10,6 +10,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { humanDuration } from "../logText.js";
 import { AnalysisCache } from "../services/analysisCache.js";
+import { usableFile } from "./runtimeFile.js";
 
 /** A model file pinned by URL, size and checksum. `replaces`: earlier files of the same model, removed once this one is in place. */
 export interface PinnedModel { name: string; url: string; size: number; sha256: string; replaces?: readonly string[] }
@@ -74,8 +75,7 @@ export function bundledWhisperCli(env: NodeJS.ProcessEnv, avx2 = canRunWhisperAv
     if (!dir) continue;
     for (const candidate of names) {
       const file = join(dir, candidate);
-      const info = statSync(file, { throwIfNoEntry: false });
-      if (info?.isFile() && info.size > 0) return file;
+      if (usableFile(file)) return file;
     }
   }
 }
@@ -88,14 +88,7 @@ function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
 }
 
 function usableExecutable(file: string): boolean {
-  try {
-    const info = statSync(file);
-    if (!info.isFile() || info.size === 0) return false;
-    if (process.platform !== "win32") accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return usableFile(file, process.platform === "win32" ? constants.R_OK : constants.X_OK);
 }
 
 /**
@@ -127,14 +120,13 @@ export function bundledWhisperGpu(env: NodeJS.ProcessEnv): string | undefined {
   for (const dir of [env.SCARLET_BIN_DIR, dirname(process.execPath)]) {
     if (!dir) continue;
     const file = join(dir, "whisper-gpu", "whisper-cli.exe");
-    const info = statSync(file, { throwIfNoEntry: false });
-    if (info?.isFile() && info.size > 0) return file;
+    if (usableFile(file)) return file;
   }
 }
 
 /** Tuning hooks for LocalWhisperModel download retries, stall timeouts, and Windows rename retries. */
 export interface LocalModelOptions {
-  /** Total download attempts before failing (default 3). */
+  /** Total download attempts before failing (default 5). */
   maxAttempts?: number;
   /** Base delay in ms before retrying a transient download failure; doubles on each retry (default 1500). */
   retryDelayMs?: number;
@@ -305,7 +297,9 @@ export class LocalWhisperModel {
       await mkdir(this.directory, { recursive: true });
       for (let attempt = 1; ; attempt++) {
         signal.throwIfAborted();
-        const existingPart = statSync(partial, { throwIfNoEntry: false });
+        const existingPart = lstatSync(partial, { throwIfNoEntry: false });
+        // A quit or Windows file lock can leave all the bytes here before the final rename.
+        if (existingPart?.isFile() && existingPart.size === expected && await hashFile(partial, undefined, signal) === this.model.sha256) break;
         let resumeOffset = existingPart?.isFile() && existingPart.size > 0 && existingPart.size < expected ? existingPart.size : 0;
         if (existingPart && resumeOffset === 0) await rm(partial, { force: true });
         progress.received = resumeOffset;
@@ -381,21 +375,9 @@ export class LocalWhisperModel {
           if (stallTimer) clearTimeout(stallTimer);
           if (progress.received < expected) throw new DownloadError("model download ended early", true);
           const actualSha = hash ? hash.digest("hex") : await hashFile(partial, undefined, signal);
-          if (progress.received !== expected || actualSha !== this.model.sha256) throw new DownloadError("model checksum mismatch", false);
-          signal.throwIfAborted();
-          await renameWithRetry(partial, file, signal, {
-            retries: this.options.renameRetries,
-            delayMs: this.options.renameDelayMs,
-          });
-          const info = await stat(file);
-          this.verifiedStamp = `${info.ino}/${info.ctimeMs}/${info.mtimeMs}`;
-          this.log(`[model] ${this.model.name}: downloaded in ${humanDuration(Date.now() - started)}`);
-          // The file this one replaces is never read again. Only the bundled model's own copy is removed: a model chosen in
-          // Settings is read from its own path and never fetched here.
-          for (const earlier of this.model.replaces ?? []) {
-            await rm(join(this.directory, earlier), { force: true }).catch(() => {});
-          }
-          return file;
+          // A resumed download can have a damaged prefix. Discard it and retry from byte zero.
+          if (progress.received !== expected || actualSha !== this.model.sha256) throw new DownloadError("model checksum mismatch", resuming);
+          break;
         } catch (error) {
           if (stallTimer) clearTimeout(stallTimer);
           const failure = !signal.aborted && stalled ? new DownloadError("download stalled", true) : error;
@@ -423,6 +405,19 @@ export class LocalWhisperModel {
           if (saving && !saving.closed) await new Promise<void>(resolve => saving!.once("close", () => resolve()));
         }
       }
+      // Installation has its own lock retries. Leave a verified file in place if the lock outlasts them.
+      await renameWithRetry(partial, file, signal, {
+        retries: this.options.renameRetries,
+        delayMs: this.options.renameDelayMs,
+      });
+      const info = await stat(file);
+      this.verifiedStamp = `${info.ino}/${info.ctimeMs}/${info.mtimeMs}`;
+      this.log(`[model] ${this.model.name}: downloaded in ${humanDuration(Date.now() - started)}`);
+      // Only remove earlier bundled weights once their replacement is installed.
+      for (const earlier of this.model.replaces ?? []) {
+        await rm(join(this.directory, earlier), { force: true }).catch(() => {});
+      }
+      return file;
     } catch (error) {
       const after = humanDuration(Date.now() - started);
       if (signal.aborted) this.log(`[model] ${this.model.name}: download stopped after ${after}`);
