@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyOps, createProject, makeMediaClip, planPlaybackSegments, planSegments, spanningSections, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
+import { pictureTimeline } from "./segmentKey.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import {
   atempoFactors,
@@ -1133,9 +1134,10 @@ describe("render", () => {
       const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", segment.file, "-i", alone, "-lavfi", "[0:v][1:v]psnr=stats_file=-", "-f", "null", "-"]);
       const psnr = stdout.toString().split("\n").filter(Boolean).map(line => Number(/psnr_avg:(\S+)/.exec(line)![1]!.replace("inf", "Infinity")));
       expect(Math.min(...psnr)).toBeGreaterThan(35);
-      const [a, b] = await Promise.all([samples(segment.file), samples(alone)]);
-      expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+      expect((await probeOut(segment.file)).hasAudio).toBe(false);
     }
+    // One continuous AAC program supplies the sound. Only the last AAC packet can be padded.
+    expect(Math.abs(await samples(run.output) - run.duration * 48000)).toBeLessThan(1024);
   });
 
   it("builds a graph ffmpeg accepts and renders a 1 s preview", async () => {
@@ -1917,7 +1919,10 @@ describe("render", () => {
       renderFullCached(project, tl, cache, path.join(dir, `concurrent-${i}.mp4`), options)));
     expect(results.reduce((sum, result) => sum + result.rendered, 0)).toBe(results[0]!.segments.length);
     expect(results[0]!.segments.map((s) => s.key)).toEqual(results[1]!.segments.map((s) => s.key));
-    expect(await fs.readdir(cache)).toEqual(results[0]!.segments.map((s) => path.basename(s.file)));
+    expect(await fs.readdir(cache)).toEqual(expect.arrayContaining([
+      ...results[0]!.segments.map(s => path.basename(s.file)), expect.stringMatching(/^program-[a-f0-9]{64}\.m4a$/),
+    ]));
+    expect(await fs.readdir(cache)).toHaveLength(results[0]!.segments.length + 1);
     for (const result of results) expect((await probeOut(result.output)).duration).toBeCloseTo(5, 1);
   });
 
@@ -1934,7 +1939,7 @@ describe("render", () => {
       renderPlaybackSegment(project, timeline, range, cache, path.join(dir, "watching.mp4"), { ...options, onProgress: () => first.abort() }),
     ]);
     expect(results.map(r => r.status)).toEqual(["rejected", "fulfilled"]);
-    expect(spawnStats.ffmpeg - before).toBe(2); // One picture encode and the remaining viewer's remux.
+    expect(spawnStats.ffmpeg - before).toBe(3); // One picture, one shared mix and the remaining viewer's remux.
   });
 
   it("waits for its last shared segment writer to remove the partial file on cancellation", async () => {
@@ -2006,15 +2011,20 @@ describe("render", () => {
     const output = path.join(dir, "locked-cache-output.mp4");
     const render = () => renderFullCached(project, timeline, cache, output, { mediaRoot: dir, height: 90 });
     const locked = Object.assign(new Error("Destination is locked"), { code: "EPERM" });
-    const rename = vi.spyOn(fs, "rename").mockRejectedValueOnce(locked).mockImplementationOnce(async (from, to) => {
-      await fs.copyFile(from, to); // A competing export published the same completed segment.
+    const publish = fs.rename.bind(fs);
+    let attempts = 0;
+    const rename = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (!String(from).endsWith(".part.mp4")) return publish(from, to);
+      if (++attempts === 2) await fs.copyFile(from, to); // A competing export published the same completed segment.
       throw locked;
     });
     try {
       await expect(render()).rejects.toBe(locked);
-      expect(await fs.readdir(cache)).toEqual([]);
+      // The independent mix can already be complete.
+      const pictureFiles = async () => (await fs.readdir(cache)).filter(name => !/^program-[a-f0-9]{64}\.m4a$/.test(name));
+      expect(await pictureFiles()).toEqual([]);
       const result = await render();
-      expect(await fs.readdir(cache)).toEqual(result.segments.map((s) => path.basename(s.file)));
+      expect(await pictureFiles()).toEqual(result.segments.map(s => path.basename(s.file)));
       expect((await probeOut(output)).duration).toBeCloseTo(5, 1);
     } finally {
       rename.mockRestore();
@@ -2060,7 +2070,7 @@ describe("render", () => {
     }
     // Two sections, each with its playback copy beside it.
     expect((await fs.readdir(cache)).filter(name => /^[a-f0-9]{64}\.mp4$/.test(name))).toHaveLength(2);
-    expect((await fs.readdir(cache)).filter(name => /^[a-f0-9]{64}\.mp4\.flac-[0-9]+\.mp4$/.test(name))).toHaveLength(2);
+    expect((await fs.readdir(cache)).filter(name => /^[a-f0-9]{64}\.mp4\.flac-[0-9]+\.section-[a-f0-9]{64}\.mp4$/.test(name))).toHaveLength(2);
     // The source is a steady tone. Check every millisecond on either side of the join
     // for the silent lead-in produced when independently encoded AAC loses its priming.
     for (const edge of edges) {
@@ -2311,6 +2321,26 @@ describe("render", () => {
     expect(kept("photo", two, ["f3826fd88b74117949c29b54b0f754ceb85b5b1950c7b3259f56733e1384fb76", "ab029b3ea8517b2651e37e993683e3bfa25c204fa2ad88c2c1efc2821ce7130b", "e2958a011568237b52d2756af1a9ce6aa7421ae89ccb189859859be7fbfc62c6", "232f0ad243d629e9bb3eef07ad07667b330e702ddefe66ca0700fb43cb315388", "045c5c145372e36ca4aaf1381b6e24152550d94e6632af39877b6127b03bb944", "4eeeaf925326500d9217d10e2db109bf60042bcc59d9e6944ddb873beff9b8ce"], { clip: zoom })).toEqual([...all, ...all]);
   });
 
+  it("distinguishes the same source second played through opposite parts of a speed ramp", () => {
+    const { project, timeline } = fixture();
+    project.media[0]!.hash = "test-fingerprint";
+    timeline.tracks = [timeline.tracks[0]!];
+    const key = (local: number, picture: boolean) => {
+      timeline.tracks[0]!.hidden = !picture;
+      timeline.tracks[0]!.clips = [makeMediaClip("m1", 1 - local, 5, 0, {
+        speedKeyframes: [
+          { time: 0, speed: 0.5, ease: "linear" }, { time: 1, speed: 1.5, ease: "linear" },
+          { time: 2, speed: 0.5, ease: "linear" },
+        ],
+      })];
+      return segmentKey(project, picture ? pictureTimeline(project, timeline) : timeline, { start: local, end: local + 1 },
+        { quality: "delivery", pictureOnly: picture });
+    };
+    // Both sections read 1..2 s. One accelerates through those frames and the other slows down.
+    expect(key(0, true)).not.toBe(key(1, true));
+    expect(key(0, false)).not.toBe(key(1, false));
+  });
+
   it("keeps equivalent segment keys after frame-aligned ripples at 29.97 fps", () => {
     const { project } = fixture();
     const fps = 30000 / 1001;
@@ -2408,7 +2438,7 @@ describe("render", () => {
     expect(first.rendered).toBe(2);
     expect(first.reused).toBe(0);
     for (const segment of first.segments) {
-      expect(segment.key).toBe(segmentKey(project, timeline, segment.range, { quality: "preview", height: 180, encoder: first.encoder }));
+      expect(segment.key).toBe(segmentKey(project, pictureTimeline(project, timeline), segment.range, { quality: "preview", height: 180, encoder: first.encoder, pictureOnly: true }));
     }
 
     const before = spawnStats.ffmpeg;
@@ -2433,13 +2463,16 @@ describe("render", () => {
     expect(pictures.every((pts, i) => Math.abs(pts - i / project.settings.fps) < 1e-6)).toBe(true);
     expect(packets.find(packet => packet.stream_index === 1)?.side_data_list?.[0]?.skip_samples).toBe(1024);
 
-    // Editing one clip (c2 spans 3..5) only invalidates the segment it touches.
+    // A volume change keeps every picture. A visual change to the same clip (3..5) replaces only its section.
     const edited = structuredClone(timeline);
     (edited.tracks[0]!.clips[1]! as { volume: number }).volume = 0.3;
     const out3 = path.join(dir, "full3.mp4");
     const third = await renderFullCached(project, edited, cacheDir, out3, { mediaRoot: dir, height: 180, segmentSeconds: 2 });
-    expect(third.reused).toBe(1);
-    expect(third.rendered).toBe(1);
+    expect([third.reused, third.rendered]).toEqual([2, 0]);
+    const clip = edited.tracks[0]!.clips[1]! as MediaClip;
+    clip.opacity = 0.5;
+    const fourth = await renderFullCached(project, edited, cacheDir, out3, { mediaRoot: dir, height: 180, segmentSeconds: 2 });
+    expect(fourth.segments.map(s => s.cached)).toEqual([true, false]);
   });
 
   it("keeps the original movie's sound after exporting the same source as a still", async () => {

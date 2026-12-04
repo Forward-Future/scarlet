@@ -12,7 +12,7 @@ export * from "./frame.js";
 export * from "./proxy.js";
 export * from "./fonts.js";
 export * from "./effects.js";
-export { hasLoudnessEffects, hasScopedLoudness, masterSoundEffects, sectionSoundKey } from "./masterSound.js";
+export { hasLoudnessEffects, hasScopedLoudness, isAudibleClip, isLoudnessEffect, masterSoundEffects, sectionMixSpan, sectionSoundKey } from "./masterSound.js";
 export { loudnessReady, resolveLoudness } from "./programAudio.js";
 export * from "./graph.js";
 export * from "./render.js";

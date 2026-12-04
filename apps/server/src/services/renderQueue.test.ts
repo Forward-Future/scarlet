@@ -11,6 +11,7 @@ import { accessToken } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
 import { computeRenderContentKey } from "./renderKeys.js";
+import * as renderKeys from "./renderKeys.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 
@@ -296,7 +297,32 @@ it("names a playback window by the sound elsewhere only when the whole mix has s
   expect(key(saved(0.5, limiter), { start: 18, end: 20 })).not.toBe(key(saved(1, limiter), { start: 18, end: 20 }));
 });
 
-it("hands a playback section the whole timeline and keys it by the full track when a track has loudnorm", async () => {
+it("checks only the recordings needed for stream loudness, including later tracks and clips", async () => {
+  const { ctx } = workspace;
+  const audio = await import("@scarlet/render");
+  const ready = vi.spyOn(audio, "loudnessReady").mockResolvedValue(true);
+  const loudness = { type: "loudnorm", params: { i: -14 }, enabled: true };
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }]);
+  for (const id of ["later", "normalized", "other", "silent"]) {
+    ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: id, path: id + ".mp4", duration: 30, hasAudio: id !== "silent" }, "ready");
+  }
+  timeline.tracks[0]!.effects = [loudness];
+  timeline.tracks[0]!.clips.push(makeMediaClip("later", 0, 2, 20), makeMediaClip("silent", 0, 2, 22));
+  timeline.tracks[1]!.clips.push(makeMediaClip("normalized", 0, 2, 30, { effects: [loudness] }), makeMediaClip("other", 0, 2, 32));
+  const checked = async () => {
+    const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+    expect(await ctx.renders.playbackLevels(project, v)).toBeUndefined();
+    // These fixtures have no stored hashes. Only files checked for measurement receive a stamp-based hash.
+    const media = ready.mock.lastCall![0].media;
+    expect(media.find(asset => asset.id === "silent")?.hasAudio).toBe(false);
+    return media.filter(asset => asset.hash).map(asset => asset.id).sort();
+  };
+  expect(await checked()).toEqual(["camera", "later", "normalized"]);
+  timeline.audioEffects = [loudness];
+  expect(await checked()).toEqual(["camera", "later", "normalized", "other"]);
+});
+
+it("reads the whole normalized track without pulling in distant clips from other tracks", async () => {
   const { ctx } = workspace;
   for (const id of ["later", "other"]) ctx.repos.projects.putMedia(project.id, { id, kind: "video", name: id, path: id + ".mp4", duration: 30 }, "ready");
   const base = (opts: { laterIn?: number; laterVolume?: number; otherVolume?: number; trackLoudnorm?: boolean }) => {
@@ -307,13 +333,13 @@ it("hands a playback section the whole timeline and keys it by the full track wh
     return storeVersion(ctx, project.id, timeline, { parent: version }).version;
   };
 
-  // Playback receives the full timeline and all sources even with no master audioEffects.
+  // Playback receives both clips needed to measure this track.
   const v = base({});
   const render = vi.spyOn(ctx.render, "renderPlaybackSegment");
   ctx.renders.request({ ...section(), version: v, kind: "playback", quality: "preview", range: { start: 2, end: 4 } });
   await settle();
   const [inputs, whole] = render.mock.calls[0]!;
-  expect(inputs.media.map(m => m.id).sort()).toEqual(["camera", "later", "other"]);
+  expect(inputs.media.map(m => m.id).sort()).toEqual(["camera", "later"]);
   expect(whole.tracks[0]!.clips.map(c => c.kind === "media" && c.mediaId)).toEqual(["camera", "later"]);
 
   // Keying: editing a distant clip on the loudnorm track changes [2, 4]'s key; editing a clip on another track or
@@ -400,6 +426,53 @@ it("hands a playback section every clip it renders when its saved endpoints aren
   expect(rendered).toEqual(range);
   expect(part.tracks[0]!.clips.map(c => c.kind === "media" && c.mediaId)).toEqual(["camera", "overlay"]);
   expect(inputs.media.map(m => m.id)).toContain("overlay");
+});
+
+it("checks linked files at a dissolve through publication without touching a distant drive", async () => {
+  const { ctx } = workspace;
+  const file = (id: string) => join(directory, id + ".mp4");
+  for (const id of ["left", "right", "distant"]) {
+    writeFileSync(file(id), id);
+    ctx.repos.projects.putMedia(project.id, { id, name: id, kind: "video", path: file(id), storage: "linked", duration: 8 }, "ready");
+  }
+  const timeline = timelineFromKeepRanges(project.id, "left", [{ start: 1, end: 3 }]);
+  timeline.tracks[0]!.clips.push(
+    makeMediaClip("right", 1, 3, 2, { transitionIn: { type: "dissolve", duration: 1, direction: "left" } }),
+    makeMediaClip("distant", 0, 2, 4),
+  );
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const stats = vi.spyOn(renderKeys, "statSourceFiles");
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementationOnce(async (_p, _t, _r, _cache, out) => {
+    writeFileSync(out, "preview");
+    writeFileSync(file("left"), "changed during playback");
+  });
+  const range = { start: 2, end: 3 };
+  const render = await ctx.renders.withSources(project.id, v, () => ctx.renders.request({
+    projectId: project.id, version: v, kind: "playback", quality: "preview", range,
+  }), { ranges: [range] });
+  await settle();
+  expect(stats.mock.calls.map(([files]) => [...files].sort())).toEqual(
+    Array.from({ length: 3 }, () => [file("left"), file("right")]));
+  expect(ctx.repos.renders.get(render.id)).toMatchObject({ state: "failed", error: expect.stringContaining("source changed") });
+});
+
+it("delivers a caption fallback once, then retries the requested style and reuses the successful file", async () => {
+  const { ctx } = workspace;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementationOnce(async (_p, _t, _r, _cache, out) => {
+    writeFileSync(out, "fallback");
+    return { warnings: [], captionFallback: true };
+  });
+  const input = { ...section(), kind: "playback", quality: "preview" } as const;
+  const first = ctx.renders.request(input);
+  await settle();
+  const done = ctx.repos.renders.get(first.id)!;
+  expect(done.state).toBe("done");
+  expect(readFileSync(join(ctx.paths.renders(project.id), done.path!), "utf8")).toBe("fallback");
+  const retry = ctx.renders.request(input);
+  expect(retry.id).not.toBe(first.id);
+  await settle();
+  expect(ctx.renders.request(input).id).toBe(retry.id);
+  expect(draw).toHaveBeenCalledTimes(2);
 });
 
 it("plans a version's transitions once for all its playback sections", async () => {
@@ -496,10 +569,11 @@ it.each(["queued", "done", "done with changed sources"] as const)("keeps the sav
 });
 
 it.each([
-  ["full", "preview", "-mix4", "unstamped"], ["full", "preview", "-mix4", "stamped"], ["full", "preview", "-mix4", "pts1"], ["full", "preview", "-mix4", "changed"],
-  ["segment", "preview", "-mix4", "stamped"],
-  ["full", "delivery", "-mix4", "stamped"], ["export", "preview", "-mix4", "stamped"], ["export", "delivery", "-mix4", "mix3"],
-] as const)("retires an old %s %s assembly before %s and validates its %s recovery", async (kind, quality, revision, legacy) => {
+  ["full", "preview", "unstamped"], ["full", "preview", "stamped"], ["full", "preview", "pts1"], ["full", "preview", "changed"],
+  ["segment", "preview", "stamped"], ["full", "delivery", "mix4"],
+  ["full", "delivery", "stamped"], ["export", "preview", "stamped"], ["export", "delivery", "mix3"],
+] as const)("retires an old %s %s assembly and validates its %s recovery", async (kind, quality, legacy) => {
+  const revision = `-mix${DELIVERY_AUDIO_REVISION}`;
   const { ctx } = workspace;
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
   const input = { ...section(), kind, quality, range: kind === "segment" ? { start: 0, end: 8 } : null };
@@ -507,11 +581,11 @@ it.each([
   await settle();
   const current = ctx.repos.renders.get(initial.id)!;
   expect(current).toMatchObject({ state: "done", key: expect.stringContaining(revision), previewContentKey: expect.stringContaining(revision) });
-  const oldRevision = legacy === "mix3" ? "-mix3" : legacy === "pts1" ? "-pts1" : "";
+  const oldRevision = legacy === "stamped" || legacy === "changed" || legacy === "unstamped" ? "" : "-" + legacy;
   const old = ctx.repos.renders.put({ ...current, key: current.key.replace(revision, oldRevision),
     previewContentKey: legacy === "unstamped" ? undefined : current.previewContentKey!.replace(revision, oldRevision) });
   expect(ctx.renders.isCurrent(old, ctx.repos.projects.get(project.id)!)).toBe(false);
-  expect(ctx.renders.coveringPreview(project, version, { start: 0, end: 2 }, 0)).toBeUndefined();
+  expect(await ctx.renders.coveringPreview(project, version, { start: 0, end: 2 }, 0)).toBeUndefined();
   const replacement = ctx.renders.request(input);
   await settle();
   expect(replacement.id).not.toBe(old.id);
@@ -936,4 +1010,52 @@ it("publishes remainingSeconds from renderFullCached and clears it immediately o
   expect(seen).toContainEqual({ state: "running", progress: 0.97, remainingSeconds: undefined });
   expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", progress: 1 });
   expect(ctx.repos.renders.get(job.id)?.remainingSeconds).toBeUndefined();
+});
+
+it("reconstructs the actual previous engine fingerprint for a partial preview with sound outside the picture", () => {
+  // Recorded on ad9065879. Fix the project id and use missing files so the stamps are independent of the machine.
+  const { ctx } = workspace;
+  const saved = { ...project, id: "previous", media: ["camera", "later"].map(id => ({
+    id, kind: "video" as const, name: id, path: id + ".mp4", duration: 30, hasAudio: true,
+  })) };
+  const timeline = timelineFromKeepRanges(saved.id, "camera", [{ start: 0, end: 10 }]);
+  const clip = timeline.tracks[0]!.clips[0]!;
+  if (clip.kind !== "media") throw new Error("expected a recording");
+  clip.effects = [{ type: "compressor", enabled: true, params: {} }];
+  clip.speedKeyframes = [{ time: 0, speed: 1, ease: "linear" }, { time: 5, speed: 2, ease: "linear" }];
+  timeline.tracks[0]!.clips.push(makeMediaClip("later", 0, 5, 20));
+  timeline.tracks[0]!.effects = [{ type: "loudnorm", enabled: true, params: {} }];
+  const versions = new Map([[JSON.stringify([saved.id, "v"]), {
+    timeline, duration: 25, sourceIds: new Set(["camera", "later"]), hasLut: false, hasTransitions: false, fullKeys: new Map(), windows: new Map(),
+  }]]);
+  const input = { ...section(), projectId: saved.id, version: "v", quality: "preview" as const };
+  const output = { height: 540, hwaccel: "none" as const };
+  const old = computeRenderContentKey(ctx, versions, saved, input, output, undefined, false, undefined, true);
+  expect(old?.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix4")).toBe("range-v2-cd5c24d3352f165194397db8ad6d130181a029f8ae24f21069308eefe4be225a-mix4");
+  expect(computeRenderContentKey(ctx, versions, saved, input, output)).not.toBe(old);
+});
+
+it.each([false, true])("rechecks the older, wider set of sources before upgrading a queued preview (changed: %s)", async changed => {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "later", kind: "video", name: "Later", path: "later.mp4", duration: 30 }, "ready");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }]);
+  timeline.audioEffects = [{ type: "compressor", params: {}, enabled: true }];
+  timeline.tracks[0]!.clips.push(makeMediaClip("later", 0, 5, 20));
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const input = { ...section(), version: v, quality: "preview" as const };
+  const current = ctx.renders.request(input);
+  await settle();
+  const previous = computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, input, current, undefined, false, undefined, true)!;
+  expect(previous).not.toBe(current.previewContentKey);
+  const earlier = (key: string) => key.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix4");
+  ctx.repos.renders.put({ ...current, state: "queued", queuePid: undefined, key: earlier(current.key), previewContentKey: earlier(previous) });
+  if (changed) {
+    ctx.paths.ensureProject(project.id);
+    writeFileSync(join(ctx.paths.media(project.id), "later.mp4"), "different bytes");
+  }
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(current.id)).toMatchObject(changed
+    ? { state: "failed", error: expect.stringContaining("source changed") }
+    : { state: "done", key: current.key, previewContentKey: current.previewContentKey });
 });

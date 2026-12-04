@@ -61,6 +61,8 @@ export interface RenderOptions {
   lutRoots?: readonly string[];
   quality: "preview" | "delivery";
   exportRange?: TimeRange;
+  /** Sources already selected by the queue for a cut preview, including sound and transition handles. */
+  sectionSources?: ReadonlySet<string>;
   exportHeight?: number;
   omitCaptions?: boolean;
   /** Export at original quality: software x264 at CRF 10 and 320 kb/s sound. */
@@ -77,6 +79,7 @@ export interface RenderOptions {
   onProgress?: (p: number) => void;
   /** Called once for each thing the renderer couldn't do as asked and worked around: a missing source, an unsupported effect. */
   onWarning?: (message: string) => void;
+  onCaptionFallback?: () => void;
   signal?: AbortSignal;
   /** Cache segments a full render encodes at once (default 1). */
   concurrency?: number;

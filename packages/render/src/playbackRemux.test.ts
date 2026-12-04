@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { applyOps, createProject, makeMediaClip, planPlaybackSegments, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { Timeline } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture, sampleCount, spawnStats } from "./exec.js";
-import { playbackRemuxFile, renderPlaybackSegment, segmentKey } from "./segments.js";
+import { playbackRemuxFile, renderFullCached, renderPlaybackSegment, segmentKey } from "./segments.js";
 
 let dir: string;
 const project = createProject("Playback copies", { width: 160, height: 90, fps: 30 });
@@ -22,6 +22,12 @@ afterAll(async () => { await fs.rm(dir, { recursive: true, force: true }); });
 
 const sections = async (cache: string) => (await fs.readdir(cache)).filter(name => /^[a-f0-9]{64}\.mp4$/.test(name));
 
+const sectionSound = async (cache: string) => {
+  const mixes = (await fs.readdir(cache)).filter(name => /^section-[a-f0-9]{64}\.m4a$/.test(name));
+  expect(mixes).toHaveLength(1);
+  return path.join(cache, mixes[0]!);
+};
+
 it("makes a section's playback copy once and hands the same bytes to every later render of it", async () => {
   const cache = path.join(dir, "segments");
   const renders = path.join(dir, "renders");
@@ -31,12 +37,14 @@ it("makes a section's playback copy once and hands the same bytes to every later
   await renderPlaybackSegment(project, timeline, range, cache, path.join(renders, "first.mp4"), opts());
   const [section] = await sections(cache);
   const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
-  const kept = playbackRemuxFile(path.join(cache, section!), samples);
-  expect(path.basename(kept)).toBe(`${section}.flac-${samples}.mp4`);
+  const sound = await sectionSound(cache);
+  const kept = playbackRemuxFile(path.join(cache, section!), samples, sound);
+  expect(path.basename(kept)).toBe(`${section}.flac-${samples}.${path.basename(sound, ".m4a")}.mp4`);
 
-  // What the render made before the copy was kept: the same remux written straight to the render's file.
+  // Compare with a fresh remux of the same picture and sound.
   const fresh = path.join(dir, "fresh.mp4");
-  await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", path.join(cache, section!), "-map_chapters", "-1",
+  await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", path.join(cache, section!),
+    "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-map_chapters", "-1",
     "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0", "-af", `apad,atrim=end_sample=${samples}`, "-strict", "experimental",
     "-movflags", "+frag_keyframe+default_base_moof+delay_moov", "-avoid_negative_ts", "disabled", fresh]);
   const bytes = await fs.readFile(fresh);
@@ -70,7 +78,7 @@ it("makes the copy again when the kept one is gone, and keeps one per section", 
   const timeline: Timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]);
   await renderPlaybackSegment(project, timeline, { start: 0, end: 4 }, cache, path.join(dir, "a.mp4"), opts());
   const [section] = await sections(cache);
-  const kept = playbackRemuxFile(path.join(cache, section!), sampleCount(0, 4, project.settings.sampleRate));
+  const kept = playbackRemuxFile(path.join(cache, section!), sampleCount(0, 4, project.settings.sampleRate), await sectionSound(cache));
   const bytes = await fs.readFile(kept);
   // Cleared storage takes the copy with it. The next render makes it again, the same.
   await fs.rm(kept);
@@ -99,9 +107,70 @@ it("keeps a section's copy with the whole mix's sound apart from the one made be
   const copies = async () => (await fs.readdir(cache)).filter(name => name.startsWith(`${section}.flac-`) && !name.includes(".part."));
   // Named by the section and by the section's sound, which the loudness of the whole video is in.
   expect(await copies()).toEqual([expect.stringMatching(/^[a-f0-9]{64}\.mp4\.flac-[0-9]+\.section-[a-f0-9]{64}\.mp4$/)]);
-  // Quieter footage after the section: the section's own picture and sound are the same, its loudness gain isn't.
+  // Changing later footage changes the loudness gain but leaves this section's picture alone.
   await renderPlaybackSegment(project, two(0.25), { start: 0, end: 4 }, cache, path.join(dir, "loud-b.mp4"), opts());
   expect(await sections(cache)).toEqual([section]);
   expect(await copies()).toHaveLength(2);
   expect((await fs.readFile(path.join(dir, "loud-a.mp4"))).equals(await fs.readFile(path.join(dir, "loud-b.mp4")))).toBe(false);
 }, 60_000);
+
+it("shares the picture between a full preview and playback, even after a level change", async () => {
+  const cache = path.join(dir, "picture-only");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]);
+  const range = planPlaybackSegments(project, timeline)[0]!;
+  const full = await renderFullCached(project, timeline, cache, path.join(dir, "preview.mp4"), opts());
+  const pictures = await sections(cache);
+  expect(pictures).toHaveLength(2);
+  const level = async (file: string, exactSamples?: number) => {
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-map", "0:a:0", "-f", "f32le", "-"]);
+    const samples = new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4);
+    if (exactSamples !== undefined) expect(samples.length).toBe(exactSamples);
+    return Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+  };
+  const play = async (name: string) => {
+    const file = path.join(dir, name);
+    const before = spawnStats.ffmpeg;
+    await renderPlaybackSegment(project, timeline, range, cache, file, opts());
+    expect(spawnStats.ffmpeg - before).toBe(2); // Mix and remux only.
+    expect(await sections(cache)).toEqual(pictures);
+    return level(file, (range.end - range.start) * project.settings.sampleRate * project.settings.audioChannels);
+  };
+  const original = await play("normal.mp4");
+  const clip = timeline.tracks[0]!.clips[0]!;
+  if (clip.kind !== "media") throw new Error("expected footage");
+  clip.volume = 0.25;
+  expect((await play("quieter.mp4")) / original).toBeCloseTo(0.25, 3);
+  const quieter = await renderFullCached(project, timeline, cache, path.join(dir, "quieter-preview.mp4"), opts());
+  expect(quieter.reused).toBe(full.segments.length);
+  expect(quieter.rendered).toBe(0);
+  expect((await level(quieter.output)) / (await level(full.output))).toBeCloseTo(0.25, 2);
+}, 60_000);
+
+it("reuses the remaining delivery pictures after trimming the beginning and matches a fresh export", async () => {
+  const source = path.join(dir, "long.mp4");
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=31",
+    "-f", "lavfi", "-i", "sine=frequency=440:duration=31", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", source]);
+  const long = { ...project, media: [{ ...project.media[0]!, path: source, duration: 31, hash: "long-recording" }] };
+  const render = (start: number, cache: string, name: string) => renderFullCached(long,
+    timelineFromKeepRanges(project.id, "camera", [{ start, end: 30 }]), path.join(dir, cache), path.join(dir, name),
+    { ...opts(), quality: "delivery" });
+  const before = await render(0, "export", "original.mp4");
+  const after = await render(1, "export", "trimmed.mp4");
+  expect(after.segments.map(s => s.range)).toEqual([{ start: 0, end: 9 }, { start: 9, end: 19 }, { start: 19, end: 29 }]);
+  expect([after.rendered, after.reused]).toEqual([1, 2]);
+  expect(after.segments.slice(1).map(s => s.file)).toEqual(before.segments.slice(1).map(s => s.file));
+  const fresh = await render(1, "fresh-export", "fresh-trimmed.mp4");
+  const decoded = async (file: string) => (await runCapture(resolveFfmpeg(), [
+    "-v", "error", "-i", file, "-map", "0:v", "-map", "0:a", "-f", "streamhash", "-hash", "sha256", "-",
+  ])).stdout.toString();
+  expect(await decoded(after.output)).toBe(await decoded(fresh.output));
+}, 60_000);
+
+it("reports missing sound even when the picture and mix are rendered separately", async () => {
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }]);
+  const clip = makeMediaClip("missing", 0, 1, 0);
+  timeline.tracks[1]!.clips.push(clip);
+  const cache = path.join(dir, "missing-sound");
+  const result = await renderPlaybackSegment(project, timeline, { start: 0, end: 1 }, cache, path.join(dir, "missing.mp4"), opts());
+  expect(result?.warnings).toContain(`clip ${clip.id}: media missing not in project; skipped`);
+});

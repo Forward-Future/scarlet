@@ -136,10 +136,12 @@ export interface MarkLayout {
   width: number;
 }
 
-export function isPill({ dots }: MarkLayout) {
-  const first = dots[0]!;
-  return dots.some(dot => dot.time !== first.time);
+export function isPill({ times }: MarkLayout) {
+  return times.length > 1;
 }
+
+// Only distinct times merge, and the open edit never merges. Avoid rescanning a growing run for each new dot.
+const openMark = (m: MarkLayout) => !isPill(m) && m.dots.some(dot => dot.current);
 
 /** Each edit draws as its dot. Dots that would touch at this zoom share one pill, so there are never more markers than
  *  fit and none hides another. A run reaches at most RUN_REACH: the next
@@ -182,8 +184,7 @@ export function layoutMarks(marks: TimelineDot[], from: number, span: number, wi
     for (let before = row.at(-1); width > 0 && before && crowded(before.layout, next.layout); before = row.at(-1)) {
       // A run that would reach too far stays apart, moved along just clear of the one before if it would touch it. So
       // does the edit that's open: its own dot is lit at the start of its band, in no pill.
-      const open = (m: MarkLayout) => m.dots.some(dot => dot.current);
-      if (px(before.layout.times[0]!, next.layout.times.at(-1)!) > RUN_REACH || open(before.layout) || open(next.layout)) {
+      if (px(before.layout.times[0]!, next.layout.times.at(-1)!) > RUN_REACH || openMark(before.layout) || openMark(next.layout)) {
         const clear = before.layout.width / 2 + next.layout.width / 2 + MARK_GAP;
         if (centreGap(before.layout, next.layout) < clear) shift.set(next.layout, (shift.get(before.layout) ?? 0) - px(mid(before.layout), mid(next.layout)) + clear);
         break;
@@ -257,12 +258,12 @@ export function layoutMarks(marks: TimelineDot[], from: number, span: number, wi
       let bestI = -1, bestJ = -1, bestGap = Infinity;
       for (let i = 0; i < placed.length; i++) {
         const a = placed[i]!;
-        if (a.dots.some(dot => dot.current)) continue;
+        if (openMark(a)) continue;
         const group = a.dots[0]!.group ?? "";
         for (let j = i + 1; j < placed.length; j++) {
           const b = placed[j]!;
           if ((b.dots[0]!.group ?? "") !== group) continue;
-          if (!b.dots.some(dot => dot.current) && px(a.times[0]!, b.times.at(-1)!) <= RUN_REACH) {
+          if (!openMark(b) && px(a.times[0]!, b.times.at(-1)!) <= RUN_REACH) {
             const gap = b.times[0]! - a.times.at(-1)!;
             if (gap < bestGap) { bestGap = gap; bestI = i; bestJ = j; }
           }
@@ -279,7 +280,7 @@ export function layoutMarks(marks: TimelineDot[], from: number, span: number, wi
         times,
         dots,
         at: position((times[0]! + times.at(-1)!) / 2),
-        width: markWidth(dots.some(dot => dot.time !== dots[0]!.time)),
+        width: markWidth(times.length > 1),
       };
       placed.splice(bestJ, 1);
       placed[bestI] = merged;
@@ -325,7 +326,7 @@ export function nearestMark(layout: MarkLayout[], percent: number, width: number
     const delta = Math.abs(mark.at - percent);
     if (delta < distance) { nearest = mark; distance = delta; }
     if (delta * width / 100 > mark.width / 2) continue;
-    const priority = mark.dots.some(dot => dot.current) ? 2 : isPill(mark) ? 1 : 0;
+    const priority = openMark(mark) ? 2 : isPill(mark) ? 1 : 0;
     if (priority > visiblePriority || (priority === visiblePriority && delta <= visibleDistance)) {
       visible = mark;
       visibleDistance = delta;

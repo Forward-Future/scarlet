@@ -198,6 +198,9 @@ describe("Chrome caption helpers", () => {
     // Shifting the cue and window by +10s keeps the same segment key (relative word timing).
     const shiftedKey = segmentKey(project, makeTl(10), { start: 10, end: 12 }, { quality: "preview", captionRenderer: "chrome" });
     expect(shiftedKey).toBe(chromeKey);
+    const plainPicture = { quality: "preview", captionRenderer: "drawtext", pictureOnly: true } as const;
+    expect(segmentKey(project, makeTl(10), { start: 10, end: 12 }, plainPicture))
+      .toBe(segmentKey(project, makeTl(0), { start: 0, end: 2 }, plainPicture));
 
     // Rich style changes invalidate the cache key.
     const glassKey = segmentKey(project, makeTl(0, { backdropBlur: 12 }), { start: 0, end: 2 }, { quality: "preview", captionRenderer: "chrome" });
@@ -311,6 +314,7 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     });
     const first = await render("auto");
     expect(first.warnings.some(warning => warning.startsWith("Chrome could not draw the captions"))).toBe(true);
+    expect(first.captionFallback).toBe(true);
     expect([first.rendered, first.reused]).toEqual([1, 0]);
     // The section the editor waited for still plays, with the captions on it.
     expect((await fs.stat(path.join(dir, "auto.mp4"))).size).toBeGreaterThan(0);
@@ -320,12 +324,15 @@ describe.skipIf(process.platform === "win32")("captions when Chrome is there but
     // It is FFmpeg's text, and is reused as that.
     const drawtext = await render("drawtext");
     expect([drawtext.rendered, drawtext.reused]).toEqual([0, 1]);
+    expect(drawtext.captionFallback).toBeUndefined();
     // The same for the player's section: it plays now, and is drawn again the next time it is asked for.
     const play = () => renderPlaybackSegment(project, captioned, range, path.join(dir, "playback"), path.join(dir, "playback.mp4"), {
       mediaRoot: dir, hwaccel: "none", captionRenderer: "auto", chromePath: chrome,
     });
     for (let k = 0; k < 2; k++) {
-      expect((await play())?.warnings.some(warning => warning.startsWith("Chrome could not draw the captions")), `play ${k}`).toBe(true);
+      const result = await play();
+      expect(result?.captionFallback).toBe(true);
+      expect(result?.warnings.some(warning => warning.startsWith("Chrome could not draw the captions")), `play ${k}`).toBe(true);
       expect((await fs.stat(path.join(dir, "playback.mp4"))).size).toBeGreaterThan(0);
     }
   }, 60_000);

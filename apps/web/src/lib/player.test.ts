@@ -79,6 +79,34 @@ it("plays through a rendered join that sits a fraction of a frame off the cut, w
   expect(usePlayerStore.getState().time).toBeCloseTo(70.02, 2);
 });
 
+it("checks only nearby skips while playing on through a thousand rendered cuts", () => {
+  const cuts = Array.from({ length: 1000 }, (_, i) => ({ start: 10 + i * 3, end: 11 + i * 3 }));
+  const clock = joinClock(cuts, 3030);
+  let checks = 0;
+  player.setJoins(video, { ...clock, removed: clock.removed.map(r => ({
+    get start() { checks++; return r.start; }, end: r.end,
+  })) });
+  release = player.audition({ start: 8, end: 14, skips: [{ ...cuts[0]!, removed: true }], beyond: cuts.slice(1), through: true }, FPS);
+  checks = 0;
+  for (let i = 0; i < 60; i++) reach(2000 + i / 60);
+  expect(checks).toBeLessThan(cuts.length * 2);
+  expect(video.paused).toBe(false);
+});
+
+it("updates the joined skips when the media changes and still steps over pending cuts", () => {
+  player.setJoins(video, joinClock(AFTER.skips, 120));
+  release = player.audition({ ...AFTER, through: true, beyond: [{ start: 90, end: 100 }] }, FPS);
+  reach(9.96);
+  reach(9.99);
+  expect(video.currentTime).toBe(9.99);
+  // The second cut is still in the media. Its view time 90 is media time 30.
+  reach(30.1);
+  expect(video.currentTime).toBeCloseTo(40);
+  player.setJoins(video, joinClock([], 120));
+  reach(10.1);
+  expect(video.currentTime).toBe(70);
+});
+
 it("stops at the listen's end only once: stepped back and played again, it runs through the end", () => {
   release = player.audition(AFTER, FPS);
   reach(72);

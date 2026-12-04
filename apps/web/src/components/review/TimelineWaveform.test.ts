@@ -5,7 +5,55 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyTimeline, makeMediaClip, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { TimelineWaveform, CLIP_THRESHOLD, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
+import { TimelineWaveform, CLIP_THRESHOLD, audioSpans, cachedPeaks, readPeaks, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
+
+describe("the source clock of the waveform", () => {
+  const media: MediaAsset[] = [{ id: "take", kind: "video", name: "take", path: "take.mp4", hasAudio: true }];
+
+  it.each([false, true])("reverses the peaks, levels and clipping marks (original: %s)", original => {
+    const timeline = emptyTimeline("project");
+    timeline.tracks[0]!.clips.push(makeMediaClip("take", 3, 7, 10, { reverse: true }));
+    const spans = audioSpans({ timeline, media, original }, 10, 14);
+    const wave = { mediaId: "take", from: 3, to: 7, peaks: [1, .5, .25, 0], rms: [.5, .25, .125, 0] };
+    const bars = waveformBars(spans, new Map([["take", wave]]), 10, 4, 4);
+    expect([...bars.peaks]).toEqual([0, .25, .5, 1]);
+    expect([...bars.rms]).toEqual([0, .125, .25, .5]);
+    expect([...bars.clipped]).toEqual([0, 0, 0, 1]);
+  });
+
+  it.each([false, true])("reads and draws the same zoomed ramp window from disk and cache (reverse: %s)", async reverse => {
+    const timeline = emptyTimeline("project");
+    const id = "ramp-" + reverse;
+    const asset = { ...media[0]!, id };
+    // The ramp consumes 1.25, 3 and 5.25 source seconds by timeline seconds 1, 2 and 3.
+    timeline.tracks[0]!.clips.push(makeMediaClip(id, 10, 18, 30, { reverse, speedKeyframes: [
+      { time: 0, speed: 1, ease: "linear" }, { time: 4, speed: 3, ease: "linear" },
+    ] }));
+    const from = reverse ? 12.75 : 11.25, to = reverse ? 16.75 : 15.25;
+    // Put a peak just below the shared boundary of the two visible bars.
+    const peaks = Array.from({ length: 16 }, (_, i) => from + i / 4 === (reverse ? 14.75 : 12.75) ? 1 : 0);
+    const read = vi.spyOn(api, "waveform").mockResolvedValue({ mediaId: id, from, to, peaks });
+    try {
+      for (const original of [false, true]) {
+        const spans = audioSpans({ timeline, media: [asset], original }, 31, 33);
+        const loaded = await readPeaks(spans, 31, 33, () => false);
+        expect(read).toHaveBeenCalledWith(id, from, to, 400);
+        for (const waves of [loaded, cachedPeaks(spans, 31, 33)]) {
+          expect([...waveformBars(spans, waves, 31, 2, 2).peaks]).toEqual(reverse ? [0, 1] : [1, 0]);
+        }
+      }
+      expect(read).toHaveBeenCalledOnce();
+    } finally { read.mockRestore(); }
+  });
+
+  it("leaves frozen footage silent while preserving sound from other clips", () => {
+    const timeline = emptyTimeline("project");
+    timeline.tracks[0]!.clips.push(makeMediaClip("take", 0, 4, 0, { freezeFrame: true }));
+    expect(audioSpans({ timeline, media, original: true }, 0, 4)).toEqual([]);
+    timeline.tracks[0]!.clips.push(makeMediaClip("take", 4, 8, 0));
+    expect(audioSpans({ timeline, media }, 0, 4)).toMatchObject([{ sourceIn: 4 }]);
+  });
+});
 
 it("projects clipped, retimed source peaks into the selected window with gain, fades and gaps", () => {
   const wave = { mediaId: "take", from: 3, to: 7, peaks: [1, .5, .25, .75], rms: [.5, .25, 0, .5] };

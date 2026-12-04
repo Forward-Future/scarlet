@@ -1,20 +1,18 @@
 /**
- * Content-addressed segment cache. A full render is split into short segments
- * cut at clip boundaries where possible; each segment's key hashes exactly the
- * cut-list state that can affect its pixels and samples, so a change to one
- * clip only re-encodes the segments it touches. Assembly is a stream copy.
+ * Cache short picture sections independently of their sound. A level change keeps
+ * the picture, and a cut can reuse footage that moved earlier. Assembly copies
+ * the encoded streams.
  */
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { mergeRanges, planPlaybackSegments, planSegments, timelineDuration } from "@scarlet/timeline";
+import { mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
-import { hasScopedLoudness, isLoudnessEffect, masterSoundEffects } from "./masterSound.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
@@ -27,8 +25,8 @@ import {
   SMOOTH_TRANSFORM_REVISION,
   TRANSITION_RENDER_REVISION,
   captionFonts,
-  deliveryPicture,
   lutFileStamps,
+  pictureTimeline,
   segmentInfo,
   segmentKey,
   usesRevisedProxyClock,
@@ -124,6 +122,8 @@ export interface CachedRenderResult {
   reused: number;
   encoder: string;
   warnings: string[];
+  /** At least one section used simpler captions. Do not reuse the assembly as a normal render. */
+  captionFallback?: true;
 }
 
 interface SegmentWrite {
@@ -256,6 +256,18 @@ async function fillSegment(project: Project, timeline: Timeline, segment: Segmen
 export interface PlaybackSegmentResult {
   /** What the render skipped, replaced or fell back from. No render warnings when the section was already cached. */
   warnings: string[];
+  captionFallback?: true;
+}
+
+/** Keep the sound and picture in parallel. If either fails or is cancelled, drain both before returning. */
+async function renderWithSound(signal: AbortSignal | undefined, picture: (signal: AbortSignal) => Promise<void>,
+  mix: (signal: AbortSignal) => Promise<string>): Promise<string> {
+  let sound!: string;
+  await renderBatch(2, 2, signal, async (phase, workerSignal) => {
+    if (phase === 0) await picture(workerSignal);
+    else sound = await mix(workerSignal);
+  });
+  return sound;
 }
 
 /**
@@ -275,26 +287,24 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const encoder = videoEncoder.cacheKey;
   await fs.mkdir(cacheDir, { recursive: true });
   const media = new Map(project.media.map(asset => [asset.id, asset]));
-  // Master loudness always supplies a separate soundtrack. Encoding the section's own
-  // single-pass loudnorm would read the originals again just to throw that sound away.
-  const pictureOnly = masterSoundEffects(timeline).some(isLoudnessEffect);
-  const transitions = planTransitions(pictureOnly ? deliveryPicture(project, timeline) : timeline, media, project.settings.fps);
+  const transitions = planTransitions(pictureTimeline(project, timeline), media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [range]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, pictureOnly, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
+  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, pictureOnly: true, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.cached = await fileHasContent(seg.file);
-  // With sound effects on the whole mix, the section's sound is mixed as the whole video has it there (`renderSectionSound`).
-  const [written, sound] = await Promise.all([
-    fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly, editorWaiting: true }),
-    renderSectionSound(project, timeline, range, cacheDir, opts),
-  ]);
-  warnings.push(...written);
+  // A level or soundtrack change can reuse the picture, including one made by a full preview.
+  const sound = await renderWithSound(opts.signal, async signal => {
+    warnings.push(...await fillSegment(project, part!, seg, {
+      ...opts, signal, transitions, videoEncoder, quality, pictureOnly: true, editorWaiting: true,
+    }));
+  }, signal => renderSectionSound(project, timeline, range, cacheDir, { ...opts, signal, onMixWarning: warning => warnings.push(warning) }));
+  const result: PlaybackSegmentResult = { warnings: [...new Set(warnings)], ...(seg.key === seg.drawtext?.key && { captionFallback: true }) };
   const samples = sampleCount(range.start, range.end, project.settings.sampleRate);
   // `seg.file` is where the section was kept: its drawtext place when FFmpeg's text drew captions Chrome was to draw.
   const remux = playbackRemuxFile(seg.file, samples, sound);
   // The same section of footage at a new place on the timeline (every one after a cut) is the same bytes: they
   // are made once beside the section and handed out from there.
-  if (await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return { warnings };
+  if (await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return result;
   await withStagedFile(remux, "part.mp4", async staged => {
     await remuxForPlayback(seg.file, samples, staged, opts, sound);
     // A copy that can't be kept beside the section (one being cleared, a name in use on Windows) still serves this render.
@@ -309,27 +319,25 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
       await remuxForPlayback(seg.file, samples, output, opts, sound);
     });
   });
-  return { warnings };
+  return result;
 }
 
 /**
  * Where a cached section's playback copy is kept: beside the section, named by the section, the samples it is cut
- * to and the section's own sound when it has one (`renderSectionSound`, named by what it is mixed from), which is
+ * to and the section's sound (`renderSectionSound`, named by what it is mixed from), which is
  * all its bytes depend on. Change the name if `remuxForPlayback`'s arguments change.
  */
-export function playbackRemuxFile(sectionFile: string, samples: number, sound?: string): string {
-  return sound ? `${sectionFile}.flac-${samples}.${path.basename(sound, path.extname(sound))}.mp4` : `${sectionFile}.flac-${samples}.mp4`;
+export function playbackRemuxFile(sectionFile: string, samples: number, sound: string): string {
+  return `${sectionFile}.flac-${samples}.${path.basename(sound, path.extname(sound))}.mp4`;
 }
 
 /**
- * Copy the section's picture and package its sound as FLAC, cut to `samples`, in fragmented MP4: the section's own
- * sound, or `sound` in its place when the whole mix has effects that hear past the section.
- * Decode AAC with its MP4 priming edit intact. FLAC has no encoder delay, so
- * appending the next fragment neither drops nor repeats audio at the join.
+ * Copy the picture and package its lossless mix as FLAC in fragmented MP4. FLAC has no encoder delay,
+ * so appending the next fragment neither drops nor repeats audio at the join.
  */
 async function remuxForPlayback(sectionFile: string, samples: number, output: string, opts: Pick<RenderOptions, "ffmpegPath" | "signal">,
-  sound?: string): Promise<void> {
-  await runFfmpeg(["-y", "-i", sectionFile, ...(sound ? ["-i", sound, "-map", "0:v:0", "-map", "1:a:0"] : []),
+  sound: string): Promise<void> {
+  await runFfmpeg(["-y", "-i", sectionFile, "-i", sound, "-map", "0:v:0", "-map", "1:a:0",
     "-map_chapters", "-1", "-c:v", "copy", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0",
     "-af", `apad,atrim=end_sample=${samples}`, "-strict", "experimental",
     "-movflags", "+frag_keyframe+default_base_moof+delay_moov", "-avoid_negative_ts", "disabled", output],
@@ -364,7 +372,7 @@ async function copyWholeOriginal(project: Project, timeline: Timeline, picture: 
   probes: NonNullable<RenderOptions["probes"]>, warn: (message: string) => void): Promise<boolean> {
   const original = await wholeOriginalPicture(project, picture, duration, size, opts);
   if (!original) return false;
-  const audio = await renderProgramAudio(project, timeline, cacheDir, { ...opts, probes });
+  const audio = await renderProgramAudio(project, timeline, cacheDir, { ...opts, probes, onMixWarning: warn });
   await fs.mkdir(path.dirname(path.resolve(output)), { recursive: true });
   return withStagedFile(output, "assembly.mp4", async staged => {
     const ok = await copyOriginalPicture(original, audio, staged, project.settings, opts).catch((error: unknown) => {
@@ -378,6 +386,22 @@ async function copyWholeOriginal(project: Project, timeline: Timeline, picture: 
     await fs.rename(staged, output);
     return true;
   });
+}
+
+/**
+ * Keep delivery sections on the same source frames after an earlier cut moves them. Explicit section
+ * lengths retain their requested grid. The extra grid is optional for unusually dense timelines.
+ */
+function exportPictureRanges(project: Project, picture: Timeline, duration: number, seconds?: number): TimeRange[] {
+  if (seconds === undefined) {
+    const spacing = 10;
+    try {
+      return planSegments(project, picture, spacing, duration, sourceClockAnchors(picture, spacing));
+    } catch (error) {
+      if (!(error instanceof TimelinePlanningError)) throw error;
+    }
+  }
+  return planSegments(project, picture, seconds, duration);
 }
 
 /** Render only the segments missing from `cacheDir`, then concatenate everything into `output`. */
@@ -395,14 +419,12 @@ export async function renderFullCached(
       attempt => renderFullCached(project, timeline, cacheDir, output, attempt));
   }
   const exporting = quality === "delivery" || opts.exportHeight !== undefined;
-  // Share the player's picture sections while the exact soundtrack is being prepared.
-  const pictureOnly = exporting || masterSoundEffects(timeline).some(isLoudnessEffect);
   const started = Date.now();
   const visible = opts.omitCaptions ? { ...timeline, tracks: timeline.tracks.filter(t => t.kind !== "caption") } : timeline;
-  const picture = pictureOnly ? deliveryPicture(project, visible) : visible;
+  const picture = pictureTimeline(project, visible);
   const ranges = exportSegments(!exporting && !opts.omitCaptions && opts.segmentSeconds === undefined
     ? planPlaybackSegments(project, timeline)
-    : planSegments(project, picture, opts.segmentSeconds, timelineDuration(timeline)), opts.exportRange);
+    : exportPictureRanges(project, picture, timelineDuration(timeline), opts.segmentSeconds), opts.exportRange);
   if (!ranges.length) throw new Error("timeline is empty");
   const warnings: string[] = [];
   const warn = (message: string) => { if (!warnings.includes(message)) warnings.push(message); };
@@ -410,7 +432,7 @@ export async function renderFullCached(
   await fs.mkdir(cacheDir, { recursive: true });
 
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly, allowProxy: !exporting && !!opts.pictureSource, captionRenderer };
+  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly: true, allowProxy: !exporting && !!opts.pictureSource, captionRenderer };
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
   const parts = segmentTimelines(transitions.timeline, ranges);
@@ -475,7 +497,7 @@ export async function renderFullCached(
   const encodePictures = async (signal: AbortSignal) => {
     await renderBatch(runs.length, concurrency, signal, async (index, workerSignal) => {
       const run = runs[index]!;
-      const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly };
+      const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly: true };
       if (run.length > 1) {
         for (const [, i] of run) eta?.markStarted(i);
         const messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
@@ -507,30 +529,23 @@ export async function renderFullCached(
     });
     opts.onRemainingSeconds?.(undefined);
   };
-  let sound: string | undefined;
-  // So is a preview with sound effects on the whole mix or track/clip loudness (`resolveLoudness`).
-  const mixProgramAudio = pictureOnly || segments.length > 1 || masterSoundEffects(timeline).length > 0 || hasScopedLoudness(timeline, media);
-  // FFmpeg normally runs its video and audio encoders together. Keep one independent
-  // sound worker alongside picture, draining both before a cancellation returns.
-  // Multi-segment previews also mix one continuous AAC program so per-section AAC
-  // priming and frame padding never collide or drift across joins during playback.
-  await renderBatch(mixProgramAudio ? 2 : 1, 2, opts.signal, async (phase, signal) => {
-    if (phase === 0) await encodePictures(signal);
-    else sound = await renderProgramAudio(project, timeline, cacheDir, {
+  // One continuous AAC encode keeps priming and frame padding out of interior joins.
+  const sound = await renderWithSound(opts.signal, encodePictures, signal =>
+    renderProgramAudio(project, timeline, cacheDir, {
       ...opts,
+      onMixWarning: warn,
       exportRange: opts.exportRange ? { start: ranges[0]!.start, end: ranges.at(-1)!.end } : undefined,
       probes,
       quality,
       concurrency: 1,
       signal,
-    });
-  });
+    }));
 
   await withStagedFile(output, "assembly.mp4", async assembled => {
     const pictureDurations = ranges.map(r => r.end - r.start);
     await assembleSegments(segments.map(s => s.file), assembled, {
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
-      pictureDurations, completedAudio: sound ? { file: sound, pictureDurations, sampleRate: project.settings.sampleRate } : undefined,
+      completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await fs.rename(assembled, output);
   });
@@ -539,7 +554,7 @@ export async function renderFullCached(
   const reused = segments.filter(segment => segment.cached).length;
   logRender(() => `[render] ${quality} ${exporting ? "export" : "render"} of ${segments.length} section${segments.length === 1 ? "" : "s"}` +
     ` assembled in ${logElapsed(Date.now() - started)}: ${segments.length - reused} encoded with ${encoder}${runs.length < todo.length ? ` in ${runs.length} runs` : ""},` +
-    ` ${reused} reused from the cache${sound ? ", sound mixed separately" : ""}`);
+    ` ${reused} reused from the cache, sound mixed separately`);
   return {
     output,
     duration: total,
@@ -548,5 +563,6 @@ export async function renderFullCached(
     reused,
     encoder,
     warnings,
+    ...(segments.some(s => s.key === s.drawtext?.key) && { captionFallback: true as const }),
   };
 }

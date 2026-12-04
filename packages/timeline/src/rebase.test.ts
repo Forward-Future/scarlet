@@ -1355,3 +1355,77 @@ it("sees a transition from a colour card change the card's side of the join too"
   expect(spots[0]!.after.start).toBeCloseTo(3.5, 3);
   expect(spots[0]!.after.end).toBeCloseTo(4.5, 3);
 });
+
+describe("mapping edits across holds and reversed shots", () => {
+  it("keeps a marker's offset inside a moved freeze and respects the sides of its joins", () => {
+    const base = emptyTimeline(P);
+    base.tracks[0]!.clips = [
+      makeMediaClip("cam", 0, 3, 0),
+      makeMediaClip("cam", 20, 30, 3, { id: "held", freezeFrame: true }),
+      makeMediaClip("cam", 30, 34, 13),
+    ];
+    const current = applyOps(base, [{ op: "rippleDelete", start: 1, end: 2 }]);
+    const map = makeTimeMap(base, current);
+    expect(map(3, "right")).toBe(2);
+    expect(map(13, "left")).toBe(12);
+    expect(map(13, "right")).toBe(12);
+    expect(rebaseOp({ op: "addMarker", marker: { id: "m", time: 7, end: 9, kind: "note", text: "", resolved: false } }, map, current))
+      .toMatchObject({ marker: { time: 6, end: 8 } });
+    const shortened = applyOps(current, [{ op: "updateClip", clipId: "held", patch: { sourceOut: 22 } }]);
+    expect(makeTimeMap(base, shortened)(7, "right")).toBeNull();
+  });
+
+  it("finds the right side of a reversed split after an earlier cut and an inserted gap", () => {
+    const base = emptyTimeline(P);
+    base.tracks[0]!.clips = [makeMediaClip("cam", 10, 20, 0, { reverse: true })];
+    const current = applyOps(base, [
+      { op: "rippleInsertGap", at: 6, duration: 3 },
+      { op: "rippleDelete", start: 1, end: 2 },
+    ]);
+    const map = makeTimeMap(base, current);
+    expect(map(0, "right")).toBe(0);
+    expect(map(6, "left")).toBe(5);
+    expect(map(6, "right")).toBe(8);
+    expect(map(10, "left")).toBe(12);
+    expect(map(1.5)).toBeNull();
+  });
+});
+
+it("reviews word timing changes for highlighted captions and ignores a ripple that only slides the cue", () => {
+  const base = take();
+  const track = makeTrack("caption", "Subtitles");
+  base.tracks.push(track);
+  const words = [{ text: "one", start: 5, end: 6 }, { text: "two", start: 6, end: 7 }];
+  track.clips.push({ id: "cue", kind: "caption", enabled: true, text: "one two", timelineIn: 5, timelineOut: 7, words });
+  const retime = () => applyOps(base, [{ op: "updateClip", clipId: "cue", patch: {
+    words: [{ ...words[0], end: 6.5 }, { ...words[1], start: 6.5 }],
+  } }]);
+  expect(diffTimelines(base, retime()).ranges).toEqual([]);
+  base.captionStyle = { highlightColor: "#ffff00" };
+  expect(diffTimelines(base, retime()).ranges).toEqual([{ start: 5, end: 7 }]);
+  // Sliding the cue alone changes the highlight even where the text stays visible.
+  const moved = applyOps(base, [{ op: "moveClip", clipId: "cue", timelineIn: 5.25 }]);
+  expect(diffTimelines(base, moved).ranges).toEqual([{ start: 5, end: 7.25 }]);
+  const shifted = applyOps(base, [{ op: "rippleDelete", start: 1, end: 2 }]);
+  expect(diffTimelines(base, shifted).ranges).toEqual([{ start: 1, end: 1 }]);
+});
+
+it("keeps independently selectable cuts through generated splits and declines ambiguous repeated footage", () => {
+  const ops: TimelineOp[] = [
+    { op: "rippleDelete", start: 2, end: 3 },
+    { op: "rippleDelete", start: 11, end: 12 },
+  ];
+  const base = take();
+  const to = applyOps(base, ops);
+  const changeRanges = diffTimelines(base, to).ranges;
+  const owners = assignSpots(base, ops, changeRanges);
+  expect(owners).toEqual([0, 1]);
+  for (const [i, start] of [2, 12].entries()) {
+    const plan = planApply({ from: base, to, head: base, ops, changeRanges, spots: [i] }, owners);
+    expect(plan).toMatchObject({ kind: "partial", timeline: { tracks: [{ clips: [
+      { sourceIn: 0, sourceOut: start }, { sourceIn: start + 1, sourceOut: 20 },
+    ] }, { clips: [] }] } });
+  }
+  const repeated = timelineFromKeepRanges(P, "m1", [{ start: 0, end: 20 }, { start: 0, end: 20 }]);
+  expect(assignSpots(repeated, ops, diffTimelines(repeated, applyOps(repeated, ops)).ranges)).toBeNull();
+});

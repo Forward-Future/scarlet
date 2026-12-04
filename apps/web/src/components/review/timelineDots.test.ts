@@ -21,6 +21,17 @@ describe("layoutMarks", () => {
     expect(shapes(layoutMarks([dot(10), dot(11), dot(12)], 0, 100, 1000))).toEqual([[10], [11], [12]]);
   });
 
+  it("groups a dense run without checking every earlier dot again for each addition", () => {
+    let checks = 0;
+    const dots = Array.from({ length: 1800 }, (_, i) => ({
+      ...dot(100 + i / 1000), get current() { checks++; return i === 900; },
+    }));
+    const layout = layoutMarks(dots, 0, 3600, 800);
+    expect(layout.map(m => m.dots.length)).toEqual([900, 1, 899]);
+    expect(layout[1]!.dots[0]).toBe(dots[900]);
+    expect(checks).toBeLessThan(3 * dots.length);
+  });
+
   it("gives each edit its tick once zoomed in far enough", () => {
     expect(shapes(layoutMarks(marks, 9.8, 2, 1000))).toEqual([[10], [10.4], [10.8]]);
   });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyOps } from "./ops.js";
 import { emptyTimeline, makeMediaClip } from "./builders.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { Clip, Timeline } from "./timelineSchema.js";
 import { audioCrossfadeOps, crossfadeJoins, replayJoinFades, rippleJoins } from "./joinCrossfade.js";
@@ -290,4 +290,31 @@ describe("crossfaded sound keeps its levels and stream", () => {
     expect(sound).toMatchObject({ timelineIn: 0.96, audioTrack: 1 });
     expect(sound.kind === "media" && sound.volumeKeyframes?.[0]?.time).toBeCloseTo(0.54, 9);
   });
+});
+
+it("keeps level changes on the same moment when both ends of separate sound are crossfaded", () => {
+  const { timeline, track } = cut("audio");
+  const b = track.clips[1]!;
+  if (b.kind !== "media") throw new Error("Expected sound");
+  b.volumeKeyframes = [{ time: 0.5, db: -6, ease: "linear" }];
+  const { timeline: after, fades } = crossfadeJoins(timeline, media, [1, 2], 0.08);
+  const sound = after.tracks[1]!.clips[1]!;
+  if (sound.kind !== "media") throw new Error("Expected sound");
+  expect(sound.timelineIn + sound.volumeKeyframes![0]!.time).toBeCloseTo(1.5, 10);
+  expect(replayJoinFades(timeline, fades, 0.08)).toEqual(after);
+});
+
+it.each(["video", "audio"] as const)("preserves source sync through reversed and ramped crossfades on %s", kind => {
+  const { timeline, track } = cut(kind);
+  const b = track.clips[1]!;
+  if (b.kind !== "media") throw new Error("Expected media");
+  b.reverse = true;
+  b.speedKeyframes = [{ time: 0, speed: 1, ease: "linear" }, { time: 1, speed: 3, ease: "linear" }];
+  const { timeline: after, report } = crossfadeJoins(timeline, media, [1, 2], 0.08);
+  expect(report.faded).toEqual([1, 2]);
+  const sound = after.tracks.at(-1)!.clips[1]!;
+  if (sound.kind !== "media") throw new Error("Expected sound");
+  expect(sound.timelineIn).toBeCloseTo(0.96, 9);
+  expect(clipEnd(sound)).toBeCloseTo(2.04, 9);
+  for (const at of [1, 1.25, 1.7, 2]) expect(sourceAt(sound, at)).toBeCloseTo(sourceAt(b, at), 9);
 });

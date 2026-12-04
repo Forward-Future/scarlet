@@ -148,7 +148,7 @@ export function renderRoutes(ctx: Ctx) {
     return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
       const targetHeight = Math.min(height, ctx.settings().render.previewHeight, Math.ceil(size * height / Math.max(width, height)));
-      const preview = await ctx.renders.withSources(project.id, version, () => ctx.renders.coveringPreview(project, version, range, targetHeight));
+      const preview = await ctx.renders.coveringPreview(project, version, range, targetHeight);
       const file = preview?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), preview.path);
       if (preview && file) {
         try {
@@ -222,7 +222,7 @@ export function renderRoutes(ctx: Ctx) {
         if (signal.aborted || !current || current.mediaPaused || current.settings.fps !== project.settings.fps || ctx.renders.fullPreview(current, version)) return [];
         // Queue every range at once: the render queue runs them side by side instead of one after another.
         return [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview", speculative: true, temporaryLevels }, owner));
-      });
+      }, { ranges: [...ranges], settings: project.settings, checkFullPreview: true });
       if (!renders.length) return;
       try { await Promise.all(renders.map(render => waitForPlayback(ctx, render, signal))); }
       finally { for (const render of renders) ctx.renders.release(render.id, owner); }
@@ -248,7 +248,8 @@ export function renderRoutes(ctx: Ctx) {
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
     const owner = randomUUID();
     const temporaryLevels = await ctx.renders.playbackLevels(project, version);
-    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels));
+    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels),
+      { ranges: [ctx.renders.sectionWindow(project, version, range)], settings: project.settings, checkFullPreview: true });
     const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id)]);
     try {
       const file = await ctx.track(waitForPlayback(ctx, render, signal), project.id);
@@ -313,7 +314,7 @@ export function renderRoutes(ctx: Ctx) {
         exportOptions: body.exportOptions,
         projectSettings: project.settings,
       }, owner, body.export);
-    }, "immediate")());
+    }, "immediate")(), body.range && body.kind !== "export" ? { ranges: [body.range], settings: project.settings } : undefined);
     if (wait) {
       try { return await playbackFile(c.req.raw, render); }
       finally { ctx.renders.release(render.id, owner!); }

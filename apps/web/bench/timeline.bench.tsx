@@ -56,7 +56,7 @@ describe("timeline input and playback clock, 800px review rail", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(bounds);
     document.body.append(container);
     root = createRoot(container);
-    flushSync(() => root.render(<PlayerTimeline duration={duration} waveform={{ timeline, media: [] }} reviewing
+    flushSync(() => root.render(<PlayerTimeline duration={duration} waveform={{ timeline, media: [] }}
       frameAt={() => { hoverDelay ??= Date.now(); return undefined; }} onSeek={() => { seeks++; }} />));
     const slider = container.querySelector<HTMLElement>('[role="slider"]')!;
     Object.defineProperty(slider, "setPointerCapture", { value() {} });
@@ -94,9 +94,11 @@ describe("timeline input and playback clock, 800px review rail", () => {
 });
 
 describe("a densely edited timeline", () => {
-  const dots = Array.from({ length: 1800 }, (_, i) => ({ time: 100 + i / 1000, n: i + 1, title: "" }));
+  const dots = Array.from({ length: 1800 }, (_, i) => ({ time: 100 + i / 1000, title: "" }));
   bench("group 1,800 nearby markers on the hour-long timeline", () => {
-    if (layoutMarks(dots, 0, duration, 800)[0]?.label !== "1–1800") throw new Error("Missing grouped markers");
+    const layout = layoutMarks(dots, 0, duration, 800);
+    if (layout.length !== 1 || layout[0]!.dots.length !== dots.length || layout[0]!.times.length !== dots.length)
+      throw new Error("Missing grouped markers");
   }, options);
   const gaps = Array.from({ length: 360 }, (_, i) => ({
     start: i * 10, end: i * 10 + 2, title: "Other cut", label: "Cut by Edit 2", shortLabel: "Edit 2", skipped: true,

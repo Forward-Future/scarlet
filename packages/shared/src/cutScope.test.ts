@@ -118,3 +118,12 @@ it("reads a request sent from an applied edit as about that edit, not as a selec
   expect(selectedRange({ time: 8.5 })).toBeUndefined();
   expect(selectedRange(undefined)).toBeUndefined();
 });
+
+it("snaps a later removal to a join made in the same batch without modifying the selection's original timeline", () => {
+  const tl = emptyTimeline("project");
+  tl.tracks[0]!.clips = [makeMediaClip("camera", 0, 30, 0)];
+  const before = structuredClone(tl);
+  const ops = boundedRippleOps([ripple(10, 11), ripple(10 + 2 / 30, 12)], { start: 5, end: 20 }, 30, 30, tl);
+  expect(ops).toEqual([ripple(10, 11), ripple(10, 12)]);
+  expect(tl).toEqual(before);
+});

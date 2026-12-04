@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { clipEnd, timelineToSource, volumeDbAt, type AudioTrackSelection, type MediaAsset, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
+import { clipEnd, integrateSpeed, sortedSpeedKeyframes, volumeDbAt, type AudioTrackSelection, type MediaAsset, type MediaClip,
+  type SpeedKeyframe, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { originalClipAt } from "./thumbs";
 import { api } from "../../lib/client";
@@ -7,7 +8,21 @@ import { useArrival, wavePhase } from "./laneLoading";
 
 /** `levels`: the clip's volume keyframes, in seconds from `start`, on top of `gain`, as the render plays them. */
 export type Span = { id: string; track: AudioTrackSelection; start: number; end: number; sourceIn: number; speed: number; gain: number; fadeIn: number; fadeOut: number;
-  levels?: readonly VolumeKeyframe[]; ingesting?: boolean };
+  clockStart?: number; ramp?: readonly SpeedKeyframe[]; levels?: readonly VolumeKeyframe[]; ingesting?: boolean };
+
+// Keep the clip's clock even when the original comparison shows only part of it. Reverse starts at the
+// far source edge. Sort ramp keys once per span and use the renderer's speed integral for every bar.
+function timing(clip: MediaClip) {
+  return { clockStart: clip.timelineIn, sourceIn: clip.reverse ? clip.sourceOut : clip.sourceIn,
+    speed: clip.reverse ? -clip.speed : clip.speed, ramp: clip.speedKeyframes?.length ? sortedSpeedKeyframes(clip) : undefined };
+}
+
+function sourceTime(span: Omit<Span, "track">, time: number) {
+  const elapsed = time - (span.clockStart ?? span.start);
+  const offset = span.ramp ? Math.sign(span.speed) * integrateSpeed(span.ramp, 0, elapsed) : span.speed * elapsed;
+  return Math.max(0, span.sourceIn + offset);
+}
+
 /**
  * scaleWith: another version on the same clock, such as the other side of a Before/After comparison.
  * Both share one scale, so a level change shows as a change in height instead of being normalized away.
@@ -34,10 +49,10 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
     for (let i = 1; i < edges.length; i++) {
       const from = edges[i - 1]!, to = edges[i]!;
       const clip = originalClipAt(timeline, (from + to) / 2, media);
-      if (clip?.kind !== "media") continue;
+      if (clip?.kind !== "media" || clip.freezeFrame) continue;
       const asset = assets.get(clip.mediaId);
       if (asset) {
-        spans.push({ id: asset.id, track: asset.audioTrack ?? 0, start: from, end: to, sourceIn: timelineToSource(clip, from), speed: clip.speed, gain: 1, fadeIn: 0, fadeOut: 0, ingesting: asset.status === "ingesting" });
+        spans.push({ id: asset.id, track: asset.audioTrack ?? 0, start: from, end: to, ...timing(clip), gain: 1, fadeIn: 0, fadeOut: 0, ingesting: asset.status === "ingesting" });
       }
     }
     return spans;
@@ -45,12 +60,12 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
   for (const track of timeline.tracks) {
     if (track.kind === "caption" || track.muted) continue;
     for (const clip of track.clips) {
-      if (clip.kind !== "media" || !clip.enabled || !clip.volume) continue;
+      if (clip.kind !== "media" || !clip.enabled || !clip.volume || clip.freezeFrame) continue;
       const asset = assets.get(clip.mediaId);
       const out = clipEnd(clip);
       if (!asset || clip.timelineIn >= end || out <= start) continue;
-      spans.push({ id: clip.mediaId, track: asset.audioTrack ?? 0, start: clip.timelineIn, end: out, sourceIn: clip.sourceIn,
-        speed: clip.speed, gain: clip.volume, fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut,
+      spans.push({ id: clip.mediaId, track: asset.audioTrack ?? 0, start: clip.timelineIn, end: out, ...timing(clip),
+        gain: clip.volume, fadeIn: clip.audioFadeIn, fadeOut: clip.audioFadeOut,
         ...(clip.volumeKeyframes?.length && { levels: clip.volumeKeyframes }), ingesting: asset.status === "ingesting" });
     }
   }
@@ -113,17 +128,24 @@ export function sourcePeaks(id: string, from: number, to: number, track: AudioTr
   return within ? entry.read.then(wave => peaksWithin(wave, from, to)) : entry.read;
 }
 
-/** Best already-resolved cached peaks covering each recording's source window, for instant first-frame drawing before high-res arrives. */
-export function cachedPeaks(spans: Span[], start: number, end: number) {
+function sourceWindows(spans: Span[], start: number, end: number) {
   const windows = new Map<string, { from: number; to: number; track: AudioTrackSelection }>();
   for (const span of spans) {
     if (span.ingesting) continue;
-    const from = span.sourceIn + (Math.max(start, span.start) - span.start) * span.speed;
-    const to = span.sourceIn + (Math.min(end, span.end) - span.start) * span.speed;
+    const a = Math.max(start, span.start), b = Math.min(end, span.end);
+    if (b <= a) continue;
+    const first = sourceTime(span, a), last = sourceTime(span, b);
+    const from = Math.min(first, last), to = Math.max(first, last);
     if (to <= from) continue;
     const existing = windows.get(span.id);
     windows.set(span.id, { from: Math.min(existing?.from ?? from, from), to: Math.max(existing?.to ?? to, to), track: span.track });
   }
+  return windows;
+}
+
+/** Best already-resolved cached peaks covering each recording's source window, for instant first-frame drawing before high-res arrives. */
+export function cachedPeaks(spans: Span[], start: number, end: number) {
+  const windows = sourceWindows(spans, start, end);
   const results = new Map<string, WaveformResponse>();
   for (const [id, { from, to, track }] of windows) {
     let best: { value: WaveformResponse; density: number } | undefined;
@@ -139,15 +161,7 @@ export function cachedPeaks(spans: Span[], start: number, end: number) {
 
 /** Read each recording once per visible window, even when a dialogue edit has hundreds of cuts. */
 export async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean) {
-  const windows = new Map<string, { from: number; to: number; track: AudioTrackSelection }>();
-  for (const span of spans) {
-    if (span.ingesting) continue;
-    const from = span.sourceIn + (Math.max(start, span.start) - span.start) * span.speed;
-    const to = span.sourceIn + (Math.min(end, span.end) - span.start) * span.speed;
-    if (to <= from) continue;
-    const existing = windows.get(span.id);
-    windows.set(span.id, { from: Math.min(existing?.from ?? from, from), to: Math.max(existing?.to ?? to, to), track: span.track });
-  }
+  const windows = sourceWindows(spans, start, end);
   const results = new Map<string, WaveformResponse>();
   const queue = windows.entries();
   async function read() {
@@ -179,9 +193,11 @@ export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, Wa
     for (let i = first; i < last; i++) {
       const a = Math.max(span.start, start + i * step);
       const b = Math.min(span.end, start + (i + 1) * step);
-      const sampleAt = (t: number) => (span.sourceIn + (t - span.start) * span.speed - wave.from) * samplesPerSecond;
-      const lo = Math.max(0, Math.floor(sampleAt(a)));
-      const hi = Math.min(wave.peaks.length, Math.ceil(sampleAt(b)));
+      const left = (sourceTime(span, a) - wave.from) * samplesPerSecond;
+      const right = (sourceTime(span, b) - wave.from) * samplesPerSecond;
+      // A rounded boundary must not borrow the next bucket's peak.
+      const lo = Math.max(0, Math.floor(Math.min(left, right) + 1e-9));
+      const hi = Math.min(wave.peaks.length, Math.ceil(Math.max(left, right) - 1e-9));
       let peak = 0;
       let sumSquares = 0;
       let bodySquares = 0;

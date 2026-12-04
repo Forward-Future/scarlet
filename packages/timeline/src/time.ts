@@ -111,6 +111,16 @@ export function isGlobalRippleDelete(op: Record<string, unknown>): op is { op: "
   return op.op === "rippleDelete" && op.trackIds === undefined && typeof op.start === "number" && typeof op.end === "number";
 }
 
+/** Later removals cannot move the coordinates of earlier, disjoint removals. */
+export function descendingCuts(ops: readonly Record<string, unknown>[]): ops is { op: "rippleDelete"; start: number; end: number; trackIds?: undefined }[] {
+  let limit = Infinity;
+  for (const op of ops) {
+    if (!isGlobalRippleDelete(op) || !(op.start >= 0 && op.start < op.end && op.end <= limit && Number.isFinite(op.end))) return false;
+    limit = op.start;
+  }
+  return true;
+}
+
 /** Map a source time to where a media clip plays it on the timeline. Times outside the clip are not clamped. */
 export function sourceToTimeline(clip: MediaClip, sourceSeconds: number): number {
   return mediaSourceToTimeline(clip, sourceSeconds);

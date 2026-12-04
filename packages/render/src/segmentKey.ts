@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
-import { sectionSoundKey } from "./masterSound.js";
+import { clipSoundContext, sectionSoundKey } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -21,7 +21,7 @@ import { motionsIn, planTransitions, type TransitionMotion } from "./transitions
 
 export const RENDER_REVISION = 5;
 export const PROXY_CLOCK_REVISION = 3;
-export const DELIVERY_AUDIO_REVISION = 4;
+export const DELIVERY_AUDIO_REVISION = 5;
 export const TRANSITION_RENDER_REVISION = 3;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
@@ -33,6 +33,8 @@ export interface SegmentKeyOptions {
   height?: number;
   encoder?: string;
   pictureOnly?: boolean;
+  /** Reconstruct the source fingerprint of a job interrupted before the section mix upgrade. Never used to reuse bytes. */
+  previousMix?: boolean;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
@@ -122,6 +124,9 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
         .map(w => ({ text: w.text, start: fnum(w.start - range.start), end: fnum(w.end - range.start) }));
       return { ...visual, ...(words ? { words } : {}), local0: fnum(p.local0), clipDur: fnum(p.clipDur), placement, motion };
     }
+    // Drawtext draws the whole caption in one colour. Its picture is independent of word times,
+    // which move with the caption when a cut earlier in the video shifts this section.
+    if (format.pictureOnly && visual.kind === "caption") return { ...visual, words: undefined, placement, motion };
     return { ...visual, placement, motion };
   }
   // The transition into a clip is drawn from `motion`, where it shows; elsewhere it changes nothing.
@@ -136,6 +141,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // a ramped speed it then ran that much past its clip's end, so those sections are set apart once more.
   const lateTail = heard && audioEffectDelay(mergedEffects) > 0 ? (rest.reverse || rest.speedKeyframes?.length ? 2 : true) : undefined;
   // A limiter and a pan (`hasRevisedSound`), on the clip or its track.
+  const soundContext = heard && !format.previousMix ? clipSoundContext(p, mergedEffects, settings.sampleRate) : undefined;
   const revisedSound = (heard && hasRevisedSound(mergedEffects)) || undefined;
   // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
   // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
@@ -168,18 +174,21 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lastFrame, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lastFrame, lateTail, revisedSound, soundContext, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
+  // Two parts of a ramp can cover the same source span at different speeds along the way.
+  // Both picture and sound use the speed curve on the clip's own clock.
+  const rampStart = !format.previousMix && !freeze && rest.speedKeyframes?.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
     return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps ? fnum(start) : undefined;
   };
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
-    videoStart: fnum(videoStart), audioStart: fnum(audioStart), shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, soundContext, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -197,7 +206,7 @@ export function segmentKey(
   const key = plannedSegmentKey(project, transitions.timeline, range, format, media, transitions, legacyTransitions);
   // What the section plays: with effects on the whole mix, its sound also depends on the sound before it, and a
   // loudness on the whole video's (`renderSectionSound`). The encoded section itself is keyed without it.
-  const sound = format.pictureOnly ? undefined : sectionSoundKey(project, timeline, range, media);
+  const sound = format.pictureOnly ? undefined : sectionSoundKey(project, timeline, range, media, format.previousMix);
   return sound ? sha256(stableStringify([key, sound])) : key;
 }
 
@@ -246,8 +255,8 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
   })).digest("hex");
 }
 
-/** Plan and key delivery picture independently of audio cuts, gain, channel routing and fades. */
-export function deliveryPicture(project: Project, timeline: Timeline): Timeline {
+/** Plan and key preview and export pictures independently of audio cuts, gain, channel routing and fades. */
+export function pictureTimeline(project: Project, timeline: Timeline): Timeline {
   const audioAssets = new Set(project.media.filter(asset => asset.kind === "audio").map(asset => asset.id));
   const tracks = timeline.tracks
     .filter(track => track.kind !== "audio" && !track.hidden)
@@ -255,7 +264,7 @@ export function deliveryPicture(project: Project, timeline: Timeline): Timeline 
       const clips = track.clips
         .filter(clip => clip.enabled !== false && (clip.kind !== "media" || !audioAssets.has(clip.mediaId)))
         .map(clip => clip.kind !== "media" ? clip : {
-          ...clip, volume: 0, volumeKeyframes: undefined, audioFadeIn: 0, audioFadeOut: 0,
+          ...clip, audioTrack: undefined, volume: 0, volumeKeyframes: undefined, audioFadeIn: 0, audioFadeOut: 0,
           effects: clip.effects.filter(effect => effectKind(effect.type) !== "audio"),
         });
       const effects = track.effects?.filter(effect => effectKind(effect.type) !== "audio");

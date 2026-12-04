@@ -5,7 +5,7 @@ import type { TimeRange } from "./schemaBase.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import type { MediaClip, Timeline } from "./timelineSchema.js";
 import type { Change } from "./changeSchema.js";
-import { clock, isGlobalRippleDelete, mergeRanges, snapToFrame, timelineDuration, uniqueId, withHandles } from "./time.js";
+import { clock, descendingCuts, isGlobalRippleDelete, mergeRanges, snapToFrame, timelineDuration, uniqueId, withHandles } from "./time.js";
 
 /** Both coordinates are immutable: at is on the proposal, removed is on the original. */
 export interface ReviewCut {
@@ -123,6 +123,21 @@ export function planCutReview(base: Timeline, proposed: Timeline, media: MediaAs
   const duration = timelineDuration(base);
   if (!timelineDuration(proposed)) return null;
   if (ops?.length) {
+    // The usual last-to-first save already gives every removal on the original
+    // clock. Build its complement once. Adjacent removals leave a single join.
+    if (descendingCuts(ops)) {
+      if (ops[0]!.end > duration + eps) return null;
+      const keep: TimeRange[] = [];
+      let start = 0;
+      for (let i = ops.length - 1; i >= 0; i--) {
+        const cut = ops[i]!;
+        if (cut.start > start) keep.push({ start, end: cut.start });
+        start = cut.end;
+      }
+      if (start < duration) keep.push({ start, end: duration });
+      const cuts = omissions(keep, duration);
+      return cuts.length ? { original: base, proposed, cuts, firstCut: false } : null;
+    }
     // Each ripple operation is expressed in the cut left by the previous operation.
     let keep: TimeRange[] = [{ start: 0, end: duration }];
     for (const op of ops) {

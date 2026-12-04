@@ -236,3 +236,52 @@ describe("where a transition changes the video", () => {
     expect(diffTimelines(before, after).ranges.map(r => [r.start, r.end].map(x => Math.round(x * 100) / 100))).toEqual([[4.8, 5.2]]);
   });
 });
+
+describe("ordered removal batches", () => {
+  it("matches individual operations, including retained ids, caption words, marker edges and overlapping sound", () => {
+    const base = cut();
+    base.markers = [marker("across", 1, 15), marker("inside", 7, 9), marker("after", 19)];
+    base.tracks[1]!.clips = [
+      makeMediaClip("mic", 0, 10.04, 0, { id: "left", audioFadeOut: 0.08 }),
+      makeMediaClip("mic", 15, 25.04, 9.96, { id: "right", audioFadeIn: 0.08 }),
+    ];
+    base.tracks[2]!.clips = [{ ...caption("cue", 0, 20), words: Array.from({ length: 20 }, (_, i) => ({
+      text: String(i), start: i, end: i + 1,
+    })) }];
+    const ops = [[17, 20], [14, 16], [11, 12], [9, 11], [6, 8], [3, 4], [0, 1]]
+      .map(([start, end]) => ({ op: "rippleDelete" as const, start: start!, end: end! }));
+    const before = structuredClone(base);
+    const original = new Set(base.tracks.flatMap(t => t.clips.map(c => c.id)));
+    const normalize = (tl: Timeline) => {
+      const ids = tl.tracks.flatMap(t => t.clips.map(c => c.id));
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const track of tl.tracks) for (const c of track.clips) if (!original.has(c.id)) c.id = "fresh";
+      return tl;
+    };
+    expect(normalize(applyOps(base, ops))).toEqual(normalize(ops.reduce((tl, op) => applyOp(tl, op), base)));
+    expect(base).toEqual(before);
+  });
+
+  it("matches sequential frame cuts on multiple tracks, including fractional rates and exact joins", () => {
+    const fps = 30_000 / 1001;
+    const base = emptyTimeline("project");
+    base.tracks[0]!.clips = [makeMediaClip("cam", 0, 400, 0, { reverse: true })];
+    base.tracks[1]!.clips = Array.from({ length: 120 }, (_, i) =>
+      makeMediaClip("mic", i * 60 / fps, (i + 1) * 60 / fps, i * 60 / fps, { id: "mic" + i }));
+    const ops = Array.from({ length: 120 }, (_, i) => ({
+      op: "rippleDelete" as const, start: (i * 60 + i % 13) / fps, end: (i * 60 + 18) / fps,
+    })).reverse();
+    const batch = applyOps(base, ops);
+    const single = ops.reduce((tl, op) => applyOp(tl, op), base);
+    for (const [i, track] of batch.tracks.entries()) {
+      expect(track.clips).toHaveLength(single.tracks[i]!.clips.length);
+      for (const [j, piece] of track.clips.entries()) {
+        const ref = single.tracks[i]!.clips[j]!;
+        if (piece.kind !== "media" || ref.kind !== "media") throw new Error("Expected media");
+        expect(piece.timelineIn).toBeCloseTo(ref.timelineIn, 9);
+        expect(piece.sourceIn).toBeCloseTo(ref.sourceIn, 9);
+        expect(piece.sourceOut).toBeCloseTo(ref.sourceOut, 9);
+      }
+    }
+  });
+});

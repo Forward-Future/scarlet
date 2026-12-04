@@ -3,10 +3,10 @@ import { ZodError } from "zod/v3";
 import { CaptionWord, duplicateClipId } from "./timelineSchema.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, Timeline } from "./timelineSchema.js";
-import { OpError, applyOp, applyOpInPlace, replayOnCopy, type TimelineOp } from "./ops.js";
-import { clipEnd, findClip, isGlobalRippleDelete, sourceAt, timelineDuration } from "./time.js";
+import { OpError, applyOpInPlace, replayOnCopy, type TimelineOp } from "./ops.js";
+import { clipEnd, findClip, descendingCuts, sourceAt, timelineDuration } from "./time.js";
 import { intervalCandidates } from "./intervals.js";
-import { stableStringify } from "./ids.js";
+import { newId, stableStringify } from "./ids.js";
 import { makeTimeMap, REBASE_EPS, roundedTime, sameContent, type TimeMap } from "./timeMap.js";
 import { changedSpots, rangesOverlapWithin, type ChangedSpot } from "./changedSpots.js";
 import { RebaseConflict, replayOps } from "./replayOps.js";
@@ -32,18 +32,6 @@ function replaySelection(base: Timeline, to: Timeline, ops: TimelineOp[], owners
   const skipped = changedSpots(timeline, to, { fps }).map((s) => s.after);
   return sameRanges(applied, spots.filter((_, i) => keep.has(i)).map((s) => s.before)) &&
     sameRanges(skipped, spots.filter((_, i) => !keep.has(i)).map((s) => s.after)) ? timeline : null;
-}
-
-type RippleDelete = Extract<TimelineOp, { op: "rippleDelete" }>;
-
-// A cut at a later time cannot move an earlier, disjoint cut's coordinates.
-function descendingCuts(ops: TimelineOp[]): ops is RippleDelete[] {
-  let limit = Infinity;
-  for (const op of ops) {
-    if (!isGlobalRippleDelete(op) || op.end > limit || op.start >= op.end) return false;
-    limit = op.start;
-  }
-  return true;
 }
 
 /** Recognize independent removals on continuous chronological recordings. The saved diff
@@ -126,15 +114,23 @@ export function assignSpots(base: Timeline, ops: TimelineOp[], spots: TimeRange[
   const tolerance = 0.3;
   const independent = independentClipSpots(base, ops, spots, tolerance, fps);
   if (independent) return independent;
-  const states: Timeline[] = [base];
-  for (const op of ops) states.push(applyOp(states[states.length - 1]!, op));
-  const final = states[states.length - 1]!;
+  // Compare adjacent states against the final cut without retaining a full
+  // snapshot per operation. Replay the same split ids so repeated footage
+  // maps to the same instance on both passes.
+  const ids: string[] = [];
+  const final = structuredClone(base);
+  for (const op of ops) applyOpInPlace(final, op, () => {
+    const id = newId("clip");
+    ids.push(id);
+    return id;
+  });
+  let previous = base, split = 0;
   const owners: Array<number | null> = [];
   for (let i = 0; i < ops.length; i++) {
-    const next = states[i + 1]!;
+    const next = i === ops.length - 1 ? final : applyOpInPlace(structuredClone(previous), ops[i]!, () => ids[split++]!);
     const toFinal = makeTimeMap(next, final, fps);
     let owner: number | null = null;
-    for (const { after } of changedSpots(states[i]!, next, { gap: 0, fps })) {
+    for (const { after } of changedSpots(previous, next, { gap: 0, fps })) {
       const a = toFinal(after.start, "right");
       const b = toFinal(after.end, "left");
       if (a === null || b === null) return null;
@@ -144,6 +140,7 @@ export function assignSpots(base: Timeline, ops: TimelineOp[], spots: TimeRange[
       owner = matches[0]!;
     }
     owners.push(owner);
+    previous = next;
   }
   const covered = new Set(owners);
   if (!spots.every((_, i) => covered.has(i))) return null;

@@ -7,7 +7,8 @@ import { Seconds, Id, RenderColor } from "./schemaBase.js";
 import { duplicateClipId, WritableTimeline, Clip, Effect, Marker, Track, Timeline, CaptionStyle } from "./timelineSchema.js";
 import type { CaptionClip } from "./timelineSchema.js";
 import { newId } from "./ids.js";
-import { clipEnd, findClipLocation, sourceAt } from "./time.js";
+import { firstIndexBy } from "./intervals.js";
+import { clipEnd, descendingCuts, findClipLocation, sourceAt } from "./time.js";
 
 /** Two times this close are the same instant: far under a sample, far over floating-point error. */
 const MEET = 1e-9;
@@ -223,6 +224,10 @@ export function applyOps(timeline: Timeline, ops: TimelineOp[]): Timeline {
 /** Replay on a private copy. Comparing old versions must preserve their original clip geometry. */
 export function replayOnCopy(timeline: Timeline, ops: TimelineOp[]): Timeline {
   let tl = structuredClone(timeline);
+  if (ops.length > 1 && descendingCuts(ops)) {
+    applyDescendingCuts(tl, ops);
+    return tl;
+  }
   // Effect parameters can contain arbitrary nested data shared by multiple ops.
   for (const op of ops) tl = applyToDraft(tl, structuredClone(op));
   return tl;
@@ -236,11 +241,93 @@ export function applyOp(input: Timeline, op: TimelineOp): Timeline {
  * Apply `op` to a timeline the caller owns, changing it in place. The op is copied first: a later op changes the
  * timeline in place too, and would otherwise change the data it shares with this one.
  */
-export function applyOpInPlace(draft: Timeline, op: TimelineOp): Timeline {
-  return applyToDraft(draft, structuredClone(op));
+export function applyOpInPlace(draft: Timeline, op: TimelineOp, splitId?: () => string): Timeline {
+  return applyToDraft(draft, structuredClone(op), splitId);
 }
 
-function applyToDraft(tl: Timeline, op: TimelineOp): Timeline {
+type Removal = Extract<TimelineOp, { op: "rippleDelete" }>;
+const freshClipId = () => newId("clip");
+
+/** The two surviving pieces, still on the original clock. Meeting edges can
+ * differ in the thirteenth decimal after several ripples. */
+function cutPieces(clip: Clip, { start, end }: Removal, splitId = freshClipId): [Clip?, Clip?] {
+  const a = clip.timelineIn, b = clipEnd(clip);
+  if (b <= start + MEET) return [clip];
+  if (a >= end - MEET) return [undefined, clip];
+  if (a < start - MEET && b > end + MEET) {
+    const [left, right] = splitClip(clip, start, splitId());
+    return [left, trimHead(right, end)];
+  }
+  if (a < start - MEET) return [trimTail(clip, start)];
+  if (b > end + MEET) return [undefined, trimHead(clip, end)];
+  return [];
+}
+
+function rippleTrack(track: Track, op: Removal, splitId = freshClipId) {
+  straightenCrossfades(track, op.start, op.end);
+  const next: Clip[] = [];
+  for (const clip of track.clips) {
+    const [left, right] = cutPieces(clip, op, splitId);
+    if (left) next.push(left);
+    if (right) next.push(shiftClip(right, op.start - op.end));
+  }
+  track.clips = next;
+  sortClips(track);
+}
+
+/**
+ * Dialogue saves and partial reviews remove disjoint ranges from last to first.
+ * Each range is still on the original clock. Split in that same order (so the
+ * same piece retains the clip id and outer fades), then move each survivor once.
+ * Overlapping sound needs its crossfades straightened at each affected join.
+ */
+function applyDescendingCuts(tl: Timeline, ops: Removal[]) {
+  const cuts = [...ops].reverse();
+  const removed = [0];
+  for (const cut of cuts) removed.push(removed.at(-1)! + (cut.end - cut.start));
+
+  for (const track of tl.tracks) {
+    let end = -Infinity;
+    const ordered = track.clips.every(clip => {
+      if (clip.timelineIn < end - MEET) return false;
+      end = clipEnd(clip);
+      return end > clip.timelineIn + MEET;
+    });
+    if (!ordered) {
+      for (const op of ops) rippleTrack(track, op);
+      continue;
+    }
+    const next: Clip[] = [];
+    let first = 0;
+    for (const clip of track.clips) {
+      while (first < cuts.length && cuts[first]!.end <= clip.timelineIn + MEET) first++;
+      const stop = clipEnd(clip);
+      let last = first;
+      while (last < cuts.length && cuts[last]!.start < stop - MEET) last++;
+      const tails: Clip[] = [];
+      let rest: Clip | undefined = clip;
+      for (let i = last - 1; i >= first && rest; i--) {
+        const [left, right]: [Clip?, Clip?] = cutPieces(rest, cuts[i]!);
+        if (right) tails.push(shiftClip(right, -removed[i + 1]!));
+        rest = left;
+      }
+      if (rest) next.push(first ? shiftClip(rest, -removed[first]!) : rest);
+      for (let i = tails.length - 1; i >= 0; i--) next.push(tails[i]!);
+    }
+    track.clips = next;
+  }
+
+  const place = (time: number) => {
+    const i = firstIndexBy(cuts, cut => cut.end > time);
+    return Math.max(0, Math.min(time, cuts[i]?.start ?? time) - removed[i]!);
+  };
+  for (const m of tl.markers) {
+    m.time = place(m.time);
+    if (m.end !== undefined) m.end = place(m.end);
+  }
+}
+
+function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Timeline {
   switch (op.op) {
     case "addClip": {
       const track = tl.tracks.find((t) => t.id === op.trackId);
@@ -304,7 +391,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp): Timeline {
       if (op.at <= clip.timelineIn || op.at >= end) {
         throw new OpError(`split point ${op.at} outside clip [${clip.timelineIn}, ${end})`, op);
       }
-      const rightId = op.newClipId ?? newId("clip");
+      const rightId = op.newClipId ?? splitId();
       if (findClipLocation(tl, rightId)) throw new OpError(`clip ${rightId} already exists`, op);
       const [left, right] = splitClip(clip, op.at, rightId);
       found.track.clips.splice(found.index, 1, left, right);
@@ -316,34 +403,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp): Timeline {
       const dur = op.end - op.start;
       for (const track of tl.tracks) {
         if (op.trackIds && !op.trackIds.includes(track.id)) continue;
-        straightenCrossfades(track, op.start, op.end);
-        const next: Clip[] = [];
-        for (const clip of track.clips) {
-          const cStart = clip.timelineIn;
-          const cEnd = clipEnd(clip);
-          // Times that meet meet: after a few ripples a clip's edge and a cut's can differ in the thirteenth decimal,
-          // and the difference used to stay in the timeline as a clip of no length.
-          if (cEnd <= op.start + MEET) {
-            next.push(clip); // entirely before
-          } else if (cStart >= op.end - MEET) {
-            next.push(shiftClip(clip, -dur)); // entirely after: shift left
-          } else if (cStart >= op.start - MEET && cEnd <= op.end + MEET) {
-            // entirely inside: drop
-          } else if (cStart < op.start - MEET && cEnd > op.end + MEET) {
-            // spans the range: split into two, trim both, shift the right part
-            const [l, r] = splitClip(clip, op.start, newId("clip"));
-            const rTrimmed = trimHead(r, op.end);
-            next.push(l, shiftClip(rTrimmed, -dur));
-          } else if (cStart < op.start - MEET) {
-            // overlaps start: trim tail
-            next.push(trimTail(clip, op.start));
-          } else {
-            // overlaps end, or starts where the range does: trim head then shift
-            next.push(shiftClip(trimHead(clip, op.end), -dur));
-          }
-        }
-        track.clips = next;
-        sortClips(track);
+        rippleTrack(track, op, splitId);
       }
       for (const m of tl.markers) {
         if (m.time >= op.end) m.time -= dur;
@@ -364,7 +424,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp): Timeline {
           // can miss the join by a few microseconds, and splitting there left a clip of that length on each track.
           if (clip.timelineIn >= op.at - SLIVER) next.push(shiftClip(clip, op.duration));
           else if (clipEnd(clip) > op.at + SLIVER) {
-            const [l, r] = splitClip(clip, op.at, newId("clip"));
+            const [l, r] = splitClip(clip, op.at, splitId());
             next.push(l, shiftClip(r, op.duration));
           } else next.push(clip);
         }
