@@ -151,14 +151,14 @@ it("drags video, audio, and image assets from the Media shelf into the input box
     [logo.id, "image", logo.name],
   ]);
 
-  // Clicking the attached image row opens the full-size preview modal without dismissing Media.
+  // The attached image opens a full-size preview.
   await act(async () => { rows()[2]!.querySelector<HTMLButtonElement>(".composer-file-preview")!.click(); });
   const preview = document.querySelector<HTMLDialogElement>("dialog.image-preview-dialog[open]");
   expect(preview).not.toBeNull();
   expect(preview!.querySelector(".image-preview-title")?.textContent).toBe(logo.name);
   await act(async () => { preview!.querySelector<HTMLButtonElement>("[data-close]")!.click(); });
 
-  // Removing the audio asset leaves the video and logo attached; clicking inside chat keeps Media open.
+  // Removing the audio asset leaves the video and logo attached.
   await act(async () => { rows()[1]!.querySelector<HTMLButtonElement>(".composer-file-remove")!.click(); });
   expect(rows().map(r => r.dataset.mediaId)).toEqual([video.id, logo.id]);
   expect(container.querySelector("dialog.studio-drawer[open]")).not.toBeNull();
@@ -215,7 +215,17 @@ it("drags video, audio, and image assets from the Media shelf into the input box
   ]);
 });
 
-it("cancels a media drag on Escape without closing the Media drawer, and dismisses Media when clicking the stage or pressing Escape at rest", async () => {
+it.each([".simple-chat", ".composer-dock textarea", ".simple-stage"])("dismisses Media on a press outside the drawer in %s", async selector => {
+  await mount();
+  const drawer = container.querySelector<HTMLDialogElement>("dialog.studio-drawer[open]")!;
+  await act(() => { pointer(drawer.querySelector("h2")!, "pointerdown", 900, 30); });
+  expect(drawer.open).toBe(true);
+
+  await act(() => { pointer(container.querySelector(selector)!, "pointerdown", 180, 400); });
+  expect(container.querySelector("dialog.studio-drawer[open]")).toBeNull();
+});
+
+it("cancels a media drag on Escape and dismisses Media on Escape at rest", async () => {
   await mount();
   const { drawer, dock } = wireLayoutRects();
   const logo = data.media.find(m => m.kind === "image")!;
@@ -229,10 +239,6 @@ it("cancels a media drag on Escape without closing the Media drawer, and dismiss
   expect(document.querySelector("[data-media-drag-ghost]")).toBeNull();
   expect(container.querySelector("dialog.studio-drawer[open]")).not.toBeNull();
   expect(dock.querySelector(".composer-files")).toBeNull();
-
-  // Clicking inside the chat area keeps the Media drawer open.
-  await act(async () => { pointer(dock, "pointerdown", 180, 840); });
-  expect(container.querySelector("dialog.studio-drawer[open]")).not.toBeNull();
 
   // Pressing Escape when not dragging closes the Media drawer.
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
