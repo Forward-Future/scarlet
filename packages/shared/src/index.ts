@@ -64,6 +64,7 @@ export {
   queueWaits,
   queueHolds,
   requestTargetKey,
+  requestsToSort,
   sameRun,
   taskSpotRange,
   locatedSpot,

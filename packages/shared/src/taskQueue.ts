@@ -11,7 +11,7 @@ export const SPOT_CONFLICT_MARGIN_S = 5;
 export type QueueTask = Pick<Task, "id" | "projectId" | "kind" | "state" | "createdAt" | "resumeRootId" | "queueSequence" | "startsBeforeCalls" | "resumesAfterProjectStop"> & {
   instruction?: string;
   changeIds?: readonly string[];
-  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message">;
+  context: Pick<Task["context"], "branch" | "changeId" | "threadId" | "cutIndex" | "editIndex" | "time" | "end" | "version" | "mediaId" | "markedRange" | "dialogueOperation" | "dialogueRange" | "message" | "layers">;
 };
 
 type EditLineage = Pick<Change, "id" | "timelineEdits"> & {
@@ -253,6 +253,19 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
   return false;
 }
 
+/** True when a request is known to cut dialogue, whatever else it does. */
+const cutsDialogue = (task: Pick<QueueTask, "context">) => (task.context.dialogueOperation ?? "none") !== "none";
+
+/**
+ * Two requests about the whole video that change different parts of it, such as captions and music. Their saves are
+ * merged (`mergeSave`). Footage is everyone's: a request that may cut it runs alone.
+ */
+function differentLayers(a: QueueTask, b: QueueTask): boolean {
+  const [ours, theirs] = [a.context.layers, b.context.layers];
+  return !!ours?.length && !!theirs?.length && !ours.some(layer => theirs.includes(layer))
+    && [a, b].every(t => t.state !== "waiting_for_user" && !t.context.layers!.includes("footage") && !cutsDialogue(t));
+}
+
 /**
  * Whether two requests in a project must take turns. Requests about different cuts or edits work at once, an agent on
  * each, and so does a request about one applied edit beside a request about the whole video, such as the pass that
@@ -264,8 +277,8 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
  * ranges, whole-video dialogue/cut passes, or any whole-video run that has touched overlapping footage.
  * A call's revision saves into its pass, so it takes turns with any request in the pass's thread (the run still
  * making the pass, or a reply to it) and works beside a request about the whole video in another thread. Two requests
- * about the whole video, and two about the same cut or edit, keep the order they were asked in. What counts as the
- * same cut or edit comes from requestTargetKey. Says why they take turns (`TurnReason`), or undefined when they don't.
+ * about the whole video that may change the same part of it (`differentLayers`), and two about the same cut or edit,
+ * keep the order they were asked in. What counts as the same cut or edit comes from requestTargetKey. Says why they take turns (`TurnReason`), or undefined when they don't.
  */
 function takeTurns<T extends QueueTask, C extends QueueChange>(
   a: T, aKey: string | undefined, aSpot: TimedSpot | undefined,
@@ -280,7 +293,9 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   if (aSpot !== undefined && bSpot !== undefined) {
     return sameThread ? "same-thread" : rangesConflict(aSpot, bSpot, SPOT_CONFLICT_MARGIN_S, mapSpot) ? "nearby" : undefined;
   }
-  if (aKey === undefined && bKey === undefined && aSpot === undefined && bSpot === undefined) return "whole-video";
+  if (aKey === undefined && bKey === undefined && aSpot === undefined && bSpot === undefined) {
+    return !sameThread && differentLayers(a, b) ? undefined : "whole-video";
+  }
   if ((aKey !== undefined && bSpot !== undefined) || (bKey !== undefined && aSpot !== undefined)) {
     if (sameThread) return "same-thread";
     const [edit, spot] = aKey !== undefined ? [a, bSpot!] : [b, aSpot!];
@@ -296,6 +311,18 @@ function takeTurns<T extends QueueTask, C extends QueueChange>(
   if (sameThread) return "same-thread";
   if (spotTask.state === "waiting_for_user" || whole.state === "waiting_for_user") return "whole-video";
   return wholeVideoConflictsWithSpot(whole, spotRange, tasksById, changes, changeById, mapSpot) ? "whole-video" : undefined;
+}
+
+/**
+ * The requests whose words decide whether they run at once and haven't been read for it: about the whole video, not
+ * known to cut it, with another like it in another conversation on the same version.
+ */
+export function requestsToSort<T extends QueueTask>(tasks: readonly T[]): T[] {
+  const whole = tasks.filter(task => editsVideo(task) && PENDING_STATES.has(task.state) && !cutsDialogue(task)
+    && requestTargetKey(task) === undefined && !locatedSpot(task)
+    && (!task.context.layers || (task.context.layers.length > 0 && !task.context.layers.includes("footage"))));
+  return whole.filter(task => !task.context.layers && whole.some(other => other.projectId === task.projectId
+    && (other.context.branch ?? "main") === (task.context.branch ?? "main") && threadOfRequest(other) !== threadOfRequest(task)));
 }
 
 /** The thread a request belongs to; a resumed run keeps its first run's thread. */

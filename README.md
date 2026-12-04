@@ -46,7 +46,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 - **Voice or text, whole video or exact moment:** Dictate requests with no time limit—your spoken words land in the message box so you can review them before sending. Target the whole video, a paused frame, a timeline range, or highlighted words in the transcript.
 - **Draw on frames & attach files:** Sketch, box, or point on any paused video frame so Scarlet sees exactly which part of the picture you mean. You can also drag or paste images (with inline previews), audio, video, LUTs (`.cube`/`.3dl`), or brand-guide PDFs onto the message box, or paste timed `.srt` text directly into chat to import an editable caption track.
 - **Notes mode on raw footage:** Open any raw file in **Notes mode** to watch footage and type or dictate timestamped notes as you go without editing anything—Scarlet reads your notes automatically whenever you ask for an edit.
-- **Work on several edits at once:** Send multiple cuts or edits back for revision in parallel while whole-video requests queue cleanly behind them.
+- **Work on several edits at once:** Send multiple cuts or edits back for revision in parallel. Whole-video requests that change different things, such as captions and music, run together too; the rest take turns.
 
 ### Review with confidence
 

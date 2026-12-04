@@ -10,6 +10,12 @@ import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
 
 /** What a learning check is shown about the request it reads. */
+export interface LayerCheckContext {
+  /** The request as its run is told it, what came before it in its conversation included. */
+  asked: string;
+  skills: Array<{ name: string; id: string; description: string }>;
+}
+
 export interface LearningCheckContext {
   /** The editor's words, as they said them. */
   said: string;
@@ -104,6 +110,8 @@ export interface PromptContext {
   };
   /** What a learning_check task reads. Such a task edits no video, so its prompt is about the request alone. */
   learningCheck?: LearningCheckContext;
+  /** What a layer_check task reads: a request's words and the skills it names. */
+  layerCheck?: LayerCheckContext;
   /** What an area_check task looks at. Such a task edits no video, so its prompt is about one frame. */
   areaCheck?: { mediaId: string; at: number };
   /** What a listen_check task hears for a request whose model can't. Such a task edits no video, so its prompt is about one passage. */
@@ -521,6 +529,26 @@ End with one or two plain sentences telling the editor what you changed${learnin
  * they asked before, their skills and the rules Scarlet already has, and decides one thing. It is shown no footage:
  * the rule is in what the editor said.
  */
+/** The prompt for saying which parts of the video a request changes, so it can run beside one that changes others. */
+function buildLayerCheckPrompt(check: LayerCheckContext): string {
+  return [
+    `# You are sorting one request in Scarlet, a video editor
+
+Another run does what the request asks. You edit nothing. Say which parts of the video it changes, so that it can run at the same time as a request that changes other parts:
+- captions: the words of the speech on screen, their look and their timing
+- sound: music, sound effects, levels, cleaning up a voice
+- graphics: anything laid over the picture or moving it, such as titles, B-roll, pictures, zooms and reframing
+- look: colour and other effects on the picture
+- footage: what plays and when, such as cuts, pauses, order, speed, transitions and the length of the video
+
+Name every part it changes. Name a part it goes by as well, as a zoom on each beat goes by the sound: that part has to be finished first. Captions, B-roll and the like always go by the speech, which needs no naming. When the request could mean a change to what plays, or you can't tell, the answer is footage.
+
+Answer with those words alone, separated by commas.`,
+    `# The request\n\n${check.asked}`,
+    ...(check.skills.length ? [`# The skills it names\n\n${check.skills.map(s => `- ${s.name} (${s.id}): ${s.description.trim() || "no description"}`).join("\n")}\n\nWhen a description doesn’t say what a skill changes, read the skill with \`skills_list\`.`] : []),
+  ].join("\n\n");
+}
+
 /**
  * One frame, one question. A pass asked to find the window while it framed a whole video answered in bulk from small
  * pictures and took a browser's edge for the app's; asked this about one full-size frame, the same model boxed the
@@ -751,6 +779,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.editStyleGuide) return buildStyleGuideEditPrompt(ctx, ctx.editStyleGuide);
   if (ctx.learnSession) return buildLearnPrompt(ctx, ctx.learnSession);
   if (ctx.learningCheck) return buildLearningCheckPrompt(ctx.learningCheck);
+  if (ctx.layerCheck) return buildLayerCheckPrompt(ctx.layerCheck);
   if (ctx.areaCheck) return buildAreaCheckPrompt(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckPrompt(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.listenCheck) return buildListenCheckPrompt(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));

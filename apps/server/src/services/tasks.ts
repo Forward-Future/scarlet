@@ -5,6 +5,7 @@ import {
   isAsideTask,
   isBatchSummary,
   isHandOff,
+  isLayerCheck,
   isLearningCheck,
   isProjectEditTask,
   isSkillEdit,
@@ -33,6 +34,7 @@ import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js"
 import { taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
+import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
@@ -498,8 +500,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   // it did and its brief, so the request reads as finished once.
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
-  // A learning check or batch summary is Scarlet's own reading. Neither needs an entry in the activity log.
-  if (!isLearningCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
+  // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
+  if (!isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -513,6 +515,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   });
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
+  if (isLayerCheck(saved)) saveLayers(ctx, saved);
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.
@@ -525,7 +528,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
 }
 
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "hand_off"): Task[] {
+function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "layer_check" | "hand_off"): Task[] {
   // A hand-off's saves ask for looks at frames as a request's do, in its own name.
   if (!editsDialogue(task.kind) && !isHandOff(task)) return [];
   return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
@@ -543,6 +546,7 @@ export function dropWaitingLooks(ctx: Ctx, task: Task): void {
   // run that handed it the work, which is over.
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
 }
 
 /**
@@ -583,6 +587,7 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
   for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
+  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   return saved;
 }
@@ -647,7 +652,7 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   const styleGuides = styleGuideIds?.length ? [...new Set(styleGuideIds)] : undefined;
   const saved = saveTask(ctx, { ...task, instruction, context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
     ...(fromLinkedComputer() && { fromLinkedComputer: true }),
-    ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined }) }, rewordingUntil: undefined });
+    ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined, layers: undefined }) }, rewordingUntil: undefined });
   // The prompt quotes a request's notes beside its instruction, so a note left with the old words would ask them still.
   for (const id of task.kind === "revise" || task.kind === "note" ? task.context.noteIds ?? [] : []) {
     const note = ctx.repos.notes.get(id);
@@ -661,6 +666,7 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   // The new words are read for a standing rule as the first were. A check still reading the old ones stops.
   for (const check of openChecks(ctx, task, "learning_check")) cancelTask(ctx, check);
   startLearningCheck(ctx, saved);
+  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   return saved;
 }

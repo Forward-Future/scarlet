@@ -1522,6 +1522,15 @@ describe("tool annotations", () => {
     } finally { await Promise.all(sessions.map(c => c.close())); }
   });
 
+  it("lets the check that sorts a request read the editor's skills and nothing else", async () => {
+    const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
+      id: "layer-task", kind: "layer_check", instruction: "Which parts?", context: { checksTaskId: "edit-task" } });
+    const client = await connect({ taskId: check.id, task: check });
+    try {
+      expect((await client.listTools()).tools.map(t => t.name)).toEqual(["skills_list"]);
+    } finally { await client.close(); }
+  });
+
   it("sends a few small tools whole from the start of a request and every tool of a side check, each under Claude Code's cut", async () => {
     const base = { state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "human", name: "Editor" } } as const;
     const edit = Task.parse({ ...base, id: "edit-task", kind: "edit", instruction: "Cut the dialogue", context: {} });

@@ -39,6 +39,13 @@ export const PictureMarks = z.object({
 });
 export type PictureMarks = z.infer<typeof PictureMarks>;
 
+/**
+ * The parts of the video a request can change. `footage` is what plays and when (cuts, pauses, order, speed), which
+ * everything else is placed on.
+ */
+export const EditLayer = z.enum(["captions", "sound", "graphics", "look", "footage"]);
+export type EditLayer = z.infer<typeof EditLayer>;
+
 export const TaskKind = z.enum([
   "edit", // free-form instruction against the project ("make the first cut as a 9:16 short")
   "note", // respond to a specific review note
@@ -50,6 +57,7 @@ export const TaskKind = z.enum([
   "learning_check", // read one request for a standing rule to offer; started with the request, beside it
   "area_check", // look at one frame of a recording and say what of it viewers may see; started when a save needs it
   "listen_check", // hear one passage of a recording and say what it heard, for a request whose model can't hear; started by its `listen` call
+  "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
   "hand_off", // do one kind of work for a request with the model the editor chose for it in Task models; started by its `hand_off` call, its edits join that request
   "batch_summary", // retired 2026-11-30: a run that titled a group of edits, which the edits column no longer groups. Kept so saved tasks still read.
   "broll_make", // retired 2026-11-21: a run beside a request that made one piece of B-roll. Every request has the shell and the web now. Kept so saved tasks still read.
@@ -140,10 +148,15 @@ export const Task = z.object({
        * its save began: they are saved in one revision rather than one after another. Absent for one.
        */
       learningIds: z.array(Id).min(2).max(20).optional(),
-      /** The request a learning_check task reads. A rule it offers is that request's. */
+      /** The request a learning_check or layer_check task reads. A rule a learning check offers is that request's. */
       checksTaskId: Id.optional(),
       /** A learning_check started as the editor finished deciding what that request left them, to read their decisions. */
       readsDecisions: z.literal(true).optional(),
+      /**
+       * The parts of the video this request changes, as its `layer_check` read its words. Two requests about the whole
+       * video run at once when theirs differ. Absent until read, and empty when it couldn't be told.
+       */
+      layers: z.array(EditLayer).max(5).optional(),
       /** The frame an area_check task looks at: a recording and a source second. */
       areaCheck: z.object({ mediaId: Id, at: Seconds }).optional(),
       /**
@@ -436,6 +449,11 @@ export function isBrollMake(task: Pick<Task, "kind">): boolean {
   return task.kind === "broll_make";
 }
 
+/** A run that says which parts of the video a request changes (`context.layers`). It sees the request's words alone. */
+export function isLayerCheck(task: Pick<Task, "kind">): boolean {
+  return task.kind === "layer_check";
+}
+
 /**
  * A run that does one kind of work for a request with the model the editor chose for it in Task models. It edits the
  * video, but as part of the request that handed it the work: its edits are that request's, so it stays out of the
@@ -452,26 +470,26 @@ export function isBatchSummary(task: Pick<Task, "kind">): boolean {
 
 /**
  * A run that stays out of the project's conversation and queue: one that edits no video (a skill edit, a learning
- * check, an area check or a listen check), or a hand-off, whose edits are the request's that handed it the work.
+ * check, an area check, a listen check or a layer check), or a hand-off, whose edits are the request's that handed it the work.
  */
 export function isAsideTask(task: Pick<Task, "kind">): boolean {
-  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
 }
 
 /**
  * A run beside a request that the request waits on, and that saves nothing to the video of its own: a learning check,
- * an area check, a listen check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
+ * an area check, a listen check, a layer check, or a hand-off, whose edits join the request. A host runs these in slots of their own,
  * so they never wait behind the requests they serve. A running edit waits on its area checks and its hand-offs, and
  * sharing its slots left it holding one while its checks queued for the rest (20 checks on 2 slots took 12 minutes,
  * 2026-11-20). A skill edit runs in them too: it edits no video and stays out of the queue, and in a request's slot a
  * rule the editor approved waited behind their edits before it began (90 s on 2026-12-03).
  */
 export function isSideCheck(task: Pick<Task, "kind">): boolean {
-  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isHandOff(task) || isSkillEdit(task);
+  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || isHandOff(task) || isSkillEdit(task);
 }
 
 /** The kinds `isSideCheck` names, for the engine's claim query. */
-export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
+export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "layer_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
 
 /**
  * Side checks a host runs at once per runtime, beside its `maxParallel` requests: twice as many, up to 12. Each looks at
@@ -499,7 +517,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

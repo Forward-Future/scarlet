@@ -419,3 +419,28 @@ it("names the request a queued one is held behind, and why they take turns", () 
   // Started or finished requests are held by nothing.
   expect(holds(wipes)).toBeUndefined();
 });
+
+it("runs whole-video requests that change different parts of the video at once", () => {
+  const captions = task("captions", "running", 0, { layers: ["captions"] });
+  const music = task("music", "queued", 1, { layers: ["sound"] });
+  expect(queueWait(music, [captions, music], [])).toBeUndefined();
+  // Both may start when neither has.
+  const waiting = { ...captions, state: "queued" as const };
+  expect(queueWait(music, [waiting, music], [])).toBeUndefined();
+
+  // The same part, footage, or a request not sorted yet: one at a time, in the order asked.
+  const held = (context: Partial<Task["context"]>, other = captions) => {
+    const next = task("next", "queued", 2, context);
+    return queueHolds([other, next], [])(next)?.why;
+  };
+  expect(held({ layers: ["graphics", "captions"] })).toBe("whole-video");
+  expect(held({ layers: ["footage"] })).toBe("whole-video");
+  expect(held({ layers: [] })).toBe("whole-video");
+  expect(held({})).toBe("whole-video");
+  expect(held({ layers: ["sound"] }, task("unsorted", "running", 0))).toBe("whole-video");
+  // Asked to cut dialogue, it moves footage whatever it was sorted as.
+  expect(held({ layers: ["sound"] }, task("pass", "running", 0, { layers: ["captions"], dialogueOperation: "first-cut" }))).toBe("whole-video");
+  // A reply follows on from its conversation, and a question may change what its request does.
+  expect(held({ layers: ["sound"], threadId: "captions" })).toBe("whole-video");
+  expect(held({ layers: ["sound"] }, { ...captions, state: "waiting_for_user" })).toBe("whole-video");
+});

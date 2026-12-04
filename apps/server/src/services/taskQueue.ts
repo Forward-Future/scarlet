@@ -4,12 +4,13 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict } from "../errors.js";
 import { logId, since, throttledLog } from "../logText.js";
+import { startLayerChecks } from "./layerCheck.js";
 import { editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
-/** What a pause of the project's editing holds back: its requests, and the reads of them for a rule, which run on Resume. */
-const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check"].map(kind => `'${kind}'`).join(",")})`;
+/** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
+const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
 
 function hostCanRun(host: AgentHost, task: Task): boolean {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
@@ -116,6 +117,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       byId: new Map(tasks.map(task => [task.id, task])) };
   }
   const queues = new Map<string, ReturnType<typeof readQueue>>();
+  const takingTurns = new Set<ReturnType<typeof readQueue>>();
   let learningCheckActive: boolean | undefined;
   const hasActiveLearningCheck = () =>
     learningCheckActive ??= ctx.repos.tasks.count("kind = 'learning_check' AND state IN ('claimed', 'running')") > 0;
@@ -155,6 +157,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       const blocker = queue.blocker(candidate);
       if (blocker) {
         logBlocked(row, blocker.reason, blocker.id);
+        if (blocker.reason === "active_run" || blocker.reason === "earlier_request") takingTurns.add(queue);
         continue;
       }
     }
@@ -166,5 +169,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     ctx.log(`[task] ${task.id} claimed by ${host.name} (${host.id})${waited ? ` after ${waited} in the queue` : ""}`);
     return saveTask(ctx, { ...task, createdAt, state: "claimed", hostId: host.id, startedAt, workedMs: pausedWork(ctx, task) ?? 0, sessionRevokedFor: undefined });
   }
-  return null;
+  // An agent is free and only another request's turn holds these: they could start now if they change other parts of the video.
+  const started = !taskId && checkers ? [...takingTurns].filter(queue => startLayerChecks(ctx, [...queue.byId.values()])) : [];
+  return started.length ? claimNext(ctx, host, taskId, freeAgents, desktopPid, checkAgents) : null;
 }
