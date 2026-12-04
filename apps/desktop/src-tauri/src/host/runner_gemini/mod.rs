@@ -34,7 +34,7 @@ use offline::{
     agy_log_shows_network_error, is_network_error, is_session_auth_error, probe_connectivity, wait_for_connectivity,
     LogSnapshot, StartupRetryPolicy, WaitOutcome, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR,
 };
-use transcript::TranscriptUsageTailer;
+use transcript::{user_gemini_dir, TranscriptUsageTailer};
 
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How many times a run carries on after agy ended Gemini's turn on a tool Scarlet refused.
@@ -570,6 +570,26 @@ pub fn gemini_dir(run_dir: &Path) -> PathBuf {
     run_dir.with_file_name(format!("{name}.gemini"))
 }
 
+/// `agy` keeps the Google sign-in in the system keychain, or, once it has run over SSH, in a file in the user's Gemini
+/// folder, where a run with a folder of its own doesn't look. Each run gets a copy of that file. It must not be a link:
+/// `agy` blanks the file it read when it moves the sign-in back to the keychain, which would sign the user out.
+fn copy_sign_in(env: &HashMap<String, String>, gemini_dir: &Path) -> anyhow::Result<()> {
+    let file = Path::new("antigravity-cli").join("antigravity-oauth-token");
+    let own = gemini_dir.join(&file);
+    match std::fs::read(user_gemini_dir(env).join(&file)) {
+        Ok(sign_in) => {
+            crate::config::private_directory(&gemini_dir.join("antigravity-cli"))?;
+            Ok(crate::util::write_file_atomic(&own, &sign_in, false)?)
+        }
+        // Kept in the keychain, or signed out: an earlier attempt's copy must not outlive it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::remove_file(&own) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        },
+        Err(e) => Err(e.into()),
+    }
+}
+
 struct AttemptOutcome {
     result: RunResult,
     startup_failure: Option<StartupFailure>,
@@ -745,6 +765,9 @@ async fn run_gemini_with(opts: RunOptions, policy: StartupRetryPolicy) -> RunRes
             None
         }
     };
+    if let Some(Err(e)) = gemini_dir.as_deref().map(|dir| copy_sign_in(&opts.env, dir)) {
+        log::warn!("agy: the saved Google sign-in couldn't be copied to the run's folder: {e:#}");
+    }
 
     let budget = opts.timeout.map_or(policy.budget, |t| policy.budget.min(t));
     let mut deadline: Option<Instant> = None;

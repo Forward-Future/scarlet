@@ -11,20 +11,23 @@ use serde_json::Value;
 use super::super::usage::{add_usage, gemini_transcript_step_usage, AgentUsage};
 use crate::util::{env_get, home_dir};
 
+/// The user's own Gemini folder, which `agy` uses when a run gives it none.
+pub(super) fn user_gemini_dir(env: &HashMap<String, String>) -> PathBuf {
+    env_get(env, "HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| env_get(env, "USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .unwrap_or_else(home_dir)
+        .join(".gemini")
+}
+
 /// Path to `agy`'s per-session `transcript.jsonl`, where completed planner steps are written mid-turn: in the run's own
 /// Gemini folder (`--gemini-dir`), or the user's `~/.gemini` when the run has none.
 pub fn agy_transcript_path(env: &HashMap<String, String>, gemini_dir: Option<&Path>, session_id: &str) -> Option<PathBuf> {
     if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.contains("..") {
         return None;
     }
-    let gemini_dir = gemini_dir.map(Path::to_path_buf).unwrap_or_else(|| {
-        env_get(env, "HOME")
-            .filter(|v| !v.is_empty())
-            .or_else(|| env_get(env, "USERPROFILE").filter(|v| !v.is_empty()))
-            .map(PathBuf::from)
-            .unwrap_or_else(home_dir)
-            .join(".gemini")
-    });
+    let gemini_dir = gemini_dir.map(Path::to_path_buf).unwrap_or_else(|| user_gemini_dir(env));
     Some(
         gemini_dir
             .join("antigravity-cli")

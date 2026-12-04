@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Scarlet listens to your video only with Gemini models now. OpenAI stopped accepting sound from Scarlet, so GPT-6 Astra Audio failed each time it was asked to listen.
+- Scarlet no longer says Gemini is signed out while you are signed in, which kept it from listening to and watching your finished video.
 - Graphics and overlays Scarlet adds now hold at full presence right up to a cut instead of fading out or dropping off right before a jump cut.
 - Sending files to a project on another computer now shows where they are going, the transfer speed, whether the link is direct or relayed, what step the current file is on, and each file’s own progress in Media.
 - When you start a project on another computer and ask for an edit while its files are still being sent, the edit waits for them and the chat shows how far they are. Before, Scarlet started without them.

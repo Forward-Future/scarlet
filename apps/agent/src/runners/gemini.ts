@@ -7,8 +7,10 @@
  * This module drives the session; `geminiAcp.ts` parses what agy reports and decides its permissions, and
  * `geminiTranscript.ts` reads live token counts from agy's transcript.
  */
+import { readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { hasApiKey } from "../detect.js";
-import { privateDirectory } from "../private-files.js";
+import { privateDirectory, writePrivateFile } from "../private-files.js";
 import { briefInput, DEFAULT_STALL_MS, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { acpConfigHasValue, DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, type AcpConfigOption } from "./acp.js";
 import {
@@ -39,7 +41,7 @@ import {
   type LogSnapshot,
   type StartupRetryPolicy,
 } from "./geminiOffline.js";
-import { TranscriptUsageTailer, type StepsReport } from "./geminiTranscript.js";
+import { TranscriptUsageTailer, userGeminiDir, type StepsReport } from "./geminiTranscript.js";
 import { asRecord, asString, earlyResult, errMsg, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
 import { clip } from "../logText.js";
 import { addUsage, createUsageReporter, geminiUsage, usageWithModel } from "./usage.js";
@@ -502,6 +504,24 @@ async function runGeminiAttempt(
   };
 }
 
+/**
+ * `agy` keeps the Google sign-in in the system keychain, or, once it has run over SSH, in a file in the user's Gemini
+ * folder, where a run with a folder of its own doesn't look. Each run gets a copy of that file. It must not be a link:
+ * `agy` blanks the file it read when it moves the sign-in back to the keychain, which would sign the user out.
+ */
+async function copySignIn(env: Record<string, string | undefined>, ownDir: string): Promise<void> {
+  const userDir = userGeminiDir(env);
+  if (!userDir) return;
+  const file = join("antigravity-cli", "antigravity-oauth-token");
+  const signIn = await readFile(join(userDir, file), "utf8").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return undefined;
+    throw err;
+  });
+  // Kept in the keychain, or signed out: an earlier attempt's copy must not outlive it.
+  if (signIn === undefined) return rm(join(ownDir, file), { force: true });
+  await writePrivateFile(join(ownDir, file), signIn);
+}
+
 export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> {
   return runGeminiWithRetry(opts, defaultStartupRetryPolicy());
 }
@@ -518,6 +538,10 @@ export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupR
     return false;
   });
   const activeGeminiDir = madeOwnDir ? ownDir : undefined;
+  if (activeGeminiDir) {
+    await copySignIn(env, activeGeminiDir).catch((err: unknown) =>
+      runLog(`the saved Google sign-in couldn't be copied to the run's folder: ${clip(errMsg(err))}`));
+  }
 
   const budgetMs = opts.timeoutMs !== undefined ? Math.min(policy.budgetMs, opts.timeoutMs) : policy.budgetMs;
   let deadlineMs: number | undefined;

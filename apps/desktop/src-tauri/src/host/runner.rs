@@ -263,6 +263,11 @@ pub(crate) mod testing {
             args: vec!["mcp".into()],
             env: BTreeMap::from([("SCARLET_SERVER".to_string(), "http://127.0.0.1:4000".to_string()), ("SCARLET_TOKEN".to_string(), "sct_test".to_string())]),
         };
+        let mut env = crate::util::env_map();
+        if agent == "gemini" {
+            // Away from the real home, whose saved Google sign-in a Gemini run would copy.
+            env.insert("HOME".into(), cwd.join("home").to_string_lossy().into_owned());
+        }
         let opts = RunOptions {
             agent: agent.into(),
             model: None,
@@ -280,7 +285,7 @@ pub(crate) mod testing {
             timeout: None,
             stall: None,
             bin,
-            env: crate::util::env_map(),
+            env,
             task: None,
             plan: false,
             // The engine always gives these words; a host writes none of its own.

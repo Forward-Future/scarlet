@@ -172,11 +172,12 @@ function validResultChars(value: unknown): value is number {
 }
 
 /**
- * Models that hear audio in a tool's result where their harness's other models don't. Checked through Codex on
- * 2026-11-22 with an MCP audio block: gpt-6-astra-audio wrote out all four slips of a hearing test, as Gemini did;
- * gpt-6.2-sol heard nothing, and gpt-6.1-terra two of four.
+ * Models that hear audio in a tool's result where their harness's other models don't. None now: Codex's
+ * `gpt-6-astra-audio` did on 2026-11-22, but on 2026-12-03 OpenAI refused sound from Scarlet ("Audio input is not
+ * supported for this request", as it did for `gpt-6.1-terra`), while taking the same clip from Codex's own CLI. The
+ * refusal goes by the client's name, and Scarlet gives its own.
  */
-const HEARING_MODELS: Record<string, RegExp> = { codex: /-audio\b/i };
+const HEARING_MODELS: Record<string, RegExp> = {};
 
 /**
  * Models that hear a WAV file opened through their harness's file viewer, where the harness also exposes third-party
@@ -257,7 +258,7 @@ type SignedInAgent = { id: string; installed: boolean; loggedIn?: boolean; model
 
 /**
  * The editor's listening setting: "auto" for the best model signed in that can hear (`listenerAmong`), "off" for none,
- * or one model as "agent:model" ("gemini:gemini-4-neon", "codex:gpt-6-astra-audio").
+ * or one model as "agent:model" ("gemini:gemini-4-neon").
  */
 export type ListeningSetting = "auto" | "off" | `${string}:${string}`;
 
@@ -307,8 +308,8 @@ export function chooseListener(agents: ReadonlyArray<SignedInAgent>, setting: st
 
 /**
  * The model that listens for a request whose own model can't hear, among the agents the editor's hosts have signed in:
- * Gemini first, which caught the most of the editor's own slips (6 of 9 on 40 labelled spots, 2026-11-22), then a Codex
- * model that hears. None when no host has one.
+ * Gemini first, which caught the most of the editor's own slips (6 of 9 on 40 labelled spots, 2026-11-22), then any
+ * other model that hears (`HEARING_MODELS`). None when no host has one.
  */
 export function listenerAmong(agents: ReadonlyArray<SignedInAgent>): Listener | undefined {
   const usable = agents.filter(a => a.installed && a.loggedIn !== false);

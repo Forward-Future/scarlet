@@ -33,7 +33,7 @@ const HEARING_SPEC: HelperSpec = {
   listModels: hearingModels,
   chooseModel: chooseListener,
   offLine: "Off: models that can’t hear read the transcript and a picture of the sound instead.",
-  missingLine: name => `${name} isn’t signed in, so nothing hears for now. Sign in again or choose another model.`,
+  missingLine: name => `${name} isn’t available, so nothing hears for now. Sign in again or choose another model.`,
   activeLine: name => `${name} hears the sound for models that can’t, so Scarlet catches a stumble or a clipped word the transcript misses.`,
   loadingLine: "Looking for models that can hear…",
   noneLine: "No model here can hear. Sign in to Gemini so Scarlet hears cuts instead of only reading the transcript.",

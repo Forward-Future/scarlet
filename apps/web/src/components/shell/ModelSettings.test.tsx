@@ -264,19 +264,20 @@ it("lets the editor pick Hearing and Vision models separately, or turn either of
     expect(status("hearing-heading")).toBe("Gemini hears the sound for models that can’t, so Scarlet catches a stumble or a clipped word the transcript misses.");
     expect(shown("vision-model")).toContain("Automatic · Gemini 4 Neon");
     expect(status("vision-heading")).toBe("Gemini 4 Neon watches video for models that can’t, so Scarlet sees how cuts, graphics and demos play with sound.");
-    // Hearing lists all models that can hear (including Flash and Codex audio), while Vision lists only video-watching models.
+    // Hearing lists all models that can hear (including Flash, and no Codex model), while Vision lists only video-watching models.
     await act(async () => container.querySelector<HTMLButtonElement>("#hearing-model")!.click());
-    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Gemini 3.8 Flash", "GPT-6 Astra Audio", "Off"]);
-    await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "GPT-6 Astra Audio")!.click());
-    expect(update).toHaveBeenLastCalledWith({ listening: "codex:gpt-6-astra-audio" });
-    expect(status("hearing-heading")).toMatch(/^GPT-6 Astra Audio hears the sound/);
+    expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Gemini 3.8 Flash", "Off"]);
+    await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "Gemini 3.8 Flash")!.click());
+    expect(update).toHaveBeenLastCalledWith({ listening: "gemini:gemini-3.8-flash" });
+    expect(status("hearing-heading")).toMatch(/^Gemini 3.8 Flash hears the sound/);
     await act(async () => container.querySelector<HTMLButtonElement>("#vision-model")!.click());
     expect([...document.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Automatic", "Gemini 4 Neon", "Off"]);
     await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find(o => o.textContent === "Gemini 4 Neon")!.click());
     expect(update).toHaveBeenLastCalledWith({ watching: "gemini:gemini-4-neon" });
-    // A picked Hearing model that isn't signed in says so while Vision keeps working independently.
+    // A picked Hearing model Scarlet can't use says so while Vision keeps working independently.
+    saved = { ...saved, listening: "codex:gpt-6-astra-audio" };
     await show([claude, gemini]);
-    expect(status("hearing-heading")).toBe("gpt-6-astra-audio isn’t signed in, so nothing hears for now. Sign in again or choose another model. Manage sign-in");
+    expect(status("hearing-heading")).toBe("gpt-6-astra-audio isn’t available, so nothing hears for now. Sign in again or choose another model. Manage sign-in");
     expect(status("vision-heading")).toMatch(/^Gemini 4 Neon watches video/);
     saved = { ...saved, listening: "off", watching: "off" };
     await show([claude, gemini]);

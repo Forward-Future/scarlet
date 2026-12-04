@@ -1278,11 +1278,11 @@ describe("listen", () => {
     } finally { await c.close(); }
   });
   it("is offered only where it helps: never to a model that hears, nor with no listener signed in", async () => {
-    const codexAudio = Task.parse({ ...edit, agent: "codex", model: "gpt-6-astra-audio" });
+    const gemini = Task.parse({ ...edit, agent: "gemini", model: "gemini-4-neon" });
     const agyClaude = Task.parse({ ...edit, agent: "gemini", model: "claude-opus-5-5" });
     const sessions = [
       await connect({ taskId: edit.id, task: edit }),
-      await connect({ agent: "codex", taskId: codexAudio.id, task: codexAudio, capabilities: agentCapabilities("codex", undefined, "gpt-6-astra-audio"), listener: { agent: "gemini" } }),
+      await connect({ agent: "gemini", taskId: gemini.id, task: gemini, capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false }, listener: { agent: "gemini" } }),
       await connect({ agent: "gemini", taskId: agyClaude.id, task: agyClaude, capabilities: { ...agentCapabilities("gemini", undefined, "claude-opus-5-5"), files: true, briefTools: false }, listener: { agent: "gemini" } }),
     ];
     try {
