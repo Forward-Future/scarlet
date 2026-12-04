@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 90
     if: ${{ !inputs.release || (!inputs.early_access && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     environment: ${{ inputs.release && inputs.platform_signing && 'release' || 'desktop-build' }}
-    strategy:
+    strategy: &desktop-targets
       fail-fast: false
       matrix:
         include:
@@ -50,6 +50,7 @@ jobs:
     env:
       EARLY_ACCESS: ${{ inputs.early_access }}
       RELEASE_VERSION: ${{ inputs.version }}
+      INSTALLER_CHANNEL: ${{ inputs.early_access && 'early-access' || 'stable' }}
       SIGN_UPDATES: ${{ inputs.release }}
       BUNDLE: apps/desktop/src-tauri/target/${{ matrix.triple }}/release/bundle
     steps:
@@ -67,7 +68,8 @@ jobs:
           rust-components: rust-docs
           rust-cache-key: ${{ matrix.triple }}
 
-      - name: Stamp the shared release version before building
+      - &stamp-version
+        name: Stamp the shared release version before building
         shell: bash
         run: |
           if [ "$EARLY_ACCESS" = true ]; then
@@ -83,6 +85,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build packages and desktop renderer
+        env:
+          SCARLET_RELEASE_CHANNEL: ${{ env.INSTALLER_CHANNEL }}
         run: pnpm -r build
 
       - name: Verify Windows library permissions
@@ -141,7 +145,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/AppData/Local/tauri
-          key: tauri-windows-tools-${{ hashFiles('apps/desktop/package.json', 'pnpm-lock.yaml') }}
+          # The app version changes every release. The lockfile pins the bundler.
+          key: tauri-windows-tools-${{ hashFiles('pnpm-lock.yaml') }}
 
       # Windows also gets a Vulkan whisper-cli for the GPU, built against the SDK's headers, loader and glslc.
       - name: Install the Vulkan SDK
@@ -166,9 +171,10 @@ jobs:
       - name: Build bundled whisper.cpp runtime
         run: node apps/desktop/scripts/build-whisper.mjs
 
-      # Links the editor's computers through their own Tailscale account. Fetches its pinned Go toolchain itself.
       - name: Build the linking helper
-        run: node apps/desktop/scripts/build-net.mjs --target ${{ matrix.triple }}
+        uses: ./.github/actions/build-net
+        with:
+          target: ${{ matrix.triple }}
 
       # Windows only: sherpa-onnx built against ONNX Runtime DirectML for speaker analysis on the GPU.
       - name: Build the GPU speaker runtime
@@ -187,10 +193,6 @@ jobs:
           [[ $(lipo -archs "$chrome") == "${{ matrix.arch }}" ]] || { echo "::error::$chrome is not ${{ matrix.arch }}"; exit 1; }
           "$chrome" --version
 
-      - name: Rust tests
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --target ${{ matrix.triple }}
-
       - name: Test local main updater
         if: runner.os == 'macOS'
         run: python3 -B apps/desktop/scripts/test_update_macos.py
@@ -201,17 +203,11 @@ jobs:
       # Source and local-main builds keep their local updater. Only the public packages get a release feed.
       - name: Select the public app's update feed
         shell: bash
+        env:
+          SCARLET_RELEASE_CHANNEL: ${{ env.INSTALLER_CHANNEL }}
         run: |
-          echo "SCARLET_RELEASE_CHANNEL=${{ inputs.early_access && 'early-access' || 'stable' }}" >> "$GITHUB_ENV"
-          if [ "$EARLY_ACCESS" != true ]; then
-            node --input-type=commonjs -e '
-              const fs = require("node:fs");
-              const file = "./apps/desktop/src-tauri/tauri.conf.json";
-              const config = require(file);
-              config.plugins = { ...config.plugins, ...require("./apps/desktop/src-tauri/tauri.stable.conf.json").plugins };
-              fs.writeFileSync(file, JSON.stringify(config));
-            '
-          fi
+          node .github/scripts/prepare-desktop-build.mjs
+          echo "SCARLET_RELEASE_CHANNEL=$SCARLET_RELEASE_CHANNEL" >> "$GITHUB_ENV"
 
       # The app is stripped, so a Mac crash report names only offsets in scarlet-desktop. Line tables go to a .dSYM
       # beside the binary instead (the app itself is unchanged), kept with this run below, so a crash report from this
@@ -376,3 +372,33 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
           overwrite: true
+
+  # Test the same stamped shell on each installer target while packaging runs.
+  # The caller waits for both jobs. Package smoke tests still exercise the real binaries.
+  shell-tests:
+    name: Shell tests (${{ matrix.name }})
+    strategy: *desktop-targets
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      EARLY_ACCESS: ${{ inputs.early_access }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          node-version: 24
+          install: false
+          rust: true
+          rust-targets: ${{ matrix.triple }}
+          rust-cache-key: ${{ matrix.triple }}
+      - *stamp-version
+      # The development engine lookup test resolves the built server CLI.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @scarlet/server... build
+      - name: Rust tests
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --target ${{ matrix.triple }}

@@ -13,11 +13,17 @@ on:
 permissions:
   contents: read
 
-# Test builds cancel superseded runs immediately. Releases share one main queue with cancel-in-progress: false,
-# so a running release always finishes while bursts of merges collapse into one pending build of latest main.
-# Manual builds and retries get their own group.
+# Alternate stable pushes between two slots. Each finishes its active release and keeps
+# only its newest pending push. Check builds still cancel superseded runs in one group.
+# Manual runs and retries stay independent. Expressions have no modulo operator.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
+  group: >-
+    ${{ github.workflow }}-${{
+      (github.event_name != 'push' || github.run_attempt != '1') && github.run_id ||
+      (vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed') && github.ref ||
+      (endsWith(github.run_number, '0') || endsWith(github.run_number, '2') ||
+       endsWith(github.run_number, '4') || endsWith(github.run_number, '6') ||
+       endsWith(github.run_number, '8')) && 'even' || 'odd' }}
   cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed' }}
 
 jobs:
@@ -43,7 +49,7 @@ jobs:
           .github/scripts/apt-install.sh minisign
           node --test .github/scripts/prepare-desktop-updates.test.mjs
           ruby .github/tests/desktop_permissions_test.rb
-          node --test apps/desktop/scripts/release-version.test.mjs apps/desktop/scripts/verify-desktop-package.test.mjs apps/desktop/scripts/fetch-chrome.test.mjs apps/desktop/scripts/targets.test.mjs .github/scripts/publish-desktop-release.test.mjs .github/scripts/release-watchdog.test.mjs
+          node --test .github/scripts/prepare-desktop-build.test.mjs apps/desktop/scripts/build-net.test.mjs apps/desktop/scripts/release-version.test.mjs apps/desktop/scripts/verify-desktop-package.test.mjs apps/desktop/scripts/fetch-chrome.test.mjs apps/desktop/scripts/targets.test.mjs .github/scripts/publish-desktop-release.test.mjs .github/scripts/release-watchdog.test.mjs
       - name: Resolve the version for this commit
         id: number
         env:
@@ -90,10 +96,11 @@ jobs:
     environment: release
     permissions:
       contents: write
-    # Each push has its own version. Only repeat attempts for that version share a lock.
+    # Serialize the final version check and publication across both slots and retries.
+    # Keep every verified candidate, including when more than one is waiting.
     concurrency:
-      group: publish-desktop-${{ needs.version.outputs.version }}
-      cancel-in-progress: false
+      group: publish-desktop-stable
+      queue: max
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

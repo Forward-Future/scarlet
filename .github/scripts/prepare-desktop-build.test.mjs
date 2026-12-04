@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("prepare-desktop-build.mjs", import.meta.url));
+const read = name => JSON.parse(readFileSync(new URL("../../apps/desktop/src-tauri/" + name, import.meta.url), "utf8"));
+const config = read("tauri.conf.json");
+const stable = read("tauri.stable.conf.json");
+
+function fixture(t) {
+  const cwd = mkdtempSync(join(tmpdir(), "scarlet-installer-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, "apps/desktop/src-tauri");
+  const dist = join(dir, config.build.frontendDist);
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(dist, { recursive: true });
+  const file = join(dir, "tauri.conf.json");
+  writeFileSync(file, JSON.stringify(config));
+  writeFileSync(join(dir, "tauri.stable.conf.json"), JSON.stringify(stable));
+  return {
+    buildRenderer: () => writeFileSync(join(dist, "index.html"), "<html></html>"),
+    config: () => JSON.parse(readFileSync(file, "utf8")),
+    run: channel => spawnSync(process.execPath, [script], {
+      cwd, env: { ...process.env, SCARLET_RELEASE_CHANNEL: channel }, encoding: "utf8",
+    }),
+  };
+}
+
+test("installer steps cover each local prebuild command before skipping it", () => {
+  assert.deepEqual(config.build.beforeBuildCommand.split(" && "), [
+    "node scripts/build-whisper.mjs", "node scripts/build-net.mjs",
+    "node scripts/build-speaker-gpu.mjs", "pnpm --filter @scarlet/web build",
+  ]);
+});
+
+for (const channel of ["stable", "early-access"]) {
+  test(`${channel} reuses the built renderer and keeps the package checks and correct feed`, t => {
+    const f = fixture(t);
+    f.buildRenderer();
+    const result = f.run(channel);
+    assert.equal(result.status, 0, result.stderr);
+    const expected = structuredClone(config);
+    delete expected.build.beforeBuildCommand;
+    if (channel === "stable") expected.plugins = { ...expected.plugins, ...stable.plugins };
+    assert.deepEqual(f.config(), expected);
+  });
+}
+
+test("missing renderer or unknown channel stops packaging without changing the checkout", t => {
+  const f = fixture(t);
+  assert.match(f.run("stable").stderr, /Missing built renderer/);
+  f.buildRenderer();
+  assert.match(f.run("other").stderr, /Unknown installer channel/);
+  assert.deepEqual(f.config(), config);
+});

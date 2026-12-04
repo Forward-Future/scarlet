@@ -1,0 +1,23 @@
+name: Build the linking helper
+description: Reuse the helper and its license notices while the target, Go sources and pinned build recipe match.
+inputs:
+  target:
+    description: Rust target triple of the installer.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          apps/desktop/src-tauri/binaries/scarlet-net-${{ inputs.target }}*
+          apps/desktop/src-tauri/binaries/.scarlet-net-${{ inputs.target }}.receipt
+          apps/desktop/src-tauri/binaries/scarlet-net-notices.txt
+        key: scarlet-net-${{ inputs.target }}-${{ hashFiles('apps/desktop/scripts/build-net.mjs', 'apps/desktop/scripts/targets.mjs', 'apps/desktop/net/**') }}
+
+    # Check the receipt even on a cache hit. A missing or damaged output gets rebuilt.
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: node apps/desktop/scripts/build-net.mjs --target "$TARGET"

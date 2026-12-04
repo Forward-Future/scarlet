@@ -95,16 +95,28 @@ async function taggedCommit(request, tag) {
   return object.sha;
 }
 
-async function releaseForTag(request, tag) {
+function newerStableTag(candidate, tag) {
+  if (!candidate.startsWith("v") || !stableVersion.test(candidate.slice(1))) return false;
+  const current = tag.slice(1).split(".").map(BigInt);
+  for (const [index, part] of candidate.slice(1).split(".").map(BigInt).entries()) {
+    if (part !== current[index]) return part > current[index];
+  }
+  return false;
+}
+
+async function releaseState(request, tag) {
   // Listing authenticated releases also finds unpublished drafts, including those without a public tag URL.
   let match;
+  let newerPublished = false;
   for (let page = 1; ; page++) {
     const releases = await request(`/releases?per_page=100&page=${page}`);
-    for (const release of releases.filter(item => item.tag_name === tag)) {
+    for (const release of releases) {
+      if (!release.draft && !release.prerelease && newerStableTag(release.tag_name, tag)) newerPublished = true;
+      if (release.tag_name !== tag) continue;
       if (match) throw new Error(`Multiple releases claim ${tag}`);
       match = release;
     }
-    if (releases.length < 100) return match;
+    if (releases.length < 100) return { match, newerPublished };
   }
 }
 
@@ -129,7 +141,8 @@ async function inspectRelease(request, release, files) {
 async function publishOnce({ files, request, tag, name, notes, sha }) {
   const original = await taggedCommit(request, tag);
   if (original && original !== sha) throw new Error(`Tag ${tag} points to ${original}, expected ${sha}`);
-  let release = await releaseForTag(request, tag);
+  const { match, newerPublished } = await releaseState(request, tag);
+  let release = match;
   if (release && (release.prerelease || (release.draft ? release.target_commitish !== sha : original !== sha))) {
     throw new Error(`Existing release ${tag} does not belong to this stable build of ${sha}`);
   }
@@ -156,8 +169,9 @@ async function publishOnce({ files, request, tag, name, notes, sha }) {
     const checked = await inspectRelease(request, release, files);
     if (checked.missing.length || checked.interrupted.length) throw new Error(`Incomplete uploads for ${tag}`);
     if (await taggedCommit(request, tag) !== sha) throw new Error(`Tag ${tag} changed during upload`);
-    // GitHub selects Latest by semantic version, including when an older platform build finishes later.
-    release = await request(`/releases/${release.id}`, { method: "PATCH", body: { draft: false, make_latest: "legacy" } });
+    // The shared publish lock covers the listing above through this write. A slower
+    // build or a retry may publish its own downloads but must never roll back the feed.
+    release = await request(`/releases/${release.id}`, { method: "PATCH", body: { draft: false, make_latest: newerPublished ? "false" : "true" } });
   } else if (missing.length) {
     throw new Error(`Published release ${tag} is missing ${missing.join(", ")}`);
   }

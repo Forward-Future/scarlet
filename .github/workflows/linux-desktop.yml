@@ -84,10 +84,13 @@ jobs:
           SCARLET_YOUTUBE_CLIENT_SECRET: ${{ secrets.SCARLET_YOUTUBE_CLIENT_SECRET }}
         run: pnpm --filter @scarlet/server build:sea -- --out "$PWD/apps/desktop/src-tauri/binaries/scarlet-engine-$TARGET"
 
-      - name: Build native runtimes
-        run: |
-          node apps/desktop/scripts/build-whisper.mjs
-          node apps/desktop/scripts/build-net.mjs
+      - name: Build bundled whisper.cpp runtime
+        run: node apps/desktop/scripts/build-whisper.mjs
+
+      - name: Build the linking helper
+        uses: ./.github/actions/build-net
+        with:
+          target: ${{ env.TARGET }}
 
       - name: Test the native shell
         working-directory: apps/desktop/src-tauri
@@ -95,14 +98,7 @@ jobs:
 
       # The public package updates from the stable release feed, as the Mac and Windows installers do.
       - name: Select the public app's update feed
-        run: |
-          node --input-type=commonjs -e '
-            const fs = require("node:fs");
-            const file = "./apps/desktop/src-tauri/tauri.conf.json";
-            const config = require(file);
-            config.plugins = { ...config.plugins, ...require("./apps/desktop/src-tauri/tauri.stable.conf.json").plugins };
-            fs.writeFileSync(file, JSON.stringify(config));
-          '
+        run: node .github/scripts/prepare-desktop-build.mjs
 
       - name: Build the Debian package
         run: pnpm --filter @scarlet/desktop exec tauri build --target "$TARGET" --bundles deb
