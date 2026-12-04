@@ -618,7 +618,7 @@ export function holdForRewording(ctx: Ctx, task: Task, on: boolean): Task {
 }
 
 /**
- * Start a queued request without waiting for the editor's calls on a dialogue pass. It is the editor's word that the
+ * Start a queued request without waiting for the editor's calls on a dialogue pass, or for files on their way. It is the editor's word that the
  * request can run beside those calls, so it takes its turn like any request no pass holds back: after what Scarlet is
  * on and what is ahead of it in line.
  */
@@ -627,9 +627,9 @@ export function startBeforeCalls(ctx: Ctx, user: User, task: Task): Task {
   if (task.startsBeforeCalls) return task;
   const saved = saveTask(ctx, { ...task, startsBeforeCalls: true });
   logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.started_early",
-    summary: `${user.name} started a waiting request before making their calls: ${quote(task.context.message ?? task.instruction, 120)}`,
+    summary: `${user.name} started a waiting request early: ${quote(task.context.message ?? task.instruction, 120)}`,
     data: { taskId: task.id, threadId: task.context.threadId } });
-  ctx.log(`[task] ${task.id} told to start without waiting for the editor's calls`);
+  ctx.log(`[task] ${task.id} told to start without waiting for the editor's calls or files on their way`);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   return saved;
 }

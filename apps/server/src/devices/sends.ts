@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FileSend, FileSendItem, FileSendPhase } from "@scarlet/shared";
 import { engineIsAlive } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
+import type { Announced } from "./arrivals.js";
 import { DeviceId, readReply } from "./transport.js";
 import { Id } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
@@ -56,6 +57,8 @@ export async function fileUpload(file: string, { name = basename(file), signal, 
 interface Item { source: string; importId: string; size: number; done?: boolean; error?: string }
 interface Saved { id: string; projectId: string; destination: string; paused: boolean; items: Item[] }
 interface Job extends Saved {
+  /** The other computer knows these are coming, so a request there waits for them. */
+  announced: boolean;
   controller: AbortController;
   bell: EventEmitter;
   running: boolean;
@@ -142,8 +145,30 @@ export class FileSends {
       ({ source, importId: randomUUID(), size: isLink(source) ? 0 : (await regularFile(source)).size })));
     const saved: Saved = { id: randomUUID(), projectId, destination, paused: false, items };
     this.db.prepare("INSERT INTO linked_sends(id,job,worker) VALUES(?,?,?)").run(saved.id, JSON.stringify(saved), process.pid);
-    this.adopt(saved);
+    // Told before the project opens there, so a request sent at once waits for them.
+    this.adopt(saved, await this.announce(saved));
     return { sends: this.list() };
+  }
+
+  /** What is still on its way to a project on `peer`, which asks: any engine's here, one that starts again included. */
+  goingTo(peer: string) {
+    return (this.db.prepare("SELECT job FROM linked_sends").all() as { job: string }[]).flatMap(row => {
+      const saved = JSON.parse(row.job) as Saved;
+      const job = this.jobs.get(saved.id);
+      const items = job?.items ?? saved.items;
+      if (saved.destination !== peer || (job && !job.running) || !items.some(i => !i.done && !i.error)) return [];
+      return [{ id: saved.id, sent: items.reduce((sum, i) => sum + (i.done ? i.size : 0), job?.current ?? 0), total: items.reduce((sum, i) => sum + i.size, 0) }];
+    });
+  }
+
+  private async announce({ id, projectId, destination, items }: Saved): Promise<boolean> {
+    const body: Announced = { id, projectId, total: items.reduce((sum, i) => sum + i.size, 0), imports: items.map(i => i.importId) };
+    try {
+      const reply = await this.links.request(destination, "/files-on-the-way", { ...jsonRequest(body), signal: AbortSignal.timeout(5_000) }, { skipOfflineMark: true });
+      await reply.body?.cancel();
+      // An older Scarlet there answers that it doesn't know this, and takes the files as before.
+      return true;
+    } catch { return false; }
   }
 
   pause(id: string, paused: boolean) {
@@ -178,10 +203,10 @@ export class FileSends {
   private save({ id, projectId, destination, paused, items }: Job) {
     this.db.prepare("UPDATE linked_sends SET job=? WHERE id=?").run(JSON.stringify({ id, projectId, destination, paused, items } satisfies Saved), id);
   }
-  private adopt(saved: Saved) {
+  private adopt(saved: Saved, announced = false) {
     const pending = saved.items.findIndex(i => !i.done);
     const at = pending >= 0 ? pending : Math.max(0, saved.items.length - 1);
-    const job: Job = { ...saved, controller: new AbortController(), bell: new EventEmitter(), running: false, waiting: false,
+    const job: Job = { ...saved, announced, controller: new AbortController(), bell: new EventEmitter(), running: false, waiting: false,
       at, phase: isLink(saved.items[at]?.source ?? "") ? "downloading" : "connecting",
       current: 0, lastChunkAt: 0, retries: 0, sample: { at: Date.now(), bytes: 0 } };
     this.jobs.set(job.id, job);
@@ -242,7 +267,7 @@ export class FileSends {
       if (job.items.every(i => i.done)) this.forget(job.id);
     } catch (error) {
       if (!signal.aborted) this.links.ctx.log("[devices] send: " + (error as Error).message);
-    } finally { job.running = false; }
+    } finally { job.running = false; job.announced = false; }
   }
 
   private async send(job: Job, item: Item) {
@@ -252,6 +277,7 @@ export class FileSends {
     const link = isLink(item.source);
     job.phase = link ? "downloading" : "connecting";
     job.lastChunkAt = 0;
+    job.announced ||= await this.announce(job);
     job.sample = { at: Date.now(), bytes: 0 };
     let refreshedRoute = false;
     try {

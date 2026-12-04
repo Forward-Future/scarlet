@@ -1,4 +1,5 @@
-import { isAsideTask, mapSpotAcrossTimelines, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { heldForFiles, isAsideTask, mapSpotAcrossTimelines, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { filesOnTheWay } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -151,6 +152,10 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       continue;
     }
     if (!isAsideTask({ kind: row.kind })) {
+      if (heldForFiles({ ...task, createdAt: task.createdAt ?? row.created_at }, filesOnTheWay(ctx, row.project_id)).length) {
+        logBlocked(row, "files_on_the_way");
+        continue;
+      }
       const queue = queues.get(row.project_id) ?? readQueue(row.project_id, row.editing_paused === 1);
       queues.set(row.project_id, queue);
       const candidate = queue.byId.get(row.id)!;

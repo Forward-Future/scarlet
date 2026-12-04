@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { isPublishedCall, makeStagedCutMapper, type Change, type MediaAsset, type Project, type Timeline } from "@scarlet/timeline";
-import { ScarletApiError, type Task, type ThreadEdit } from "@scarlet/shared";
+import { ScarletApiError, type FilesOnTheWay, type Task, type ThreadEdit } from "@scarlet/shared";
 import { appLog } from "../../lib/appLog";
 import { activeDevice, api, errorMessage, UNEXPLAINED } from "../../lib/client";
 import { deviceName } from "../../lib/deviceScope";
@@ -589,4 +589,24 @@ export function useRemoteWorkspaceSnapshot(args: {
     });
     return () => controller.abort();
   }, [deviceId, projectKey, frameKey]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+const NO_FILES: FilesOnTheWay[] = [];
+/** Files still on their way into the project from another computer, looked at while a request could be waiting for them (`on`). */
+export function useFilesOnTheWay(projectId: string, on: boolean): FilesOnTheWay[] {
+  const [files, setFiles] = useState(NO_FILES);
+  useEffect(() => {
+    if (!on) return;
+    let live = true, timer = 0;
+    const read = async () => {
+      // A computer with an older Scarlet doesn't know of any, and one out of reach keeps what it last said.
+      const next = await api.filesOnTheWay(projectId).then(r => r.files, e => e instanceof ScarletApiError && e.status === 404 ? NO_FILES : undefined);
+      if (!live) return;
+      if (next) setFiles(was => next.length || was.length ? next : was);
+      timer = window.setTimeout(read, 2000);
+    };
+    void read();
+    return () => { live = false; clearTimeout(timer); setFiles(NO_FILES); };
+  }, [projectId, on]);
+  return files;
 }

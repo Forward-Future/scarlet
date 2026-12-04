@@ -38,7 +38,7 @@ import type {
 } from "@scarlet/shared";
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript } from "@scarlet/timeline";
 import { adjustCut, adjustEdit, applyOps, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, ASPECT_PRESETS } from "@scarlet/timeline";
-import type { ActivityEntry, ApproveResponse, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
+import type { ActivityEntry, ApproveResponse, FilesOnTheWay, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
 import type { ScarletApi } from "../api";
 import { bootBackgroundActivity } from "./background";
 import { reviewCuts } from "./cutReview";
@@ -256,6 +256,9 @@ export class MockClient implements ScarletApi {
     return this.latency({ activity: list.slice(0, q.limit ?? 200) });
   }
   // --- media ----------------------------------------------------------------------
+  async filesOnTheWay(_projectId: string): Promise<{ files: FilesOnTheWay[] }> {
+    return { files: [] };
+  }
   async media(projectId: string): Promise<{ media: MediaAsset[] }> {
     this.requireAuth();
     return this.latency({ media: this.store.db.media[projectId] ?? [] });
