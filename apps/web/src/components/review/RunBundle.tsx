@@ -142,7 +142,7 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   const rerun = !!task.repeatAudit?.returns;
   // The sentence is written once: a request picked up after a pause or a restart keeps the one it opened with.
   const earlier = useProjectStore(useShallow(s => {
-    if (!task.resumeRootId || !attempts) return;
+    if (rerun || !task.resumeRootId || !attempts) return;
     const before = attempts.filter(t => t.id !== task.id && (t.resumeRootId ?? t.id) === task.resumeRootId);
     // Only the full history tells us whether an earlier attempt had an opening sentence.
     if (before.some(t => s.current?.taskEventScopes?.[t.id] !== "all")) return;
@@ -185,7 +185,8 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   // A run cut short, by Scarlet closing or restarting or by a pause, carries on under a new task. Until that attempt
   // makes its first call the line says so: the editor who just reopened Scarlet sees the edit wasn't started over.
   // A model that thinks before that call hasn't made it: "Thinking" doesn't take the words away.
-  const pickingUp = !!task.resumeRootId && !rerun && !voice && !events.some(e => e.type === "tool" && toolName(e) !== "task_log");
+  const pickingUp = !!task.resumeRootId && !rerun && !voice && !events.some(e =>
+    (e.type === "tool" && toolName(e) !== "task_log") || (e.type === "log" && e.data?.kind === "editor_progress" && e.data.stage));
   const words = transcripts ? `Transcribing the recordings · ${transcripts}`
     : pickingUp ? PICKING_UP
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);

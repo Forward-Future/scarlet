@@ -1,7 +1,7 @@
 import { ProgressStage, type TaskEvent } from "@scarlet/shared";
 import { readsPlain } from "./taskActivity";
 
-const plain = (text: string) => readsPlain(text) && !/[*#]|^[-•\d]+[.)]?\s/u.test(text);
+const plain = (text: string) => readsPlain(text) && !/\*\*|^(?:#{1,6}|[-*•]|\d+[.)])\s/u.test(text);
 const keyOf = (text: string) => text.trim().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").toLowerCase();
 
 /** One request, including its resumes. Only a posted result earns a check when the next stage starts.
@@ -30,6 +30,6 @@ export function requestStages(events: readonly TaskEvent[], earlier: readonly (r
 /** A stage update can repeat its heading or result. The ring still shows work is ongoing. */
 export function stageActivity(current: ProgressStage, words: string) {
   const key = keyOf(words);
-  if (!key || key === keyOf(current.stage) || key === keyOf(current.stageResult ?? "") || !readsPlain(words)) return;
+  if (!key || key === keyOf(current.stage) || key === keyOf(current.stageResult ?? "") || !plain(words)) return;
   return words;
 }

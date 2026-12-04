@@ -192,6 +192,40 @@ describe("the workspace and its column of edits", () => {
     expect(resumeEditing).toHaveBeenCalledExactlyOnceWith(PRJ);
   });
 
+  it("keeps results with their own open edit and shares its live step with the Working list", async () => {
+    const { db, data } = setupReview();
+    const task = { ...db.tasks.find(t => t.id === "task_running")!, instruction: "Join the two recordings." };
+    const other = { ...task, id: "captions", instruction: "Caption the interview." };
+    const progress = (stage: string, stageResult: string, text: string) =>
+      ({ type: "log" as const, text, data: { kind: "editor_progress", stage, stageResult } });
+    const sync = progress("Camera and screen", "Synced both pairs.", "Checking both cameras.");
+    const join = progress("At the cutoff", "Joined the recordings.", "Checking for repeated lines.");
+    const captions = progress("Guest names", "Added both names.", "Checking the spelling.");
+    useProjectStore.setState({ current: { ...data, tasks: [task, other], changes: [], notes: [],
+      taskEvents: { [task.id]: [sync], [other.id]: [captions] } } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const row = (id: string) => `.review-rail [data-run="${id}"] > button`;
+    const shown = () => container.querySelector("#conversation-panel .request-stages")!;
+    expect(shown()).toBeNull();
+    await click(row(task.id));
+    expect(shown().textContent).toContain(sync.text);
+    await act(async () => useProjectStore.getState().applyEvent({ type: "task.event", taskId: task.id, projectId: PRJ, event: join }));
+    expect(shown().textContent).toContain(sync.data.stageResult);
+    expect(shown().textContent).not.toContain(sync.text);
+    expect(shown().textContent).not.toContain(captions.data.stage);
+    expect(shown().querySelector("[role=status]")?.textContent).toBe(join.text);
+    await click('[aria-label="Back to Edits"]');
+    expect(container.querySelector(row(task.id))?.textContent).toContain(join.text);
+    await click(row(other.id));
+    expect(shown().textContent).toContain(captions.data.stage);
+    expect(shown().textContent).not.toContain(sync.data.stage);
+    await click('[aria-label="Back to Edits"]');
+    await click(row(task.id));
+    expect(shown().querySelectorAll("li")).toHaveLength(2);
+  });
+
   it("keeps one conversation in review until Done, restores drafts, and reopens it for a new answer", async () => {
     const { db, data } = setupReview();
     const oldHosts = useHostsStore.getState();

@@ -2190,6 +2190,16 @@ describe("task events", () => {
     expect(toolRefusal({ content: [{ type: "text", text: refused }, { type: "text", text: "The editor kept Cut 2 since your last save." }] }))
       .toEqual({ text: "Nothing was saved. Check the edge.", data: { result: { needsRevision: true } } });
   });
+  it("posts a request-specific stage and a short result alongside the live activity", async () => {
+    const progress = { stage: "At the cutoff", stageResult: "Joined the recordings where the first one cut off." };
+    const text = "Checking the switch to the second camera.";
+    await client.callTool({ name: "task_log", arguments: { ...progress, text } });
+    expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text, data: { kind: "editor_progress", ...progress } });
+    for (const invalid of [{ stage: "All the things I will do next" }, { stage: "Titles", stageResult: "x".repeat(121) }]) {
+      const result = await client.callTool({ name: "task_log", arguments: { ...invalid, text } });
+      expect(result.isError).toBe(true);
+    }
+  });
   it("posts plain progress text with explicit per-edit references", async () => {
     const edits = [{ phrase: "leveled the dialogue", changeId: "chg_sound", spot: 1 }];
     await client.callTool({ name: "task_log", arguments: { text: "I leveled the dialogue in the interview.", edits } });
