@@ -486,6 +486,65 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("reports returnFraming on timeline_propose and in dialogue_check_repeats when full-screen B-roll ends right before a camera zoom, and respects returnFramingUnder", async () => {
+    mock.state.project.media = [
+      ...mock.state.project.media,
+      { id: "g_full", kind: "graphic", name: "Full B-roll.mp4", path: "g_full.mp4", duration: 6, width: 1920, height: 1080, hasAudio: false, hasAlpha: false, graphic: { source: "graphics/g_full/index.html", fullFrame: true } },
+    ];
+    mock.state.timeline = {
+      ...mock.state.timeline,
+      version: "v_ret",
+      tracks: [
+        {
+          id: "v1", kind: "video", name: "Camera", muted: false, hidden: false,
+          clips: [
+            { id: "cam1", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 12.4, timelineIn: 0, volume: 1, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0 },
+            { id: "cam2", kind: "media", mediaId: "m1", sourceIn: 14, sourceOut: 24, timelineIn: 12.4, volume: 1, opacity: 1, enabled: true, speed: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0,
+              transform: { x: 0, y: 0, scale: 1.15, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } },
+          ],
+        },
+      ],
+    };
+    const audits: Array<{ pictures?: { findings: Array<{ kind: string; id: string }> } }> = [];
+    const prevExtra = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (req.method === "POST" && req.path.endsWith("/repeat-audit")) {
+        const body = req.body as { version: string; pictures?: { findings: Array<{ kind: string; id: string }> } };
+        audits.push(body);
+        return reply(res, { version: body.version, heard: 0, staged: 0, remaining: body.pictures?.findings.length ?? 0, repeats: [], pictures: body.pictures?.findings });
+      }
+      return prevExtra ? prevExtra(req, res) : false;
+    };
+    const c = await connect({ taskId: "tsk_ret" });
+    try {
+      await ok(c, "timeline_get");
+      const res = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        intent: "requested",
+        ops: [
+          { op: "addTrack", track: { id: "v2", kind: "video", name: "B-roll", clips: [] } },
+          { op: "addClip", trackId: "v2", clip: { id: "b1", kind: "media", mediaId: "g_full", sourceIn: 0, sourceOut: 6, timelineIn: 4, volume: 0 } },
+        ],
+        description: "Added full-screen B-roll",
+        reason: "Illustrates the point.",
+      })).split("\n")[0]!);
+      expect(res.returnFraming).toEqual([{
+        from: 10, to: 12.4, seconds: 2.4, change: "framingCut",
+        overlay: "b1", shows: "cam1", mediaId: "m1", afterClip: "cam2",
+        fromZoom: 1, toZoom: 1.15,
+      }]);
+      expect(res.returnFramingNext).toContain("land already in the target framing");
+
+      // Closing picture check lists returnFraming by default, and returnFramingUnder: 0 disables it.
+      await ok(c, "dialogue_check_repeats", { version: res.toVersion });
+      expect(audits.at(-1)?.pictures?.findings).toContainEqual(expect.objectContaining({ kind: "returnFraming", id: "picture-return:m1@10.0" }));
+      await ok(c, "dialogue_check_repeats", { version: res.toVersion, returnFramingUnder: 0 });
+      expect(audits.at(-1)?.pictures?.findings.filter(f => f.kind === "returnFraming")).toEqual([]);
+    } finally {
+      mock.state.extra = prevExtra;
+      await c.close();
+    }
+  });
+
   it("moves a picture laid over the edit onto the cut beside it when it would flash for a tenth of a second or less", async () => {
     const c = await connect();
     try {

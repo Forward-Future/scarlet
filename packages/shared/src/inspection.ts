@@ -152,9 +152,10 @@ export interface RepeatAuditResult {
   /** Why some joins, or all of them, weren't read back. */
   readBackUnread?: string;
   /**
-   * What the picture does that the pass has neither changed nor kept: a brief picture, a recording off picture while
-   * it still shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an
-   * inset, text too small to read, visible video player controls, or a blank/loading screen. They count in `remaining`.
+   * What the picture does that the pass has neither changed nor kept: a brief picture, a camera framing shift or jump
+   * cut right after returning from full-screen B-roll or a full-screen graphic, a recording off picture while it still
+   * shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an inset,
+   * text too small to read, visible video player controls, or a blank/loading screen. They count in `remaining`.
    */
   pictures?: PictureCheckFinding[];
   /**
@@ -173,10 +174,17 @@ export interface RepeatAuditResult {
  */
 export const SMALL_TEXT_PERCENT = 2.5;
 
+/**
+ * Seconds after a full-screen overlay or B-roll ends within which a framing or zoom change on the revealed picture is
+ * listed by the save report and closing check (`returnFraming`) when no other bar is given. Matches what the shipped
+ * punch-in skill says.
+ */
+export const RETURN_FRAMING_SECONDS = 3;
+
 /** A picture finding the closing check lists, read by Scarlet's MCP server on the version checked. */
 export const PictureCheckFinding = z.object({
   id: z.string().min(1),
-  kind: z.enum(["brief", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
+  kind: z.enum(["brief", "returnFraming", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
   from: z.number().finite(), to: z.number().finite(),
 }).passthrough();
 export type PictureCheckFinding = z.infer<typeof PictureCheckFinding>;

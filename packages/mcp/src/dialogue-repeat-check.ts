@@ -8,6 +8,7 @@ import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import { pictureFindings } from "./picture-check.js";
 import type { PerceptionApi, ProposePipeline } from "./propose-pipeline.js";
+import { returnFramings } from "./return-framing.js";
 import { syncSummary, timelineSync, type PairSync } from "./timeline-sync.js";
 import { syncRate } from "./audio-sync.js";
 
@@ -64,15 +65,16 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("the sync check", undefined));
   }
 
-  // The silence, piece and text-size bars the model last asked the check for: the checks Scarlet runs after a save count by them too.
-  let silencesAsked: number | undefined, piecesAsked: number | undefined, smallTextAsked: number | undefined;
+  // The silence, piece, text-size and return-framing bars the model last asked the check for: the checks Scarlet runs after a save count by them too.
+  let silencesAsked: number | undefined, piecesAsked: number | undefined, smallTextAsked: number | undefined, returnFramingAsked: number | undefined;
   /**
-   * What the picture does on a version, for the closing check: brief pictures, off-picture stretches, glides across
-   * screen changes, clipped text, content under an inset, small unreadable text, and blank/loading screens.
+   * What the picture does on a version, for the closing check: brief pictures, quick framing shifts or jump cuts after
+   * returning from full-screen overlays, off-picture stretches, glides across screen changes, clipped text, content
+   * under an inset, small unreadable text, and blank/loading screens.
    */
   const pictureChecks = new Map<string, Promise<{ version: string; findings: ReturnType<typeof pictureFindings>; unread?: string[] } | undefined>>();
-  function checkPictures(version: string, smallTextUnder?: number) {
-    const key = `${version}@${smallTextUnder ?? ""}`;
+  function checkPictures(version: string, smallTextUnder?: number, returnFramingUnder?: number) {
+    const key = `${version}@${smallTextUnder ?? ""}@${returnFramingUnder ?? ""}`;
     let job = pictureChecks.get(key);
     if (!job) {
       job = (async () => {
@@ -80,8 +82,9 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
         const [framed, cuts] = await Promise.all([framedOn(null, tl, smallTextUnder),
           getPerception().cutsOn(tl, project, { wait: 0 }).catch(without("where the recordings cut", undefined))]);
         const brief = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts);
+        const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: brief });
         const unread = [...new Set([...framed.unread, ...cuts?.unread ?? []])];
-        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words), ...(unread.length && { unread }) };
+        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns), ...(unread.length && { unread }) };
       })();
       // "head" names a different version after each save: only a named one is kept, and only an answer, so a read
       // that failed or had unread screen perception is made again at the next check.
@@ -93,14 +96,15 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     return job.catch(without("what the picture does", undefined));
   }
 
-  async function checkRepeats(version: string, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number) {
+  async function checkRepeats(version: string, keep?: Array<{ id: string; reason: string }>, offset?: number, asked?: number, piecesUnderAsked?: number, smallTextUnderAsked?: number, returnFramingUnderAsked?: number) {
     if (asked !== undefined) silencesAsked = asked;
     if (piecesUnderAsked !== undefined) piecesAsked = piecesUnderAsked;
     if (smallTextUnderAsked !== undefined) smallTextAsked = smallTextUnderAsked;
-    const silencesFrom = silencesAsked, piecesUnder = piecesAsked, smallTextUnder = smallTextAsked;
+    if (returnFramingUnderAsked !== undefined) returnFramingAsked = returnFramingUnderAsked;
+    const silencesFrom = silencesAsked, piecesUnder = piecesAsked, smallTextUnder = smallTextAsked, returnFramingUnder = returnFramingAsked;
     if (!taskId) throw new Error("Check repeated dialogue from an editing task.");
     // The check reads the edit as it is now unless it keeps something heard on the version named: the picture too.
-    const pictures = await checkPictures(keep?.length ? version : "head", smallTextUnder);
+    const pictures = await checkPictures(keep?.length ? version : "head", smallTextUnder, returnFramingUnder);
     const found = await client.checkDialogueRepeats(projectId, taskId, { version: !keep?.length && pictures ? pictures.version : version,
       keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) });
     const sync = offset ? undefined : await checkSync(found.version);
