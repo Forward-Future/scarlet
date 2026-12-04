@@ -8275,6 +8275,46 @@ const openCutThenRevise = async () => {
   return { ...spies, lands, was: working.version };
 };
 
+it("keeps an open cut's timeline and the editor's zoom as they were when another request's save lands, until its new earlier version is in", async () => {
+  const { play } = await openCutThenRevise();
+  const zoomed = async () => { await act(async () => { await new Promise(done => setTimeout(done, 400)); }); };
+  const zoom = () => container.querySelector(".timeline-zoom-level")!.textContent;
+  const band = () => container.querySelector(".simple-timeline-band")?.getAttribute("style");
+  await zoomed();
+  await click(container.querySelector('[aria-label="Zoom in"]')!);
+  await zoomed();
+  const panel = container.querySelector(".timeline-panel"), was = zoom(), cutBand = band();
+  expect(panel).not.toBeNull();
+  expect(cutBand).toBeTruthy();
+  // Another request's edit is saved. The engine lays the open cut's earlier version on the latest video, which is a new
+  // version of it, and the window has yet to read that one.
+  const { timeline: before } = await api.timeline(data.id, "v_before");
+  let arrives!: () => void;
+  const read = new Promise<void>(done => { arrives = done; });
+  const others = vi.mocked(api.timeline).getMockImplementation()!;
+  vi.mocked(api.timeline).mockImplementation(async (id, version, signal) => {
+    if (version !== "v_before_latest") return others(id, version, signal);
+    await read;
+    return { timeline: { ...before, version } };
+  });
+  vi.mocked(api.threadEdits).mockImplementation(async () => ({ version: useProjectStore.getState().current!.project.head!, edits: [
+    { changeId: "chg_approved_2", spot: 0, label: "Keep the image test", range: { start: 8.5, end: 11.5 }, at: 10,
+      beforeCut: { version: "v_before_latest", removed: { start: 10, end: 12.4 } }, previous: [] }] }));
+  await headMoves("ver_another");
+  await act(async () => {});
+  await act(async () => {});
+  expect(vi.mocked(api.timeline).mock.calls.some(call => call[1] === "v_before_latest")).toBe(true);
+  // The cut stays on screen on the version it was on: the timeline isn't built for the video without it, and back.
+  expect(container.querySelector(".timeline-panel")).toBe(panel);
+  expect(band()).toBe(cutBand);
+  await act(async () => arrives());
+  await act(async () => {});
+  await zoomed();
+  expect(band()).toBe(cutBand);
+  expect(zoom()).toBe(was);
+  expect(play).not.toHaveBeenCalled();
+});
+
 it("takes up an open cut as it was when its revision lands, and doesn't play it again", async () => {
   const { audition, play, lands, was } = await openCutThenRevise();
   // The revised cut takes out less, on the version the edit was on before the revision. Both take a moment to arrive.

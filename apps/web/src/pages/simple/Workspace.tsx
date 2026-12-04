@@ -84,6 +84,7 @@ import { useCallListen } from "./useCallListen";
 import { nextQuestionQueue, sameWaitingQuestion, type QuestionQueueState } from "./questionQueue";
 import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall, type ThreadEditOf } from "./useAppliedCut";
+import { useSteadyCut } from "./useSteadyCut";
 import { useCutAdjust } from "./useCutAdjust";
 import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useRemoteWorkspaceSnapshot, useEscapeCloses, useUndoShortcut } from "./workspaceHooks";
 import "../../simple.css";
@@ -1335,12 +1336,14 @@ export function Workspace() {
       return (rail.info(thread.id)?.edits ?? []).map(edit => ({ thread, edit }));
     });
   }, [gapsShown, ordered, rail, railVersion, backgroundReview, head]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openBase = useMemo(() => reviewingEdit && viewBaseOf(reviewingEdit, focusThread, threadEdits), [reviewingEdit, focusThread, threadEdits, head]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { edit: cutEdit, edits: cutEdits } = useSteadyCut(current.id, reviewingEdit, threadEdits, openBase, timeline);
   const {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration, beforeCacheUrl,
     cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt, afterDuration,
     otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
-  } = useAppliedCut({ current, reviewingEdit, focusThread, threadTimeline, threadEdits, head, timeline, fps, cutSide, setCutSide,
+  } = useAppliedCut({ current, reviewingEdit: cutEdit, focusThread, threadTimeline, threadEdits: cutEdits, head, timeline, fps, cutSide, setCutSide,
     preparedCandidates, afterOf, editPlaybackKey, viewBaseOf, quietOpen, stagedCalls, everyEdit });
   // The player for After: the version with the join in its media, once it's known how it plays.
   const joinedListen = appliedCut ? appliedJoined : callView ? viewJoined : listenJoined;
@@ -1911,10 +1914,10 @@ export function Workspace() {
     };
     const addEdit = (edit: ThreadEdit, thread: Thread | undefined, edits: ThreadEdit[]) => {
       if (!edit.beforeCut || !thread) return;
-      const base = edit === reviewingEdit ? cutBase : viewBaseOf(edit, thread, edits);
+      const base = edit === cutEdit ? cutBase : viewBaseOf(edit, thread, edits);
       const target = editToPrepare(edit, cutChange(edit, thread.changes), edits, afterOf, base);
       if (!target) return;
-      if (edit === reviewingEdit) {
+      if (edit === cutEdit) {
         if (!beforeTimeline || !appliedCut || (appliedSide === "after" && afterSource && !afterTimeline)) return;
         // The card has already placed it, on its earlier version or its own.
         target.before = beforeTimeline;
@@ -1955,7 +1958,7 @@ export function Workspace() {
     beforeTimeline, afterTimeline, appliedSide, madeBy, callTimeline, needsSingleCut, single.preview, listening?.side, versionAfter, savedAfter.timeline, !!preparedCall]); // eslint-disable-line react-hooks/exhaustive-deps
   const openVersion = versionBefore ?? head;
   const openCut = !activeReview ? undefined : beforeCut ?? (openCall && openVersion && heard ? { version: openVersion, removed: heard } : undefined);
-  const openPlaybackKey = reviewingEdit ? editPlaybackKey(reviewingEdit, appliedAfterVersion, cutBase)
+  const openPlaybackKey = cutEdit ? editPlaybackKey(cutEdit, appliedAfterVersion, cutBase)
     : listening && beforeVersion ? callPlaybackKey(listening.index, beforeVersion) : undefined;
   const nextCutPlayback = usePrepareReviewCuts(shownProject, current.renderSettingsRevision, reviewQueue, draftCache, preparedCandidates,
     openCut && { ...openCut, key: openPlaybackKey });
@@ -3710,7 +3713,7 @@ export function Workspace() {
   const adjustName = rejectTarget ? cutName(rejectTarget) ?? targetName(rejectTarget) : openCall && pass ? cutName({ changeId: pass.id, cutIndex: openCall.index }) : undefined;
   const cutAdjust = useCutAdjust({
     projectId: current.id, branch: activeBranch, branchId: current.project.branchId, head, timeline, media, fps,
-    focusThread, shownChange: threadTimeline.originalChange ?? shownChange, reviewingEdit: editSentBack ? undefined : reviewingEdit,
+    focusThread, shownChange: threadTimeline.originalChange ?? shownChange, reviewingEdit: editSentBack ? undefined : cutEdit,
     selectedMoment: !!threadTimeline.selectedMoment || (!!openContinuousBroll && openContinuousBroll.members.length > 1), hasReviewRange: !!reviewRange, singleEdit: threadTimeline.single, leaving: threadTimeline.leaving,
     cutKey, appliedCut: afterFallback ? undefined : appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide,
     onEngineLeave: asked => asked ? beginEngineReject() : cancelEngineReject(),

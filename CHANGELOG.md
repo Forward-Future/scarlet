@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- While a cut is open, the timeline no longer jumps away and back, or loses your zoom, each time Scarlet saves another edit or you move the cut’s edge.
+- The timeline’s pictures no longer go blank by themselves a little after you open a project.
 - The spinning ring on a row in Working keeps turning after you fold and reopen Working or come back from Notes mode. Before, it could sit still while Scarlet was still revising.
 - Web pages Scarlet captures for B-roll are now 8K (7680 × 4320): laid out like a regular 1080p desktop but four times as sharp, so words stay crisp when the edit zooms or crops into them. A whole long page is drawn as sharp as one picture allows.
 - A message waiting its turn says what it starts after on one short line; rest the pointer on it to see why.
