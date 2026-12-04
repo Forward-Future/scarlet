@@ -136,6 +136,7 @@ const FEATURES = [
   ["POST", "/projects/:id/learnings/:learningId/decline", "learning.decline"],
 
   ["POST", "/kits/import", "kit.import"],
+  ["POST", "/kits/history/:id/undo", "kit.import_undo"],
   ["POST", "/style-guides", "style_guide.create"],
   ["POST", "/style-guides/from-graphic", "style_guide.from_graphic"],
   ["POST", "/style-guides/import-file", "style_guide.import_file"],
