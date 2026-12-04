@@ -7480,7 +7480,8 @@ it("files a completed thread separately from its applied edits and rejects stale
     changes: ctx.repos.changes.select("project_id = ?", [project.id]), tasks: ctx.repos.tasks.select("project_id = ?", [project.id]), notes: [],
   }).find(t => t.id === task.id)!;
   const post = (done: boolean, revision: string) => api("POST", target + "/disposition", { done, revision });
-  const named = [{ label: "opening shot", range: { start: 8, end: 10 } }, { label: "first caption", range: { start: 8, end: 9 } }];
+  // Two edits in separate moments: one save's edits over the same moment are one edit (`mergeSameMomentEdits`).
+  const named = [{ label: "opening shot", range: { start: 8, end: 10 } }, { label: "first caption", range: { start: 10.5, end: 11.5 } }];
   const change = (await (await api("POST", projectsPath() + "/changes?summary=true", { taskId: task.id, intent: "requested",
     description: "Adjust opening shot and first caption", timelineEdits: named, skipRender: true,
     ops: [{ op: "updateClip", clipId: base.tracks[0]!.clips[0]!.id, patch: { opacity: 0.8 } }] })).json()).change;

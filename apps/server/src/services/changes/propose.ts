@@ -38,6 +38,7 @@ import { editsDialogue, FINISHED_TASK } from "../tasks.js";
 import { branchHead, ensureBranchHead, resolveBranchHeader } from "../branches.js";
 import { resolveTimeline, storeValidatedVersion } from "../timeline.js";
 import { anchorOriginal, authorFor, editorAskedSince, putAway, saveChange, threadOf } from "./common.js";
+import { mergeSameMomentEdits } from "./sameMoment.js";
 import { fadeJoins, proposalJoins } from "./joinCrossfades.js";
 import { alternativeAlreadyChosen, approveChange, rejectChange } from "./lifecycle.js";
 import { fillTodo } from "./todoFill.js";
@@ -406,6 +407,12 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
       throw badRequest("spanning_edit_range", `${spanning.slice(0, 4).join("; ")}${spanning.length > 4 ? `; and ${spanning.length - 4} more` : ""}. ` +
         "List each edit at a separate time range as its own entry in timelineEdits with its exact playback range; only edits that act on the same time range share one.");
     }
+    // One moment, one edit: edits this save makes over the same stretch are one row, so the editor hears it once
+    // (`mergeSameMomentEdits`). A to-do stays the editor's own row. The model's save result says so (`sameMoment` in
+    // packages/mcp/src/propose-pipeline.ts).
+    const todoTimes = (body.ops ?? []).flatMap(op => op.op === "addMarker" && op.marker.kind === "todo" ? [op.marker.time] : []);
+    const merged = mergeSameMomentEdits(body.timelineEdits, edit => todoTimes.some(time => Math.abs(time - edit.range.start) < 1e-3));
+    if (merged.length < body.timelineEdits.length) body = { ...body, timelineEdits: merged };
   }
   const threadId = sourceTask ? threadOf(sourceTask) : changeId;
   const replacements = new Set<string>();

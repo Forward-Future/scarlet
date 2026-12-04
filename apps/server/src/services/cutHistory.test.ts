@@ -565,3 +565,47 @@ it("collapses whole-video SFX removal sweeps into one edit on save and reverts l
   const sfxAfter = ctx.repos.versions.get(project.id, restored.head!)!.timeline.tracks.find(t => t.id === "a_sfx")!.clips.map(c => c.id);
   expect(sfxAfter).toEqual(["sfx_1", "sfx_2", "sfx_3", "sfx_wipe"]);
 });
+
+it("saves a save's edits over the same moment as one edit, keeps flagged and separate ones apart, and rejects the joined one whole", async () => {
+  const { proposeChange } = await import("./changes.js");
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov", duration: 60 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "fx", name: "whoosh.wav", kind: "audio", path: "fx.wav", duration: 10 }, "ready");
+  const base = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]);
+  const sound = (id: string, timelineIn: number, length: number) => ({ id, kind: "media" as const, mediaId: "fx", timelineIn, sourceIn: 0, sourceOut: length,
+    speed: 1, opacity: 1, volume: 1, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true });
+  base.tracks.push({ id: "a_fx", kind: "audio", name: "FX", muted: false, hidden: false, clips: [sound("music", 10, 4), sound("hit", 40, 2)] });
+  base.tracks.push({ id: "a_fx2", kind: "audio", name: "FX 2", muted: false, hidden: false, clips: [sound("whoosh", 11, 2), sound("swell", 13, 4)] });
+  const first = storeVersion(ctx, project.id, base, { parent: null });
+  ctx.repos.projects.update(project.id, { head: first.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const volume = (clipId: string, value: number) => ({ op: "updateClip" as const, clipId, patch: { volume: value } });
+
+  const saved = proposeChange(ctx, user, project.id, {
+    fromVersion: first.version,
+    description: "Balanced the sound effects",
+    autoApprove: true,
+    ops: [volume("music", 0.5), volume("whoosh", 0.4), volume("hit", 0.6), volume("swell", 0.3)],
+    timelineEdits: [
+      { label: "Lower the music", range: { start: 10, end: 14 }, reason: "The music covered the words.", summary: "Music sits under the voice." },
+      { label: "Quieter whoosh", range: { start: 11, end: 13 }, reason: "The whoosh was too loud" },
+      { label: "Softer hit", range: { start: 40, end: 42 }, reason: "The hit was harsh." },
+      { label: "Quieter swell", range: { start: 13, end: 17 }, reason: "The swell may now be too quiet.", check: "Listen to the swell" },
+    ],
+  });
+  expect(saved.change.timelineEdits).toEqual([
+    { label: "Lower the music + Quieter whoosh", range: { start: 10, end: 14 },
+      summary: "Music sits under the voice.", reason: "The music covered the words. The whoosh was too loud." },
+    { label: "Softer hit", range: { start: 40, end: 42 }, reason: "The hit was harsh." },
+    { label: "Quieter swell", range: { start: 13, end: 17 }, reason: "The swell may now be too quiet.", check: "Listen to the swell" },
+  ]);
+
+  // Rejecting the joined edit puts back both of its parts and leaves the others as they are.
+  const head = ctx.repos.projects.get(project.id)!.head!;
+  const { project: after } = rejectEdits(ctx, user, project.id, saved.change.threadId,
+    [{ changeId: saved.change.id, spot: 0, label: "Lower the music + Quieter whoosh", range: { start: 10, end: 14 } }], head, branch);
+  const volumes = Object.fromEntries(ctx.repos.versions.get(project.id, after.head!)!.timeline.tracks
+    .flatMap(t => t.clips).filter(c => c.id !== undefined && ["music", "whoosh", "hit", "swell"].includes(c.id)).map(c => [c.id, (c as { volume: number }).volume]));
+  expect(volumes).toEqual({ music: 1, whoosh: 1, hit: 0.6, swell: 0.3 });
+});
