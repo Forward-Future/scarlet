@@ -133,3 +133,8 @@ it("names project media assets the editor dragged into the message with their me
   expect(prompt).toContain(`- Project media referenced by the editor: "broll-office.mov" (video, 14.2 s), mediaId med_clip`);
   expect(prompt).toContain(`- Project media referenced by the editor: "brand-logo.png" (image, 1024×512), mediaId med_logo`);
 });
+
+it("states in the editing contract that graphics ending at or right before a cut survive at full presence up to the cut", () => {
+  const prompt = buildSystemPrompt({ project: { project, timeline: null }, task, skills: [] });
+  expect(prompt).toContain("When a graphic ends at or right before a cut, hold it at full presence right up to the cut so the cut takes it off");
+});

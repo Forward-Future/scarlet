@@ -162,7 +162,7 @@ export const MediaAsset = z.object({
     fullFrame: z.boolean().optional(),
     /** True when a full-frame graphic starts transparent (e.g. CSS fade-in), revealing what sits beneath at source 0. */
     fadesIn: z.boolean().optional(),
-    /** True when a full-frame graphic ends transparent (e.g. CSS fade-out), revealing what sits beneath at its end. */
+    /** True when a graphic ends transparent or faded out (e.g. CSS/JS exit animation), revealing what sits beneath at its end. */
     fadesOut: z.boolean().optional(),
     /** Saved style guide and graphic entry id when instantiated from a style-guide HTML template. */
     styleGuideId: Id.optional(),

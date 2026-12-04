@@ -900,6 +900,8 @@ export interface GraphicCoverage {
   box: { left: number; top: number; right: number; bottom: number } | null;
   /** Fraction (0..1) of the frame whose pixels are effectively opaque (alpha >= 220), present when drawn. */
   opaqueShare?: number;
+  /** Mean alpha across the frame (0..1), present when drawn; catches fade-outs on semi-transparent overlays too. */
+  alphaShare?: number;
 }
 
 /** The box each sampled moment of a graphic covers, measured from its alpha at a quarter of its size. */
@@ -912,10 +914,11 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
       ...FFMPEG_BASE_ARGS, ...(time !== undefined ? ["-ss", fnum(time)] : []), "-i", file, "-frames:v", "1",
       "-vf", `format=rgba,alphaextract,scale=${w}:${h}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1",
     ], { signal: opts.signal });
-    let left = w, right = -1, top = h, bottom = -1, opaque = 0;
+    let left = w, right = -1, top = h, bottom = -1, opaque = 0, alphaSum = 0;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const a = stdout[y * w + x] ?? 0;
       if (a <= 2) continue;
+      alphaSum += a;
       if (a >= 220) opaque++;
       if (x < left) left = x;
       if (x > right) right = x;
@@ -924,7 +927,11 @@ export async function graphicCoverage(file: string, times: number[], size: { wid
     }
     return right < 0
       ? { box: null }
-      : { box: { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) }, opaqueShare: round(opaque / (w * h)) };
+      : {
+          box: { left: round(left / w), top: round(top / h), right: round((right + 1) / w), bottom: round((bottom + 1) / h) },
+          opaqueShare: round(opaque / (w * h)),
+          alphaShare: Math.round((alphaSum / (255 * w * h)) * 10000) / 10000,
+        };
   };
   if (still) {
     const once = await measure();

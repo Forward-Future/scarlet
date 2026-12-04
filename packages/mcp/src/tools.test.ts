@@ -545,6 +545,51 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("reports a graphic that fades out right before a jump cut and clears the warning once videoFadeOut is removed", async () => {
+    mock.state.project.media = [
+      ...mock.state.project.media,
+      { id: "lt1", kind: "graphic", name: "Lower third.mov", path: "lt1.mov", duration: 5, width: 1920, height: 1080, hasAudio: false, hasAlpha: true, graphic: { source: "graphics/lt1/index.html" } },
+    ];
+    let saves = 0;
+    const others = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
+      const body = req.body as { ops: Parameters<typeof applyOps>[1]; description: string; timelineEdits?: unknown };
+      const after = { ...applyOps(mock.state.timeline!, body.ops), version: `gfx${++saves}` };
+      mock.state.timeline = after;
+      return reply(res, { change: { id: `chg_gfx${saves}`, projectId: "prj_test", fromVersion: "cut", toVersion: after.version, description: body.description,
+        author: { type: "agent", name: "mock" }, noteIds: [], ranges: [], state: "approved", renders: [], timelineEdits: body.timelineEdits }, timeline: after });
+    };
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      // Put a same-framing jump cut on v3 (covering v1/v2) at t = 10 and a fading lower third on v4 ending at t = 10.
+      const first = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [
+          { op: "addTrack", track: { id: "v3", kind: "video", name: "Full camera", clips: [] } },
+          { op: "addTrack", track: { id: "v4", kind: "video", name: "Graphics", clips: [] } },
+          { op: "addClip", trackId: "v3", clip: { id: "cam_a", kind: "media", mediaId: "m1", sourceIn: 0, sourceOut: 10, timelineIn: 0, volume: 0 } },
+          { op: "addClip", trackId: "v3", clip: { id: "cam_b", kind: "media", mediaId: "m1", sourceIn: 18, sourceOut: 30, timelineIn: 10, volume: 0 } },
+          { op: "addClip", trackId: "v4", clip: { id: "gfx_lt", kind: "media", mediaId: "lt1", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3, volume: 0 } },
+        ],
+        description: "Added lower third before jump cut",
+        reason: "Names the topic.",
+      })).split("\n")[0]!);
+      expect(first.graphicEndsBeforeCut).toEqual([
+        { clip: "gfx_lt", mediaId: "lt1", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
+      ]);
+      expect(first.graphicEndsBeforeCutNext).toContain("survive at full presence right up to the cut");
+
+      const fixed = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [{ op: "updateClip", clipId: "gfx_lt", patch: { videoFadeOut: 0 } }],
+        description: "Let lower third hold to the cut",
+        reason: "Survives cleanly until the jump cut.",
+      })).split("\n")[0]!);
+      expect(fixed.graphicEndsBeforeCut).toBeUndefined();
+      expect(fixed.graphicEndsBeforeCutNext).toBeUndefined();
+    } finally { await c.close(); }
+  });
+
   it("moves a picture laid over the edit onto the cut beside it when it would flash for a tenth of a second or less", async () => {
     const c = await connect();
     try {

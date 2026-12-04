@@ -28,6 +28,8 @@ interface EditorialCardPageOptions {
   /** Highlight sweep timing window in seconds (completes by 1.45s so static previews show it fully swept). */
   highlightStart?: number;
   highlightEnd?: number;
+  /** Optional exit animation duration in seconds; 0 by default so the graphic survives at full presence until the cut. */
+  exitDuration?: number;
 }
 
 function escapeHtml(text: string): string {
@@ -78,6 +80,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const centerY = Boolean(opts.centerY);
   const hlStart = opts.highlightStart ?? 0.72;
   const hlEnd = opts.highlightEnd ?? 1.42;
+  const exitDuration = opts.exitDuration ?? 0;
   const opaque = opts.backdrop?.mode === "full";
   const backdropMode = opts.backdrop?.mode ?? "none";
 
@@ -510,6 +513,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const CENTER_Y = ${centerY};
   const HL_START = ${hlStart};
   const HL_END = ${hlEnd};
+  const EXIT_DUR = ${exitDuration};
 
   const backdrop = document.getElementById("ff-backdrop");
   const card = document.getElementById("ff-card");
@@ -551,11 +555,10 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 
   window.scarletSeek = function(seconds) {
     const t = Math.max(0, Number(seconds) || 0);
-    const exitDur = 0.30;
-    const exitStart = Math.max(0.9, DURATION - exitDur);
-    const exitP = t > exitStart ? easeInCubic((t - exitStart) / exitDur) : 0;
+    const exitStart = Math.max(0.9, DURATION - EXIT_DUR);
+    const exitP = EXIT_DUR > 0 && t > exitStart ? easeInCubic((t - exitStart) / EXIT_DUR) : 0;
 
-    // 1. Backdrop entrance / exit + continuous seamless slow horizontal ticker scroll
+    // 1. Backdrop entrance + continuous seamless slow horizontal ticker scroll (holds to the cut unless EXIT_DUR > 0)
     if (backdrop) {
       if (BACKDROP_MODE === "rail-right") {
         const bgIn = easeOutCubic(t / 0.34);
@@ -579,7 +582,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
       }
     }
 
-    // 2. Crisp Forward Future card entrance, subtle continuous life, and exit
+    // 2. Crisp Forward Future card entrance and subtle continuous life (holds to the cut unless EXIT_DUR > 0)
     const cardDelay = BACKDROP_MODE === "none" ? 0 : 0.08;
     const cardIn = easeOutCubic((t - cardDelay) / 0.34);
     const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));

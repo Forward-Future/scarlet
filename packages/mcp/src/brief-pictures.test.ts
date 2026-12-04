@@ -9,7 +9,10 @@ import {
   cutShareOf,
   edgesOntoRecordingCuts,
   flashesOntoCuts,
+  GRAPHIC_ENDS_BEFORE_CUT_NEXT,
+  graphicEndsBeforeCut,
   newBriefPictures,
+  newGraphicEndsBeforeCut,
   type RecordingCut,
 } from "./brief-pictures.js";
 
@@ -385,6 +388,191 @@ describe("briefPictures across full-screen graphics and fades over A-roll", () =
     expect(flashesOntoCuts(overAroll([]), base, gfxMedia, hd, () => true).met).toEqual([]);
     expect(newBriefPictures(base, withSecond, gfxMedia, hd)).toEqual([
       { from: 20, to: 20, seconds: 0, shows: ["aroll"], before: ["gfx3"], after: ["gfx4"], throughFade: true },
+    ]);
+  });
+});
+
+describe("graphicEndsBeforeCut", () => {
+  const hd = { width: 1920, height: 1080 };
+  const gfxMedia = [
+    { id: "camera", kind: "video", width: 1920, height: 1080, hasAlpha: false },
+    { id: "screen", kind: "video", width: 1920, height: 1080, hasAlpha: false },
+    { id: "broll", kind: "video", width: 1920, height: 1080, hasAlpha: false },
+    { id: "lt", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/lt/index.html" } },
+    { id: "lt_fade", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: true, graphic: { source: "graphics/lt_fade/index.html", fadesOut: true } },
+    { id: "card", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: false, graphic: { source: "graphics/card/index.html", fullFrame: true } },
+    { id: "card_fade", kind: "graphic", width: 1920, height: 1080, duration: 5, hasAlpha: false, graphic: { source: "graphics/card_fade/index.html", fullFrame: true, fadesOut: true } },
+    { id: "wipe", kind: "graphic", width: 1920, height: 1080, duration: 0.8, hasAlpha: true, graphic: { source: "graphics/wipe/index.html", fadesOut: true } },
+    { id: "badge", kind: "image", width: 400, height: 400, hasAlpha: false },
+  ] as MediaAsset[];
+
+  /** Two A-cam clips with a same-framing jump cut at t = 10 (source jumps 10 -> 18). */
+  const withJumpCut = (ops: object[], secondTransform?: object): Timeline => applyOps(emptyTimeline("p"), [
+    { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+    { op: "addClip", trackId: "v1", clip: { id: "cam1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+    { op: "addClip", trackId: "v1", clip: { id: "cam2", kind: "media", mediaId: "camera", sourceIn: 18, sourceOut: 28, timelineIn: 10, ...(secondTransform && { transform: secondTransform }) } },
+    ...ops,
+  ] as never);
+
+  it("flags a transparent overlay or full-screen graphic that fades out right at or before a same-framing jump cut", () => {
+    const clipFadeAtCut = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ]);
+    expect(graphicEndsBeforeCut(clipFadeAtCut, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+
+    const bakedFadeBeforeCut = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 5, timelineIn: 4.6 } },
+    ]);
+    expect(graphicEndsBeforeCut(bakedFadeBeforeCut, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt_fade", graphicEnd: 9.6, cutAt: 10, gap: 0.4, fade: "graphic" },
+    ]);
+
+    const bothFades = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "card_fade", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.25 } },
+    ]);
+    expect(graphicEndsBeforeCut(bothFades, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "card_fade", graphicEnd: 10, cutAt: 10, gap: 0, fade: "both", videoFadeOut: 0.25 },
+    ]);
+
+    // Trimming past a baked-in fade-out so the clip survives to the cut clears the finding.
+    const trimmedClean = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.5, timelineIn: 5.5 } },
+    ]);
+    expect(graphicEndsBeforeCut(trimmedClean, gfxMedia, hd)).toEqual([]);
+    expect(GRAPHIC_ENDS_BEFORE_CUT_NEXT).toContain("exitDuration: 0");
+  });
+
+  it("flags a non-fading graphic that drops off early before a jump cut, and clears once extended onto the cut", () => {
+    const earlyDrop = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 4.6, timelineIn: 5 } },
+    ]);
+    expect(graphicEndsBeforeCut(earlyDrop, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 9.6, cutAt: 10, gap: 0.4 },
+    ]);
+
+    const survivesToCut = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
+    ]);
+    expect(graphicEndsBeforeCut(survivesToCut, gfxMedia, hd)).toEqual([]);
+  });
+
+  it("flags fading graphics before punch-in cuts, hold-keyframe cuts, and hard cuts to full-screen opaque B-roll, while ignoring small insets", () => {
+    // 1. Framing/punch-in cut on continuous source.
+    const punchCut = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "wide", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "punch", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 20, timelineIn: 10, transform: tight } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ] as never);
+    expect(graphicEndsBeforeCut(punchCut, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+
+    // 2. Instantaneous ease:"hold" framing step on underlying clip.
+    const holdStep = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0,
+        keyframes: [
+          { time: 0, transform: { scale: 1, x: 0, y: 0 }, ease: "hold" },
+          { time: 10, transform: tight, ease: "hold" },
+        ] } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ] as never);
+    expect(graphicEndsBeforeCut(holdStep, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+
+    // 3. Hard cut to full-screen opaque B-roll on same track over continuous camera.
+    const toBroll = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Overlay", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "b1", kind: "media", mediaId: "broll", sourceIn: 0, sourceOut: 5, timelineIn: 10 } },
+    ] as never);
+    expect(graphicEndsBeforeCut(toBroll, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+
+    // 4. Small opaque corner badge arriving mid-shot is NOT a full-screen shot cut.
+    const toSmallBadge = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Overlay", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+      { op: "addClip", trackId: "v2", clip: { id: "b1", kind: "media", mediaId: "badge", sourceIn: 0, sourceOut: 5, timelineIn: 10,
+        transform: { x: 0.35, y: -0.35, scale: 0.2, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } } },
+    ] as never);
+    expect(graphicEndsBeforeCut(toSmallBadge, gfxMedia, hd)).toEqual([]);
+  });
+
+  it("ignores mid-shot fades far from cuts, outro fades at timeline end, transition stings straddling cuts, hidden cuts, seamless splits, and briefPictures duplicates", () => {
+    // 1. Mid-shot fade ending > 1 s before cut (cut at 10, graphic ends at 8.5).
+    const midShot = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 4, timelineIn: 4.5, videoFadeOut: 0.3 } },
+    ]);
+    expect(graphicEndsBeforeCut(midShot, gfxMedia, hd)).toEqual([]);
+
+    // 2. Outro graphic fading out at end of timeline (t = 20).
+    const outro = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 15, videoFadeOut: 0.5 } },
+    ]);
+    expect(graphicEndsBeforeCut(outro, gfxMedia, hd)).toEqual([]);
+
+    // 3. Short transition wipe straddling the cut at t = 10 (9.6..10.4).
+    const sting = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "w1", kind: "media", mediaId: "wipe", sourceIn: 0, sourceOut: 0.8, timelineIn: 9.6 } },
+    ]);
+    expect(graphicEndsBeforeCut(sting, gfxMedia, hd)).toEqual([]);
+
+    // 4. Jump cut on v1 hidden under continuous full-screen screen recording on v2.
+    const hiddenCut = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [] } },
+      { op: "addTrack", track: { id: "v3", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam2", kind: "media", mediaId: "camera", sourceIn: 18, sourceOut: 28, timelineIn: 10 } },
+      { op: "addClip", trackId: "v2", clip: { id: "scr", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+      { op: "addClip", trackId: "v3", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ] as never);
+    expect(graphicEndsBeforeCut(hiddenCut, gfxMedia, hd)).toEqual([]);
+
+    // 5. Seamless split on v1 (continuous source 0..10 and 10..20, same framing) is NOT a cut.
+    const seamlessSplit = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam2", kind: "media", mediaId: "camera", sourceIn: 10, sourceOut: 20, timelineIn: 10 } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ] as never);
+    expect(graphicEndsBeforeCut(seamlessSplit, gfxMedia, hd)).toEqual([]);
+
+    // 6. Deduplicates against briefPictures (non-fading full-screen graphic ending 0.4 s before a punch-in).
+    const fullBeforePunch = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 4.6, timelineIn: 5 } },
+    ], tight);
+    const brief = briefPictures(fullBeforePunch, gfxMedia, hd);
+    expect(brief).toHaveLength(1);
+    expect(graphicEndsBeforeCut(fullBeforePunch, gfxMedia, hd, brief)).toEqual([]);
+  });
+
+  it("reports only newly introduced or changed graphic-before-cut issues via newGraphicEndsBeforeCut", () => {
+    const clean = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
+    ]);
+    const fading = withJumpCut([
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ]);
+    expect(newGraphicEndsBeforeCut(clean, fading, gfxMedia, hd)).toHaveLength(1);
+    // Unchanged on a subsequent unrelated save.
+    expect(newGraphicEndsBeforeCut(fading, fading, gfxMedia, hd)).toEqual([]);
+
+    // Adding a jump cut later beneath an existing fading graphic surfaces the new issue.
+    const noCut = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5, videoFadeOut: 0.3 } },
+    ] as never);
+    expect(newGraphicEndsBeforeCut(noCut, fading, gfxMedia, hd)).toEqual([
+      { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
     ]);
   });
 });

@@ -31,9 +31,11 @@ import {
   briefPicturesNext,
   edgesOntoRecordingCuts,
   flashesOntoCuts,
+  GRAPHIC_ENDS_BEFORE_CUT_NEXT,
   MET_CUT_NEXT,
   MET_RECORDING_CUT_NEXT,
   newBriefPictures,
+  newGraphicEndsBeforeCut,
   type BriefPicturesChoice,
   type MetCut,
   type MetRecordingCut,
@@ -281,7 +283,11 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const { project } = await readProject();
     const { read, fresh } = early?.read && !early.read.unreadIds.length ? early : await cutsRead(made, readProject);
     const freshToo = new Set([...fresh, ...early?.fresh ?? []]);
-    return { brief: newBriefPictures(before, made, project.media, project.settings, read?.cuts, freshToo), unread: read?.unread ?? [] };
+    return {
+      brief: newBriefPictures(before, made, project.media, project.settings, read?.cuts, freshToo),
+      graphicEnds: newGraphicEndsBeforeCut(before, made, project.media, project.settings),
+      unread: read?.unread ?? [],
+    };
   }
 
   /**
@@ -456,6 +462,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       }),
     );
     const brief = briefNow?.brief ?? [];
+    const graphicEnds = briefNow?.graphicEnds ?? [];
     const result = {
       changeId: change.id,
       state: change.state,
@@ -475,6 +482,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(returns.length && { returnFraming: returns.slice(0, 20), returnFramingNext: RETURN_FRAMING_NEXT }),
+      ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),

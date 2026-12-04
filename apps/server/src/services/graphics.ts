@@ -11,6 +11,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { fileURLToPath } from "node:url";
 import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame } from "@scarlet/render";
 import {
+  extractGraphicSlots,
   instantiateGraphicTemplate,
   type GraphicRenderRequest,
   type GraphicRenderResponse,
@@ -590,26 +591,52 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         return base;
       }
 
-      // Measure whether the rendered graphic opaquely covers the full frame once settled, and whether its ends fade through alpha.
+      // Measure whether the rendered graphic opaquely covers the full frame once settled, and whether its ends fade out.
       const lastFrame = Math.max(0, duration - 1 / fps);
       let fullFrame = format === "mp4" || coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
       const sampled = [...coverage];
+      const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
       if (!fullFrame && format === "mov" && o.checkTimes?.length && !checkTimes.some(t => t >= duration * 0.2 && t <= duration * 0.8)) {
         const mid = await graphicCoverage(artifact, [Math.min(duration / 2, lastFrame)], { width, height }, { signal }).catch(() => []);
         sampled.push(...mid);
         fullFrame = mid.some(c => (c.opaqueShare ?? 0) >= 0.85);
       }
-      let fadesIn = false, fadesOut = false;
-      if (fullFrame && format === "mov") {
-        const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
-        const missingEnds = [0, lastFrame].filter((t, i, arr) => !findSample(t) && (i === 0 || Math.abs(t - arr[0]!) > 1e-3));
+      const exitSlot = extractGraphicSlots(resolvedHtml).find(s => s.name === "exitDuration");
+      const hasScriptExit = format !== "png" && typeof exitSlot?.sample === "number" && exitSlot.sample > 0;
+      let fadesIn = false, fadesOut = hasScriptExit;
+      if (format === "mov") {
+        // For overlays we compare the last frame against a settled moment shortly before any exit window, so a smaller
+        // final beat in a multi-beat graphic isn't mistaken for a fade-out.
+        const beforeEnd = duration > 2 / fps ? Math.max(0, Math.min(lastFrame - 1 / fps, duration - Math.min(0.6, duration * 0.25))) : undefined;
+        const needed = fullFrame
+          ? [0, lastFrame]
+          : [...(beforeEnd !== undefined ? [beforeEnd] : []), lastFrame];
+        const missingEnds = needed.filter((t, i, arr) => !findSample(t) && arr.findIndex(x => Math.abs(x - t) <= 1e-3) === i);
         if (missingEnds.length) {
           const ends = await graphicCoverage(artifact, missingEnds, { width, height }, { signal }).catch(() => []);
           sampled.push(...ends);
         }
-        const atStart = findSample(0), atEnd = findSample(lastFrame);
-        fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
-        fadesOut = atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5;
+        const atEnd = findSample(lastFrame);
+        if (fullFrame) {
+          const atStart = findSample(0);
+          fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
+          fadesOut = fadesOut || (atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5);
+        } else if (atEnd !== undefined) {
+          const vis = (c: { alphaShare?: number; opaqueShare?: number; box: { left: number; top: number; right: number; bottom: number } | null }) =>
+            c.alphaShare ?? c.opaqueShare ?? (c.box ? (c.box.right - c.box.left) * (c.box.bottom - c.box.top) : 0);
+          const ref = (beforeEnd !== undefined ? findSample(beforeEnd) : undefined)
+            ?? sampled.filter(c => c.time < lastFrame - 1e-3).sort((a, b) => b.time - a.time)[0];
+          const refVis = ref ? vis(ref) : 0;
+          const refOpaque = ref?.opaqueShare ?? 0;
+          const endVis = vis(atEnd);
+          const endOpaque = atEnd.opaqueShare ?? 0;
+          const hadAnyContent = sampled.some(c => c.time < lastFrame - 1e-3 && (vis(c) > 0.002 || c.box !== null));
+          fadesOut = fadesOut || (hadAnyContent && (
+            atEnd.box === null
+            || (refVis > 0.002 && endVis < refVis * 0.55)
+            || (refOpaque >= 0.005 && endOpaque < refOpaque * 0.45)
+          ));
+        }
       }
 
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
@@ -631,7 +658,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),
         ...(fullFrame && fadesIn && { fadesIn: true }),
-        ...(fullFrame && fadesOut && { fadesOut: true }),
+        ...(fadesOut && { fadesOut: true }),
       };
       const saved = ctx.db.transaction(() => {
         const current = ctx.repos.projects.getMedia(media.id);

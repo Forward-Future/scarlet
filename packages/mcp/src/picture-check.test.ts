@@ -275,4 +275,29 @@ describe("pictureFindings", () => {
     }]);
     expect(b[0]!.id).toBe(a[0]!.id);
   });
+
+  it("emits graphicEndBeforeCut findings with source-anchored IDs that survive earlier timeline shifts", () => {
+    const build = (shift: number) => applyOps(emptyTimeline("p-gfx"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v2", clip: { id: "lt1", kind: "media", mediaId: "gfx_lt", timelineIn: 5 + shift, sourceIn: 0, sourceOut: 4.8, videoFadeOut: 0.3, volume: 0 } },
+    ]);
+    const a = pictureFindings(build(0), [], [], [], [], [
+      { clip: "lt1", mediaId: "gfx_lt", graphicEnd: 9.8, cutAt: 10, gap: 0.2, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+    const b = pictureFindings(build(4), [], [], [], [], [
+      { clip: "lt1", mediaId: "gfx_lt", graphicEnd: 13.8, cutAt: 14, gap: 0.2, fade: "clip", videoFadeOut: 0.3 },
+    ]);
+    expect(a).toEqual([{
+      id: "picture-graphic-end:gfx_lt@4.8",
+      kind: "graphicEndBeforeCut",
+      from: 9.5,
+      to: 10,
+      clip: "lt1",
+      mediaId: "gfx_lt",
+      cutAt: 10,
+      fade: "clip",
+      videoFadeOut: 0.3,
+    }]);
+    expect(b[0]!.id).toBe(a[0]!.id);
+  });
 });

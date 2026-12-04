@@ -35,12 +35,12 @@ describe("reading a graphic back", () => {
 
   it("finds the whole frame drawn in an opaque graphic, measured at no less than two pixels", async () => {
     const movie = await alphaMovie("solid.mov", "red");
-    expect(await graphicCoverage(movie, [0.2], { width: 4, height: 4 })).toEqual([{ time: 0.2, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1 }]);
+    expect(await graphicCoverage(movie, [0.2], { width: 4, height: 4 })).toEqual([{ time: 0.2, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1, alphaShare: 1 }]);
   });
 
   it("distinguishes translucent scrims from opaque full-frame graphics via opaqueShare", async () => {
     const movie = await alphaMovie("half.mov", "black@0.4");
-    expect(await graphicCoverage(movie, [0.2], { width: 64, height: 64 })).toEqual([{ time: 0.2, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 0 }]);
+    expect(await graphicCoverage(movie, [0.2], { width: 64, height: 64 })).toEqual([{ time: 0.2, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 0, alphaShare: expect.closeTo(0.4, 2) }]);
   });
 
   it("lays a graphic over the edit's own picture when there is one", async () => {
