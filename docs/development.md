@@ -143,7 +143,7 @@ Times are in UTC. Scarlet rotates the log at 5 MB and keeps the five previous fi
 | `[desktop]` | Engine and agent host start, readiness time and stop, FFmpeg installs, update downloads, storage scans and events that failed to reach the window. |
 | `[ui] [error]` | UI, microphone, asset and export errors. Search for `WARN` or `ERROR` across the log for failures from other components. |
 
-By default, the desktop host stops an agent after ten minutes without CLI output. In `desktop.json`, `stallMinutes` controls that interval and `timeoutMinutes` sets an optional total run limit. Zero disables the corresponding limit. A stopped run keeps its saved work, and **Resume** continues from there.
+By default, the desktop host stops an agent after ten minutes without CLI output. In `desktop.json`, `stallMinutes` controls that interval and `timeoutMinutes` sets an optional total run limit. Zero disables the corresponding limit. A stopped run keeps its saved work, and **Resume** continues from there. `maxParallel` (default 4, up to 12) is how many requests each assistant runs at once; Settings → Advanced → Requests at once sets it and applies it to the running host without stopping any run.
 
 **Settings → Usage** shows rebuildable render segments and projects in Trash. Scarlet checks for busy jobs before cleanup. The macOS estimate uses private allocation where available. Development builds also list registered compiler and QA folders under **Developer caches**. To include an existing test directory for inspection, run `node apps/desktop/scripts/register-storage.mjs scratch <directory>`.
 

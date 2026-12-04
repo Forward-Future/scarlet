@@ -43,7 +43,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         models: HashMap::new(),
         timeout: None,
         stall: Some(Duration::from_secs(600)),
-        max_parallel: 1,
+        max_parallel: AtomicUsize::new(1),
         last_error: StdMutex::new(None),
         on_host_id: Arc::new(|_, _| {}),
         undelivered: Arc::default(),
@@ -753,11 +753,42 @@ async fn side_checks_run_in_slots_of_their_own() {
     assert_eq!(rt.check_agents().await, (vec!["gemini".to_string()], false));
 }
 
+#[test]
+fn requests_at_once_defaults_to_four_and_stays_within_one_to_the_limit() {
+    assert_eq!(requests_at_once(None), DEFAULT_MAX_PARALLEL);
+    assert_eq!(requests_at_once(Some(0)), 1);
+    assert_eq!(requests_at_once(Some(8)), 8);
+    assert_eq!(requests_at_once(Some(MAX_PARALLEL_LIMIT + 5)), MAX_PARALLEL_LIMIT);
+}
+
+#[tokio::test]
+async fn requests_at_once_changes_while_runs_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    *rt.agents.write().await = vec![AgentAvailability { id: "claude".into(), installed: true, logged_in: Some(true), ..Default::default() }];
+    let run = || Arc::new(RunningTask::new("prj_1".into(), "claude".into(), CancellationToken::new(), PathBuf::new()));
+    rt.running.lock().unwrap().insert("tsk_1".into(), run());
+    // One at once: the running request fills the runtime.
+    assert_eq!(rt.idle_agents().await, (vec![], true));
+    // Raised: the same runtime takes another request beside the one already running.
+    rt.set_max_parallel(2);
+    assert_eq!(rt.idle_agents().await, (vec!["claude".to_string()], false));
+    rt.running.lock().unwrap().insert("tsk_2".into(), run());
+    rt.running.lock().unwrap().insert("tsk_3".into(), run());
+    // Lowered below what is running: nothing is stopped, the host just claims no more.
+    rt.set_max_parallel(1);
+    assert_eq!(rt.running.lock().unwrap().len(), 3);
+    assert_eq!(rt.idle_agents().await, (vec![], true));
+    // And it never goes past the limit.
+    rt.set_max_parallel(100);
+    assert_eq!(rt.max_parallel(), MAX_PARALLEL_LIMIT);
+}
+
 #[tokio::test]
 async fn a_local_model_server_runs_one_request_and_one_check_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut rt, _) = runtime("http://127.0.0.1:1", dir.path());
-    Arc::get_mut(&mut rt).unwrap().max_parallel = 4;
+    let (rt, _) = runtime("http://127.0.0.1:1", dir.path());
+    rt.set_max_parallel(4);
     let ready = |id: &str| AgentAvailability {
         id: id.into(),
         installed: true,

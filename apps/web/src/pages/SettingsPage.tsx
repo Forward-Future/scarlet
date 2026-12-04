@@ -7,6 +7,7 @@ import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
+import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
 import { StorageSettings } from "../components/shell/StorageSettings";
 import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
@@ -442,6 +443,7 @@ export function SettingsPage() {
                 <AlphaSettings />
                 <ExportLogs />
                 <ServerSettingsForm section="advanced" />
+                <RequestsAtOnceSettings />
                 <DesktopDiagnostics />
               </>
             )}

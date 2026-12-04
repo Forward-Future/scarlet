@@ -38,7 +38,7 @@ pub use catalog::McpLauncher;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -143,6 +143,17 @@ fn is_side_check(kind: &str) -> bool {
     matches!(kind, "learning_check" | "area_check" | "listen_check" | "layer_check" | "batch_summary" | "hand_off" | "skill_edit")
 }
 
+/// Requests each assistant runs at once when desktop.json doesn't say (`maxParallel`).
+pub const DEFAULT_MAX_PARALLEL: usize = 4;
+/// The most requests each assistant may run at once, from Settings → Advanced → Requests at once
+/// (`MAX_PARALLEL_LIMIT` in apps/agent/src/host.ts).
+pub const MAX_PARALLEL_LIMIT: usize = 12;
+
+/// Requests each assistant runs at once for a saved `maxParallel`: unset is the default, and it stays within 1 to the limit.
+pub fn requests_at_once(saved: Option<usize>) -> usize {
+    saved.unwrap_or(DEFAULT_MAX_PARALLEL).clamp(1, MAX_PARALLEL_LIMIT)
+}
+
 /// Side checks run at once per runtime beside `max_parallel` requests (`sideCheckSlots` in packages/shared/src/tasks.ts).
 fn side_check_slots(max_parallel: usize) -> usize {
     (2 * max_parallel.max(1)).min(12)
@@ -190,8 +201,8 @@ pub struct HostRuntime {
     timeout: Option<Duration>,
     /// A run whose CLI writes nothing for this long is stopped, and can be resumed.
     stall: Option<Duration>,
-    /** How many tasks each agent runtime may run at once. */
-    max_parallel: usize,
+    /// How many requests each agent runtime may run at once. Settings changes it while runs go on (`set_max_parallel`).
+    max_parallel: AtomicUsize,
     last_error: StdMutex<Option<String>>,
     on_host_id: HostIdSink,
     /// Shared by every runtime the manager starts: one stopping hands its completions to the next.
@@ -428,12 +439,23 @@ impl HostRuntime {
 
     /// Runtimes with a free request slot (fewer than `max_parallel` requests running), and whether any is full.
     async fn idle_agents(&self) -> (Vec<String>, bool) {
-        self.free_slots(false, self.max_parallel).await
+        self.free_slots(false, self.max_parallel()).await
     }
 
     /// Runtimes with a free side-check slot, and whether any is full.
     async fn check_agents(&self) -> (Vec<String>, bool) {
-        self.free_slots(true, side_check_slots(self.max_parallel)).await
+        self.free_slots(true, side_check_slots(self.max_parallel())).await
+    }
+
+    fn max_parallel(&self) -> usize {
+        self.max_parallel.load(Ordering::Relaxed)
+    }
+
+    /// Run up to `n` requests per runtime from now on. Runs already going keep going when it is lowered: the host
+    /// just claims no more until fewer are running. Raised, the claim loop wakes to take the extra work at once.
+    pub fn set_max_parallel(&self, n: usize) {
+        self.max_parallel.store(n.clamp(1, MAX_PARALLEL_LIMIT), Ordering::Relaxed);
+        self.wake.notify_one();
     }
 
     async fn free_slots(&self, side_check: bool, limit: usize) -> (Vec<String>, bool) {

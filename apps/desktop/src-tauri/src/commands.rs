@@ -377,6 +377,32 @@ pub fn save_shortcuts(state: State<'_, AppState>, settings: ShortcutSettings) ->
     })
 }
 
+/// Settings → Advanced → Requests at once: how many requests each assistant runs at the same time.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestsAtOnce {
+    value: usize,
+    default: usize,
+    max: usize,
+}
+
+fn requests_at_once_of(value: usize) -> RequestsAtOnce {
+    RequestsAtOnce { value, default: crate::host::DEFAULT_MAX_PARALLEL, max: crate::host::MAX_PARALLEL_LIMIT }
+}
+
+#[tauri::command]
+pub fn requests_at_once(state: State<'_, AppState>) -> RequestsAtOnce {
+    requests_at_once_of(state.host.max_parallel())
+}
+
+#[tauri::command]
+pub async fn save_requests_at_once(state: State<'_, AppState>, value: usize) -> Result<RequestsAtOnce, String> {
+    state.host.set_max_parallel(value).await.map(requests_at_once_of).map_err(|e| {
+        log::warn!("could not save requests at once: {e:#}");
+        format!("Couldn’t save this setting: {e}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
