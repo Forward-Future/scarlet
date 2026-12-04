@@ -28,6 +28,8 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 }
 
 export interface RenderOptions extends FontOptions {
+  /** Interactive playback only. Keep the existing gain and peak protection while loudness is measured. */
+  temporaryLevels?: boolean;
   pictureSource?: GraphOptions["pictureSource"];
   transitions?: GraphOptions["transitions"];
   transitionPacks?: GraphOptions["transitionPacks"];

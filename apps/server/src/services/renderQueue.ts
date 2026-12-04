@@ -12,6 +12,7 @@ import { recordRenderFinished } from "../telemetry/events.js";
 import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { editorFirst } from "./editorFirst.js";
+import { PlaybackLevels } from "./playbackLevels.js";
 import { quietProgress } from "./progressSave.js";
 import {
   assemblyRevision,
@@ -81,6 +82,7 @@ function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
  * Equivalent requests share completed files. Each full export retains its own immutable output.
  */
 export class RenderQueue {
+  private readonly levels: PlaybackLevels;
   private readonly queue: RenderJob[] = [];
   private readonly activeKeys = new Set<string>();
   private readonly running = new Map<string, { job: RenderJob; controller: AbortController; release?: () => void }>();
@@ -91,6 +93,7 @@ export class RenderQueue {
   private sources?: SourceStats;
 
   constructor(private readonly ctx: Ctx) {
+    this.levels = new PlaybackLevels(ctx);
     ctx.shutdown.addEventListener("abort", () => {
       // An export waits for the next launch. Playback fragments and preview caches end with their viewer.
       for (const id of this.owners.keys()) if (!this.ctx.repos.renders.get(id)?.export) this.cancel(id);
@@ -199,6 +202,15 @@ export class RenderQueue {
 
   private version(project: Pick<Project, "id" | "head">, version: string): RenderVersion {
     return resolveRenderVersion(this.ctx, this.versions, project, version);
+  }
+
+  async playbackLevels(project: Pick<Project, "id" | "settings">, version: string, stream?: string): Promise<true | undefined> {
+    const { timeline } = this.version({ id: project.id, head: null }, version);
+    return await this.levels.temporary(project, timeline, stream) || undefined;
+  }
+
+  playbackReady(render: Render) {
+    if (render.temporaryLevels && render.projectSettings) this.levels.playable(render.projectId, render.version, render.projectSettings);
   }
 
   /**
@@ -316,6 +328,8 @@ export class RenderQueue {
 
   /** Enqueue (or return the existing equivalent render). */
   request(input: RenderInput, owner?: string, destination?: Omit<NonNullable<Render["export"]>, "owner"> | "youtube"): Render {
+    if (input.temporaryLevels && (input.quality !== "preview" || !input.range || (input.kind !== "playback" && input.kind !== "segment") || destination))
+      throw new Error("Temporary levels are only for interactive previews.");
     const project = this.projectFor(input);
     if (!project) throw new Error(`project ${input.projectId} not found`);
     const kept = owner && destination && destination !== "youtube" ? { ...destination, owner } : undefined;
@@ -397,6 +411,7 @@ export class RenderQueue {
       range: input.range,
       key,
       previewContentKey,
+      ...(input.temporaryLevels && { temporaryLevels: true }),
       demandPid: owner && !cached ? process.pid : undefined,
       queuePid: cached ? undefined : process.pid,
       path: cached?.path ?? null,
@@ -704,7 +719,8 @@ export class RenderQueue {
       const lutRoots = this.ctx.paths.lutRoots;
       const fontDirs = [this.ctx.paths.styleGuidesLibrary, this.ctx.paths.attachments(project.id)];
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
-      const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
+      const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal,
+        ...(render.temporaryLevels && { temporaryLevels: true }) } as const;
       if (render.kind === "full" || render.kind === "export") {
         // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
         if (isLibraryDiskCritical(this.ctx)) {

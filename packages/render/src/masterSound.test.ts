@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
 import { runCapture, resolveFfmpeg } from "./exec.js";
-import { renderProgramAudio } from "./programAudio.js";
-import { renderPlaybackSegment } from "./segments.js";
+import { loudnessReady, renderProgramAudio, resolveLoudness } from "./programAudio.js";
+import { renderFullCached, renderPlaybackSegment } from "./segments.js";
 
 /**
  * What the player plays of a section must be what the export has there, with effects on the whole mix: a compressor
@@ -77,6 +77,55 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(error).toBeLessThan(-30);
     // One gain for the whole video: the loud part sits at the target, and the quiet part stays as far below it.
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
+  }, 60_000);
+
+  it("plays before measurement, then reuses the picture with the exact export gain", async () => {
+    const timeline = withMaster([{ type: "loudnorm", params: { i: -25, tp: -1 }, enabled: true }]);
+    const cache = path.join(dir, "deferred"), range = { start: 0, end: 4 };
+    const opts = { mediaRoot: dir, height: 90, hwaccel: "none" as const };
+    const play = async (name: string, temporaryLevels: boolean) => {
+      const file = path.join(dir, name + ".mp4");
+      await renderPlaybackSegment(project, timeline, range, cache, file, { ...opts, temporaryLevels });
+      return samples(file);
+    };
+    const first = await play("temporary", true);
+    expect(first.length).toBe(4 * SR);
+    expect(await loudnessReady(project, timeline, cache)).toBe(false);
+    expect((await fs.readdir(cache)).some(name => name.startsWith("loudness-"))).toBe(false);
+    // The source stays at its existing level, including the quiet tail.
+    expect(level(first, SR, 2 * SR)).toBeCloseTo(20 * Math.log10(0.8 / Math.SQRT2), 1);
+    expect(level(first, SR, 2 * SR) - level(first, 3 * SR, 4 * SR)).toBeCloseTo(20 * Math.log10(16), 0);
+
+    const delivery = await samples(await renderProgramAudio(project, timeline, cache, opts));
+    expect(await loudnessReady(project, timeline, cache)).toBe(true);
+    const exact = await play("measured", false);
+    expect(level(exact, SR, 2 * SR)).toBeCloseTo(level(delivery, SR, 2 * SR), 1);
+    expect(level(exact, SR, 2 * SR)).toBeLessThan(level(first, SR, 2 * SR) - 10);
+    const review = path.join(dir, "review.mp4");
+    const result = await renderFullCached(project, timeline, cache, review, { ...opts, exportRange: range, temporaryLevels: true });
+    expect(result.rendered).toBe(0);
+    expect(level(await samples(review), SR, 2 * SR)).toBeCloseTo(level(first, SR, 2 * SR), 1);
+    expect((await fs.readdir(cache)).filter(name => name.includes(".mp4.flac-"))).toHaveLength(2);
+  }, 60_000);
+
+  it("checks nested clip, track and master measurements without changing explicit gains or the saved edit", async () => {
+    const effect: Effect = { type: "loudnorm", params: { i: -17 }, enabled: true };
+    const fixed: Effect = { ...effect, params: { measured: -20 } };
+    const timeline = withMaster([effect]);
+    const track = timeline.tracks[1]!;
+    track.effects = [fixed, effect];
+    track.clips = [makeMediaClip("tone", 0, 6, 0, { effects: [effect] })];
+    const cache = path.join(dir, "nested");
+    const before = JSON.stringify(timeline);
+    const temporary = await resolveLoudness(project, timeline, cache, { mediaRoot: dir, temporaryLevels: true });
+    expect(temporary.tracks[1]!.effects?.map(e => e.params.measured)).toEqual([-20, -70]);
+    expect(temporary.audioEffects?.[0]?.params.measured).toBe(-70);
+    expect(JSON.stringify(timeline)).toBe(before);
+    expect(await loudnessReady(project, timeline, cache)).toBe(false);
+    await resolveLoudness(project, timeline, cache, { mediaRoot: dir });
+    expect(await loudnessReady(project, timeline, cache)).toBe(true);
+    track.clips = [makeMediaClip("tone", 0, 5, 0, { effects: [effect] })];
+    expect(await loudnessReady(project, timeline, cache)).toBe(false);
   }, 60_000);
 
   it("keeps the whole length of a long video's sound with its loudness set", async () => {

@@ -19,6 +19,7 @@ import { previewCopyByTime, previewPictures } from "../services/previewPictures.
 import { AnalysisCache } from "../services/analysisCache.js";
 import { resolveTimeline } from "../services/timeline.js";
 import { DrawnPieces } from "../services/drawnPieces.js";
+import { editorFirst } from "../services/editorFirst.js";
 import { RecentWork } from "../services/recentWork.js";
 import { emissionStorePaths } from "../services/recordingAudio.js";
 import { transcriptLanguage } from "../services/transcriptReader.js";
@@ -463,7 +464,9 @@ export function inspectionRoutes(ctx: Ctx) {
       ? resolveLoudness(inputs, timeline, ctx.paths.segments(project.id), { mediaRoot, lutRoots: ctx.paths.lutRoots, signal })
           .catch(error => { if (signal?.aborted) throw error; return timeline; })
       : Promise.resolve(timeline);
-    const drawPiece = (i: number) => async (out: string) => {
+    // Several minute-long inspection renders can be running when the editor presses Play.
+    // Let those encoders yield just like the other background previews.
+    const drawPiece = (i: number) => (out: string) => editorFirst.run(() => true, async () => {
       const piece = pieceOf(i);
       const source = await timelineForPieces();
       const windowed: Timeline = { ...source, tracks: source.tracks.map(track =>
@@ -473,7 +476,7 @@ export function inspectionRoutes(ctx: Ctx) {
         chromePath: ctx.options.env?.SCARLET_CHROME || undefined, quality: "preview", height: WATCH_EDIT_HEIGHT, hwaccel: ctx.settings().render.hwaccel, signal,
         pictureSource: asset => copyOf(asset),
       }), project.id);
-    };
+    });
     const first = Math.min(count - 1, Math.floor(snapped.start / WATCH_EDIT_PIECE + 1e-6));
     const last = Math.max(first, Math.min(count - 1, Math.ceil(snapped.end / WATCH_EDIT_PIECE - 1e-6) - 1));
     const needed = Array.from({ length: last - first + 1 }, (_, k) => first + k);

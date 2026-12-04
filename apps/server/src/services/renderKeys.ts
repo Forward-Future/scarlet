@@ -52,6 +52,7 @@ export interface RenderInput {
   quality: "preview" | "delivery";
   /** A viewer may need this playback fragment next. Its bytes are identical to an opened fragment. */
   speculative?: boolean;
+  temporaryLevels?: true;
   changeId?: string;
   exportOptions?: Render["exportOptions"];
   /** Explicit format settings (e.g. from a non-active project version); defaults to the active branch's settings. */
@@ -170,6 +171,7 @@ export function renderKeyFor(
   const key = sha256(
     stableStringify({
       renderer: RENDER_REVISION,
+      ...(input.temporaryLevels && { temporaryLevels: true }),
       ...(input.kind === "full" && input.quality === "delivery" ? { programAudio: 1 } : {}),
       ...(input.kind === "export" ? { exportOptions: input.exportOptions } : {}),
       version: input.version,
@@ -394,6 +396,7 @@ export function computeRenderContentKey(
   // Playback of a newly imported recording can overlap its background hash. The source
   // path and physical stamp identify its bytes both before and after that hash arrives.
   const content = segmentKey(originals, timeline, range, drawn, undefined, legacyTransitions);
-  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : [])])) +
+  return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : []),
+    ...(input.temporaryLevels ? ["temporary-levels"] : [])])) +
     assemblyRevision(input) + clockSuffix();
 }

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFilterMessage, runCapture, segmentKey } from "@scarlet/render";
 import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import { accessToken } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
 import { computeRenderContentKey } from "./renderKeys.js";
@@ -59,6 +60,62 @@ afterEach(async () => {
 
 const settle = async () => { while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]); };
 const section = () => ({ projectId: project.id, version, kind: "segment", quality: "delivery", range: { start: 1, end: 3 } }) as const;
+
+it("plays cold fragments and review windows independently of measurement, pins a stream's gain and keeps exports exact", async () => {
+  const { ctx, app } = workspace;
+  const audio = await import("@scarlet/render");
+  let ready = false;
+  vi.spyOn(audio, "loudnessReady").mockImplementation(async () => ready);
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const measure = vi.spyOn(audio, "resolveLoudness").mockImplementation(async (_project, timeline) => {
+    await gate;
+    ready = true;
+    return timeline;
+  });
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  timeline.audioEffects = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const play = (stream: string, start = 0) => post("/renders?wait=1&stream=" + stream,
+    { version: v, kind: "playback", quality: "preview", range: { start, end: start + 4 } });
+  const post = (path: string, body: unknown) => app.request("/api/projects/" + project.id + path, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const fragment = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => { writeFileSync(out, "movie"); });
+  const window = () => post(`/versions/${v}/cut-playback-file`, { start: 0, end: 3 });
+  try {
+    expect(await ctx.renders.playbackLevels(project, v, "abandoned")).toBe(true);
+    expect(measure).not.toHaveBeenCalled();
+    const [a, b] = await Promise.all([play("one"), play("one", 4)]);
+    expect(await a.text()).toBe("fragment");
+    expect(await b.text()).toBe("fragment");
+    expect(fragment.mock.calls.map(call => call[5].temporaryLevels)).toEqual([true, true]);
+    const cold = await (await window()).json();
+    expect(cold.temporaryLevels).toBe(true);
+    expect(assemble.mock.calls[0]![4].temporaryLevels).toBe(true);
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(ready).toBe(false);
+    finish();
+    await settle();
+    expect(await (await play("one", 8)).text()).toBe("fragment");
+    expect(fragment.mock.calls.at(-1)![5].temporaryLevels).toBe(true);
+    expect(await (await play("new")).text()).toBe("fragment");
+    expect(fragment.mock.calls.at(-1)![5].temporaryLevels).toBeUndefined();
+    const exact = await (await window()).json();
+    expect(exact.temporaryLevels).toBeUndefined();
+    expect(exact.renderId).not.toBe(cold.renderId);
+    expect(assemble.mock.calls.at(-1)![4].temporaryLevels).toBeUndefined();
+    const delivery = await post("/renders", { version: v, kind: "export", quality: "delivery", temporaryLevels: true });
+    expect(delivery.status).toBe(201);
+    await settle();
+    expect(assemble.mock.calls.at(-1)![4]).toMatchObject({ quality: "delivery" });
+    expect(assemble.mock.calls.at(-1)![4].temporaryLevels).toBeUndefined();
+  } finally {
+    finish();
+  }
+});
 
 it("yields a speculative fragment to playback, then finishes it before resuming the full cache", async () => {
   const { ctx } = workspace;

@@ -17,6 +17,7 @@ export async function waitForPlayback(ctx: Ctx, render: Render, signal: AbortSig
   }
   if (signal.aborted) return;
   if (render.state !== "done" || !render.path) throw conflict("playback_unavailable", render.error || "Couldn’t prepare this section.");
+  ctx.renders.playbackReady(render);
   return join(ctx.paths.renders(render.projectId), render.path);
 }
 
@@ -24,7 +25,7 @@ export async function waitForPlayback(ctx: Ctx, render: Render, signal: AbortSig
  * Both the published call and its player acquire the same immutable, self-contained MP4. It covers the whole playback
  * sections around the window, so it is assembled from the section cache and fills it for the full preview.
  */
-export function requestCutPlaybackFile(ctx: Ctx, project: Pick<Project, "id" | "settings">, version: string, range: TimeRange, owner: string) {
+export function requestCutPlaybackFile(ctx: Ctx, project: Pick<Project, "id" | "settings">, version: string, range: TimeRange, owner: string, temporaryLevels?: true) {
   return ctx.renders.fullPreview(project, version) ?? ctx.renders.request({ projectId: project.id, version,
-    kind: "segment", range: ctx.renders.sectionWindow(project, version, range), quality: "preview", speculative: true }, owner);
+    kind: "segment", range: ctx.renders.sectionWindow(project, version, range), quality: "preview", speculative: true, temporaryLevels }, owner);
 }

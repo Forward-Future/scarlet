@@ -216,11 +216,12 @@ export function renderRoutes(ctx: Ctx) {
     const owner = randomUUID();
     await ctx.track((async () => {
       if (signal.aborted) return;
+      const temporaryLevels = await ctx.renders.playbackLevels(project, version);
       const renders = await ctx.renders.withSources(project.id, version, () => {
         const current = ctx.repos.projects.header(project.id);
         if (signal.aborted || !current || current.mediaPaused || current.settings.fps !== project.settings.fps || ctx.renders.fullPreview(current, version)) return [];
         // Queue every range at once: the render queue runs them side by side instead of one after another.
-        return [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview", speculative: true }, owner));
+        return [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview", speculative: true, temporaryLevels }, owner));
       });
       if (!renders.length) return;
       try { await Promise.all(renders.map(render => waitForPlayback(ctx, render, signal))); }
@@ -246,12 +247,13 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: Math.floor(desired.start * fps + 1e-6) / fps,
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
     const owner = randomUUID();
-    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner));
+    const temporaryLevels = await ctx.renders.playbackLevels(project, version);
+    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels));
     const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id)]);
     try {
       const file = await ctx.track(waitForPlayback(ctx, render, signal), project.id);
       if (!file) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
-      return c.json({ renderId: render.id, ...(render.range ?? { start: 0, end: duration, full: true }) });
+      return c.json({ renderId: render.id, temporaryLevels: render.temporaryLevels, ...(render.range ?? { start: 0, end: duration, full: true }) });
     } finally { ctx.renders.release(render.id, owner); }
   });
 
@@ -297,6 +299,8 @@ export function renderRoutes(ctx: Ctx) {
       throw badRequest("invalid_export", "Only an owned export can be kept across a restart.");
     if (wait && c.req.raw.signal.aborted) return new Response(null, { status: 499 });
     const owner = wait ? randomUUID() : body.owner;
+    if (wait) requireProjectEditAttempt(ctx, attempt, project.id);
+    const temporaryLevels = wait ? await ctx.renders.playbackLevels(project, version, c.req.query("stream")?.slice(0, 64)) : undefined;
     const render = await ctx.renders.withSources(project.id, version, () => ctx.db.transaction(() => {
       requireProjectEditAttempt(ctx, attempt, project.id);
       return ctx.renders.request({
@@ -305,6 +309,7 @@ export function renderRoutes(ctx: Ctx) {
         kind: body.range && body.kind === "full" ? "segment" : body.kind,
         range: body.range ?? null,
         quality: body.quality,
+        temporaryLevels,
         exportOptions: body.exportOptions,
         projectSettings: project.settings,
       }, owner, body.export);

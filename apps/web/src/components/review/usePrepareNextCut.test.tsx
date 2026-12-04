@@ -228,6 +228,13 @@ it("updates an open cut with its completed file and makes the next cut available
   expect(api.cutPlaybackFile).toHaveBeenCalledTimes(2); // These two decisions reuse the same version, range and file.
 });
 
+it("rechecks temporary review audio when another decision needs the same passage", async () => {
+  vi.mocked(api.cutPlaybackFile).mockImplementation(async (_, version, range) => ({ url: version, ...range, temporaryLevels: true }));
+  const next = { ...target, key: "next" };
+  await act(() => root.render(<Review upcoming={[target, next]} opened={{ key: target.key, version: original.version, removed: cut }} />));
+  expect(api.cutPlaybackFile).toHaveBeenCalledTimes(4);
+});
+
 it("prepares every section once, starts the next edit before a long tail and leaves the player alone", async () => {
   const sections = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: (i + 1) * 4 }));
   const queue = reviewPlaybackQueue(original.version, sections);

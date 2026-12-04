@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { probeMedia } from "@scarlet/render";
 import type { WatchClipResult } from "@scarlet/shared";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
@@ -9,6 +9,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { approveChange, proposeChange } from "../services/changes.js";
+import { editorFirst } from "../services/editorFirst.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -76,7 +78,14 @@ it("makes a watch clip of the edit from its playback sections until the recordin
     await new Promise(r => setTimeout(r, 250));
   }
   const renders = workspace.ctx.repos.renders.select("project_id = ?", [project.id]).length;
+  const draw = workspace.ctx.render.renderRange;
+  const priorities: boolean[] = [];
+  vi.spyOn(workspace.ctx.render, "renderRange").mockImplementation((...args) => {
+    priorities.push(editorFirst.current()?.() ?? false);
+    return draw(...args);
+  });
   const second = await clipOf({ from: 1, to: 3.5 });
+  expect(priorities).toEqual([true]);
   // Drawn by the watch copy, not by another playback render.
   expect(workspace.ctx.repos.renders.select("project_id = ?", [project.id])).toHaveLength(renders);
   expect(second).toMatchObject({ clock: "edit", from: 1, to: 3.5 });

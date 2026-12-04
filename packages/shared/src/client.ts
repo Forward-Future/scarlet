@@ -365,7 +365,7 @@ export class ScarletClient extends ClientTransport {
     return this.request<void>("POST", `/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/prepare-playback`, { times }, { signal });
   }
   async cutPlaybackFile(projectId: string, version: string, range: TimeRange, signal: AbortSignal) {
-    const { renderId, ...file } = await this.request<{ renderId: string; start: number; end: number; full?: true }>("POST",
+    const { renderId, ...file } = await this.request<{ renderId: string; start: number; end: number; full?: true; temporaryLevels?: true }>("POST",
       `/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/cut-playback-file`, range, { signal });
     return { url: this.renderFileUrl(renderId), ...file };
   }

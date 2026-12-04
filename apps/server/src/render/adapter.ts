@@ -54,6 +54,7 @@ export interface WaveformCache extends WaveformData<number[] | Float32Array> {
 }
 
 export interface RenderOptions {
+  temporaryLevels?: boolean;
   /** Absolute dir that MediaAsset.path is relative to. */
   mediaRoot: string;
   /** Optional extra trusted directories (such as library-wide style guides) for `.cube`/`.3dl` LUTs. */
