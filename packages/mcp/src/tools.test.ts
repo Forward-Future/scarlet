@@ -1626,6 +1626,20 @@ describe("tool annotations", () => {
     } finally { await Promise.all(sessions.map(c => c.close())); }
   });
 
+  it("gives spoken instruction checks read tools only and records the returned frames", async () => {
+    const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
+      id: "spoken", kind: "instruction_check", instruction: "Check this edit", context: { checksTaskId: "edit-task" } });
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
+      ? reply(res, { pictures: [{ time: 3.5, jpeg: "/9j/" }] }) : false;
+    const client = await connect({ taskId: check.id, task: check });
+    try {
+      const names = (await client.listTools()).tools.map(t => t.name);
+      expect(names.sort()).toEqual(["timeline_at", "timeline_frame", "timeline_get", "timeline_transcript", "transcript_get"]);
+      await ok(client, "timeline_frame", { version: "v7", times: [3.5, 12] });
+      expect(mock.requests.findLast(r => r.path.endsWith("/tasks/spoken/events"))?.body).toMatchObject({ data: { kind: "instruction_evidence", version: "v7", times: [3.5] } });
+    } finally { await client.close(); }
+  });
+
   it("lets the check that sorts a request read the editor's skills and nothing else", async () => {
     const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
       id: "layer-task", kind: "layer_check", instruction: "Which parts?", context: { checksTaskId: "edit-task" } });

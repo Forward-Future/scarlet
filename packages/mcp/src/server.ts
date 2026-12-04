@@ -95,6 +95,9 @@ const LEARN_TOOLS: ReadonlySet<string> = new Set([
 ]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
+/** Only read the recording and playback. The engine saves any resulting To dos. */
+const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
+  "source_audio", "transcript_get"]);
 /** A layer check reads one request and the skills it names, and answers in words. */
 const LAYER_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
@@ -113,7 +116,7 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
  * tools briefly (Gemini's) gets the same tools whole, and the rest through `tool_call` (`brief-tools.ts`).
  */
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
-const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "layer_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
+const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "instruction_check", "layer_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
 const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
@@ -239,6 +242,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes the tools for studying reference videos and drafting a linked style and skill; an empty MCP resource list is normal."
         : ctx.task?.kind === "learning_check"
         ? "Scarlet exposes the tools for reading the editor’s skills and offering a rule for one; an empty MCP resource list is normal."
+        : ctx.task?.kind === "instruction_check"
+        ? "Scarlet exposes read-only tools for checking the finished edit against the recording."
         : ctx.task?.kind === "layer_check"
         ? "Scarlet exposes the tool for reading the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
@@ -289,6 +294,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // Every request is read for a standing rule by a learning check, which has that tool and the skills. The run that
     // edits doesn't offer rules as well, so the editor never gets the same rule twice in two wordings.
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
+    if (ctx.task?.kind === "instruction_check" && !INSTRUCTION_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "layer_check" && !LAYER_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "listen_check") {
@@ -513,7 +519,11 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       resultChars: caps.resultChars,
       peekTimeline: session.peekTimeline,
       getProject: session.getProject,
-      readPassage: revision.readPassage,
+      readPassage: async (version, range) => {
+        revision.readPassage(version, range);
+        if (ctx.task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
+          data: { kind: "instruction_evidence", version, transcript: range } });
+      },
       transcriptWords: session.transcriptWords,
       showWords: session.showWords,
       settledThrough: session.settledThrough,

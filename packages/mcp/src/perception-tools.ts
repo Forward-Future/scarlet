@@ -25,7 +25,7 @@ interface PerceptionDeps {
    */
   peekTimeline(version: string): Promise<Timeline>;
   /** The portion of an edited transcript actually returned to the agent. */
-  readPassage(version: string, range: { start: number; end: number }): void;
+  readPassage(version: string, range: { start: number; end: number }): void | Promise<void>;
   getProject(): Promise<Pick<ProjectDetail, "project">>;
   /**
    * A media's words in transcript_get order (index = stable word index), or null without a transcript.
@@ -292,7 +292,7 @@ export function registerPerception(deps: PerceptionDeps) {
       shown = shown.slice(0, lo);
       output = render(shown);
     }
-    if (shown.length) deps.readPassage(tl.version, { start: Math.max(0, range.start),
+    if (shown.length) await deps.readPassage(tl.version, { start: Math.max(0, range.start),
       end: shown.length < words.length ? shown.at(-1)!.end : Math.min(duration, range.end) });
     return text(output);
   }

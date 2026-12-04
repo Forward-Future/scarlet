@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- Scarlet checks the editing directions it cut from your recording against the finished video and leaves a To do wherever something is missing.
 - In Edits and conversations, expand Done to review safe edits with their thumbnails and times.
 - Keeping an edit draws a check over its thumbnail without moving the title.
 - In Edits and conversations, a revision moves to Working as soon as you send it.

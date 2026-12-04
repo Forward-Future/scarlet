@@ -183,7 +183,7 @@ export function foldStrandedPasses(ctx: Ctx): void {
  * the same work on the current video, and the refused one stayed behind as a proposal no one could see or use
  * (2026-11-11). One with nothing applied after it by its run still waits.
  */
-export function retireStaleSaves(ctx: Ctx, task: Task): void {
+export function retireStaleSaves(ctx: Ctx, task: Task): Change[] {
   const attempts = runAttemptIds(task.projectId, runRoot(task));
   const own = ctx.repos.changes.select(`project_id = ? AND json_extract(json, '$.taskId') IN (${attempts.sql})`, [task.projectId, ...attempts.params], "created_at ASC, rowid ASC");
   // In the order they were saved: two saves can share a millisecond, and only one made after the refused save replaces it.
@@ -194,4 +194,6 @@ export function retireStaleSaves(ctx: Ctx, task: Task): void {
     putAway(ctx, stale, SAVED_AGAIN, again.id);
     ctx.log(`[edit] ${stale.id} put away: its run saved the work again as ${again.id}`);
   }
+  // A resumed run may have made all its dialogue cuts in earlier attempts. Reuse this read for the final review.
+  return own.filter(change => change.state === "approved");
 }

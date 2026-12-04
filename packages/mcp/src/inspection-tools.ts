@@ -330,6 +330,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       return `Scarlet is preparing the edit's sound for ${from}–${to} s (version ${res.version}). Call again with the same stretch and version ${res.version} to hear it.`;
     }
     const meta = { clock: "edit", version: res.version, from: res.from, to: res.to };
+    if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", ...meta } });
     if (listen?.by !== "file") return [{ type: "text", text: JSON.stringify(meta) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
     const file = await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64"));
     return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, seconds: +(res.to - res.from).toFixed(2),
@@ -605,6 +606,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const pinned = version && version !== "head" ? version : (await getHeader()).project.head;
       if (!pinned) throw new Error("The timeline has no footage yet.");
       const { pictures } = await client.timelinePictures(projectId, { version: pinned, times, width: width ?? 1280 });
+      if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "",
+        data: { kind: "instruction_evidence", version: pinned, times: pictures.map(p => p.time) } });
       return { content: [{ type: "text" as const, text: `The edit (version ${pinned}) at ${pictures.map(p => `${p.time.toFixed(3)} s`).join(", ")}, ${width ?? 1280}px wide, in that order.` },
         ...pictures.map(p => ({ type: "image" as const, data: p.jpeg, mimeType: "image/jpeg" }))] };
     },
