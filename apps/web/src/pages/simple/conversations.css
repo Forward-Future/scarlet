@@ -117,21 +117,24 @@
 }
 [data-conversations] .review-work-line .review-poster-time { flex: none; margin: 0 3px 0 0; }
 [data-conversations] .review-work-step { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-/* Stop, Remove and Unkeep share the arrow's column without covering the title. */
+/* Reserve a separate column for the fading action so the title and arrow stay put. */
 [data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits {
   grid-template-columns: max-content minmax(0, 1fr) auto; column-gap: 12px;
+}
+[data-conversations] .review-rail .review-sec-body > .simple-pass-list.simple-edits {
+  grid-template-columns: max-content minmax(0, 1fr) auto max-content;
 }
 [data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits > li > button.with-poster {
   display: grid; grid-template-columns: subgrid;
 }
-[data-conversations] .with-poster > svg { justify-self: end; }
+[data-conversations] .with-poster > svg { grid-column: -2 / -1; justify-self: end; }
 [data-conversations] .review-rail .simple-pass-list > li > button.with-poster.is-decided .simple-pass-label { color: var(--color-fg); }
-[data-conversations] .review-rail .simple-edits > li.has-unkeep > .simple-row-unkeep {
-  position: static; grid-column: -2 / -1; grid-row: 1; justify-self: end; align-self: center; margin-right: 6px;
+[data-conversations] .review-rail .review-sec-body > .simple-edits > li.has-unkeep > .simple-row-unkeep,
+[data-conversations] .review-rail .review-sec-body > .simple-edits > li.has-stop > .simple-row-stop {
+  position: static; grid-column: -3 / -2; grid-row: 1; justify-self: end; align-self: center; margin-right: 0;
 }
 [data-conversations] .review-rail .simple-edits > li.has-unkeep > button.with-poster { grid-row: 1; }
 [data-conversations] .review-rail .simple-edits > li.has-unkeep:is(:hover, :focus-within) > button.with-poster > .simple-pass-label { padding-right: 0; }
-[data-conversations] :is(.has-stop, .has-unkeep):is(:hover, :focus-within) > .with-poster > svg { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   [data-conversations] .review-work-line .review-work-spin { animation: none !important; }
 }
