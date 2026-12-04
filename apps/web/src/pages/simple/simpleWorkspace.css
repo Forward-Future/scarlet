@@ -269,7 +269,7 @@
 [data-workspace] .review-low-body[hidden] { display: none; }
 [data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button { color: var(--color-muted); }
 [data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button :is(.simple-pass-value, .simple-edit-value, .simple-pass-time, .simple-pass-check, .simple-edit-check, .edit-version, .edit-row-time) { color: var(--color-dim); }
-[data-workspace] .edit-row-time { flex: none; justify-self: start; min-width: 30px; font-size: 11.5px; line-height: 17px; font-family: var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); }
+[data-workspace] .edit-row-time { flex: none; justify-self: start; min-width: 30px; text-align: center; font-size: 11.5px; line-height: 17px; font-family: var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); }
 [data-workspace] .edit-row-time.is-need { color: var(--color-warn); }
 [data-workspace] .review-rail .simple-pass-list.simple-edits { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; column-gap: 8px; align-content: start; }
 [data-workspace] .review-rail .simple-pass-list.simple-edits.has-hours { grid-template-columns: 60px minmax(0, 1fr) auto; }

@@ -75,7 +75,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
       : first && waits ? onWaits ? <button type="button" className="queue-next is-waiting queue-waits-go" title="Answer Scarlet’s question" onClick={onWaits}>{waits}</button>
         : <span className="queue-next is-waiting">{waits}</span>
       : <span className={item.status ? "queue-next is-held" : "queue-next"} title={hoverOf(item)}>{item.status ?? (first ? "Up next" : "Queued")}</span>;
-    return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
+    return <div key={item.id} data-queued={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
       {item.revisionTarget && <RevisionTargetHeader target={item.revisionTarget} />}
       <div className={item.revisionTarget ? "queue-bubble is-revision" : "queue-bubble"}>
         {projectId && <MessageAttachments projectId={projectId} attachments={item.attachments} mediaIds={item.mediaIds} excludeId={item.excludeAttachmentId} />}

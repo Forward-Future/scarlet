@@ -109,6 +109,7 @@ afterEach(async () => {
 
 const click = (element: Element) => act(async () => (element as HTMLElement).click());
 /** The column of edits, and the rows of one of its parts. */
+const NO_REQUEST = ':not([data-log-label="Working edit"])';
 const editsColumn = () => container.querySelector<HTMLElement>("#simple-review-rail")!;
 type ColumnPart = "Needs review" | "Safe edits" | "Working" | "Done";
 const columnRows = (part: ColumnPart) =>
@@ -116,7 +117,8 @@ const columnRows = (part: ColumnPart) =>
 /** A row's words in the column. */
 const columnWords = (row: Element) => row.querySelector(".simple-pass-words")?.textContent;
 /** Every edit's row in the column, top to bottom. */
-const editRows = () => [...editsColumn()?.querySelectorAll<HTMLButtonElement>(".simple-pass-list:not(.is-moment) > li > button.simple-edit") ?? []];
+// The sample's own running request has a row in Working too, which is no edit.
+const editRows = () => [...editsColumn()?.querySelectorAll<HTMLButtonElement>(`.simple-pass-list:not(.is-moment) > li > button.simple-edit${NO_REQUEST}`) ?? []];
 /** The edit's row with these words in it. */
 const rowNamed = (text: string) => editRows().find(r => r.textContent?.includes(text))!;
 /** How many edits ask for the editor, as the column's heading says it. */
@@ -1677,7 +1679,7 @@ it("keeps the × row of a request's only edit once it is rejected, under Scarlet
   await showFolded();
   await act(async () => {});
   const turn = turnFor("chg_approved_2");
-  const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(".simple-pass-list > li > button")];
+  const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(`.simple-pass-list > li > button${NO_REQUEST}`)];
   // The same row a rejected edit has anywhere else: a ×, its words and Rejected. Nothing says the request made an edit,
   // and there is no link or tab over the one row.
   expect(rows().map(row => [row.matches(".is-rejected"), row.querySelector(".simple-pass-tick.is-rejected svg") !== null, row.querySelector(".simple-pass-words")!.textContent,
@@ -2262,7 +2264,7 @@ it("keeps a cut and a partially overlapping ranged edit separate, and keeps only
   await show();
   await act(async () => {});
   await act(async () => {});
-  const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(".simple-pass-list > li > button")];
+  const rows = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(`.simple-pass-list > li > button${NO_REQUEST}`)];
   const lit = () => rows().map(r => r.getAttribute("aria-current") ? r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent : null);
   expect(rows().map(r => r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent)).toEqual(["Audio", "Cut", "Audio", "Cut"]);
   // The cut at 3 s inside the 2–4 s fade does not overlap it exactly, so it opens alone.
@@ -3519,7 +3521,7 @@ it("marks the right call Revising… when its revision named an earlier part who
   // The call that waits is Needs review's, and the one sent back is Working's.
   expect(passRows().find(r => r.textContent?.includes("Breath before the price."))!.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Cut");
   await showPart("Working");
-  expect(passRows().map(r => [r.querySelector(".simple-pass-label")?.textContent, r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent])).toEqual([["Repeated aside.", "Up next"]]);
+  expect(passRows().filter(r => r.matches(NO_REQUEST)).map(r => [r.querySelector(".simple-pass-label")?.textContent, r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent])).toEqual([["Repeated aside.", "Up next"]]);
 });
 
 it("follows the call's cut when the next part applies a cut that ends exactly where it starts", async () => {
@@ -7616,7 +7618,7 @@ it("marks the fixes a pass's final check applies as New in its list while the ch
   await show();
   await act(async () => {});
   await act(async () => {});
-  expect([...editsColumn().querySelectorAll(".simple-pass-list > li")].map(li => [li.querySelector(".simple-pass-words")?.textContent, li.querySelector(".is-new")?.textContent ?? null]))
+  expect([...editsColumn().querySelectorAll(`.simple-pass-list > li:has(> button${NO_REQUEST})`)].map(li => [li.querySelector(".simple-pass-words")?.textContent, li.querySelector(".is-new")?.textContent ?? null]))
     .toEqual([["An um.", null], ["A repeated line.", "New"]]);
 });
 

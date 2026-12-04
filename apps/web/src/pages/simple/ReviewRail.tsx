@@ -333,7 +333,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
           && (!!row.unkeepCall || row.members.some(m => m.canUnkeep));
         const canStopRow = key === "working" && !leaving && !!onStopWorking && !!row.workingTaskIds?.length;
         const value = row.decision ?? row.value;
-        const rowTime = clockLabel(row.displayAt);
+        const rowTime = row.placeLabel ?? clockLabel(row.displayAt);
         const needTime = row.needs || row.asks;
         const lead = <span className={needTime ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{rowTime}</span>;
         const tipText = row.tipText ?? row.label;
@@ -361,12 +361,17 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
             aria-current={row.on || undefined}
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
-            disabled={!row.open}
+            disabled={!row.open && !row.showInChat}
             data-row-tip={tipText}
             data-row-meta={tipMeta}
             data-row-detail={tipDetail}
             aria-label={ariaLabel}
-            onClick={letGo(() => { if (row.section === "working") setPressedInWorking(row.key); freshRow(row.key)?.open?.(); })}
+            onClick={letGo(() => {
+              const fresh = freshRow(row.key);
+              if (!fresh?.open) return fresh?.showInChat?.();
+              if (row.section === "working") setPressedInWorking(row.key);
+              fresh.open();
+            })}
             onPointerEnter={() => onHover?.(row.mark, row.hover)}
             onPointerLeave={() => onHover?.()}>
             {lead}
