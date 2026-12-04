@@ -664,7 +664,7 @@ describe("workspace state and edit control", () => {
     expect((await claim(distantSpot))?.id).toBe(distantSpot.id);
   });
 
-  it("keeps the host, tray and steering in agreement about earlier saves after Resume", async () => {
+  it("keeps the host and tray in agreement about earlier saves after Resume", async () => {
     const { ctx } = workspace;
     const prefix = `/projects/${project.id}`;
     const claim = await hostClaims();
@@ -682,7 +682,6 @@ describe("workspace state and edit control", () => {
     const changes = ctx.repos.changes.select("project_id = ?", [project.id]);
     expect(queueWait(spot, tasks, changes)).toMatchObject({ kind: "run", task: { id: resumed.id } });
     expect(await claim(spot)).toBeNull();
-    expect(await api("POST", `/tasks/${spot.id}/steer`)).toMatchObject({ status: 200, json: { task: { steeringInto: resumed.id } } });
   });
 
 });

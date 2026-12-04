@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
-import { mapSpotAcrossTimelines, queueHolds, queueOrder, queueWait, queueWaits, requestTargetKey, steerTargets, taskSpotRange } from "./taskQueue.js";
+import { mapSpotAcrossTimelines, queueHolds, queueOrder, queueWait, queueWaits, requestTargetKey, taskSpotRange } from "./taskQueue.js";
 import type { Task } from "./tasks.js";
 
 const task = (id: string, state: Task["state"], minute: number, context: Partial<Task["context"]> = {}): Task => ({
@@ -314,15 +314,12 @@ it("lets non-conflicting highlighted spot edits run in parallel while still wait
   const graphics: Task = { ...task("gfx", "running", 0), instruction: "Simplify all graphics waiting for review" };
   const cut = spot("cut", "queued", 1, 119, 120, "1:59 – 2:00 cut this");
   expect(queueWait(cut, [graphics, cut], [])).toBeUndefined();
-  expect(steerTargets([graphics, cut], [])(cut)).toBeUndefined();
 
   // Waits behind a running whole-video dialogue/cut pass (explicit dialogueOperation or broad dialogue instruction).
   const firstCut = task("pass", "running", 0, { dialogueOperation: "first-cut" });
   expect(queueWait(cut, [firstCut, cut], [])).toEqual({ kind: "run", task: firstCut });
-  expect(steerTargets([firstCut, cut], [])(cut)).toBe(firstCut);
   const broadCut: Task = { ...task("broad", "running", 0), instruction: "Cut out all repeats and awkward silences" };
   expect(queueWait(cut, [broadCut, cut], [])).toEqual({ kind: "run", task: broadCut });
-  expect(steerTargets([broadCut, cut], [])(cut)).toBe(broadCut);
 
   // Waits if a running whole-video pass has already saved a change overlapping (or within 5 s of) this spot.
   const overlappingChange = { id: "chg_gfx", timelineEdits: [{ label: "Diagram", range: { start: 114.5, end: 118 } }] } as Change;
@@ -384,7 +381,6 @@ it("maps spots across saved versions so non-overlapping work stays parallel whil
   expect(queueWait(spotOnV1, [graphics, spotOnV1], [farChange])).toEqual({ kind: "run", task: graphics });
   // With timeline mapping, the non-overlapping save at 400..410 on v2 leaves 119..120 on v1 free to run in parallel.
   expect(queueWait(spotOnV1, [graphics, spotOnV1], [farChange], mapSpot)).toBeUndefined();
-  expect(steerTargets([graphics, spotOnV1], [farChange], undefined, mapSpot)(spotOnV1)).toBeUndefined();
 
   // Across a 10 s ripple delete, 20 s on v1 and 10 s on v3 target the same footage and serialize, while 300 s on v3 runs beside it.
   const first = { ...task("first", "running", 0, { time: 20, end: 20, version: "v1" }), kind: "note" as const };

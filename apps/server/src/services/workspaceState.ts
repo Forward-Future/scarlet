@@ -25,7 +25,6 @@ import {
   queueOrder,
   queueWaits,
   requestText,
-  steerTargets,
   taskNeedsTranscripts,
   threadEditList,
   threadTimeline,
@@ -456,7 +455,6 @@ function buildTaskItems(
 ): WorkspaceTaskItem[] {
   const mapSpot = mapSpotAcrossTimelines(snap.readVersion, snap.project.settings.fps);
   const waits = queueWaits(tasks, changes, mapSpot);
-  const steers = steerTargets(tasks, changes, undefined, mapSpot);
   return tasks.map(t => {
     const wait = waits(t);
     let waitReason: WorkspaceTaskItem["waitReason"];
@@ -485,7 +483,6 @@ function buildTaskItems(
       waitReason = "needs_transcripts";
       waitDetail = `Waiting for transcripts of ${t.needsTranscripts!.length} file(s).`;
     }
-    const canSteer = Boolean(steers(t));
     const canStartNow = t.state === "queued" && wait?.kind === "review" && !t.startsBeforeCalls;
     const target = (t.context.changeId || t.context.editIndex !== undefined || t.context.cutIndex !== undefined || t.context.time !== undefined || t.context.mediaId)
       ? {
@@ -518,7 +515,6 @@ function buildTaskItems(
       ...(target && { target }),
       ...(waitReason && { waitReason }),
       ...(waitDetail && { waitDetail }),
-      ...(canSteer && { canSteer: true }),
       ...(canStartNow && { canStartNow: true }),
       ...(t.needsTranscripts?.length && { needsTranscripts: t.needsTranscripts }),
       ...(t.continueWhenReady && { continueWhenReady: true }),

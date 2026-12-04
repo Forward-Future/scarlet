@@ -65,7 +65,6 @@ export {
   queueHolds,
   requestTargetKey,
   sameRun,
-  steerTargets,
   taskSpotRange,
   locatedSpot,
   mapSpotAcrossTimelines,

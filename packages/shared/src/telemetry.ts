@@ -123,7 +123,6 @@ const FEATURES = [
   ["POST", "/tasks/:taskId/answer", "task.answer"],
   ["POST", "/tasks/:taskId/hold", "task.hold"],
   ["POST", "/tasks/:taskId/start-now", "task.start_now"],
-  ["POST", "/tasks/:taskId/steer", "task.steer"],
   ["POST", "/tasks/:taskId/reword", "task.reword"],
   ["POST", "/projects/:id/attachments", "message.attach"],
   ["POST", "/projects/:id/stop-editing", "editing.stop"],

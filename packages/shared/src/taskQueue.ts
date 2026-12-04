@@ -447,21 +447,6 @@ export function queueWait(task: Task, tasks: readonly Task[], changes: readonly 
   return queueWaits(tasks, changes, mapSpot)(task);
 }
 
-/**
- * The run each queued request could be steered into: the editor's request Scarlet is at work on that this one waits
- * its turn behind (the same edit, or both about the whole video). Steered, the words go to that run as the editor's
- * latest word instead of waiting for it to end. A request Scarlet made itself, or one already begun, has none.
- */
-export function steerTargets<T extends QueueTask>(tasks: readonly T[], changes: readonly QueueChange[],
-  lookup: (id: string) => EditLineage | undefined = lineageOf(changes), mapSpot?: SpotRangeMapper): (task: T & Pick<Task, "startedAt" | "createdBy">) => T | undefined {
-  const policy = queuePolicy(tasks, changes, lookup, mapSpot);
-  return task => {
-    if (task.state !== "queued" || task.startedAt || task.resumeRootId || task.createdBy.type !== "human" || !isProjectEditTask(task)) return undefined;
-    const run = policy.running(task);
-    return run && (run.state === "claimed" || run.state === "running") && isProjectEditTask(run) ? run : undefined;
-  };
-}
-
 /** Work eligible beside an active edit comes first, followed by the order once active work finishes. */
 export function queueOrder(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): Task[] {
   const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);

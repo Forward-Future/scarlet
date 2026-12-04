@@ -108,13 +108,13 @@ describe("buildThreads", () => {
     expect(threadConversation(thread(), []).entries).toMatchObject([{ kind: "request", text: "Keep the sponsor read." }]);
   });
 
-  it("shows what the editor steered into a run as their message under that request, in the order said, and not the queued request it came in", () => {
+  it("still shows what the editor said to a run through Steer, since removed, as their message under that request, in the order said, and not the queued request it came in", () => {
     const run = task("whole", "running", { instruction: "Tighten the whole video", startedAt: at(1),
       steers: [{ taskId: "later", text: "Keep it under two minutes", at: at(3) }] });
-    const steered = task("later", "cancelled", { instruction: "Keep it under two minutes", steeringInto: "whole", createdAt: at(2), finishedAt: at(3) });
+    const queued = task("later", "cancelled", { instruction: "Keep it under two minutes", createdAt: at(2), finishedAt: at(3) });
     const events = { whole: [{ id: "e1", taskId: "whole", at: at(2), type: "log" as const, text: "Reading the transcript", data: { kind: "editor_progress" } },
       { id: "e2", taskId: "whole", at: at(4), type: "log" as const, text: "Cutting the long pauses", data: { kind: "editor_progress" } }] };
-    const threads = buildThreads({ tasks: [run, steered], changes: [], notes: [] });
+    const threads = buildThreads({ tasks: [run, queued], changes: [], notes: [] });
     const said = threadConversation(threads.find(th => th.tasks.some(t => t.id === "whole"))!, [], events).entries
       .map(e => [e.kind, e.taskId, (e as { text: string }).text]);
     expect(said).toEqual([["request", "whole", "Tighten the whole video"], ["progress", "whole", "Reading the transcript"],

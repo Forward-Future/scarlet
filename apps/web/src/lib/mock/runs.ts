@@ -11,8 +11,7 @@ export async function runTask(store: MockStore, task: Task, opts: { fromVersion?
   const isCancelled = () => task.state === "cancelled";
   await sleep(600);
   // Use the same claim order as the queue tray. The mock stores its tasks newest first.
-  const steering = () => !!task.steeringInto && store.db.tasks.some(t => t.id === task.steeringInto && (t.state === "claimed" || t.state === "running"));
-  while (task.state === "queued" && ((task.rewordingUntil && Date.parse(task.rewordingUntil) > Date.now()) || steering()
+  while (task.state === "queued" && ((task.rewordingUntil && Date.parse(task.rewordingUntil) > Date.now())
     || (isProjectEditTask(task) && (store.projectById(task.projectId).editingPaused
       || !queueAdmission([...store.db.tasks].reverse(), store.db.changes, id => store.db.changes.find(change => change.id === id))(task))))) await sleep(300);
   if (isCancelled()) return;

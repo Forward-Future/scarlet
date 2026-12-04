@@ -544,7 +544,7 @@ describe("tasks_list & task_manage", () => {
           branch: "all",
           head: "v2",
           summary: sampleSummary(),
-          tasks: [{ id: "tsk_q", kind: "edit", branch: "main", state: "queued", instruction: "Add B-roll", canSteer: true, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }],
+          tasks: [{ id: "tsk_q", kind: "edit", branch: "main", state: "queued", instruction: "Add B-roll", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }],
           handOffs: [{ id: "tsk_ho", kind: "hand_off", branch: "main", state: "running", instruction: "Draw chart", parentTaskId: "tsk_self", createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" }],
         });
       }
@@ -562,7 +562,6 @@ describe("tasks_list & task_manage", () => {
         return reply(res, { task: makeTask({ id: "tsk_q", state: "queued", instruction: b.text }) });
       }
       if (req.method === "POST" && req.path === "/tasks/tsk_q/start-now") return reply(res, { task: makeTask({ id: "tsk_q", startsBeforeCalls: true }) });
-      if (req.method === "POST" && req.path === "/tasks/tsk_q/steer") return reply(res, { task: makeTask({ id: "tsk_q", steeringInto: "tsk_self" }) });
       if (req.method === "POST" && req.path === "/tasks/tsk_q/continue-when-ready") return reply(res, { task: makeTask({ id: "tsk_q", continueWhenReady: true }) });
       if (req.method === "POST" && req.path === "/projects/prj_test/stop-editing") {
         return reply(res, { project: { ...mock.state.project, editingPaused: true }, tasks: [makeTask({ id: "tsk_q", state: "cancelled" })] });
@@ -596,13 +595,12 @@ describe("tasks_list & task_manage", () => {
       await ok(c, "task_manage", { action: "cancel", taskId: "tsk_q", queuedOnly: true });
       expect(mock.requests.find(r => r.path === "/tasks/tsk_q/cancel")?.query.get("queuedOnly")).toBe("1");
 
-      // Retry, reword, start_now, steer, continue_when_ready
+      // Retry, reword, start_now, continue_when_ready
       await ok(c, "task_manage", { action: "retry", taskId: "tsk_q", agent: "gemini", model: "gemini-3-pro" });
       await ok(c, "task_manage", { action: "reword", taskId: "tsk_q", text: "Add clean captions", skills: ["captions"] });
       expect(mock.requests.find(r => r.method === "POST" && r.path === "/tasks/tsk_q/reword")?.body)
         .toEqual({ text: "Add clean captions", skillIds: ["sk_cap"] });
       await ok(c, "task_manage", { action: "start_now", taskId: "tsk_q" });
-      await ok(c, "task_manage", { action: "steer", taskId: "tsk_q" });
       await ok(c, "task_manage", { action: "continue_when_ready", taskId: "tsk_q", on: true });
 
       // pause_editing passes exceptTaskId so the running task isn't retired mid-call

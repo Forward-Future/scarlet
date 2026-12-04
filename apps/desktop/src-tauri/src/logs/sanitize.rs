@@ -111,7 +111,7 @@ fn support_path(value: &str) -> Option<String> {
         if entity_id(part) || matches!(part,
             "api" | "p" | "project" | "projects" | "settings" | "storage" | "usage" | "auth" | "me" | "hosts" |
             "register" | "heartbeat" | "claim" | "task" | "tasks" | "prompt" | "events" | "answer" | "question" |
-            "complete" | "cancel" | "retry" | "reword" | "hold" | "start-now" | "steer" | "steers" | "continue-when-ready" | "repeat-audit" |
+            "complete" | "cancel" | "retry" | "reword" | "hold" | "start-now" | "continue-when-ready" | "repeat-audit" |
             "usage-snapshot" | "media" | "prepare" | "proxy" | "playback-cache" | "playback-caches" | "prepare-playback" |
             "cut-playback-file" | "preview" | "transcribe" | "transcript" | "realign" | "voice-roles" | "waveform" |
             "loudness" | "other-input" | "retakes" | "faces" | "screen-text" | "frame" | "filmstrip" | "renders" | "owners" |
