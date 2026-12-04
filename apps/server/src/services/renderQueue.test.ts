@@ -104,21 +104,24 @@ it("lets Play interrupt a long inspection preview and resumes it under the same 
   for (const render of [inspection, next, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
 });
 
-it.each(["delivery", "saved preview", "adopted preview"] as const)("never interrupts an explicit %s for playback", async mode => {
+it.each(["delivery", "saved preview", "requested full preview"] as const)("never interrupts an explicit %s for playback", async mode => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });
   let finish!: () => void;
+  let background: (() => boolean) | undefined;
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    background = editorFirst.current();
     await new Promise<void>(resolve => { finish = resolve; });
     writeFileSync(file, "finished");
   });
   const input = { projectId: project.id, version, kind: "full", range: null,
     quality: mode === "delivery" ? "delivery" : "preview" } as const;
-  if (mode === "adopted preview") ctx.renders.request(input);
-  const render = ctx.renders.request(input, crypto.randomUUID(), { ticket: 2, name: "Movie.mp4" });
+  const render = mode === "requested full preview" ? ctx.renders.request(input)
+    : ctx.renders.request(input, crypto.randomUUID(), { ticket: 2, name: "Movie.mp4" });
   const playing = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
   try {
     expect(encode.mock.calls[0]![4].signal?.aborted).toBe(false);
+    expect(background?.()).toBe(false);
     expect(ctx.repos.renders.get(playing.id)?.state).toBe("queued");
   } finally { finish(); await settle(); }
   expect(encode).toHaveBeenCalledTimes(1);

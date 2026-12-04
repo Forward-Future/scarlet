@@ -63,13 +63,13 @@ interface RenderJob {
   projectId: string;
   key: string;
   playback: boolean;
-  preview: boolean;
+  previewSegment: boolean;
 }
 
 function jobFor(render: Render): RenderJob {
   return { id: render.id, projectId: render.projectId, key: render.previewContentKey ?? render.key,
     playback: render.kind === "playback",
-    preview: !render.export && render.quality === "preview" && (render.kind === "segment" || render.kind === "full") };
+    previewSegment: render.quality === "preview" && render.kind === "segment" };
 }
 
 function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
@@ -339,12 +339,7 @@ export class RenderQueue {
       // The export follows whichever render supplies its file, including one already finished.
       const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
       const same = kept ? this.ctx.repos.renders.put({ ...found, export: kept }) : found;
-      if (kept) this.ctx.db.afterCommit(() => {
-        this.backgroundCaches.delete(found.id);
-        // An explicit save can adopt a preview that started without an owner.
-        const job = this.running.get(found.id)?.job ?? this.queue.find(job => job.id === found.id);
-        if (job) job.preview = false;
-      });
+      if (kept) this.ctx.db.afterCommit(() => this.backgroundCaches.delete(found.id));
       // A finished local export can acquire a verified hash after the import completes.
       const updated = same.previewContentKey !== previewContentKey
         ? this.ctx.repos.renders.put({ ...same, previewContentKey })
@@ -539,7 +534,7 @@ export class RenderQueue {
   /** Inspection previews can occupy every slot for minutes. Only actual playback may interrupt
    * these requests. Exports, deliveries and previews with a viewer keep their workers. */
   private backgroundPreview(job: RenderJob) {
-    return job.preview && !this.owners.has(job.id);
+    return job.previewSegment && !this.owners.has(job.id);
   }
 
   private yieldFor(priority: Priority, blocker: string) {
