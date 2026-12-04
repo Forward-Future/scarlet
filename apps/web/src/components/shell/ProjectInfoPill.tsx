@@ -153,7 +153,15 @@ export function ProjectInfoPill() {
             <div className="project-info-menu-title" title={project.name}>{project.name}</div>
             <div className="project-info-menu-device">
               <span className={`project-info-dot is-${computer.tone}`} aria-hidden />
-              <span>On {computer.device && <ComputerIcon device={computer.device} />}{computer.device?.name ?? "this computer"}{computer.detail && ` · ${computer.detail}`}</span>
+              <span className="project-info-menu-device-name" title={computer.device?.name}>
+                {computer.device && <ComputerIcon device={computer.device} size={13} />}{computer.device?.name ?? "This computer"}
+              </span>
+              {computer.detail && (
+                <>
+                  <span className="project-info-menu-device-sep" aria-hidden>·</span>
+                  <span className="project-info-menu-device-detail">{computer.detail}</span>
+                </>
+              )}
             </div>
           </div>
 

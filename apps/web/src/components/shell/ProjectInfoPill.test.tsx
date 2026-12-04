@@ -125,7 +125,7 @@ it("shows the project name without device chrome on a single computer, opens the
   const menu = el.querySelector<HTMLElement>('.project-info-menu[role="menu"]')!;
   expect(menu).not.toBeNull();
   expect(menu.querySelector(".project-info-menu-title")?.textContent).toBe("Cryptography Emergency");
-  expect(menu.querySelector(".project-info-menu-device")?.textContent).toBe("On this computer");
+  expect(menu.querySelector(".project-info-menu-device")?.textContent).toBe("This computer");
 
   const rows = [...menu.querySelectorAll(".project-info-kv-row")].map(r => [
     r.querySelector("dt")?.textContent,
@@ -190,7 +190,7 @@ it("shows the computer badge on the trigger and status dot for linked computers 
   expect(el.querySelector(".project-info-device-name .computer-icon")?.getAttribute("title")).toBe("Laptop");
   expect(el.querySelector(".project-info-trigger .project-info-dot.is-ok")).not.toBeNull();
   await click(el.querySelector(".project-info-trigger")!);
-  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On MacBook Pro · This computer");
+  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("MacBook Pro·This computer");
   await click(el.querySelector(".project-info-trigger")!);
 
   // Remote project hosted on Mac Studio (online)
@@ -199,7 +199,7 @@ it("shows the computer badge on the trigger and status dot for linked computers 
   expect(el.querySelector(".project-info-device-name")?.textContent).toBe("Mac Studio");
   expect(el.querySelector(".project-info-trigger .project-info-dot.is-ok")).not.toBeNull();
   await click(el.querySelector(".project-info-trigger")!);
-  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On Mac Studio");
+  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("Mac Studio");
 
   // Remote project when Mac Studio goes offline
   mocks.devicesView = {
@@ -208,7 +208,7 @@ it("shows the computer badge on the trigger and status dot for linked computers 
   };
   await act(async () => { root.render(<ProjectInfoPill />); });
   expect(el.querySelector(".project-info-trigger .project-info-dot.is-bad")).not.toBeNull();
-  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("On Mac Studio · Offline");
+  expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("Mac Studio·Offline");
   expect(el.querySelector(".project-info-menu-device .computer-icon")?.getAttribute("title")).toBe("Mac Studio");
 });
 
