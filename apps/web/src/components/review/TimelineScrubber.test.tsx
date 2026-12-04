@@ -171,6 +171,33 @@ it("carries frame-by-frame scrubbing on from the first frame once it is pulled p
   expect(picks).toEqual([2 / fps]);
 });
 
+it("goes back to a normal scrub when a frame-by-frame drag comes back down", async () => {
+  const fps = 25;
+  await act(async () => root.render(<TimelineScrubber start={0} duration={20} playhead={8} fps={fps} frameAt={() => undefined}
+    onScrubStart={() => released} onSeek={t => seeks.push(t)} onSelectTime={t => picks.push(t)} />));
+  const frame = async () => act(async () => { await new Promise(requestAnimationFrame); });
+  await pointer("pointerdown", 400, 80);
+  await pointer("pointermove", 400, 40);
+  await frame();
+  expect(container.querySelector(".scrub-loupe")).not.toBeNull();
+  // Still above the line that closes it, a wobble down stays frame by frame.
+  await pointer("pointermove", 410, 66);
+  await frame();
+  expect(container.querySelector(".scrub-loupe")).not.toBeNull();
+  expect(seeks.at(-1)).toBe(201 / fps);
+  // Back down by where the drag began, the loupe closes and the playhead follows the pointer across the timeline.
+  await pointer("pointermove", 600, 76);
+  await frame();
+  expect(container.querySelector(".scrub-loupe")).toBeNull();
+  expect(seeks.at(-1)).toBe(12);
+  // Up again, it opens frame by frame from there.
+  await pointer("pointermove", 600, 40);
+  await frame();
+  expect(container.querySelector<HTMLElement>(".scrub-loupe")?.dataset.frame).toBe("300");
+  await pointer("pointerup", 600, 40);
+  expect(picks).toEqual([12]);
+});
+
 it("keeps the zoomed window steady when typing an out-of-view timestamp while still marking in-view timestamps", async () => {
   const render = (times: number[]) => act(async () => root.render(
     <TimelineScrubber duration={3000} playhead={100} frameAt={() => undefined} onSeek={t => seeks.push(t)}
@@ -214,7 +241,7 @@ it("pulls up from a scrub to jog consecutive frames and commits the release fram
   expect(picWidth(frame + 1)).toBeGreaterThan(picWidth(frame + 2));
   expect(picWidth(frame - 1)).toBe(picWidth(frame + 1));
   const anchoredAt = lens()!.style.left;
-  await pointer("pointermove", 410, 80);
+  await pointer("pointermove", 410, 50);
   await act(async () => { await new Promise(requestAnimationFrame); });
   expect(lens()?.dataset.frame).toBe(String(frame + 1));
   expect(lens()?.querySelector(".timeline-range-loupe-picture.is-now img")?.getAttribute("src")).toBe(`/frame/${frame + 1}`);

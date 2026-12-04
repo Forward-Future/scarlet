@@ -568,6 +568,11 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           // Enter at the last coarse position. Movement from here is relative, independent of the timeline zoom.
           const anchorAt = Math.max(0, Math.min(100, (gesture.time - gesture.start) / gesture.span * 100));
           gesture.fine = { x: e.clientX, frame: Math.round(gesture.time * fps), anchorAt };
+        } else if (gesture.fine && gesture.y0 - e.clientY < 12) {
+          // Dragged back down, it's a normal scrub again: the loupe closes and the playhead follows the pointer.
+          // Leaving below the 24 px that opened it keeps a hand wavering at the line from flicking between the two.
+          gesture.fine = undefined;
+          setLens(undefined);
         }
         gesture.x = e.clientX;
         gesture.paint ??= requestAnimationFrame(seek);
