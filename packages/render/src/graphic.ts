@@ -790,6 +790,17 @@ export interface PageCaptureOptions {
   /** The whole page down to its end, up to `maxHeight`, instead of the window alone. */
   fullPage?: boolean;
   maxHeight?: number;
+  /**
+   * Pixels drawn per CSS pixel (1 to 4, default 1): the page keeps the layout of a `width` × `height` window and draws
+   * that much sharper, as on a high-density screen. 1920 × 1080 at 4 is an 8K picture (7680 × 4320) whose words stay
+   * crisp when a 4K edit zooms or crops into them.
+   */
+  scale?: number;
+  /**
+   * With `fullPage`, draw a page too long for one picture at `scale` a little less sharp (never under 1) so all of it,
+   * down to `maxHeight`, fits, instead of cutting it short at full sharpness.
+   */
+  fitScale?: boolean;
   /** Enforce public-internet-only routing via a DNS-pinning proxy and block all private/loopback/file requests. */
   publicOnly?: boolean;
   chromePath?: string;
@@ -803,9 +814,11 @@ export interface PageCapture {
   url: string;
   /** The page's words as a reader sees them, cut to the first 20,000 characters. */
   text: string;
-  /** The picture's size, in pixels. */
+  /** The picture's size, in pixels: the window's (or the page's) CSS size times `scale`. */
   width: number;
   height: number;
+  /** Pixels drawn per CSS pixel. */
+  scale: number;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
 }
@@ -820,11 +833,22 @@ const PAGE_FACTS = String.raw`(() => {
   return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings };
 })()`;
 
+/** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
+export const MAX_PAGE_CAPTURE_PIXELS = 160_000_000;
+/** The tallest page capture, in pixels, so a long page drawn sharp stays one picture Chrome can encode. */
+export const MAX_PAGE_CAPTURE_HEIGHT = 60_000;
+
 /**
  * Open a page on the web in headless Chrome and take its picture: the window, or the whole page down to its end. The
- * page gets a moment after it loads for what it draws late (fonts, embeds), and keeps its own background.
+ * page gets a moment after it loads for what it draws late (fonts, embeds), and keeps its own background. With
+ * `scale`, the page lays out at the window's size and draws `scale` pixels per CSS pixel (4 over 1920 × 1080 is 8K).
  */
 export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture> {
+  const scale = opts.scale ?? 1;
+  if (!(scale >= 1 && scale <= 4)) throw new Error("A page is drawn at a scale from 1 to 4.");
+  if (opts.width * opts.height * scale * scale > MAX_PAGE_CAPTURE_PIXELS || opts.height * scale > MAX_PAGE_CAPTURE_HEIGHT) {
+    throw new Error(`A ${opts.width} × ${opts.height} window at scale ${scale} is too large for one picture: use a smaller window or scale.`);
+  }
   const proxy = opts.publicOnly ? await startPublicWebProxy() : undefined;
   const allowRequest = opts.publicOnly
     ? isAllowedPublicRequestUrl
@@ -834,18 +858,36 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       ...opts,
       ...(proxy && { extraArgs: [`--proxy-server=${proxy.url}`, "--proxy-bypass-list=<-loopback>"] }),
     }, async browser => {
-      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale: 1 }, opts.signal, { allowRequest })
+      const page = await openPage(browser, opts.url, { width: opts.width, height: opts.height, scale }, opts.signal, { allowRequest })
         .catch((error: Error) => { throw error instanceof AbortError ? error : new Error(error.message.replace(/the graphic's page/gi, "the page")); });
       await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
       const facts = await evaluate<{ title: string; url: string; text: string; height: number;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
-      const height = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
+      const wanted = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
+      // A whole page too long for one picture at this scale is drawn a little less sharp, in quarter steps, rather
+      // than cut short, when the caller left the choice to fit it.
+      let used = scale;
+      if (opts.fullPage && opts.fitScale) {
+        const fit = Math.max(1, Math.floor(4 * Math.min(scale, Math.sqrt(MAX_PAGE_CAPTURE_PIXELS / (opts.width * wanted)), MAX_PAGE_CAPTURE_HEIGHT / wanted)) / 4);
+        if (fit < scale) {
+          used = fit;
+          await browser.send("Emulation.setDeviceMetricsOverride", { width: opts.width, height: opts.height, deviceScaleFactor: used, mobile: false }, page.sessionId);
+          await within(new Promise(resolve => setTimeout(resolve, 500)), 5000, "", opts.signal);
+        }
+      }
+      // The longest page that fits, in CSS pixels, at this width and scale.
+      const longest = Math.floor(Math.min(MAX_PAGE_CAPTURE_PIXELS / (opts.width * used * used), MAX_PAGE_CAPTURE_HEIGHT / used));
+      const height = opts.fullPage ? Math.max(opts.height, Math.min(wanted, longest)) : opts.height;
       const { data } = await browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!opts.fullPage,
         clip: { x: 0, y: 0, width: opts.width, height, scale: 1 } }, page.sessionId) as { data: string };
       const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
         left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
-      return { png: Buffer.from(data, "base64"), title: facts.title, url: facts.url, text: facts.text, width: opts.width, height, headings };
+      const png = Buffer.from(data, "base64");
+      // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
+      const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
+      return { png, title: facts.title, url: facts.url, text: facts.text,
+        width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used), scale: used, headings };
     });
   } finally {
     await proxy?.close();

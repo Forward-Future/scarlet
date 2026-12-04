@@ -55,11 +55,25 @@ describe("pages from the web", () => {
     }
   });
 
+  it("refuses a window too large for one picture at the scale asked, before opening Chrome", async () => {
+    for (const [body, code] of [
+      [{ url: "https://example.com", width: 3840, height: 4000, scale: 4 }, "capture_too_large"],
+      [{ url: "https://example.com", width: 1920, height: 1080, scale: 5 }, "bad_request"],
+    ] as const) {
+      const res = await api("POST", `/projects/${project.id}/web-captures`, body);
+      expect(res.status).toBe(400);
+      if (code === "capture_too_large") expect((await res.json() as { error: { code: string } }).error.code).toBe(code);
+    }
+  });
+
   it.skipIf(!hasChrome() || !process.env.SCARLET_TEST_WEB)("draws a public page, with its title and words", async () => {
-    const res = await api("POST", `/projects/${project.id}/web-captures`, { url: "https://example.com", width: 800, height: 600 });
+    const res = await api("POST", `/projects/${project.id}/web-captures`, { url: "https://example.com", width: 800, height: 600, scale: 1 });
     expect(res.status).toBe(200);
     const shot = await res.json() as { png: string; title: string; width: number; height: number };
     expect([shot.title, shot.width, shot.height, Buffer.from(shot.png, "base64").subarray(1, 4).toString()]).toEqual(["Example Domain", 800, 600, "PNG"]);
+    // Left to choose, a page's picture is 8K.
+    const sharp = await (await api("POST", `/projects/${project.id}/web-captures`, { url: "https://example.com" })).json() as { png: string; width: number; height: number; scale: number };
+    expect([sharp.width, sharp.height, sharp.scale, Buffer.from(sharp.png, "base64").readUInt32BE(16)]).toEqual([7680, 4320, 4, 7680]);
   });
 });
 
