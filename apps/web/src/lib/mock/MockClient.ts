@@ -220,6 +220,22 @@ export class MockClient implements ScarletApi {
       ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
     ] };
   }
+  async libraryMedia(): Promise<import("@scarlet/shared").LibraryMediaResponse> {
+    this.requireAuth();
+    return this.latency({ projects: this.store.db.projects.map(p => ({
+      id: p.id,
+      name: p.name,
+      files: (this.store.db.media[p.id] ?? [])
+        .filter(m => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human"))
+        .map(m => ({
+          id: m.id, name: m.name, kind: m.kind as "video" | "audio" | "image",
+          ...(m.duration !== undefined && m.kind !== "image" && { duration: m.duration }),
+          ...(m.addedAt && { addedAt: m.addedAt }),
+          storage: m.storage === "linked" ? "linked" as const : "library" as const,
+          ...(m.missing && { missing: true }),
+        })),
+    })) });
+  }
   async cleanStorage(selection: StorageCleanup) {
     const current = (await this.storage()).projects;
     for (const p of selection.projects) {

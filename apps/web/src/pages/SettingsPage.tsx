@@ -9,6 +9,7 @@ import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCris
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
 import { StorageSettings } from "../components/shell/StorageSettings";
+import { AllMediaSettings } from "../components/shell/AllMediaSettings";
 import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { useEffect, useRef, useState } from "react";
@@ -421,6 +422,7 @@ export function SettingsPage() {
                 <FfmpegSetupCard />
                 <ServerSettingsForm section="general" />
                 <MediaStorageSettings />
+                <AllMediaSettings />
               </>
             )}
             {tab === "tools" && (
