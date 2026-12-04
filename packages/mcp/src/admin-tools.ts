@@ -4,6 +4,7 @@ import {
   apiPathId,
   DEFAULT_RESULT_CHARS,
   isProjectEditTask,
+  ProgressStage,
   QuestionChoices,
   skillEditTarget,
   skillTaskTarget,
@@ -333,15 +334,22 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
   tool(
     "task_log",
     "Report progress to the editor. Optional edit references link exact phrases in the text to saved changes.",
-    { text: z.string().min(1), excerpt: z.string().trim().min(1).max(280).optional()
+    { text: z.string().min(1),
+      stage: ProgressStage.shape.stage.optional().describe("Short heading specific to this part of the editor’s request. Reuse it as work continues."),
+      stageResult: ProgressStage.shape.stageResult.describe("One plain sentence on what you have actually done in this stage so far. Replaces its last result."),
+      excerpt: z.string().trim().min(1).max(280).optional()
         .describe("A short verbatim transcript quote for a linked dialogue edit, when it helps identify the passage"),
       activity: z.string().trim().max(48).regex(/^[\p{L}][\p{L}’-]*(?: [\p{L}][\p{L}’-]*)?$/u, "Give the activity in one or two words of letters only, such as Checking captions. Put the rest in text.")
         .optional().describe("Current one- or two-word action, e.g. Checking captions"), edits: z.array(z.object({
       phrase: z.string().min(1).describe("Exact consecutive words in text, in reading order"),
       changeId: z.string().min(1), spot: z.number().int().nonnegative().default(0).describe("Zero-based index in timelineEdits, or affectedRanges when the proposal has no named edits"),
     })).max(32).optional() },
-    async ({ text: body, activity, excerpt, edits }) => {
-      const { posted, error } = await postEvent({ type: "log", text: body, data: { kind: "editor_progress", ...(activity ? { activity } : {}), ...(edits?.length ? { edits, ...(excerpt ? { excerpt } : {}) } : {}) } });
+    async ({ text: body, activity, stage, stageResult, excerpt, edits }) => {
+      const { posted, error } = await postEvent({ type: "log", text: body, data: {
+        kind: "editor_progress", ...(activity && { activity }),
+        ...(stage && { stage, ...(stageResult && { stageResult }) }),
+        ...(edits?.length && { edits, ...(excerpt && { excerpt }) }),
+      } });
       if (posted) return text("Logged.");
       // A task whose update was lost or refused is still a Scarlet task. It hears what failed, and the request goes on without the update.
       return text(error === undefined ? "Not running as a Scarlet task; message not posted."

@@ -117,14 +117,16 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
  * with its edit rows reported to the edits column beside the chat. On narrow windows, the request Scarlet is on now or
  * the pass waiting on calls is `pinned` into `pinHost` above the message box.
  */
-export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, askingRowKey, cardActionsInRail = false }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
+export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, askingRowKey, cardActionsInRail = false, showStages }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
   reportReviewMarkers?: ReportReviewMarkers;
   /** Which of this request's lists is open. */
   list: PassList;
   /** The row key whose question is currently displayed over the message box, so it lights up. */
   askingRowKey?: string;
   /** Card-triggered Add / Reject actions live purely in the Edits column's Working section instead of chat bubbles. */
-  cardActionsInRail?: boolean }) {
+  cardActionsInRail?: boolean;
+  /** Only the open conversation has room for stage history. */
+  showStages?: boolean }) {
   const rail = useReviewRailReporter();
   const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
@@ -709,6 +711,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const headed = !!request || autoHeading;
     const hasClosingReply = entries.some(e => closingReply(e) && ids.has(e.replyTo!));
     const bundle = <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
+        showStages={showStages && !inside && !isPinned && !!request}
         say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
         // Under its call's row, or on a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,

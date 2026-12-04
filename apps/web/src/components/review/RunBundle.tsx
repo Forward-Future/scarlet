@@ -1,11 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { callNumbers, taskNeedsTranscripts, type SpeakerProgress, type Task, type TaskEvent } from "@scarlet/shared";
+import { callNumbers, taskNeedsTranscripts, type ProgressStage, type SpeakerProgress, type Task, type TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { useProjectStore } from "../../stores/project";
 import { stagedCuts } from "../../lib/threads";
 import { useUiStore } from "../../stores/ui";
 import { blurOnPointerClick } from "../../lib/hotkeys";
+import { requestStages, stageActivity } from "../../lib/requestStages";
 import { runProgress } from "../../lib/runProgress";
 import { runNow, STARTING } from "../../lib/runNow";
 import { runningTranscription, transcriptionProgressLabel, transcriptsProgress } from "../../lib/transcriptionProgress";
@@ -52,12 +53,11 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
 /**
  * One request in the chat, under its heading. A long pass and a one-line revision use the same rows:
  *
- * - While it works, for as long as it works: first the one sentence Scarlet said before it began, on what the whole
+ * - In an open edit conversation, named stages keep the results so far, with one live line under the current stage.
+ *   Until the first stage arrives, and in the regular chat, show the one sentence Scarlet said on what the whole
  *   request will come to. It is written once and stays as it is; a run that said none has none. Then one line, with a
  *   turning ring before it, that says what Scarlet is doing this moment (`runNow`): the latest call it made, in plain
- *   words, or its own latest sentence. The line changes every few seconds and nothing else is there: no stages, no
- *   plan, no list of what it did, and no percent but one: while the recordings are transcribed it says how far along
- *   they are. Its words shimmer. With no heading above it, Stop ends the line.
+ *   words, or its own latest sentence. Only transcription shows a percentage. Stop stays beside the live step.
  * - When Scarlet asks something, or a request waits its turn: one row saying so, with its one action. A block whose
  *   heading already says where it stands (`banded`) leaves a question to the heading's dot: the question itself sits on
  *   top of the message box.
@@ -70,8 +70,9 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
 interface RunBundleProps {
   task: Task;
   events: readonly TaskEvent[];
-  /** Earlier attempts can supply the opening sentence when a request resumes. */
+  /** Earlier attempts supply the opening sentence and reported stage results when a request resumes. */
   attempts?: readonly Task[];
+  showStages?: boolean;
   changes: readonly Change[];
   /** Where a call of the waiting pass is in the video, as the window says it. */
   callTime?(changeId: string, cutIndex: number): number | undefined;
@@ -188,22 +189,52 @@ export function useWorkingProgress({ task, events: all, attempts, changes, callT
   const words = transcripts ? `Transcribing the recordings · ${transcripts}`
     : pickingUp ? PICKING_UP
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);
-  return { aim, words };
+  return { aim, words, events, earlier };
 }
 
 function WorkingRun(props: RunBundleProps) {
   const { say, result, onStop, actions, under } = props;
-  const { aim, words } = useWorkingProgress(props);
+  const { aim, words, events, earlier } = useWorkingProgress(props);
+  const stages = useMemo(() => props.showStages ? requestStages(events, earlier) : undefined, [props.showStages, events, earlier]);
+  const controls = (actions || onStop) && <div className="req-right">{actions || <button type="button" className="simple-link run-stop" onClick={onStop}>Stop</button>}</div>;
   return <div className="req" data-state="working" aria-label="Scarlet’s work" aria-busy>
-    {aim && !under && <div className="req-said req-lead"><Said className="req-say" text={aim.text} /></div>}
-    <div className="req-row req-now">
-      <StepMark state="working" />
-      {/* The words shimmer while Scarlet works. A narrow chat shortens them to two lines; hovering says them whole. */}
-      <span role="status" title={words} className="req-now-text working-text">{words}</span>
-      {(actions || onStop) && <div className="req-right">{actions || <button type="button" className="simple-link run-stop" onClick={onStop}>Stop</button>}</div>}
-    </div>
+    {stages?.length ? <WorkingStages stages={stages} words={words} controls={controls} /> : <>
+      {aim && !under && <div className="req-said req-lead"><Said className="req-say" text={aim.text} /></div>}
+      <div className="req-row req-now">
+        <StepMark state="working" />
+        <span role="status" title={words} className="req-now-text working-text">{words}</span>
+        {controls}
+      </div>
+    </>}
     {say}
     {result?.(undefined)}
+  </div>;
+}
+
+const VISIBLE_STAGES = 4;
+
+function WorkingStages({ stages, words, controls }: { stages: readonly ProgressStage[]; words: string; controls: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const earlier = stages.length - VISIBLE_STAGES;
+  const current = stages.at(-1)!;
+  const live = stageActivity(current, words);
+  return <div className="request-stages">
+    {earlier > 0 && <button className="simple-link" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Hide earlier stages" : `${earlier} earlier stage${earlier === 1 ? "" : "s"}`}
+    </button>}
+    <ol aria-label="Edit progress">
+      {(expanded ? stages : stages.slice(-VISIBLE_STAGES)).map(item => {
+        const active = item === current;
+        return <li key={item.stage} aria-current={active ? "step" : undefined}>
+          <span className="stage-mark">{active ? <StepMark state="working" /> : <><Icon name="check" size={14} /><span className="sr-only">Completed</span></>}</span>
+          <div>
+            <div className="stage-heading"><strong>{item.stage}</strong>{active && controls}</div>
+            {item.stageResult && <p>{item.stageResult}</p>}
+            {active && live && <div role="status" title={live} className="req-now-text working-text">{live}</div>}
+          </div>
+        </li>;
+      })}
+    </ol>
   </div>;
 }
 
