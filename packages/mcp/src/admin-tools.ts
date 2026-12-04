@@ -173,7 +173,7 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
 
   tool(
     "render_request",
-    "Request a short quality check with a timeline range in seconds. Use preview for low resolution or full for delivery quality. Omit the range with full only for an explicitly requested whole-video render. Proposing and approving edits do not require a render. Poll render_status with the returned id.",
+    "Request a short quality check with a timeline range in seconds. Use preview for low resolution or full for delivery quality. It is for your own checks, never the editor's video: when the editor asks to render or export the video, call export_manage with action open_export instead. Proposing and approving edits do not require a render. Poll render_status with the returned id.",
     {
       kind: z.enum(["preview", "full"]).default("preview"),
       version: z.string().optional().describe("Default head"),
@@ -181,6 +181,8 @@ export function registerChangeAndAssetTools(deps: ChangeAndAssetToolsDeps) {
     },
     async ({ kind, version, range }) => {
       if (kind === "preview" && !range) return errorText("Choose a short timeline range for the preview, in seconds.");
+      // The whole video is the editor's to export, named and saved where they pick: Scarlet points them to Export.
+      if (!range) return errorText("Scarlet doesn't render the whole video from the chat. If the editor asked for the video, call export_manage with action open_export; for a quality check, choose a short timeline range.");
       const { render } = await client.requestRender(projectId, {
         kind: range ? "segment" : kind,
         version,

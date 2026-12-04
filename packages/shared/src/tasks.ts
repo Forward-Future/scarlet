@@ -558,6 +558,16 @@ export const TaskEvent = z.object({
 export type TaskEvent = z.infer<typeof TaskEvent>;
 
 /**
+ * Scarlet doesn't render the video from the chat: asked to, it points the editor to Export (`export_manage`
+ * `open_export`), which saves the file where the editor picks. That leaves this event, one of Scarlet's words to the
+ * editor (so it is in the conversation and outlives a restart), and the request's reply ends with Open Export.
+ */
+export const EXPORT_OFFER = "export";
+export function offersExport(event: Pick<TaskEvent, "type" | "data">): boolean {
+  return event.type === "log" && event.data?.kind === "editor_progress" && event.data?.offer === EXPORT_OFFER;
+}
+
+/**
  * One step of the plan an agent keeps for itself, in its own words. `state` is what the harness said and nothing
  * more: Codex's headless stream marks a step finished or not, so its steps are never "in_progress".
  */

@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
+  offersExport,
   ScarletClient,
   type Skill,
   type Task,
@@ -683,6 +684,25 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
     }
   });
 
+  it("points the editor to Export instead of rendering, ending the reply with Open Export", async () => {
+    const c = await connect({ taskId: "tsk_self", task: makeTask({ id: "tsk_self" }) });
+    try {
+      const told = textOf(await ok(c, "export_manage", { action: "open_export" }));
+      expect(told).toContain("Open Export button");
+      expect(told).toContain("Don't render the video yourself");
+      const event = mock.state.events.find(e => e.taskId === "tsk_self" && e.data?.offer === "export");
+      expect(event).toMatchObject({ type: "log", data: { kind: "editor_progress", offer: "export" } });
+      expect(offersExport(event!)).toBe(true);
+      // The whole video is never rendered from the chat, by either tool.
+      const whole = await call(c, "render_request", { kind: "full" });
+      expect(whole.isError).toBe(true);
+      expect(textOf(whole)).toContain("open_export");
+      expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/renders"))).toBe(false);
+    } finally {
+      await c.close();
+    }
+  });
+
   it("handles project_update, media_manage, note_manage, learning_manage, skill_manage, and export_manage", async () => {
     const tmpDir = await mkdtemp(join(tmpdir(), "scarlet-ws-tools-"));
     mock.state.skills = [{
@@ -814,10 +834,10 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       await ok(c, "skill_manage", { action: "from_change", changeId: "chg_1", name: "learned-look" });
       await ok(c, "skill_manage", { action: "delete", skillId: "clean-cuts" });
 
-      // export_manage
-      await ok(c, "export_manage", { action: "render_video", quality: "delivery", height: 1080, omitCaptions: true, start: 0, end: 30 });
-      const renderReq = mock.requests.find(r => r.method === "POST" && r.path === "/projects/prj_test/renders")!;
-      expect(renderReq.body).toMatchObject({ kind: "export", version: "v2", range: { start: 0, end: 30 }, quality: "delivery", exportOptions: { height: 1080, omitCaptions: true } });
+      // export_manage: with no task to end a reply, Scarlet names where Export is and renders nothing.
+      expect((await call(c, "export_manage", { action: "render_video" })).isError).toBe(true);
+      expect(textOf(await ok(c, "export_manage", { action: "open_export" }))).toContain("open Export from the ⋯ menu");
+      expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/renders"))).toBe(false);
 
       const cap = jsonOf<{ path: string; format: string; preview: string }>(
         await ok(c, "export_manage", { action: "export_captions", format: "srt" }),

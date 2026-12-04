@@ -1175,6 +1175,7 @@ export function Workspace() {
   } : undefined;
   const actions: ChatActions = {
     reviewLearning(id) { setLearnFocus(id); setPanel("learnings"); },
+    openExport() { setPanel("export"); },
     atOnce: tasks.filter(t => isWorking(t.state) && t.kind !== "transcribe" && !isAsideTask(t)
       && !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined)).length,
     pass: openPassState,
