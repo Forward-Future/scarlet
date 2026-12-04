@@ -149,6 +149,10 @@ By default, the desktop host stops an agent after ten minutes without CLI output
 
 ## Media resource limits
 
+Playback copies, cached sections and assembled renders share the limit in Settings → Usage. Automatic uses 10% of the library drive, with a minimum of 5 GiB and a maximum of 30 GiB. Cleanup skips open and busy projects and projects with missing originals, so the total may temporarily exceed the limit.
+
+Even with an unlimited cache, Scarlet checks free space before encoding and once a second during writes. Below 12 GiB free it tries to restore 15 GiB. Full playback copies stop below 10 GiB free, leaving space for short playback requests and exports down to 4 GiB. These thresholds scale down on drives smaller than 100 GiB. Retry a stopped job after freeing space.
+
 URL imports allow 64 GiB per file, keep 1 GiB free on the library volume and stop after six hours. The engine reads `SCARLET_URL_IMPORT_MAX_BYTES` and `SCARLET_URL_IMPORT_RESERVE_BYTES` as positive byte counts to override the size and disk limits. Larger local files can be added with the file picker.
 
 Scarlet supports edited timelines up to 24 hours and 50,000 playback sections or source-clock anchors per plan. Whole-recording waveforms support up to 4,320,000 measured points, or 24 hours of decoded audio at the default 50 points per second.

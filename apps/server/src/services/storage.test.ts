@@ -9,6 +9,9 @@ import {
   AUTO_CACHE_FALLBACK_BYTES,
   AUTO_CACHE_MAX_BYTES,
   AUTO_CACHE_MIN_BYTES,
+  cacheLimits,
+  checkCacheAfterViewing,
+  libraryDisk,
   clearClaimedCache,
   clearSegments,
   pruneCaches,
@@ -432,4 +435,98 @@ it("persists cacheLimitGb via PATCH /api/settings and exposes effective cacheLim
   const afterUnlimited = await (await workspace.app.request("/api/storage", { headers })).json();
   expect(afterUnlimited.cacheLimitGb).toBe("unlimited");
   expect(afterUnlimited.cacheLimitBytes).toBeNull();
+});
+
+it("sizes free-space reserves for the library drive", () => {
+  const gb = 1024 ** 3;
+  expect(cacheLimits(2000 * gb)).toEqual({
+    startCleanup: 12 * gb, targetFree: 15 * gb,
+    backgroundReserve: 10 * gb, playbackReserve: 4 * gb,
+  });
+  expect(cacheLimits(50 * gb)).toEqual({
+    startCleanup: 6 * gb, targetFree: 7.5 * gb,
+    backgroundReserve: 5 * gb, playbackReserve: 2 * gb,
+  });
+});
+
+it("trims only enough old sections to get under the shared budget, keeping newer work and expensive proxies", async () => {
+  const { ctx } = workspace;
+  const old = join(ctx.paths.segments(id), "mix-" + "a".repeat(64) + ".m4a");
+  const newer = join(ctx.paths.segments(id), "b".repeat(64) + ".mp4");
+  const proxy = join(ctx.paths.proxies(id), "cached-" + "c".repeat(64) + ".mp4");
+  const fresh = join(ctx.paths.renders(id), "rnd_fresh.mp4");
+  for (const file of [old, newer, proxy, fresh]) writeFileSync(file, "1234567890");
+  for (const [i, file] of [proxy, old, newer].entries()) utimesSync(file, 0, Date.now() / 1000 - 3600 + i);
+  // Make this an older idle project. A whole-project eviction would drop both sections.
+  const other = ctx.repos.projects.insert(createProject("Open project")).id;
+  const opts = { activeProjectId: other, freeBytes: 100 * 1024 ** 3, maxCacheBytes: 35 };
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 1, reclaimedBytes: 10 });
+  expect(existsSync(old)).toBe(false);
+  for (const file of [newer, proxy, fresh]) expect(existsSync(file)).toBe(true);
+  expect(await pruneCaches(ctx, opts)).toEqual({ removed: 0, reclaimedBytes: 0 });
+});
+
+it("counts checkpoint folders and protects open, working and offline projects even under pressure", async () => {
+  const { ctx } = workspace;
+  const dir = join(ctx.paths.proxies(id), "parts-v1-" + "c".repeat(64) + "-360");
+  mkdirSync(join(dir, "encoder"), { recursive: true });
+  writeFileSync(join(dir, "encoder", "0.mp4"), "frames");
+  const source = join(root, "drive.mov");
+  ctx.repos.projects.putMedia(id, { id: "camera", name: "Camera", kind: "video", storage: "linked", path: source }, "ready");
+  const trim = () => pruneCaches(ctx, { freeBytes: 0, nowMs: Date.now() + 8 * 86_400_000 });
+  expect((await trim()).removed).toBe(0);
+  writeFileSync(source, "original");
+  const window = new Set([id]);
+  ctx.viewedProjects.add(window);
+  expect((await trim()).removed).toBe(0);
+  window.clear();
+  const work = Promise.withResolvers<void>();
+  ctx.track(work.promise, id);
+  try { expect((await trim()).removed).toBe(0); }
+  finally { work.resolve(); }
+  expect(await trim()).toEqual({ removed: 1, reclaimedBytes: 6 });
+  expect(existsSync(dir)).toBe(false);
+  expect(readFileSync(source, "utf8")).toBe("original");
+});
+
+it("starts relief before the reserve, ignores unknown files and preserves exports awaiting a save", async () => {
+  const { ctx } = workspace;
+  const saved = join(ctx.paths.renders(id), "rnd_saving.mp4");
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run("rnd_saving", id, "key", "v1", "export", "done",
+    JSON.stringify({ path: "rnd_saving.mp4", export: { owner: "window" } }), new Date().toISOString());
+  const unknown = join(ctx.paths.proxies(id), "personal.mp4");
+  const partial = join(ctx.paths.proxies(id), "med_old.mp4.part.mp4");
+  const proxy = join(ctx.paths.proxies(id), "med_old.mp4");
+  for (const file of [saved, unknown, partial, proxy]) writeFileSync(file, "data");
+  // 11% free on small drives, 11 GiB on large ones.
+  const unit = Math.min(1024 ** 3, (await libraryDisk(ctx))!.totalBytes / 100);
+  await pruneCaches(ctx, { freeBytes: 11 * unit, reason: "low_disk" });
+  expect(existsSync(proxy)).toBe(false);
+  for (const file of [saved, unknown, partial]) expect(existsSync(file)).toBe(true);
+});
+
+it("revisits a skipped cache after the window leaves and respects a quick reconnect", async () => {
+  const { ctx } = workspace;
+  const proxy = join(ctx.paths.proxies(id), "med_closed.mp4");
+  writeFileSync(proxy, "cache");
+  const settings = ctx.settings();
+  vi.spyOn(ctx, "settings").mockReturnValue({ ...settings, cacheLimitGb: 1 / 1024 ** 3 });
+  const window = new Set<string>();
+  ctx.viewedProjects.add(window);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    checkCacheAfterViewing(ctx);
+    window.add(id);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all([...ctx.pending]);
+    expect(existsSync(proxy)).toBe(true);
+    window.clear();
+    checkCacheAfterViewing(ctx);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all([...ctx.pending]);
+    expect(existsSync(proxy)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    vi.mocked(ctx.settings).mockRestore();
+  }
 });

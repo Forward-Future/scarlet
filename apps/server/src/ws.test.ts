@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import type { WsEvent } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken } from "./auth.js";
+import { pruneCaches } from "./services/storage.js";
 import { attachWebSocket } from "./ws.js";
 
 let directory: string;
@@ -192,4 +193,25 @@ it("drops a client that stops answering the heartbeat, and keeps one that answer
   await closed;
   expect(ws().at(-1)).toBe("[ws] a client stopped answering and was dropped (1 open)");
   await answering.settled();
+});
+
+it("keeps playback files until the last window leaves a project", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const proxy = join(ctx.paths.proxies(project.id), "med_watching.mp4");
+  writeFileSync(proxy, "playback");
+  const first = await client(), second = await client();
+  for (const viewer of [first, second]) {
+    viewer.say({ type: "subscribe", projectId: project.id });
+    await viewer.settled();
+  }
+  const prune = () => pruneCaches(ctx, { freeBytes: 0, maxCacheBytes: 0 });
+  first.say({ type: "unsubscribe", projectId: project.id });
+  await first.settled();
+  await prune();
+  expect(existsSync(proxy)).toBe(true);
+  second.socket.close();
+  await vi.waitFor(() => expect(ctx.viewedProjects.size).toBe(1));
+  await prune();
+  expect(existsSync(proxy)).toBe(false);
 });

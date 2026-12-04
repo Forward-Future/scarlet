@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Scarlet keeps open projects out of automatic cache cleanup and checks free space while making previews and exports, so a long job can stop before the drive fills up.
 - Scarlet now caps cached previews and playback proxies automatically so they don’t fill up your drive, cleans up superseded and abandoned proxy files right away, and lets you adjust the cache limit in Settings › Usage.
 - Scarlet works on more of your requests at once: ones that change different things in the whole video, such as captions and music, now run together and keep each other’s edits.
 - Opening a cut always shows the footage it took out, even after you change the video right beside it. Before, some cuts showed only a thin line and said the footage around them had changed.

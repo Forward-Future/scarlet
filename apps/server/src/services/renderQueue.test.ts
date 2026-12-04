@@ -9,7 +9,7 @@ import { createProject, makeMediaClip, planTransitions, sha256, stableStringify,
 import { createApp, type ScarletApp } from "../app.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { computeRenderContentKey } from "./renderKeys.js";
-import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
+import { libraryDiskSync, relieveDiskSpaceIfLow } from "./storage.js";
 import { storeVersion } from "./timeline.js";
 
 vi.mock("@scarlet/timeline", async importOriginal => {
@@ -21,7 +21,7 @@ vi.mock("./storage.js", async importOriginal => {
   const storage = await importOriginal<typeof import("./storage.js")>();
   return {
     ...storage,
-    isLibraryDiskCritical: vi.fn(storage.isLibraryDiskCritical),
+    libraryDiskSync: vi.fn(storage.libraryDiskSync),
     relieveDiskSpaceIfLow: vi.fn(storage.relieveDiskSpaceIfLow),
   };
 });
@@ -783,7 +783,7 @@ it("does not launch the encoder after low-disk cleanup if the render was cancell
   const { ctx } = workspace;
   let releasePrune: (() => void) | undefined;
   onTestFinished(() => { releasePrune?.(); });
-  vi.mocked(isLibraryDiskCritical).mockReturnValueOnce(true);
+  vi.mocked(libraryDiskSync).mockReturnValueOnce({ totalBytes: 100 * 1024 ** 3, freeBytes: 0, low: true });
   vi.mocked(relieveDiskSpaceIfLow).mockImplementationOnce(() => new Promise(resolve => { releasePrune = () => resolve(undefined); }));
   const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => {
     writeFileSync(out, "full");
@@ -829,4 +829,46 @@ it("publishes remainingSeconds from renderFullCached and clears it immediately o
   expect(seen).toContainEqual({ state: "running", progress: 0.97, remainingSeconds: undefined });
   expect(ctx.repos.renders.get(job.id)).toMatchObject({ state: "done", progress: 1 });
   expect(ctx.repos.renders.get(job.id)?.remainingSeconds).toBeUndefined();
+});
+
+it("blocks background full previews first, but leaves room to play a section and export", async () => {
+  const { ctx } = workspace;
+  const disk = { totalBytes: 200 * 1024 ** 3, freeBytes: 6 * 1024 ** 3, low: true };
+  onTestFinished(() => { vi.mocked(libraryDiskSync).mockReset(); vi.mocked(relieveDiskSpaceIfLow).mockReset(); });
+  vi.mocked(libraryDiskSync).mockReturnValue(disk);
+  vi.mocked(relieveDiskSpaceIfLow).mockResolvedValue(undefined);
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => {
+    writeFileSync(out, "export");
+  });
+  const preview = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null });
+  await settle();
+  expect(ctx.repos.renders.get(preview.id)).toMatchObject({ state: "failed", error: expect.stringContaining("disk space") });
+  expect(encode).not.toHaveBeenCalled();
+  const played = ctx.renders.request(section());
+  const exported = ctx.renders.request({ projectId: project.id, version, kind: "export", quality: "delivery", range: null });
+  await settle();
+  expect(ctx.repos.renders.get(played.id)?.state).toBe("done");
+  expect(ctx.repos.renders.get(exported.id)?.state).toBe("done");
+});
+
+it("rechecks free space after cleanup and starts the waiting render once there is room", async () => {
+  const { ctx } = workspace;
+  const disk = { totalBytes: 200 * 1024 ** 3, freeBytes: 0, low: true };
+  vi.mocked(libraryDiskSync).mockReturnValueOnce(disk).mockReturnValueOnce({ ...disk, freeBytes: 16 * 1024 ** 3 });
+  vi.mocked(relieveDiskSpaceIfLow).mockResolvedValueOnce({ removed: 1, reclaimedBytes: 16 * 1024 ** 3 });
+  const played = ctx.renders.request(section());
+  await settle();
+  expect(ctx.repos.renders.get(played.id)?.state).toBe("done");
+});
+
+it("discards a failed section without leaving a partial file under the shared name", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_p, _t, _r, output) => {
+    writeFileSync(output, "partial");
+    throw new Error("no space left on device");
+  });
+  const job = ctx.renders.request(section());
+  await settle();
+  expect(ctx.repos.renders.get(job.id)?.state).toBe("failed");
+  for (const name of [job.id, job.key]) expect(existsSync(join(ctx.paths.renders(project.id), name + ".mp4"))).toBe(false);
 });

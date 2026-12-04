@@ -5,6 +5,7 @@ import { WsClientMessage, type WsEvent } from "@scarlet/shared";
 import { bearerToken, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
 import { PEER_HEADER } from "./devices/origin.js";
+import { checkCacheAfterViewing } from "./services/storage.js";
 import { throttledLog } from "./logText.js";
 
 interface Client {
@@ -31,6 +32,13 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   const wss = new WebSocketServer({ noServer: true });
   const clients = new Set<Client>();
 
+  function disconnect(client: Client): boolean {
+    if (!clients.delete(client)) return false;
+    ctx.viewedProjects.delete(client.projects);
+    if (client.projects.size) checkCacheAfterViewing(ctx);
+    return true;
+  }
+
   // A flood of refused connections is one line a minute, with a count.
   const refused = throttledLog(line => ctx.log(line));
 
@@ -52,6 +60,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
     wss.handleUpgrade(req, socket, head, (ws) => {
       const client: Client = { ws, projects: new Set(), alive: true, peer };
       clients.add(client);
+      ctx.viewedProjects.add(client.projects);
       ctx.log(`[ws] a client connected (${clients.size} open)`);
       ws.on("message", (data) => {
         // A read that throws here would otherwise stop the engine: an uncaught exception ends the process.
@@ -80,18 +89,19 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
               ws.send(JSON.stringify({ type: "media.speakerProgress", projectId: m.projectId, active: ctx.speakers.progressFor(m.projectId) } satisfies WsEvent));
             } else ws.send(JSON.stringify({ type: "error", message: `no project ${m.projectId}` }));
             ws.send(JSON.stringify({ type: "project.subscribed", projectId: m.projectId, found } satisfies WsEvent));
-          } else if (m.type === "unsubscribe") client.projects.delete(m.projectId);
-          else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+          } else if (m.type === "unsubscribe") {
+            if (client.projects.delete(m.projectId)) checkCacheAfterViewing(ctx);
+          } else if (m.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
         } catch (error) {
           ctx.log(`[ws] couldn’t handle a client’s message: ${error instanceof Error ? error.message : String(error)}`);
         }
       });
       ws.on("pong", () => (client.alive = true));
       ws.on("close", (code) => {
-        if (clients.delete(client)) ctx.log(`[ws] a client disconnected with code ${code} (${clients.size} open)`);
+        if (disconnect(client)) ctx.log(`[ws] a client disconnected with code ${code} (${clients.size} open)`);
       });
       ws.on("error", (error) => {
-        if (clients.delete(client)) ctx.log(`[ws] a client’s connection failed: ${error.message} (${clients.size} open)`);
+        if (disconnect(client)) ctx.log(`[ws] a client’s connection failed: ${error.message} (${clients.size} open)`);
       });
     });
   }
@@ -127,7 +137,7 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
     for (const client of clients) {
       if (!client.alive) {
         client.ws.terminate();
-        if (clients.delete(client)) ctx.log(`[ws] a client stopped answering and was dropped (${clients.size} open)`);
+        if (disconnect(client)) ctx.log(`[ws] a client stopped answering and was dropped (${clients.size} open)`);
         continue;
       }
       client.alive = false;

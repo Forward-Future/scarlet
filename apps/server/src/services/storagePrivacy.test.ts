@@ -208,7 +208,7 @@ it("seeds regular skill files and skips symbolic and hard links", async () => {
   } finally { await app.ctx.close(); }
 });
 
-it("sweeps abandoned proxy checkpoints, empty source chunk dirs, loudness temp files, and crashed scratch dirs", () => {
+it("sweeps temporary checkpoint files, empty source chunk dirs, loudness temp files, and crashed scratch dirs", () => {
   const paths = new Paths(join(sandbox, "library"));
   paths.ensureRoot();
   paths.ensureProject("prj_sample");
@@ -241,14 +241,9 @@ it("sweeps abandoned proxy checkpoints, empty source chunk dirs, loudness temp f
   const lutPart = join(paths.media("prj_sample"), "luts", "film.cube.part");
   writeFileSync(lutPart, "part");
 
-  // While a pending cache request exists, parts-v1-* stays for <7d (only inner manifest/part files older than 1d are swept).
-  const pausedCtx = {
-    paths,
-    db: { prepare: (sql: string) => ({ get: () => (sql.includes("source_cache_requests") ? { 1: 1 } : undefined) }) },
-    log: () => {},
-  } as unknown as Ctx;
+  const ctx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {} } as unknown as Ctx;
   const twoDaysLater = Date.now() + 2 * 86_400_000;
-  sweepLeftovers(pausedCtx, twoDaysLater);
+  sweepLeftovers(ctx, twoDaysLater);
   expect(existsSync(partsDir)).toBe(true);
   expect(existsSync(join(partsDir, "libx264", "join.ffconcat"))).toBe(false);
   expect(existsSync(emptyChunks)).toBe(false);
@@ -259,10 +254,9 @@ it("sweeps abandoned proxy checkpoints, empty source chunk dirs, loudness temp f
   for (const f of tmpFiles) expect(existsSync(join(paths.tmp, f))).toBe(false);
   for (const d of tmpDirs) expect(existsSync(join(paths.tmp, d))).toBe(false);
 
-  // Even a paused checkpoint older than 7 days is cleaned up; or after 1 day once no pending request remains.
-  const idleCtx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {} } as unknown as Ctx;
-  expect(sweepLeftovers(idleCtx, twoDaysLater)).toBe(1);
-  expect(existsSync(partsDir)).toBe(false);
+  // Only project-aware pruning may remove completed parts.
+  expect(sweepLeftovers(ctx, twoDaysLater)).toBe(0);
+  expect(existsSync(join(partsDir, "libx264", "part-0.mp4"))).toBe(true);
 });
 
 it("sweeps stale Scarlet OS temp directories without touching recent or unrelated folders", () => {

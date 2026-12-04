@@ -9,10 +9,10 @@ import { badRequest } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { errorMessage } from "../util.js";
 import type { MediaWithStatus } from "../repo/projects.js";
-import { outOfDiskError } from "./diskSpace.js";
+import { makeProjectProxy } from "./cacheSpace.js";
 import { fullProxyVariants, legacyFullPicture, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
 import { editorFirst } from "./editorFirst.js";
-import { isLibraryDiskCritical, maybePruneCacheInBackground, relieveDiskSpaceIfLow } from "./storage.js";
+import { shortOnProxySpace, maybePruneCacheInBackground, relieveDiskSpaceIfLow } from "./storage.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
 type SourcePlaybackCache = PlaybackCacheStatus & Pick<SourceCacheStatus, "queued">;
@@ -123,12 +123,7 @@ class SourcePreviews {
       try {
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
-        if (isLibraryDiskCritical(ctx)) {
-          await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
-          signal.throwIfAborted();
-          if (isLibraryDiskCritical(ctx)) throw outOfDiskError("cache this video");
-        }
-        await ctx.render.makeProxy(identity.file, temp, {
+        await makeProjectProxy(ctx, media.projectId, identity.file, temp, {
           height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal, checkpointDir,
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
           onProgress: p => { job.progress = p; job.remainingSeconds = timeLeft(p); },
@@ -223,15 +218,10 @@ class SourcePreviews {
     const job = ctx.track((async () => {
       await mkdir(root, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
-      if (isLibraryDiskCritical(ctx)) {
-        await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
-        lifetime.throwIfAborted();
-        if (isLibraryDiskCritical(ctx)) throw outOfDiskError("prepare this audio preview");
-      }
       const temp = file + "." + randomUUID() + ".part.mp4";
       const started = performance.now();
       try {
-        await ctx.render.makeProxy(identity.file, temp, { audioTrack: media.audioTrack, signal: lifetime });
+        await makeProjectProxy(ctx, media.projectId, identity.file, temp, { audioTrack: media.audioTrack, signal: lifetime });
         await identity.check();
         try { await rename(temp, file); }
         catch (error) { if (!(await stat(file).catch(() => null))?.size) throw error; }
@@ -279,14 +269,9 @@ class SourcePreviews {
     const job = ctx.track((async () => {
       await mkdir(dir, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
-      if (isLibraryDiskCritical(ctx)) {
-        await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
-        lifetime.throwIfAborted();
-        if (isLibraryDiskCritical(ctx)) throw outOfDiskError("prepare this preview");
-      }
       const temp = file + "." + randomUUID() + ".part.mp4";
       try {
-        await ctx.render.makeProxy(identity.file, temp, {
+        await makeProjectProxy(ctx, media.projectId, identity.file, temp, {
           height, range, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal: lifetime,
           onFallback: stage => {
             let log = proxyFallbacks.get(ctx);
@@ -443,10 +428,10 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean> {
   if (ctx.shutdown.aborted) return true;
   const media = ctx.repos.projects.getMedia(id);
   if (!media || media.kind !== "video" || media.status !== "ready" || !media.duration) return false;
-  if (isLibraryDiskCritical(ctx)) {
+  if (shortOnProxySpace(ctx)) {
     await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
     if (ctx.shutdown.aborted || ctx.mediaSignal(media.projectId).aborted) return true;
-    if (isLibraryDiskCritical(ctx)) {
+    if (shortOnProxySpace(ctx)) {
       ctx.log(`[media] proxy_skipped media=${logId(media.id)} project=${logId(media.projectId)} reason=low_disk`);
       return false;
     }

@@ -14,6 +14,7 @@ import { humanDuration, logId } from "../logText.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { getTranscriptionProvider } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
+import { makeProjectProxy } from "./cacheSpace.js";
 import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
 import { cancelTask, hasTranscript } from "./tasks.js";
 import { startTranscription } from "./transcription.js";
@@ -39,7 +40,7 @@ export async function remakeTrackPreview(ctx: Ctx, media: Media) {
   const height = Math.min(ctx.settings().render.previewHeight, media.height ?? 720);
   const began = performance.now();
   try {
-    await ctx.render.makeProxy(mediaFilePath(ctx.paths.media(media.projectId), media), temp, { height, audioTrack: media.audioTrack, signal,
+    await makeProjectProxy(ctx, media.projectId, mediaFilePath(ctx.paths.media(media.projectId), media), temp, { height, audioTrack: media.audioTrack, signal,
       onFallback: stage => ctx.log(`[media] proxy_fallback media=${logId(media.id)} project=${logId(media.projectId)} height=${height} stage=${stage}`) });
     const current = ctx.repos.projects.getMedia(media.id);
     if (!current || !hearsSameTrack(current, media)) {

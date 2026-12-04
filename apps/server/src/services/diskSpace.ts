@@ -27,7 +27,7 @@ export function outOfDiskError(what?: string): HttpError {
   return new HttpError(
     507,
     "insufficient_space",
-    `There isn’t enough free disk space${action}. Free up space on the drive (or move the library in Settings → Storage), then try again.`,
+    `There isn’t enough free disk space${action}. Free up space on the drive (or manage storage in Settings → Usage), then try again.`,
   );
 }
 

@@ -141,7 +141,6 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
   if (!lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()) return removed;
   const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");
   const namedRecording = ctx.db.prepare("SELECT 1 FROM notes WHERE project_id = ? AND json_extract(json, '$.audioPath') = ?");
-  const pendingCache = ctx.db.prepare("SELECT 1 FROM source_cache_requests r JOIN media m ON m.id = r.media_id WHERE m.project_id = ? LIMIT 1");
   for (const project of readdirSync(projects, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
     const id = project.name;
@@ -160,8 +159,6 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     const proxiesDir = ctx.paths.proxies(id);
     if (lstatSync(proxiesDir, { throwIfNoEntry: false })?.isDirectory()) {
       sweep(proxiesDir, name => name.endsWith(".part.mp4"));
-      let hasPendingCache = false;
-      try { hasPendingCache = !!pendingCache.get(id); } catch { hasPendingCache = false; }
       try {
         for (const cache of readdirSync(proxiesDir, { withFileTypes: true })) {
           if (cache.isSymbolicLink() || !cache.isDirectory()) continue;
@@ -184,15 +181,8 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
                 }
               }
             } catch { /* Ignore. */ }
-            // Abandoned checkpoint folders (no pending cache request for >1d, or paused >7d) hold 30s MP4 chunks.
-            const maxAge = hasPendingCache ? 7 * DAY : DAY;
-            const touched = latestTreeMtime(sub);
-            if (touched > 0 && now - touched >= maxAge) {
-              try {
-                rmSync(sub, { recursive: true, force: true });
-                removed++;
-              } catch { /* Ignore. */ }
-            }
+            // Completed parts are playback caches. Only the project-aware sweep can decide
+            // whether they are safe to remove (open windows, live workers and missing originals).
           }
         }
       } catch { /* The project has no caches. */ }

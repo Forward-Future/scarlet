@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi, onTestFinished } from "vitest";
@@ -9,6 +9,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import * as storage from "./storage.js";
 import { fullProxyVariants, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
 import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
 
@@ -376,4 +377,38 @@ it("touches stale full proxy mtime on actual playback reads without touching on 
   // Actual playback read bumps stale mtime for accurate LRU ordering.
   await sourcePreviews.fullFile(ctx, media);
   await vi.waitFor(() => expect(statSync(file).mtimeMs).toBeGreaterThan(staleMtime + 60_000));
+}));
+
+it("stops a growing proxy when space falls, releases partial files and can cache again", () => withVideos({}, {}, async engine => {
+  const { ctx } = engine.app();
+  const root = ctx.paths.proxies(engine.projectId);
+  const disk = { totalBytes: 200 * 1024 ** 3, freeBytes: 20 * 1024 ** 3, low: false };
+  const start = vi.spyOn(storage, "libraryDiskSync").mockImplementation(() => disk);
+  const check = vi.spyOn(storage, "libraryDisk").mockImplementation(async () => disk);
+  const relief = vi.spyOn(storage, "relieveDiskSpaceIfLow").mockResolvedValue(undefined);
+  try {
+    engine.encode.mockImplementationOnce(async (_, file, { checkpointDir, signal }) => {
+      mkdirSync(checkpointDir!, { recursive: true });
+      writeFileSync(join(checkpointDir!, "0.mp4"), "finished part");
+      writeFileSync(file, "unfinished");
+      disk.freeBytes = 8 * 1024 ** 3;
+      await new Promise<void>((_, reject) => signal!.addEventListener("abort", () => reject(Error("encoder stopped")), { once: true }));
+    });
+    prepareSourceProxies(ctx, ["first"], true);
+    await engine.settle();
+    expect(check).toHaveBeenCalled();
+    expect(relief).toHaveBeenCalled();
+    expect(await engine.states()).toMatchObject({ first: "failed" });
+    expect(readdirSync(root)).toEqual([]);
+    expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
+    disk.freeBytes = 20 * 1024 ** 3;
+    engine.finish();
+    prepareSourceProxies(ctx, ["first"], true);
+    await engine.settle();
+    expect(await engine.states()).toMatchObject({ first: "ready" });
+  } finally {
+    start.mockRestore();
+    check.mockRestore();
+    relief.mockRestore();
+  }
 }));

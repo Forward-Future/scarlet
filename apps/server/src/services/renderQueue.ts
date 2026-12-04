@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isLinkedMedia, mediaFilePath, touchCacheIfStale } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
@@ -35,27 +35,12 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
-import { isLibraryDiskCritical, maybePruneCacheInBackground, relieveDiskSpaceIfLow } from "./storage.js";
+import { withCacheSpace } from "./cacheSpace.js";
+import { maybePruneCacheInBackground } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 const yieldCacheWorker = Symbol("yield cache worker");
 
-/** Wait for background prep work unless the render is cancelled or preempted first. */
-async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return;
-  let onAbort!: () => void;
-  try {
-    await Promise.race([
-      work.catch(() => undefined),
-      new Promise<void>(resolve => {
-        onAbort = resolve;
-        signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
-}
 enum Priority { Playback, Requested, Preparation, FullCache }
 
 function isFullPreview(render: Pick<Render, "kind" | "quality">): boolean {
@@ -644,8 +629,10 @@ export class RenderQueue {
       mkdirSync(dir, { recursive: true });
       const uniqueOutput = render.demandPid || render.kind === "full" || render.kind === "export" || ((render.kind === "segment" || render.kind === "playback") && render.quality === "preview");
       const file = uniqueOutput ? `${render.id}.mp4` : `${render.key}.mp4`;
-      const output = join(dir, file);
-      if (uniqueOutput) unpublished = output;
+      // Never stream a partial encode into a shared cache name. A disk stop can then
+      // discard just this job's file without damaging an earlier completed render.
+      const output = join(dir, `${render.id}.mp4`);
+      unpublished = output;
       let last = 0, progress = 0;
       let reused: Render["reused"];
       let remainingSeconds: number | undefined;
@@ -670,41 +657,40 @@ export class RenderQueue {
       const lutRoots = this.ctx.paths.lutRoots;
       const fontDirs = [this.ctx.paths.styleGuidesLibrary, this.ctx.paths.attachments(project.id)];
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
-      const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
-      // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
-      if (isLibraryDiskCritical(this.ctx)) {
-        await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
-        if (signal.aborted) return;
-      }
-      if (render.kind === "full" || render.kind === "export") {
-        const custom = render.kind === "export" ? {
-          exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
-          best: render.exportOptions?.bestQuality,
-        } : {};
-        encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
-          ...opts, ...custom, concurrency: Math.max(1, this.ctx.settings().render.concurrency),
-          onCachedRanges: render.kind === "full" && render.quality === "preview" ? publishProgress : undefined,
-          // The renderer reports this just before the progress it accounts for, which saves both.
-          onReused: value => { reused = value; },
-          onRemainingSeconds,
-        });
-      } else if (render.kind === "playback" && render.range) {
-        await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, opts);
-      } else {
-        const range = render.range ?? { start: 0, end: timelineDuration(timeline) };
-        const sections = render.kind === "segment" && (render.quality ?? "preview") === "preview" && render.range
-          ? spanningSections(renderVersionSections(entry, project), range) : undefined;
-        // A preview window on whole sections is assembled from the section cache: only what isn't cached is encoded.
-        const assembled = sections && Math.abs(sections.start - range.start) < 1e-6 && Math.abs(sections.end - range.end) < 1e-6 &&
-          await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output,
-            { ...opts, exportRange: sections, concurrency: 1 }).then(() => true, (error: unknown) => {
-            if (signal.aborted) throw error;
-            this.ctx.log(`[render] ${id} couldn’t assemble its window from sections, rendering it whole: ${clip(errorMessage(error), 300)}`);
-            rmSync(output, { force: true });
-            return false;
+      const background = (isFullPreview(render) && !render.export?.owner) || this.preparingOnly(id);
+      const sourceProject = project, job = render;
+      encoding = await withCacheSpace(this.ctx, sourceProject.id, signal, background, async signal => {
+        const opts = { mediaRoot: this.ctx.paths.media(sourceProject.id), lutRoots, fontDirs, chromePath, quality: job.quality ?? "preview", height: job.height, hwaccel: job.hwaccel, onProgress, onWarning, signal } as const;
+        if (job.kind === "full" || job.kind === "export") {
+          const custom = job.kind === "export" ? {
+            exportHeight: job.height, exportRange: job.range ?? undefined, omitCaptions: job.exportOptions?.omitCaptions,
+            best: job.exportOptions?.bestQuality,
+          } : {};
+          return this.ctx.render.renderFullCached(sourceProject, timeline, this.ctx.paths.segments(sourceProject.id), output, {
+            ...opts, ...custom, concurrency: Math.max(1, this.ctx.settings().render.concurrency),
+            onCachedRanges: job.kind === "full" && job.quality === "preview" ? publishProgress : undefined,
+            // The renderer reports this just before the progress it accounts for, which saves both.
+            onReused: value => { reused = value; },
+            onRemainingSeconds,
           });
-        if (!assembled) await this.ctx.render.renderRange(project, timeline, range, output, { ...opts, loudnessCacheDir: this.ctx.paths.segments(project.id) });
-      }
+        } else if (job.kind === "playback" && job.range) {
+          await this.ctx.render.renderPlaybackSegment(sourceProject, timeline, job.range, this.ctx.paths.segments(sourceProject.id), output, opts);
+        } else {
+          const range = job.range ?? { start: 0, end: timelineDuration(timeline) };
+          const sections = job.kind === "segment" && (job.quality ?? "preview") === "preview" && job.range
+            ? spanningSections(renderVersionSections(entry, sourceProject), range) : undefined;
+          // A preview window on whole sections is assembled from the section cache: only what isn't cached is encoded.
+          const assembled = sections && Math.abs(sections.start - range.start) < 1e-6 && Math.abs(sections.end - range.end) < 1e-6 &&
+            await this.ctx.render.renderFullCached(sourceProject, timeline, this.ctx.paths.segments(sourceProject.id), output,
+              { ...opts, exportRange: sections, concurrency: 1 }).then(() => true, (error: unknown) => {
+              if (signal.aborted) throw error;
+              this.ctx.log(`[render] ${id} couldn’t assemble its window from sections, rendering it whole: ${clip(errorMessage(error), 300)}`);
+              rmSync(output, { force: true });
+              return false;
+            });
+          if (!assembled) await this.ctx.render.renderRange(sourceProject, timeline, range, output, { ...opts, loudnessCacheDir: this.ctx.paths.segments(sourceProject.id) });
+        }
+      });
       if (signal.aborted) return;
       if (queuedKey) {
         const done = render;
@@ -719,6 +705,7 @@ export class RenderQueue {
       }
       const size = statSync(output).size;
       if (size === 0) throw new Error("render produced an empty file");
+      if (!uniqueOutput) renameSync(output, join(dir, file));
       const duration = render.range ? render.range.end - render.range.start : timelineDuration(timeline);
       this.finish(id, { state: "done", progress: 1, path: file, durationSeconds: duration, finishedAt: now() });
       unpublished = undefined;

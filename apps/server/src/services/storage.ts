@@ -15,8 +15,20 @@ const DAY = 24 * HOUR;
 
 /** Free disk space below which Settings warns the editor that the library drive is running low. */
 export const LOW_DISK_BYTES = 10 * GB;
-/** Free disk space below which Scarlet automatically trims rebuildable caches to avoid running out of space mid-job. */
+/** Default reserve for short playback requests and exports. */
 export const CRITICAL_DISK_BYTES = 4 * GB;
+
+/** Keep a larger reserve for optional full copies than for playback and exports. */
+export function cacheLimits(totalBytes: number) {
+  const scale = totalBytes > 0 ? Math.min(1, totalBytes / (100 * GB)) : 1;
+  return {
+    startCleanup: 12 * GB * scale,
+    targetFree: 15 * GB * scale,
+    backgroundReserve: LOW_DISK_BYTES * scale,
+    playbackReserve: CRITICAL_DISK_BYTES * scale,
+  };
+}
+
 /** Bounds and volume share for the `"auto"` cache size cap (10% of drive, clamped to 5–30 GiB). */
 export const AUTO_CACHE_MIN_BYTES = 5 * GB;
 export const AUTO_CACHE_MAX_BYTES = 30 * GB;
@@ -78,6 +90,14 @@ export function projectBusy(ctx: Ctx, id: string): boolean {
     EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.project_id=?
       AND (t.state IN ('claimed','running') OR (p.deleted_at IS NULL AND t.state = 'queued')))`).get(id)) return true;
   return false;
+}
+
+/** Automatic cleanup also protects a project being watched, even between playback requests.
+ * Manual cleanup stays available when the editor deliberately selects that project in Settings. */
+function protectedProject(ctx: Ctx, id: string): boolean {
+  if (ctx.shutdown.aborted) return true;
+  for (const projects of ctx.viewedProjects) if (projects.has(id)) return true;
+  return projectBusy(ctx, id);
 }
 
 const lstatOf = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -463,13 +483,13 @@ const BACKGROUND_PRUNE_COOLDOWN_MS = 10 * 60 * 1000;
 
 export interface PruneOptions {
   nowMs?: number;
-  /** Target free bytes before stopping low-disk eviction. Defaults to `CRITICAL_DISK_BYTES` (4 GiB). */
+  /** Override both the trigger and the free-space target for low-disk cleanup. */
   minFreeBytes?: number;
   /** Override current free bytes (for deterministic tests). */
   freeBytes?: number;
   /** Override maximum rebuildable cache bytes across all projects (`null` = unlimited). */
   maxCacheBytes?: number | null;
-  /** Project currently starting a heavy operation (kept warm unless disk is still critically low or over budget). */
+  /** Project starting or finishing a heavy operation. Leave its results available to the caller. */
   activeProjectId?: string;
   reason?: "schedule" | "low_disk" | "cache_limit" | "settings";
 }
@@ -602,8 +622,9 @@ function staleProxyEntries(ctx: Ctx, projectId: string, archived: boolean, nowMs
       if (entry.name.startsWith("source-")) {
         const maxAge = archived ? ARCHIVED_CACHE_MAX_AGE : PROXY_CHUNKS_MAX_AGE;
         if (nowMs - touched >= maxAge) dirs.add(entry.name);
-      } else if (entry.name.startsWith("parts-v1-") && !hasPendingCache) {
-        if (archived || nowMs - touched >= DAY) dirs.add(entry.name);
+      } else if (entry.name.startsWith("parts-v1-")) {
+        const maxAge = hasPendingCache ? 7 * DAY : archived ? 0 : DAY;
+        if (nowMs - touched >= maxAge) dirs.add(entry.name);
       }
     }
   }
@@ -619,136 +640,70 @@ function staleProxyEntries(ctx: Ctx, projectId: string, archived: boolean, nowMs
   return { files, dirs };
 }
 
-/** Measure total rebuildable cache bytes for one project across segments, unowned renders, proxies, and unused graphics. */
-async function projectCacheBytes(ctx: Ctx, id: string, includeUnusedGraphics: boolean): Promise<number> {
-  const measureDir = async (dir: string | undefined, matchFile: (name: string) => boolean, matchDir?: (name: string) => boolean) => {
-    if (!dir) return 0;
-    let sum = 0;
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      const full = join(dir, entry.name);
-      if (entry.isFile() && matchFile(entry.name)) {
-        const size = (await lstatOf(full))?.size ?? 0;
-        sum += size;
-      } else if (matchDir && entry.isDirectory() && matchDir(entry.name)) {
-        sum += await dirSize(full);
-      }
-    }
-    return sum;
-  };
-  const protectedRenders = protectedRenderNames(ctx, id);
-  const [segBytes, renBytes, prxBytes] = await Promise.all([
-    measureDir(checkedSubdir(ctx, id, "segments"), name => segmentName.test(name)),
-    measureDir(checkedSubdir(ctx, id, "renders"), name => renderFileName.test(name) && !protectedRenders.has(name)),
-    measureDir(checkedSubdir(ctx, id, "proxies"), name => proxyFileName.test(name), name => proxyDirName.test(name)),
-  ]);
-  let total = segBytes + renBytes + prxBytes;
-  if (includeUnusedGraphics) {
-    const mediaDir = checkedSubdir(ctx, id, "media");
-    const graphicsDir = checkedSubdir(ctx, id, "graphics");
-    for (const draft of unusedGraphics(ctx, id)) {
-      if (mediaDir) {
-        const size = (await lstatOf(join(mediaDir, draft.mediaFile)))?.size ?? 0;
-        total += size;
-      }
-      if (graphicsDir && draft.graphicDir) {
-        total += await dirSize(join(graphicsDir, draft.graphicDir));
-      }
-    }
-  }
-  return total;
+type CacheFolder = "segments" | "renders" | "proxies";
+interface CacheEntry {
+  folder: CacheFolder;
+  name: string;
+  size: number;
+  modified: number;
+  inode: number;
+  priority: number;
 }
 
-/** Measure total rebuildable cache bytes across every project in the library. */
-async function totalRebuildableCacheBytes(ctx: Ctx, rows: ReadonlyArray<{ id: string; deletedAt: string | null }>): Promise<number> {
-  let total = 0;
-  for (const row of rows) {
-    try {
-      total += await projectCacheBytes(ctx, row.id, row.deletedAt === null);
-    } catch { /* Non-fatal if a project directory is unavailable or moved. */ }
-  }
-  return total;
-}
-
-/** Claim oldest files across `segments/` and unowned `renders/` (optionally keeping head preview) until `targetBytes` is reached. */
-function claimOldestProjectFiles(
-  ctx: Ctx,
-  id: string,
-  head: string | null,
-  targetBytes: number,
-  opts: { keepHeadPreview: boolean },
-): string[] {
+/** Measure and rank in one pass, outside the database lock. A proxy folder counts as one item. */
+async function playbackFiles(ctx: Ctx, id: string): Promise<CacheEntry[]> {
+  const entries: CacheEntry[] = [];
   const keep = protectedRenderNames(ctx, id);
-  if (opts.keepHeadPreview) {
-    for (const name of headPreviewNames(ctx, id, head)) keep.add(name);
-  }
-  const segDir = checkedSubdir(ctx, id, "segments");
-  const renDir = checkedSubdir(ctx, id, "renders");
-  const candidates: Array<{ kind: "segments" | "renders"; name: string; size: number; mtimeMs: number }> = [];
-  if (segDir) {
-    for (const entry of readdirSync(segDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.isSymbolicLink() || !segmentName.test(entry.name)) continue;
-      const info = statSync(join(segDir, entry.name), { throwIfNoEntry: false });
-      if (info) candidates.push({ kind: "segments", name: entry.name, size: info.size, mtimeMs: info.mtimeMs });
+  for (const folder of ["segments", "renders", "proxies"] as const) {
+    const dir = checkedSubdir(ctx, id, folder);
+    if (!dir) continue;
+    const pattern = folder === "segments" ? segmentName : folder === "renders" ? renderFileName : proxyFileName;
+    const original = (name: string) => name.startsWith(CLAIMED) ? name.slice(CLAIMED.length) : name;
+    const names = await listEntries(dir, name => pattern.test(original(name)),
+      folder === "proxies" ? name => proxyDirName.test(original(name)) : undefined);
+    for (const name of names) {
+      if (ctx.shutdown.aborted) return [];
+      if (folder === "renders" && keep.has(name)) continue;
+      const path = join(dir, name);
+      const info = await lstatOf(path);
+      if (!info || info.isSymbolicLink()) continue;
+      const size = info.isFile() ? info.size : await dirSize(path);
+      const modified = info.isFile() ? info.mtimeMs : latestTreeMtime(path);
+      // Short on-demand chunks go before checkpoints, then full playback copies.
+      const priority = folder !== "proxies" ? 0 : info.isFile() ? 3 : name.startsWith("source-") ? 1 : 2;
+      if (size) entries.push({ folder, name, size, modified, inode: info.ino, priority });
     }
   }
-  if (renDir) {
-    for (const entry of readdirSync(renDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.isSymbolicLink() || !renderFileName.test(entry.name) || keep.has(entry.name)) continue;
-      const info = statSync(join(renDir, entry.name), { throwIfNoEntry: false });
-      if (info) candidates.push({ kind: "renders", name: entry.name, size: info.size, mtimeMs: info.mtimeMs });
-    }
-  }
-  candidates.sort((a, b) => a.mtimeMs - b.mtimeMs);
-  const segSet = new Set<string>();
-  const renSet = new Set<string>();
-  let planned = 0;
-  for (const c of candidates) {
-    if (planned >= targetBytes) break;
-    if (c.kind === "segments") segSet.add(c.name);
-    else renSet.add(c.name);
-    planned += c.size;
-  }
-  const claimed: string[] = [];
-  if (segSet.size) claimed.push(...claimFromDir(ctx, id, segDir, "oldest cached render", name => segSet.has(name)));
-  if (renSet.size) claimed.push(...claimFromDir(ctx, id, renDir, "oldest rendered preview", name => renSet.has(name)));
-  return claimed;
+  return entries.sort((a, b) => a.priority - b.priority || a.modified - b.modified);
 }
 
-/** Claim oldest entries in `proxies/` (on-demand chunks first, then full proxies by mtime) until `targetBytes` is reached. */
-async function claimOldestProjectProxies(ctx: Ctx, id: string, targetBytes: number): Promise<string[]> {
-  const dir = checkedSubdir(ctx, id, "proxies");
-  if (!dir) return [];
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  const candidates: Array<{ isDir: boolean; name: string; size: number; mtimeMs: number; priority: number }> = [];
+/** Under the write lock, skip anything that was replaced or used while we were checking the originals. */
+function claimPlaybackFiles(ctx: Ctx, id: string, entries: CacheEntry[], target: number): string[] {
+  const paths: string[] = [];
+  const keep = protectedRenderNames(ctx, id);
+  const dirs = new Map<CacheFolder, string | undefined>();
+  let picked = 0;
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    const full = join(dir, entry.name);
-    if (entry.isDirectory() && proxyDirName.test(entry.name)) {
-      const size = await dirSize(full);
-      const mtimeMs = latestTreeMtime(full);
-      candidates.push({ isDir: true, name: entry.name, size, mtimeMs, priority: entry.name.startsWith("source-") ? 0 : 1 });
-    } else if (entry.isFile() && proxyFileName.test(entry.name)) {
-      const info = await lstatOf(full);
-      if (info) candidates.push({ isDir: false, name: entry.name, size: info.size, mtimeMs: info.mtimeMs, priority: 2 });
-    }
+    if (picked >= target) break;
+    if (entry.folder === "renders" && keep.has(entry.name)) continue;
+    if (!dirs.has(entry.folder)) dirs.set(entry.folder, checkedSubdir(ctx, id, entry.folder));
+    const dir = dirs.get(entry.folder);
+    if (!dir) continue;
+    const path = join(dir, entry.name);
+    try {
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      if (!info || info.isSymbolicLink() || info.ino !== entry.inode) continue;
+      if ((info.isFile() ? info.mtimeMs : latestTreeMtime(path)) !== entry.modified) continue;
+      const dest = entry.name.startsWith(CLAIMED) ? path : join(dir, CLAIMED + entry.name);
+      if (dest !== path) {
+        if (lstatSync(dest, { throwIfNoEntry: false })) continue;
+        renameSync(path, dest);
+      }
+      paths.push(dest);
+      picked += entry.size;
+    } catch { /* A file in use on Windows can wait until the next sweep. */ }
   }
-  candidates.sort((a, b) => a.priority - b.priority || a.mtimeMs - b.mtimeMs);
-  const fileSet = new Set<string>();
-  const dirSet = new Set<string>();
-  let planned = 0;
-  for (const c of candidates) {
-    if (planned >= targetBytes) break;
-    if (c.isDir) dirSet.add(c.name);
-    else fileSet.add(c.name);
-    planned += c.size;
-  }
-  if (!fileSet.size && !dirSet.size) return [];
-  return ctx.db.transaction(() => {
-    if (projectBusy(ctx, id)) return [];
-    return claimFromDir(ctx, id, checkedSubdir(ctx, id, "proxies"), "oldest playback proxy", name => fileSet.has(name), name => dirSet.has(name));
-  }, "immediate")();
+  return paths;
 }
 
 const activePrunes = new WeakMap<Ctx, Promise<PruneResult>>();
@@ -778,13 +733,14 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
 
   const job = (async (): Promise<PruneResult> => {
     const nowMs = opts.nowMs ?? Date.now();
-    const minFree = opts.minFreeBytes ?? minFreeBytes(CRITICAL_DISK_BYTES, ctx.options.env);
     let removed = 0;
     let reclaimedBytes = 0;
 
-    try {
-      removed += sweepLeftovers(ctx, nowMs);
-    } catch { /* Non-fatal. */ }
+    // A running encode only needs playback space. Leave unrelated housekeeping to the regular sweep.
+    const housekeeping = !opts.reason || opts.reason === "schedule";
+    if (housekeeping) {
+      try { removed += sweepLeftovers(ctx, nowMs); } catch { /* Non-fatal. */ }
+    }
 
     const allProjects = ctx.db.prepare(
       "SELECT id, archived, deleted_at AS deletedAt, updated_at AS updatedAt FROM projects ORDER BY updated_at ASC",
@@ -795,9 +751,8 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
     const liveProject = ctx.db.prepare("SELECT head, archived FROM projects WHERE id = ? AND deleted_at IS NULL");
 
     // Phase 1: Routine age-based safe pruning (stale renders, segments, proxies, and unreferenced graphic drafts).
-    for (const p of activeRows) {
-      const busy = p.id === opts.activeProjectId ? projectHasActiveMediaWork : projectBusy;
-      if (busy(ctx, p.id)) continue;
+    for (const p of housekeeping ? activeRows : []) {
+      if (p.id === opts.activeProjectId || protectedProject(ctx, p.id)) continue;
       const staleItems = () => {
         const project = liveProject.get(p.id) as { head: string | null; archived: number } | undefined;
         if (!project) return;
@@ -816,7 +771,7 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
         // into use while the drive answers, so re-check under the write lock.
         if (!staleItems() || !await sourcesAvailableForPruning(ctx, p.id)) continue;
         claimed = ctx.db.transaction(() => {
-          if (busy(ctx, p.id)) return [];
+          if (protectedProject(ctx, p.id)) return [];
           const stale = staleItems();
           if (!stale) return [];
           const out: string[] = [];
@@ -849,12 +804,26 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
     }
 
     // Phase 2: Cache-budget + low-disk LRU eviction.
-    const disk = opts.freeBytes !== undefined ? undefined : await libraryDisk(ctx);
+    const disk = await libraryDisk(ctx);
     let free = opts.freeBytes ?? disk?.freeBytes;
+    const limits = cacheLimits(disk?.totalBytes ?? 0);
+    const trigger = opts.minFreeBytes ?? minFreeBytes(limits.startCleanup, ctx.options.env);
+    const minFree = free !== undefined && free < trigger
+      ? opts.minFreeBytes ?? minFreeBytes(limits.targetFree, ctx.options.env) : 0;
     const maxCache = opts.maxCacheBytes !== undefined
       ? opts.maxCacheBytes
       : resolveCacheLimitBytes(ctx.settings().cacheLimitGb, disk);
-    let cacheBytes = maxCache !== null ? await totalRebuildableCacheBytes(ctx, allProjects) : 0;
+    const inventory = new Map<string, CacheEntry[]>();
+    let cacheBytes = 0;
+    if (maxCache !== null || minFree > 0) {
+      for (const { id } of allProjects) {
+        try {
+          const files = await playbackFiles(ctx, id);
+          inventory.set(id, files);
+          for (const file of files) cacheBytes += file.size;
+        } catch { /* Leave inaccessible projects alone. */ }
+      }
+    }
 
     const isLowDisk = () => minFree > 0 && free !== undefined && free < minFree;
     const isOverBudget = () => maxCache !== null && cacheBytes > maxCache;
@@ -872,135 +841,49 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
       }
     };
 
-    const evictProject = async (id: string, scopes: StorageCacheScope[], allowTrashed = false) => {
-      if (!needsRelief()) return;
-      if (projectBusy(ctx, id)) return;
+    // A small deficit shouldn't empty an entire project. Recheck under the write lock after
+    // waiting for external originals. The current edit's full preview is the last render to go.
+    const evict = async (id: string, proxies: boolean, trashed: boolean, warm: boolean) => {
+      const files = inventory.get(id)?.filter(entry => (entry.folder === "proxies") === proxies);
+      if (!files?.length || id === opts.activeProjectId || protectedProject(ctx, id)) return;
       if (!await sourcesAvailableForPruning(ctx, id)) return;
-      let claimed: string[] = [];
+      // Scanning the library and waking linked drives can take time. Space may already be back.
+      if (isLowDisk() && opts.freeBytes === undefined) free = (await libraryDisk(ctx))?.freeBytes;
+      if (!needsRelief()) return;
+      let claimed: string[];
       try {
         claimed = ctx.db.transaction(() => {
-          if (!allowTrashed && !liveProject.get(id)) return [];
-          if (projectBusy(ctx, id)) return [];
-          return claimProjectCache(ctx, id, scopes);
+          if (protectedProject(ctx, id)) return [];
+          const row = ctx.db.prepare("SELECT head, deleted_at FROM projects WHERE id = ?").get(id) as
+            { head: string | null; deleted_at: string | null } | undefined;
+          if (!row || (row.deleted_at !== null) !== trashed) return [];
+          if (warm && !proxies) {
+            const head = headPreviewNames(ctx, id, row.head);
+            files.sort((a, b) => Number(head.has(a.name)) - Number(head.has(b.name)));
+          }
+          return claimPlaybackFiles(ctx, id, files, deficitBytes());
         }, "immediate")();
       } catch {
         return;
       }
-      if (claimed.length) {
-        const res = await clearClaimedCache(ctx, id, claimed);
-        removed += res.removed;
-        reclaimedBytes += res.bytes;
-        await noteFreed(res.bytes);
-      }
+      if (!claimed.length) return;
+      const res = await clearClaimedCache(ctx, id, claimed);
+      removed += res.removed;
+      reclaimedBytes += res.bytes;
+      await noteFreed(res.bytes);
     };
 
-    let evictedForBudget = false;
+    const evictedForBudget = !isLowDisk() && isOverBudget();
     if (needsRelief()) {
-      evictedForBudget = !isLowDisk() && isOverBudget();
-      // Identify the warm project kept for fine-grained per-file LRU: either the active project
-      // starting a job, or the most recently edited non-archived project on routine/settings runs.
-      const newestActive = [...activeRows].reverse().find(p => !p.archived)?.id;
-      const warmId = opts.activeProjectId ?? newestActive;
-
-      const archivedOthers = activeRows.filter(p => p.archived && p.id !== warmId);
-      const idleOthers = activeRows.filter(p => !p.archived && p.id !== warmId);
-
-      // 1. Archived projects first (segments/renders/drafts, then proxies).
-      for (const pass of [["segments", "renders", "unusedGraphics"], ["proxies"]] as StorageCacheScope[][]) {
-        if (!needsRelief()) break;
-        for (const p of archivedOthers) {
-          if (!needsRelief()) break;
-          await evictProject(p.id, pass);
-        }
-      }
-
-      // 2. Rebuildable caches of trashed projects (keeps originals and DB rows intact so Restore still works).
-      if (needsRelief()) {
-        for (const p of trashedRows) {
-          if (!needsRelief()) break;
-          await evictProject(p.id, ["segments", "renders", "proxies"], true);
-        }
-      }
-
-      // 3. Idle active projects, oldest updated_at first (segments/renders/drafts, then proxies).
-      for (const pass of [["segments", "renders", "unusedGraphics"], ["proxies"]] as StorageCacheScope[][]) {
-        if (!needsRelief()) break;
-        for (const p of idleOthers) {
-          if (!needsRelief()) break;
-          await evictProject(p.id, pass);
-        }
-      }
-
-      // 4. Warm / active project: per-file LRU trimming so hot segments and proxies stay warm as long as possible.
-      if (needsRelief() && warmId) {
-        const warmBusy = opts.activeProjectId === warmId ? projectHasActiveMediaWork : projectBusy;
-        if (!warmBusy(ctx, warmId) && await sourcesAvailableForPruning(ctx, warmId)) {
-          // 4a. Unreferenced graphic drafts first.
-          try {
-            const claimed = ctx.db.transaction(() => {
-              if (!liveProject.get(warmId) || warmBusy(ctx, warmId)) return [];
-              return claimProjectCache(ctx, warmId, ["unusedGraphics"]);
-            }, "immediate")();
-            if (claimed.length) {
-              const res = await clearClaimedCache(ctx, warmId, claimed);
-              removed += res.removed;
-              reclaimedBytes += res.bytes;
-              await noteFreed(res.bytes);
-            }
-          } catch { /* Non-fatal. */ }
-
-          // 4b. Oldest segments & non-head renders by mtime (preserving current head full preview).
-          if (needsRelief()) {
-            const target = deficitBytes();
-            let claimed: string[] = [];
-            try {
-              claimed = ctx.db.transaction(() => {
-                const row = liveProject.get(warmId) as { head: string | null } | undefined;
-                if (!row || warmBusy(ctx, warmId)) return [];
-                return claimOldestProjectFiles(ctx, warmId, row.head, target, { keepHeadPreview: true });
-              }, "immediate")();
-            } catch {
-              claimed = [];
-            }
-            if (claimed.length) {
-              const res = await clearClaimedCache(ctx, warmId, claimed);
-              removed += res.removed;
-              reclaimedBytes += res.bytes;
-              await noteFreed(res.bytes);
-            }
-          }
-
-          // 4c. Still over budget or critically low: evict remaining segments & unowned renders (including head preview).
-          if (needsRelief()) {
-            let claimed: string[] = [];
-            try {
-              claimed = ctx.db.transaction(() => {
-                if (!liveProject.get(warmId) || warmBusy(ctx, warmId)) return [];
-                return claimProjectCache(ctx, warmId, ["segments", "renders"]);
-              }, "immediate")();
-            } catch {
-              claimed = [];
-            }
-            if (claimed.length) {
-              const res = await clearClaimedCache(ctx, warmId, claimed);
-              removed += res.removed;
-              reclaimedBytes += res.bytes;
-              await noteFreed(res.bytes);
-            }
-          }
-
-          // 4d. On scheduled/settings cleanup (not mid-job for an explicitly pinned activeProjectId),
-          // trim oldest proxies file-by-file if caches still exceed the cap or disk is critically low.
-          if (needsRelief() && opts.activeProjectId !== warmId) {
-            try {
-              const claimed = await claimOldestProjectProxies(ctx, warmId, deficitBytes());
-              if (claimed.length) {
-                const res = await clearClaimedCache(ctx, warmId, claimed);
-                removed += res.removed;
-                reclaimedBytes += res.bytes;
-                await noteFreed(res.bytes);
-              }
-            } catch { /* Non-fatal. */ }
+      const warmId = opts.activeProjectId ?? [...activeRows].reverse().find(p => !p.archived)?.id;
+      const archived = activeRows.filter(p => p.archived && p.id !== warmId);
+      const idle = activeRows.filter(p => !p.archived && p.id !== warmId);
+      const warm = activeRows.filter(p => p.id === warmId);
+      for (const group of [archived, trashedRows, idle, warm]) {
+        for (const proxies of [false, true]) {
+          for (const p of group) {
+            if (!needsRelief()) break;
+            await evict(p.id, proxies, p.deletedAt !== null, p.id === warmId);
           }
         }
       }
@@ -1024,24 +907,23 @@ export async function pruneCaches(ctx: Ctx, opts: PruneOptions = {}): Promise<Pr
   return job;
 }
 
-/** Whether the library volume currently has less than the critical free-space floor (4 GiB by default). */
-export function isLibraryDiskCritical(ctx: Ctx): boolean {
-  const threshold = minFreeBytes(CRITICAL_DISK_BYTES, ctx.options.env);
-  if (threshold <= 0) return false;
+/** A queued background proxy can be skipped entirely while the drive is short of space. */
+export function shortOnProxySpace(ctx: Ctx): boolean {
   const disk = libraryDiskSync(ctx);
-  return !!disk && disk.freeBytes < threshold;
+  return !!disk && disk.freeBytes < minFreeBytes(cacheLimits(disk.totalBytes).backgroundReserve, ctx.options.env);
 }
 
-/**
- * Called right before space-heavy operations (drawing a graphic, encoding a proxy, running a full preview/export):
- * if free disk space is below the critical threshold (4 GiB by default), automatically frees safe rebuildable caches first.
- */
-export async function relieveDiskSpaceIfLow(ctx: Ctx, activeProjectId?: string): Promise<PruneResult | undefined> {
-  const threshold = minFreeBytes(CRITICAL_DISK_BYTES, ctx.options.env);
-  if (threshold <= 0) return undefined;
-  const disk = await libraryDisk(ctx);
-  if (!disk || disk.freeBytes >= threshold) return undefined;
-  return pruneCaches(ctx, { activeProjectId, minFreeBytes: threshold, reason: "low_disk" });
+// Several encoders can report the same shortage each second. Share one sweep and avoid
+// repeatedly scanning an exhausted library while the editor frees space.
+const lastRelief = new WeakMap<Ctx, number>();
+
+export async function relieveDiskSpaceIfLow(ctx: Ctx, activeProjectId?: string, disk = libraryDiskSync(ctx)): Promise<PruneResult | undefined> {
+  if (!disk || disk.freeBytes >= minFreeBytes(cacheLimits(disk.totalBytes).startCleanup, ctx.options.env)) return;
+  const existing = activePrunes.get(ctx);
+  if (existing) return existing;
+  if (Date.now() - (lastRelief.get(ctx) ?? -Infinity) < 60_000) return;
+  lastRelief.set(ctx, Date.now());
+  return ctx.track(pruneCaches(ctx, { activeProjectId, reason: "low_disk" }));
 }
 
 /**
@@ -1051,7 +933,7 @@ export async function relieveDiskSpaceIfLow(ctx: Ctx, activeProjectId?: string):
 export function maybePruneCacheInBackground(ctx: Ctx, activeProjectId?: string): void {
   if (ctx.shutdown.aborted) return;
   const setting = ctx.settings().cacheLimitGb;
-  if (setting === "unlimited" && !isLibraryDiskCritical(ctx)) return;
+  if (setting === "unlimited" && !shortOnProxySpace(ctx)) return;
   const nowMs = Date.now();
   const last = lastBackgroundPrune.get(ctx) ?? 0;
   if (nowMs - last < BACKGROUND_PRUNE_COOLDOWN_MS) return;
@@ -1059,6 +941,23 @@ export function maybePruneCacheInBackground(ctx: Ctx, activeProjectId?: string):
   void ctx.track(pruneCaches(ctx, { activeProjectId, reason: "cache_limit" }).catch(error => {
     ctx.log(`[storage] background cache check will retry: ${(error as Error).message}`);
   }));
+}
+
+// A project that stayed open throughout an editing session was deliberately skipped by cleanup.
+// Check again after the window leaves. Coalesce switches and let a reconnect reclaim its project.
+const afterViewing = new WeakMap<Ctx, NodeJS.Timeout>();
+export function checkCacheAfterViewing(ctx: Ctx): void {
+  if (ctx.shutdown.aborted || afterViewing.has(ctx)) return;
+  const timer = setTimeout(() => {
+    afterViewing.delete(ctx);
+    if (ctx.shutdown.aborted) return;
+    if (activePrunes.has(ctx)) return checkCacheAfterViewing(ctx);
+    void ctx.track(pruneCaches(ctx, { reason: "cache_limit" }).catch(error => {
+      ctx.log(`[storage] background cache check will retry: ${(error as Error).message}`);
+    }));
+  }, 30_000);
+  timer.unref();
+  afterViewing.set(ctx, timer);
 }
 
 /** Run routine safe cache pruning shortly after startup and every 6 hours thereafter. */
@@ -1074,6 +973,8 @@ export function scheduleCachePrune(ctx: Ctx): () => void {
   const timer = setInterval(run, 6 * HOUR);
   timer.unref();
   return () => {
+    clearTimeout(afterViewing.get(ctx));
+    afterViewing.delete(ctx);
     clearTimeout(initial);
     clearInterval(timer);
   };

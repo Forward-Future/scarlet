@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
@@ -15,6 +15,7 @@ import { errorMessage, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
+import { makeProjectProxy } from "./cacheSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { downloadImport } from "./importUrl.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -593,9 +594,16 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
       // The editor can pick the recording's audio track while it is added: the preview plays the one chosen.
       const heard = ctx.repos.projects.getMedia(asset.id) ?? asset;
       const previewing = performance.now();
-      await ctx.render.makeProxy(src, proxy, { height, audioTrack: heard.audioTrack, onProgress, signal,
-        onFallback: stage => ctx.log(`[media] proxy_fallback media=${logId(asset.id)} project=${logId(projectId)} height=${height} stage=${stage}`),
-      });
+      const temp = proxy + "." + randomUUID() + ".part.mp4";
+      try {
+        await makeProjectProxy(ctx, projectId, src, temp, { height, audioTrack: heard.audioTrack, onProgress, signal,
+          onFallback: stage => ctx.log(`[media] proxy_fallback media=${logId(asset.id)} project=${logId(projectId)} height=${height} stage=${stage}`),
+        });
+        signal.throwIfAborted();
+        await rename(temp, proxy);
+      } finally {
+        await rm(temp, { force: true }).catch(() => {});
+      }
       ctx.log(`[ingest] ${logId(asset.id)} preview made at ${height}p in ${humanDuration(performance.now() - previewing)}`);
       previewTrack = heard;
     }

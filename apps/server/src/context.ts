@@ -212,6 +212,8 @@ export interface Ctx {
   spotChecks: AnalysisCache<Array<number | null> | null>;
   /** A review selection's saved draft, and the crossfade Scarlet put on its joins. */
   reviewDrafts: Map<string, { version: string; joinFades?: JoinFades }>;
+  /** The projects each connected window is following, including while playback is paused. */
+  viewedProjects: Set<ReadonlySet<string>>;
   projectWorkPending(projectId: string): boolean;
   /** Track work for shutdown and, when it belongs to a project, for storage cleanup. */
   track<T>(p: Promise<T>, projectId?: string): Promise<T>;
@@ -310,6 +312,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     reviewDrafts: new Map(),
     whisperModel: new LocalWhisperModel(join(paths.root, "models")),
     dictationModel: new LocalWhisperModel(join(paths.root, "models"), dictationWhisperModel),
+    viewedProjects: new Set(),
     projectWorkPending(projectId) {
       return projectWork.has(projectId);
     },
