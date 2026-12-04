@@ -49,6 +49,8 @@ let ranOut = false;
 export interface Audition extends TimeRange {
   /** Removed footage is never shown, even after a seek into it. Other skips only shorten the listen. */
   skips: (TimeRange & { removed?: boolean })[];
+  /** After can also play on the current timeline directly, with no join clock to signal the need to buffer. */
+  bufferBeforePlay?: boolean;
   /** Where this listen starts, when it isn't `start`. */
   from?: number;
   /** Removed footage outside the listen, stepped over once the editor plays on beyond it. */
@@ -494,11 +496,11 @@ export const player = {
     if (!el) return;
     const refused = (error: unknown) => logPlayRefusal(el, "transport", error);
     const at = usePlayerStore.getState().time;
-    if (clock && audition && stream?.bufferThrough && el.paused && at >= audition.start && at < audition.end) {
+    if (audition && (clock || audition.bufferBeforePlay) && stream?.bufferThrough && el.paused && at >= audition.start && at < audition.end) {
       const controller = new AbortController();
-      const start = clock.toMedia(at);
+      const start = this.mediaTime(at);
       // A scrub may extend the audition far beyond its original cut. Keep preroll bounded on that timeline too.
-      const end = Math.min(clock.toMedia(audition.end), start + 5);
+      const end = Math.min(this.mediaTime(audition.end), start + 5);
       const ready = stream.bufferThrough(start, end, controller.signal);
       if (ready) {
         pendingPlay = controller;

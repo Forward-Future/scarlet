@@ -5853,6 +5853,17 @@ it.each([true, false])("plays the current shot in the lead-in to an older cut wi
   else expect(preview.mock.lastCall?.[0].joined?.file).toBeUndefined();
 });
 
+it("buffers both sides of a cut before playing After directly on the current video", async () => {
+  data = { ...data, renders: [] };
+  const bufferThrough = vi.fn(async () => {});
+  vi.spyOn(await import("../lib/cutStream"), "openCutStream").mockImplementation(el => ({
+    seek: vi.fn(), finishSeek: vi.fn(), dispose: vi.fn(), sourceTime: () => el.currentTime, bufferThrough,
+  }));
+  await openCutWithLaterEdit("unrelated", false);
+  expect(container.querySelector(".cut-fallback-notice")).not.toBeNull();
+  expect(bufferThrough).toHaveBeenCalledWith(8, 13, expect.any(AbortSignal), expect.any(Function));
+});
+
 it("plays the current video with a quiet notice when a cut's After can't lock onto the old ruler, and still switches cleanly to Before", async () => {
   const { before, working } = await openCutWithLaterEdit("unrelated", true);
   expect(container.querySelector(".cut-load-error")).toBeNull();
