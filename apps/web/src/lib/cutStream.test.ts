@@ -298,7 +298,7 @@ it("streams only the canonical sections intersecting the review and keeps its lo
   stream.dispose();
 });
 
-it("buffers the entire joined audition before starting and lets the editor cancel a cold replay", async () => {
+it.each(["joined", "current"])("buffers the whole %s cut preview before starting and lets the editor cancel a cold replay", async mode => {
   const fixture = mediaFixture();
   const { video } = fixture;
   vi.spyOn(video, "paused", "get").mockRestore();
@@ -307,9 +307,11 @@ it("buffers the entire joined audition before starting and lets the editor cance
   const late = new Promise<ArrayBuffer>(resolve => { supply = resolve; });
   const stream = openCutStream(video, ranges, 2, async range => range.start === 4 ? late : new ArrayBuffer(1), vi.fn());
   player.attach(video, { duration: 20, prepare() {}, seek: stream.seek, finishSeek: stream.finishSeek, bufferThrough: stream.bufferThrough });
-  player.setJoins(video, joinClock([{ start: 4, end: 7 }], 23));
+  if (mode === "joined") player.setJoins(video, joinClock([{ start: 4, end: 7 }], 23));
   const play = vi.spyOn(video, "play");
-  const release = player.audition({ start: 2, end: 10, skips: [{ start: 4, end: 7, removed: true }] }, 30);
+  const release = player.audition(mode === "joined"
+    ? { start: 2, end: 10, skips: [{ start: 4, end: 7, removed: true }] }
+    : { start: 2, end: 7, skips: [], bufferBeforePlay: true }, 30);
   try {
     fixture.media.dispatchEvent(new Event("sourceopen"));
     await vi.advanceTimersByTimeAsync(3000);

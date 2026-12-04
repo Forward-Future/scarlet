@@ -238,7 +238,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     if (!afterFallback || fallbackAt === undefined || afterDuration <= 0) return undefined;
     const start = Math.max(0, fallbackAt - CUT_LEAD_SECONDS);
     const end = Math.min(afterDuration, Math.max(start, fallbackAt + CUT_TAIL_SECONDS));
-    const base: Audition = { start, end, skips: [] };
+    const base: Audition = { start, end, skips: [], bufferBeforePlay: true };
     if (shownSide?.at === undefined || shownSide.visit) return base;
     const from = Math.min(afterDuration, Math.max(0, shownSide.at));
     return shownSide.picked ? { ...base, from, through: true } : { ...base, from };

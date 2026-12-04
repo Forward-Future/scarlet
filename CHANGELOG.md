@@ -10,6 +10,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Keeping an edit draws a check over its thumbnail without moving the title.
 - In Edits and conversations, a revision moves to Working as soon as you send it.
 - Working shows what Scarlet is doing on each request, with a separate Stop button beside the arrow.
+- When later edits change the footage around a cut, Scarlet now prepares both sides before playing After so the preview doesn’t freeze at the cut.
 - Done stays closed until you click its heading, even when you jump to a finished edit.
 - The Updates menu shows which version of Scarlet each computer is running, including the last known version for offline computers.
 - When you hand off a project with several audio tracks, Scarlet tells you which track you used or reminds you to check the mix after import.
