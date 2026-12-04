@@ -1,34 +1,175 @@
 import { useState } from "react";
-import type { FileSend } from "@scarlet/shared";
+import type { FileSend, FileSendItem, FileSendPhase, FileSendRoute } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { fmtBytes, pct, remainingTimeLabel } from "../../lib/format";
+import { fmtBytes, fmtRate, pct, remainingTimeLabel } from "../../lib/format";
 import { cachedComputer, changeFileSend } from "../../lib/linkedDevices";
-import { ActivityProgress, InlineError } from "../ui/primitives";
+import { ActivityProgress, Icon, InlineError } from "../ui/primitives";
+
+const COLLAPSE_LIMIT = 5;
+
+function routeInfo(route?: FileSendRoute, relay?: string) {
+  if (route === "local") return { label: "Local network", tip: "Direct connection on your local network", relay: false };
+  if (route === "direct") return { label: "Direct", tip: "Direct peer-to-peer connection", relay: false };
+  if (route === "relay") {
+    return {
+      label: "Via relay",
+      tip: relay
+        ? `Relayed through Tailscale (${relay}) — slower than a direct connection`
+        : "Relayed through Tailscale — slower than a direct connection",
+      relay: true,
+    };
+  }
+  return null;
+}
+
+function effectivePhase(send: FileSend): FileSendPhase | undefined {
+  if (send.state !== "sending") return undefined;
+  if (send.phase) return send.phase;
+  if (!send.total) return "downloading";
+  if (send.sent >= send.total) return "finishing";
+  return "sending";
+}
+
+function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, computer: string): string {
+  switch (item.state) {
+    case "done":
+      return item.size ? `Added · ${fmtBytes(item.size)}` : "Added";
+    case "queued":
+      return item.size ? `Queued · ${fmtBytes(item.size)}` : "Queued";
+    case "paused":
+      if (item.size && item.sent > 0) return `Paused · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
+      return item.size ? `Paused · ${fmtBytes(item.size)}` : "Paused";
+    case "waiting":
+      return item.size ? `Waiting · ${fmtBytes(item.size)}` : "Waiting";
+    case "finishing":
+      return `Saving on ${computer}…`;
+    case "downloading":
+      return `Downloading on ${computer}…`;
+    case "failed":
+      return "Failed";
+    case "sending":
+      if (phase === "connecting") return item.size ? `Connecting… · ${fmtBytes(item.size)}` : "Connecting…";
+      if (phase === "stalled") {
+        return item.size ? `Waiting on network… · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}` : "Waiting on network…";
+      }
+      if (item.size > 0) return `${pct(Math.min(item.sent / item.size, 0.99))} · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}`;
+      return "Sending…";
+  }
+}
+
+function itemGlyph(item: FileSendItem, phase: FileSendPhase | undefined) {
+  if (item.state === "done") return <span className="file-send-glyph is-done" aria-hidden="true"><Icon name="check" size={11} /></span>;
+  if (item.state === "failed") return <span className="file-send-glyph is-failed" aria-hidden="true"><Icon name="x" size={11} /></span>;
+  if (item.state === "finishing" || item.state === "downloading" || (item.state === "sending" && phase === "connecting")) {
+    return <span className="file-send-glyph is-spinning animate-spin" aria-hidden="true" />;
+  }
+  if (item.state === "sending") {
+    return <span className={`file-send-glyph ${phase === "stalled" ? "is-warn" : "is-active"}`} aria-hidden="true" />;
+  }
+  if (item.state === "waiting") return <span className="file-send-glyph is-warn" aria-hidden="true" />;
+  if (item.state === "paused") return <span className="file-send-glyph is-paused" aria-hidden="true" />;
+  return <span className="file-send-glyph is-queued" aria-hidden="true" />;
+}
 
 /** Files on their way to a project on another computer: how far they are, with Pause and Cancel. */
-export function SendProgress({ send }: { send: FileSend }) {
+export function SendProgress({ send, detailed = false }: { send: FileSend; detailed?: boolean }) {
   const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const { state, sent, total, rate } = send;
   const computer = cachedComputer(send.destination).name;
+  const phase = effectivePhase(send);
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
     setError("");
     void changeFileSend(method, send.id, body).catch(e => setError(errorMessage(e)));
   };
+
   const amount = total ? `${pct(Math.min(sent / total, 0.99))} · ${fmtBytes(sent)} of ${fmtBytes(total)}` : "";
-  // Every byte has left, and the other computer is reading the last file.
-  const finishing = state === "sending" && sent >= total;
-  const status = finishing ? (total ? "Finishing…" : "Downloading…") : [
-    state === "paused" ? "Paused" : state === "waiting" ? `Waiting for ${computer}` : "",
-    amount, state === "sending" && rate ? remainingTimeLabel((total - sent) / rate) : "",
-  ].filter(Boolean).join(" · ");
+  const speed = state === "sending" && phase === "sending" && rate ? fmtRate(rate) : "";
+  const eta = speed && rate && total > sent ? remainingTimeLabel((total - sent) / rate) : "";
+  const route = state === "sending" ? routeInfo(send.route, send.relay) : null;
+
+  let parts: string[];
+  if (state === "paused") {
+    parts = ["Paused", amount];
+  } else if (state === "waiting") {
+    parts = [`Waiting for ${computer}`, send.retries ? "retrying…" : "", amount];
+  } else if (state === "failed") {
+    parts = [amount];
+  } else if (phase === "connecting") {
+    parts = [`Connecting to ${computer}…`, amount];
+  } else if (phase === "downloading") {
+    parts = [`Downloading on ${computer}…`, amount];
+  } else if (phase === "finishing") {
+    parts = sent >= total
+      ? [`Saving on ${computer}…`, total ? fmtBytes(total) : ""]
+      : [`Saving ${send.name} on ${computer}…`, amount];
+  } else if (phase === "stalled") {
+    parts = ["Waiting on network…", amount];
+  } else {
+    parts = [amount, speed, eta];
+  }
+  const statusParts = parts.filter(Boolean);
+
+  const indeterminate = state === "sending" && (
+    !total
+    || phase === "downloading"
+    || (phase === "finishing" && sent >= total)
+    || (phase === "connecting" && sent === 0)
+  );
+  const barValue = indeterminate ? undefined : (total ? Math.min(sent / total, 1) : 0);
+
+  const heading = state === "failed"
+    ? (send.files === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
+    : detailed
+      ? (send.files === 1 ? `Sending ${send.name} to ${computer}` : `Sending file ${send.file} of ${send.files} to ${computer}`)
+      : (send.files === 1 ? `Sending ${send.name}` : `Sending file ${send.file} of ${send.files} · ${send.name}`);
+
+  const items = detailed && send.items && send.items.length > 1 ? send.items : undefined;
+  const collapsible = !!items && items.length > COLLAPSE_LIMIT;
+  const visibleItems = items
+    ? (collapsible && !expanded
+      ? [items.find(i => i.state !== "done" && i.state !== "queued") ?? items[0]!]
+      : items)
+    : undefined;
+  const doneCount = items ? items.filter(i => i.state === "done").length : 0;
+  const queuedCount = items ? items.filter(i => i.state === "queued").length : 0;
+  const collapseSummary = [doneCount ? `${doneCount} added` : "", queuedCount ? `${queuedCount} queued` : ""].filter(Boolean).join(", ");
+
   return <div className="file-send">
     <div className="file-send-head">
-      <span title={send.name}>{state === "failed" ? "Some files weren’t sent" : `Sending ${send.files === 1 ? send.name : `file ${send.file} of ${send.files}`}`}</span>
+      <span title={send.name}>{heading}</span>
       {state === "failed" ? <button type="button" className="btn-quiet" onClick={() => change("PUT", { paused: false })}>Retry</button>
         : <button type="button" className="btn-quiet" onClick={() => change("PUT", { paused: state !== "paused" })}>{state === "paused" ? "Resume" : "Pause"}</button>}
       <button type="button" className="btn-quiet" onClick={() => change("DELETE")}>{state === "failed" ? "Dismiss" : "Cancel"}</button>
     </div>
-    <ActivityProgress label={`Sending files to ${computer}`} value={finishing || !total ? undefined : sent / total}>{status}</ActivityProgress>
+    <ActivityProgress label={`Sending files to ${computer}`} value={barValue}>
+      {statusParts.join(" · ")}
+      {route && <>
+        {statusParts.length > 0 && " · "}
+        <span className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>
+      </>}
+    </ActivityProgress>
+    {visibleItems && (
+      <div className="file-send-files">
+        <ul className={`file-send-list${expanded ? " is-expanded" : ""}`}>
+          {visibleItems.map((item, idx) => {
+            const active = item.state === "sending" || item.state === "finishing" || item.state === "downloading" || item.state === "paused" || item.state === "waiting";
+            return (
+              <li key={`${idx}-${item.name}`} className={`file-send-item is-${item.state}${active ? " is-current" : ""}`}>
+                {itemGlyph(item, phase)}
+                <span className="file-send-item-name" title={item.name}>{item.name}</span>
+                <span className="file-send-item-meta" title={item.error}>{itemMeta(item, phase, computer)}</span>
+              </li>
+            );
+          })}
+        </ul>
+        {collapsible && (
+          <button type="button" className="file-send-toggle" onClick={() => setExpanded(v => !v)}>
+            {expanded ? "Show fewer files" : `Show all ${items.length} files${collapseSummary ? ` · ${collapseSummary}` : ""}`}
+          </button>
+        )}
+      </div>
+    )}
     <InlineError>{error || send.error}</InlineError>
   </div>;
 }

@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
@@ -77,6 +78,34 @@ type Peer struct {
 	Online   bool       `json:"online"`
 	LastSeen *time.Time `json:"lastSeen,omitempty"`
 	OS       string     `json:"os,omitempty"`
+	// Active connection path to this peer, when traffic has established one: "local", "direct", or "relay".
+	Route    string     `json:"route,omitempty"`
+	// DERP relay region code (e.g. "sfo") when Route is "relay" via Tailscale's relay servers.
+	Relay    string     `json:"relay,omitempty"`
+}
+
+// peerRoute classifies how traffic currently reaches a peer: direct on the local network ("local"),
+// direct peer-to-peer over the internet ("direct"), or through a relay ("relay"). Idle peers report "".
+func peerRoute(p *ipnstate.PeerStatus) (string, string) {
+	if p == nil {
+		return "", ""
+	}
+	if p.CurAddr != "" {
+		if ap, err := netip.ParseAddrPort(p.CurAddr); err == nil {
+			addr := ap.Addr().Unmap()
+			if addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLoopback() {
+				return "local", ""
+			}
+		}
+		return "direct", ""
+	}
+	if p.PeerRelay != "" {
+		return "relay", ""
+	}
+	if p.Active && p.Relay != "" {
+		return "relay", p.Relay
+	}
+	return "", ""
 }
 
 type Status struct {
@@ -204,7 +233,9 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 			continue
 		}
 		seen := p.LastSeen
-		out.Peers = append(out.Peers, view(p.ID, p.HostName, p.OS, p.TailscaleIPs, p.Online, &seen))
+		peer := view(p.ID, p.HostName, p.OS, p.TailscaleIPs, p.Online, &seen)
+		peer.Route, peer.Relay = peerRoute(p)
+		out.Peers = append(out.Peers, peer)
 	}
 	n.cacheAllowedPeers(out.Peers)
 	return out, nil

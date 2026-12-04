@@ -84,6 +84,21 @@ export interface ComputerUpdate extends DeviceIdentity {
   restarting?: boolean;
 }
 
+/** What step the active file in a FileSend is on while sending. */
+export type FileSendPhase = "connecting" | "sending" | "finishing" | "downloading" | "stalled";
+
+/** How this computer is currently reaching the destination computer over the link. */
+export type FileSendRoute = "local" | "direct" | "relay";
+
+/** One file or link inside a FileSend batch, in order. */
+export interface FileSendItem {
+  name: string;
+  size: number;
+  sent: number;
+  state: "queued" | "sending" | "finishing" | "downloading" | "paused" | "waiting" | "done" | "failed";
+  error?: string;
+}
+
 /** Files on their way from this computer into a project on another one. It is gone from the list once they are all in. */
 export interface FileSend {
   id: string;
@@ -91,6 +106,8 @@ export interface FileSend {
   destination: string;
   /** Waiting: the other computer can't be reached, and it carries on by itself once it can. */
   state: "sending" | "paused" | "waiting" | "failed";
+  /** What the active file is doing while `state === "sending"`. */
+  phase?: FileSendPhase;
   /** The file on its way now, its place among them all, and how many those are. */
   name: string;
   file: number;
@@ -99,6 +116,14 @@ export interface FileSend {
   total: number;
   /** Bytes a second, once there is a figure. */
   rate?: number;
+  /** How this computer is currently connected to the destination computer, when known. */
+  route?: FileSendRoute;
+  /** DERP relay region code (e.g. "sfo") when `route === "relay"`. */
+  relay?: string;
+  /** Every file in this send, in order, with its own progress and state. */
+  items?: FileSendItem[];
+  /** Automatic retries on the current file after a dropped connection. */
+  retries?: number;
   error?: string;
 }
 

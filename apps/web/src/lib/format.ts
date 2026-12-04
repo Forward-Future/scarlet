@@ -77,6 +77,12 @@ export function fmtBytes(n: number): string {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
+/** A transfer speed in bytes per second: "512 B/s", "420 KB/s", "14.8 MB/s", "1.12 GB/s". */
+export function fmtRate(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  return `${fmtBytes(Math.max(1, Math.round(bytesPerSecond)))}/s`;
+}
+
 /** A token count at a glance: 850 tokens, 48.2K tokens, 312K tokens, 1.2M tokens, 1.2B tokens. */
 export function tokenLabel(n: number): string {
   if (n === 1) return "1 token";

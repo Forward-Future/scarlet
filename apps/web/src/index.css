@@ -403,6 +403,35 @@ input[type="range"] {
 .card > .file-send { max-width: none; padding: 0; }
 .file-send-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; font-size: 13px; }
 .file-send-head > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-send-route { color: var(--color-dim); }
+.file-send-route.is-relay { color: var(--color-warn); }
+.file-send-files { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-seam); }
+.file-send-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.file-send-list.is-expanded { max-height: 200px; overflow-y: auto; padding-right: 2px; }
+.file-send-item { display: flex; align-items: center; gap: 7px; font-size: 12px; line-height: 1.35; color: var(--color-muted); min-width: 0; }
+.file-send-item.is-current .file-send-item-name { color: var(--color-fg); font-weight: 500; }
+.file-send-item.is-done { color: var(--color-dim); }
+.file-send-item.is-queued { color: var(--color-dim); }
+.file-send-item.is-failed .file-send-item-name,
+.file-send-item.is-failed .file-send-item-meta { color: var(--color-bad); }
+.file-send-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-send-item-meta { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--color-dim); white-space: nowrap; }
+.file-send-item.is-current .file-send-item-meta { color: var(--color-muted); }
+.file-send-glyph { flex: none; width: 12px; height: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.file-send-glyph.is-done { color: var(--color-ok); }
+.file-send-glyph.is-failed { color: var(--color-bad); }
+.file-send-glyph.is-active::before,
+.file-send-glyph.is-warn::before,
+.file-send-glyph.is-paused::before,
+.file-send-glyph.is-queued::before { content: ""; width: 6px; height: 6px; border-radius: 999px; }
+.file-send-glyph.is-active::before { background: var(--color-fg); }
+.file-send-glyph.is-warn::before { background: var(--color-warn); }
+.file-send-glyph.is-paused::before { background: var(--color-dim); }
+.file-send-glyph.is-queued::before { border: 1.5px solid var(--color-dim); }
+.file-send-glyph.is-spinning { width: 10px; height: 10px; margin: 1px; border-radius: 999px; border: 1.5px solid var(--color-line); border-top-color: var(--color-fg); }
+.file-send-toggle { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--color-dim); font-size: 11px; cursor: pointer; }
+.file-send-toggle:hover,
+.file-send-toggle:focus-visible { color: var(--color-muted); text-decoration: underline; text-underline-offset: 2px; }
 .linked-computers { margin: -6px 20px 14px; }
 .linked-setting-row { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
 .linked-setting-row small { display: block; color: var(--color-muted); font-size: 12px; }
