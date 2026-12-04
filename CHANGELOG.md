@@ -10,6 +10,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Scarlet checks the editing directions it cut from your recording against the finished video and leaves a To do wherever something is missing.
 - In Edits and conversations, expand Done to review safe edits with their thumbnails and times.
 - Keeping an edit draws a check over its thumbnail without moving the title.
+- On Windows, Scarlet can start while a file is briefly locked or an optional transcription tool is unavailable.
+- Exports now wait out brief file locks and recover from more graphics driver failures.
+- When an assistant rejects a sign-in, Scarlet stops retrying the same sign-in on a resumed edit.
+- Scarlet can finish installing a downloaded transcription model offline and starts over if a resumed download is damaged.
 - In Edits and conversations, a revision moves to Working as soon as you send it.
 - Working shows what Scarlet is doing on each request, with a separate Stop button beside the arrow.
 - When later edits change the footage around a cut, Scarlet now prepares both sides before playing After so the preview doesn’t freeze at the cut.

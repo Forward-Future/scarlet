@@ -50,11 +50,13 @@ Every event also carries its capture time, a random UUID for delivery deduplicat
 | `crashed` | The agent's tool, a worker or ffmpeg exited without finishing |
 | `transcription_model_missing` | No transcription runtime or model was available |
 | `media_unreadable` | A recording couldn't be found, read or decoded |
+| `file_access` | A file operation was blocked by a lock or denied access |
+| `ffmpeg_error` | FFmpeg returned an ordinary error code while exporting |
 | `out_of_disk` | The disk was full |
-| `network` | A connection, DNS or TLS failure |
+| `network` | A connection, DNS or TLS failure, including a stalled or interrupted model download |
 | `other` | Anything else |
 
-`render.finished` uses the categories that apply to an export: `out_of_disk`, `interrupted`, `media_unreadable`, `crashed` and `other`.
+`render.finished` uses the categories that apply to an export: `out_of_disk`, `interrupted`, `media_unreadable`, `file_access`, `ffmpeg_error`, `crashed` and `other`.
 
 `export.finished` is sent alongside `render.finished` and the `timeline.export_*` names of `feature.used`, which stay as they were. `firstExport` is `true` for the first export this installation reports and `false` after it. The engine then writes an empty `telemetry-exported` file next to `telemetry-id`. An export the library finished before that file existed, by an earlier release or while reports were off, also makes later exports not the first. Exports made by Scarlet's agents count too.
 

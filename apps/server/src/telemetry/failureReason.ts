@@ -19,7 +19,12 @@ const RATE_LIMITED: Rule = ["rate_limited", new RegExp([
   /quota|resource[ _-]?exhausted|\b429\b|too many requests|out of (?:credits|usage)|credit balance|exceeded your/,
 ].map(re => re.source).join("|"), "i")];
 
+const FILE_ACCESS: Rule = ["file_access", /\b(?:EBUSY|EPERM|EACCES):[^\n]*?\b(?:rename|unlink|mkdir|open|link)\b/i];
+
 const TRANSCRIPTION: readonly Rule[] = [
+  // The downloader wraps network and installation failures in the same model message.
+  ["network", /could not download the local model [^\n]+: (?:fetch failed|download stalled|model download ended early)\b/i],
+  FILE_ACCESS,
   ["transcription_model_missing", new RegExp([
     /transcription provider .* is not configured/,
     /^no [\w.-]+$/, // A provider the engine has no runtime for.
@@ -95,11 +100,19 @@ export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupt
 const RENDER: readonly Rule[] = [
   OUT_OF_DISK,
   ["interrupted", /interrupted/i],
+  FILE_ACCESS,
   ["media_unreadable", /can['’]t (?:find|read) .* in this project|invalid data found|moov atom not found|error opening input|no such file|ENOENT|permission denied/i],
-  ["crashed", /couldn['’]t render|exited with code|\bkilled\b|\bsignal\b|SIG(?:KILL|SEGV|ABRT|TERM|BUS|ILL)\b|crash|empty file/i],
+  ["crashed", /exited with code null|\bkilled\b|\bsignal\b|SIG(?:KILL|SEGV|ABRT|TERM|BUS|ILL)\b|crash|empty file/i],
 ];
 
 /** For a render that ended `failed`. Reads ffmpeg's words too, where the editor's sentence says less. */
 export function renderFailureReason(render: Pick<Render, "error" | "errorDetail">): FailureReason {
-  return match(RENDER, `${render.error ?? ""}\n${render.errorDetail ?? ""}`) ?? "other";
+  const detail = `${render.error ?? ""}\n${render.errorDetail ?? ""}`;
+  const reason = match(RENDER, detail);
+  if (reason) return reason;
+  // The generic “couldn’t render” message can wrap any error. Even a negative FFmpeg
+  // exit code can be an ordinary failure on Windows, distinct from a system exception.
+  const exit = /\bffmpeg(?:\.exe)? exited with code (-?\d+)\b/i.exec(detail);
+  if (exit) return (Number(exit[1]) >>> 16) === 0xc000 ? "crashed" : "ffmpeg_error";
+  return "other";
 }
