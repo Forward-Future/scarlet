@@ -4,6 +4,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { settingsLine } from "../services/machine.js";
+import { pruneCaches } from "../services/storage.js";
 import { availableTranscriptionProvider } from "../transcribe/index.js";
 import { localRuntimeIssue, localRuntimeStatus, resolveLocalRuntime } from "../transcribe/localRuntime.js";
 import { jsonBody } from "./util.js";
@@ -32,6 +33,7 @@ export function settingsRoutes(ctx: Ctx) {
     const patch = await jsonBody(c, z.record(z.unknown()));
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
     const previous = ctx.settings().render;
+    const previousCacheLimit = ctx.settings().cacheLimitGb;
     const before = settingsLine(ctx.settings());
     const settings = ctx.repos.settings.update(patch);
     ctx.telemetry.refreshPreference();
@@ -39,6 +41,14 @@ export function settingsRoutes(ctx: Ctx) {
     if (after !== before) ctx.log(`[lifecycle] settings_changed ${after}`);
     if (previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight) {
       ctx.bus.publish({ type: "render.settings.updated" });
+    }
+    if (previousCacheLimit !== settings.cacheLimitGb) {
+      ctx.log(`[storage] cache_limit_changed value=${settings.cacheLimitGb}`);
+      if (settings.cacheLimitGb !== "unlimited") {
+        void ctx.track(pruneCaches(ctx, { reason: "settings" }).catch(error => {
+          ctx.log(`[storage] cache trim after limit change will retry: ${(error as Error).message}`);
+        }));
+      }
     }
     return c.json({ settings });
   });

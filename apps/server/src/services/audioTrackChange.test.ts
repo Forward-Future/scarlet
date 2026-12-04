@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import type { WsEvent } from "@scarlet/shared";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { afterAudioTrackChange, hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
+import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 import { createTask } from "./tasks.js";
 
 let directory: string;
@@ -204,4 +205,44 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says which 
   }
   expect(logs.some(line => line.startsWith(`[media] talk left ${proxy()} behind:`))).toBe(true);
   expect(readFileSync(proxy(), "utf8")).toBe("old track");
+});
+
+it("removes unshared hash-keyed proxies on audio track switch while preserving ones shared by another asset on the same track", async () => {
+  const { ctx } = workspace;
+  const srcPath = join(ctx.paths.media(projectId), "talk.mkv");
+  const info = statSync(srcPath);
+  const stamp = { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs };
+  const hash = "ab".repeat(32);
+
+  const before = recording(0, { previewMode: "on-demand", hash, fingerprintStamp: stamp });
+  const id0 = await previewIdentity(ctx.paths.media(projectId), before);
+  const proxiesDir = ctx.paths.proxies(projectId);
+  mkdirSync(proxiesDir, { recursive: true });
+  const sharedFull = fullProxyVariants(proxiesDir, [id0.shared!], 1080).find(v => v.height === 720)!.file;
+  const sharedAudio = join(proxiesDir, "audio-" + id0.shared! + ".mp4");
+  const sharedChunks = join(proxiesDir, "source-" + id0.shared!);
+  writeFileSync(sharedFull, "old-shared-full");
+  writeFileSync(sharedAudio, "old-shared-audio");
+  mkdirSync(sharedChunks, { recursive: true });
+  writeFileSync(join(sharedChunks, "v1-480-0.mp4"), "old-chunk");
+
+  // Case 1: no sibling asset shares hash + track 0 -> old hash-keyed proxies are deleted.
+  const after1 = recording(1, { previewMode: "on-demand", hash, fingerprintStamp: stamp });
+  await afterAudioTrackChange(ctx, before, after1);
+  expect(existsSync(sharedFull)).toBe(false);
+  expect(existsSync(sharedAudio)).toBe(false);
+  expect(existsSync(sharedChunks)).toBe(false);
+
+  // Case 2: a sibling asset still uses hash + track 1 -> switching talk to "all" preserves track 1's shared proxy.
+  ctx.repos.projects.putMedia(projectId, {
+    id: "talk_copy", name: "Talk copy", path: "talk.mkv", kind: "video", duration: 10, height: 1080, hasAudio: true,
+    audioStreams: [{ index: 0 }, { index: 1 }], audioTrack: 1, previewMode: "on-demand", hash, fingerprintStamp: stamp,
+  }, "ready");
+  const id1 = await previewIdentity(ctx.paths.media(projectId), after1);
+  const sharedFull1 = fullProxyVariants(proxiesDir, [id1.shared!], 1080).find(v => v.height === 720)!.file;
+  writeFileSync(sharedFull1, "shared-by-peer");
+
+  const afterAll = recording("all", { previewMode: "on-demand", hash, fingerprintStamp: stamp });
+  await afterAudioTrackChange(ctx, after1, afterAll);
+  expect(existsSync(sharedFull1)).toBe(true);
 });

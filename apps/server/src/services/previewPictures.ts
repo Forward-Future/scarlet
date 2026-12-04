@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
+import { heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION, touchCacheIfStale } from "@scarlet/render";
 import {
   sha256,
   SOURCE_PREVIEW_SECONDS,
@@ -106,7 +106,8 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
   if (!present || (asset.fingerprintStamp && !shared)) return;
   const root = join(dirname(mediaRoot), "proxies"), frame = 1 / asset.fps;
   for (const { file, height } of fullProxyVariants(root, shared ? [shared, local] : [local], asset.height)) {
-    if (height < minimumHeight || !(await stat(file).catch(() => null))?.size) continue;
+    const info = height >= minimumHeight ? await stat(file).catch(() => null) : null;
+    if (!info?.size) continue;
     try {
       const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal }), probeMedia(file, { signal })]);
       if (source.hasAlpha || source.videoStreamCount !== 1 || source.videoStart === undefined || proxy.videoStart === undefined) continue;
@@ -114,6 +115,7 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
       const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;
       if (Math.abs(proxy.videoStart - source.videoStart) > frame + 1e-6 || Math.abs(length(proxy) - length(source)) > 2 * frame + 1e-6) continue;
       if (source.videoFrameCount && proxy.videoFrameCount && Math.abs(source.videoFrameCount - proxy.videoFrameCount) > 2) continue;
+      touchCacheIfStale(file, info.mtimeMs);
       return { file, start: source.videoStart - proxy.videoStart };
     } catch { signal?.throwIfAborted(); }
   }
@@ -140,16 +142,27 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     // still use the writer's asset-local path bound to this exact file stamp.
     const keys = shared ? [shared, local] : [local];
     for (const { file, height } of fullProxyVariants(root, keys, asset.height)) {
-      if (height >= minimumHeight && (await stat(file).catch(() => null))?.size) {
+      const info = height >= minimumHeight ? await stat(file).catch(() => null) : null;
+      if (info?.size) {
         // Older imports only recorded stream PTS. Their container can start
         // before the video even when its first absolute PTS was zero.
-        if (!frame && asset.previewClock?.videoStart === 0) return { file, start: 0 };
+        if (!frame && asset.previewClock?.videoStart === 0) {
+          touchCacheIfStale(file, info.mtimeMs);
+          return { file, start: 0 };
+        }
         const picture = await clockedPicture(mediaRoot, asset, file, undefined, minimumHeight, frame?.signal);
-        if (picture) return picture;
+        if (picture) {
+          touchCacheIfStale(file, info.mtimeMs);
+          return picture;
+        }
       }
     }
     const legacy = await legacyFullPicture(mediaRoot, asset, legacyKeys, minimumHeight, frame?.signal);
-    if (legacy) return legacy;
+    if (legacy) {
+      const info = await stat(legacy.file).catch(() => null);
+      if (info?.isFile()) touchCacheIfStale(legacy.file, info.mtimeMs);
+      return legacy;
+    }
     const stream = asset.previewClock,
       rate = stream?.frameRate?.split("/").map(Number);
     if (

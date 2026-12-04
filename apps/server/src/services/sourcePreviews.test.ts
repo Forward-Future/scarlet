@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi, onTestFinished } from "vitest";
@@ -9,7 +9,8 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { RenderAdapter } from "../render/adapter.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
-import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
+import { fullProxyVariants, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
+import { cacheTimeLeft, prepareSourceProxies, recoverSourcePreviews, sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "./sourcePreviews.js";
 
 function estimator() {
   let at = 0;
@@ -41,7 +42,7 @@ it("measures a resumed cache's pace from where its own encoding began, not from 
  * An engine with one project of two ready videos and a voice recording. An encode hangs until it is stopped, as a
  * long one does, until `finish` lets them complete. `reopen` quits the engine and launches it again on the same library.
  */
-async function withVideos(render: Partial<RenderAdapter>, options: { prepareSourceProxies?: boolean },
+async function withVideos(render: Partial<RenderAdapter>, options: { prepareSourceProxies?: boolean; env?: Record<string, string | undefined> },
   run: (engine: { app(): ScarletApp; reopen(): Promise<void>; projectId: string; encode: ReturnType<typeof vi.fn<RenderAdapter["makeProxy"]>>;
     finish(): void; settle(): Promise<void>; states(): Promise<Record<string, string>>; api(method: string, path: string, body?: unknown): Promise<Response> }) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "scarlet-source-caches-"));
@@ -50,7 +51,7 @@ async function withVideos(render: Partial<RenderAdapter>, options: { prepareSour
     if (finished) return writeFileSync(file, "complete");
     await new Promise<void>((_, reject) => opts.signal!.addEventListener("abort", () => reject(Error("stopped")), { once: true }));
   });
-  const open = () => createApp({ dataDir: dir, skillsSeedDir: join(dir, "empty-seed"), env: {}, log: () => {}, ...options,
+  const open = () => createApp({ dataDir: dir, skillsSeedDir: join(dir, "empty-seed"), env: options.env ?? {}, log: () => {}, ...options,
     render: { ...scarletRenderAdapter, makeProxy: encode, ...render } });
   let app = open();
   try {
@@ -262,4 +263,117 @@ it("logs a cache whose status can't be read once, however often the window asks"
   ]);
   proxies.mockRestore();
   expect(await engine.states()).toEqual({ first: "uncached", second: "uncached" });
+}));
+
+it("cleans up checkpoints and redundant source chunk folders after publishing a full proxy while keeping sibling resolution variants for pinned playback", () => withVideos({}, {}, async engine => {
+  const { ctx } = engine.app();
+  const sourcePath = join(ctx.paths.media(engine.projectId), "first.mov");
+  const info = statSync(sourcePath);
+  ctx.repos.projects.putMedia(engine.projectId, {
+    id: "first",
+    name: "first",
+    path: "first.mov",
+    kind: "video",
+    duration: 90,
+    height: 1080,
+    previewMode: "on-demand",
+    hash: "deadbeef".repeat(8),
+    fingerprintStamp: { size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs },
+  }, "ready");
+  ctx.repos.settings.update({ render: { previewHeight: 720 } });
+
+  const media = ctx.repos.projects.getMedia("first")!;
+  const identity = await previewIdentity(ctx.paths.media(engine.projectId), media);
+  const proxiesDir = ctx.paths.proxies(engine.projectId);
+  mkdirSync(proxiesDir, { recursive: true });
+
+  // Seed checkpoints, 8s source chunks, and a lower-res 360p sibling variant that active playback may still hold pinned.
+  const ckpt = sourceCheckpointDir(proxiesDir, identity.local, "");
+  const ckpt360 = sourceCheckpointDir(proxiesDir, identity.local, "-360");
+  const localChunks = join(proxiesDir, "source-" + identity.local);
+  const sharedChunks = join(proxiesDir, "source-" + identity.shared!);
+  const shared360 = fullProxyVariants(proxiesDir, [identity.shared!], 1080).find(v => v.height === 360)!.file;
+  const published720 = fullProxyVariants(proxiesDir, [identity.shared!], 1080).find(v => v.height === 720)!.file;
+
+  mkdirSync(ckpt, { recursive: true });
+  writeFileSync(join(ckpt, "part-0.mp4"), "partial");
+  mkdirSync(ckpt360, { recursive: true });
+  writeFileSync(join(ckpt360, "part-0.mp4"), "partial-360");
+  mkdirSync(localChunks, { recursive: true });
+  writeFileSync(join(localChunks, "v1-480-0.mp4"), "chunk");
+  mkdirSync(sharedChunks, { recursive: true });
+  writeFileSync(join(sharedChunks, "v1-480-0.mp4"), "chunk");
+  writeFileSync(shared360, "small");
+
+  engine.finish();
+  prepareSourceProxies(ctx, ["first"], true);
+  await engine.settle();
+
+  expect(existsSync(published720)).toBe(true);
+  expect(existsSync(ckpt)).toBe(false);
+  expect(existsSync(ckpt360)).toBe(false);
+  expect(existsSync(localChunks)).toBe(false);
+  expect(existsSync(sharedChunks)).toBe(false);
+  expect(existsSync(shared360)).toBe(true);
+}));
+
+it("removes abandoned proxy checkpoints after permanent failure while preserving them across pause", () => withVideos({
+  makeProxy: async (_, _file, opts) => {
+    mkdirSync(opts.checkpointDir!, { recursive: true });
+    writeFileSync(join(opts.checkpointDir!, "part-0.mp4"), "partial");
+    if (opts.signal?.aborted) throw new Error("stopped");
+    throw new Error("corrupt stream");
+  },
+}, {}, async engine => {
+  const { ctx } = engine.app();
+  const media = ctx.repos.projects.getMedia("first")!;
+  const identity = await previewIdentity(ctx.paths.media(engine.projectId), media);
+  const ckpt = sourceCheckpointDir(ctx.paths.proxies(engine.projectId), identity.local, "");
+
+  prepareSourceProxies(ctx, ["first"], true);
+  await engine.settle();
+  expect(await engine.states()).toEqual({ first: "failed", second: "uncached" });
+  expect(existsSync(ckpt)).toBe(false);
+}));
+
+it("skips background proxying and blocks on-demand proxies when disk space remains critically low", () => withVideos({}, {
+  env: { SCARLET_MIN_FREE_BYTES: String(Number.MAX_SAFE_INTEGER) },
+}, async engine => {
+  const { ctx } = engine.app();
+  const lines: string[] = [];
+  ctx.log = line => lines.push(line);
+  engine.finish();
+
+  prepareSourceProxies(ctx, ["first"], true);
+  await engine.settle();
+  expect(engine.encode).not.toHaveBeenCalled();
+  expect(lines.some(line => line.includes("proxy_skipped") && line.includes("reason=low_disk"))).toBe(true);
+  expect(ctx.db.prepare("SELECT media_id FROM source_cache_requests").all()).toEqual([]);
+
+  const media = ctx.repos.projects.getMedia("first")!;
+  await expect(sourcePreviews.get(ctx, media, 0, new AbortController().signal)).rejects.toThrow(/enough free disk space/);
+  const voice = ctx.repos.projects.getMedia("voice")!;
+  await expect(sourcePreviews.audioPreview(ctx, voice, new AbortController().signal)).rejects.toThrow(/enough free disk space/);
+}));
+
+it("touches stale full proxy mtime on actual playback reads without touching on passive status polls", () => withVideos({}, {}, async engine => {
+  const { ctx } = engine.app();
+  engine.finish();
+  prepareSourceProxies(ctx, ["first"], true);
+  await engine.settle();
+
+  const media = ctx.repos.projects.getMedia("first")!;
+  const file = (await sourcePreviews.fullFile(ctx, media))!;
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(file, twoHoursAgo, twoHoursAgo);
+  const staleMtime = statSync(file).mtimeMs;
+
+  // Passive status poll must NOT bump mtime.
+  await sourceCacheStatuses(ctx, engine.projectId);
+  await new Promise(r => setTimeout(r, 25));
+  expect(statSync(file).mtimeMs).toBe(staleMtime);
+
+  // Actual playback read bumps stale mtime for accurate LRU ordering.
+  await sourcePreviews.fullFile(ctx, media);
+  await vi.waitFor(() => expect(statSync(file).mtimeMs).toBeGreaterThan(staleMtime + 60_000));
 }));

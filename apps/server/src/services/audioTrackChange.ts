@@ -92,9 +92,8 @@ export async function afterAudioTrackChange(ctx: Ctx, before: Media, after: Medi
     ctx.log(`[transcribe] ${after.id} cleared the transcript of its previous audio track: nothing is set up to transcribe the new track`);
   }
 
-  // The previews. Those made from the old track are this file's alone (a copy of the recording under its hash may hear
-  // another track), so they go, and the new track's are made.
-  const old = await sourcePreviews.filesOf(ctx, before).catch(error => {
+  // The previews. Remove this file's old-track previews, including hash-keyed ones that no other asset in this project shares.
+  const old = await sourcePreviews.filesOf(ctx, before, { includeUnsharedHash: true }).catch(error => {
     // Not finding them leaves the old track's previews on disk until a sweep, not wrong ones in use: names follow the track.
     ctx.log(`[media] ${after.id} couldn't list the previews of its previous audio track: ${errorMessage(error)}`);
     return [];

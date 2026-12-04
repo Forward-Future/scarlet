@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { heardAudio, heardAudioKey, touchCacheIfStale } from "@scarlet/render";
 import type { PlaybackCacheStatus, SourceCacheStatus } from "@scarlet/shared";
 import { isPlayableMedia, SOURCE_PREVIEW_SECONDS } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
@@ -8,8 +9,10 @@ import { badRequest } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { errorMessage } from "../util.js";
 import type { MediaWithStatus } from "../repo/projects.js";
+import { outOfDiskError } from "./diskSpace.js";
 import { fullProxyVariants, legacyFullPicture, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
 import { editorFirst } from "./editorFirst.js";
+import { isLibraryDiskCritical, maybePruneCacheInBackground, relieveDiskSpaceIfLow } from "./storage.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
 type SourcePlaybackCache = PlaybackCacheStatus & Pick<SourceCacheStatus, "queued">;
@@ -71,7 +74,12 @@ class SourcePreviews {
   }
 
   async fullFile(ctx: Ctx, media: SourceMedia, fileKey?: string) {
-    return (await this.fullTarget(ctx, media, fileKey)).readyFile;
+    const readyFile = (await this.fullTarget(ctx, media, fileKey)).readyFile;
+    if (readyFile) {
+      const info = await stat(readyFile).catch(() => null);
+      if (info?.isFile()) touchCacheIfStale(readyFile, info.mtimeMs);
+    }
+    return readyFile;
   }
 
   async full(ctx: Ctx, media: SourceMedia, prepare: boolean, poll?: CachePoll): Promise<{ status: SourcePlaybackCache; run?: Promise<void> }> {
@@ -111,9 +119,15 @@ class SourcePreviews {
       };
       ctx.log(`[media] proxy_started ${target}`);
       let interrupted = false;
+      let completed = false;
       try {
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
+        if (isLibraryDiskCritical(ctx)) {
+          await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
+          signal.throwIfAborted();
+          if (isLibraryDiskCritical(ctx)) throw outOfDiskError("cache this video");
+        }
         await ctx.render.makeProxy(identity.file, temp, {
           height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal, checkpointDir,
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
@@ -124,9 +138,9 @@ class SourcePreviews {
         await rename(temp, file);
         ctx.bus.publish({ type: "media.previewReady", projectId: media.projectId, mediaId: media.id });
         result("done");
-        // A scrub may still have a finished checkpoint open on Windows.
-        await rm(checkpointDir, { recursive: true, force: true, maxRetries: 5 }).catch(error => ctx.log(`[media] ${media.id} couldn’t remove its source checkpoints: ${error}`));
+        await cleanupSupersededProxies(ctx, media, identity, file, checkpointDir);
         this.fullJobs.delete(file);
+        completed = true;
       } catch (error) {
         interrupted = signal.aborted;
         delete job.remainingSeconds;
@@ -140,12 +154,15 @@ class SourcePreviews {
           job.state = "failed";
           result("failed");
           ctx.log(`[media] ${media.id} couldn’t cache its source preview: ${error}`);
+          // A failed encode leaves `source_cache_requests` and won't resume, so drop its partial checkpoints now.
+          await rm(checkpointDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
         }
       } finally {
         await rm(temp, { force: true }).catch(() => {});
         if (interrupted) ctx.db.prepare("UPDATE source_cache_requests SET worker_pid = NULL WHERE media_id = ? AND worker_pid = ?").run(media.id, process.pid);
         else ctx.db.prepare("DELETE FROM source_cache_requests WHERE media_id = ? AND worker_pid = ?").run(media.id, process.pid);
         this.fullRuns.delete(file);
+        if (completed) maybePruneCacheInBackground(ctx, media.projectId);
         // Resume can arrive before this encoder releases its claim. Put an explicit cache back in the queue then.
         if (interrupted && !ctx.mediaSignal(media.projectId).aborted) queueSourceProxies(ctx, [media.id]);
       }
@@ -156,13 +173,28 @@ class SourcePreviews {
 
   /**
    * What is kept on disk for this file alone: its proxy, its preview chunks, its full cache and that cache's
-   * checkpoints. A cache under its hash serves every copy of the file, so it isn't one of them.
+   * checkpoints. When `includeUnsharedHash` is set, also includes hash-keyed caches that no other asset in this
+   * project shares (with the same audio track selection).
    */
-  async filesOf(ctx: Ctx, media: SourceMedia): Promise<string[]> {
+  async filesOf(ctx: Ctx, media: SourceMedia, opts?: { includeUnsharedHash?: boolean }): Promise<string[]> {
     const root = ctx.paths.proxies(media.projectId);
-    const { local } = await previewIdentity(ctx.paths.media(media.projectId), media);
-    return [join(root, media.id + ".mp4"), join(root, "audio-" + local + ".mp4"), join(root, "source-" + local),
+    const { local, shared } = await previewIdentity(ctx.paths.media(media.projectId), media);
+    const paths = [join(root, media.id + ".mp4"), join(root, "audio-" + local + ".mp4"), join(root, "source-" + local),
       ...fullProxyVariants(root, [local], media.height).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
+    if (opts?.includeUnsharedHash && shared) {
+      const myTrack = JSON.stringify(heardAudioKey(heardAudio(media)));
+      const sharedWithPeer = !!media.hash && ctx.repos.projects.listMedia(media.projectId).some(
+        other => other.id !== media.id && other.hash === media.hash && JSON.stringify(heardAudioKey(heardAudio(other))) === myTrack,
+      );
+      if (!sharedWithPeer) {
+        paths.push(
+          join(root, "audio-" + shared + ".mp4"),
+          join(root, "source-" + shared),
+          ...fullProxyVariants(root, [shared], media.height).map(v => v.file),
+        );
+      }
+    }
+    return paths;
   }
 
   /**
@@ -174,7 +206,11 @@ class SourcePreviews {
     const root = ctx.paths.proxies(media.projectId);
     const identity = await previewIdentity(ctx.paths.media(media.projectId), media);
     const file = join(root, `audio-${identity.shared ?? identity.local}.mp4`);
-    if ((await stat(file).catch(() => null))?.size) return file;
+    const existing = await stat(file).catch(() => null);
+    if (existing?.size) {
+      touchCacheIfStale(file, existing.mtimeMs);
+      return file;
+    }
 
     while (true) {
       signal.throwIfAborted();
@@ -187,6 +223,11 @@ class SourcePreviews {
     const job = ctx.track((async () => {
       await mkdir(root, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
+      if (isLibraryDiskCritical(ctx)) {
+        await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
+        lifetime.throwIfAborted();
+        if (isLibraryDiskCritical(ctx)) throw outOfDiskError("prepare this audio preview");
+      }
       const temp = file + "." + randomUUID() + ".part.mp4";
       const started = performance.now();
       try {
@@ -238,6 +279,11 @@ class SourcePreviews {
     const job = ctx.track((async () => {
       await mkdir(dir, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
+      if (isLibraryDiskCritical(ctx)) {
+        await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
+        lifetime.throwIfAborted();
+        if (isLibraryDiskCritical(ctx)) throw outOfDiskError("prepare this preview");
+      }
       const temp = file + "." + randomUUID() + ".part.mp4";
       try {
         await ctx.render.makeProxy(identity.file, temp, {
@@ -360,12 +406,51 @@ export function wantSourceProxy(ctx: Ctx, mediaId: string, kind: string): void {
   ctx.log(`[media] proxy_moved_up media=${logId(mediaId)} kind=${kind} ahead=${ahead}`);
 }
 
+/**
+ * Once a full proxy is published, remove its checkpoint folder(s) and redundant 8-second on-demand chunk folders.
+ * Sibling full-proxy resolution variants stay on disk while playback may still hold a pinned `fileKey` to them;
+ * `pruneCaches` reclaims unused sibling variants after 24 hours (or sooner if the cache budget is exceeded).
+ */
+async function cleanupSupersededProxies(
+  ctx: Ctx,
+  media: SourceMedia,
+  identity: { local: string; shared?: string },
+  publishedFile: string,
+  checkpointDir: string,
+): Promise<void> {
+  const root = ctx.paths.proxies(media.projectId);
+  const publishedName = basename(publishedFile);
+  const publishedShared = !!identity.shared && publishedName.startsWith(`cached-${identity.shared}`);
+  const targets = new Set<string>([
+    checkpointDir,
+    join(root, "source-" + identity.local),
+    ...fullProxyVariants(root, [identity.local], media.height).map(v => sourceCheckpointDir(root, identity.local, v.suffix)),
+  ]);
+  if (publishedShared) {
+    targets.add(join(root, "source-" + identity.shared!));
+  }
+  targets.delete(publishedFile);
+  await Promise.all([...targets].map(path =>
+    rm(path, { recursive: true, force: true, maxRetries: 5 }).catch(error => {
+      if (path === checkpointDir) ctx.log(`[media] ${media.id} couldn’t remove its source checkpoints: ${error}`);
+    }),
+  ));
+}
+
 /** One queued video's turn. False when it isn't a video Scarlet can cache, so its request can go. */
 async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean> {
   // A quit or a pause keeps the request for the next launch or resume.
   if (ctx.shutdown.aborted) return true;
   const media = ctx.repos.projects.getMedia(id);
   if (!media || media.kind !== "video" || media.status !== "ready" || !media.duration) return false;
+  if (isLibraryDiskCritical(ctx)) {
+    await relieveDiskSpaceIfLow(ctx, media.projectId).catch(() => undefined);
+    if (ctx.shutdown.aborted || ctx.mediaSignal(media.projectId).aborted) return true;
+    if (isLibraryDiskCritical(ctx)) {
+      ctx.log(`[media] proxy_skipped media=${logId(media.id)} project=${logId(media.projectId)} reason=low_disk`);
+      return false;
+    }
+  }
   while (!ctx.mediaSignal(media.projectId).aborted) {
     const { status, run } = await sourcePreviews.full(ctx, media, true);
     await run;

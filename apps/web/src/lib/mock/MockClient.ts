@@ -213,12 +213,19 @@ export class MockClient implements ScarletApi {
     this.store.log(id, "project.deleted", `${this.store.currentUser().name} moved the project to the trash`);
     return this.latency({});
   }
-  async storage(): Promise<{ projects: StorageProject[]; disk?: import("@scarlet/shared").StorageDisk }> {
+  async storage(): Promise<import("@scarlet/shared").StorageResponse> {
     this.requireAuth();
-    return { projects: [
-      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
-      ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
-    ] };
+    const cacheLimitGb = this.store.db.settings.cacheLimitGb;
+    const GB = 1024 ** 3;
+    const cacheLimitBytes = cacheLimitGb === "unlimited" ? null : typeof cacheLimitGb === "number" ? cacheLimitGb * GB : 25 * GB;
+    return {
+      projects: [
+        ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
+        ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
+      ],
+      cacheLimitGb,
+      cacheLimitBytes,
+    };
   }
   async cleanStorage(selection: StorageCleanup) {
     const current = (await this.storage()).projects;

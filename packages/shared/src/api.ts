@@ -515,6 +515,10 @@ export type TelemetryUnavailable = "environment" | "unconfigured";
 export const MediaStorageMode = z.enum(["auto", "link", "copy"]);
 export type MediaStorageMode = z.infer<typeof MediaStorageMode>;
 
+/** Automatic disk budget for rebuildable caches (previews, segments, proxies). */
+export const CacheLimitGb = z.union([z.literal("auto"), z.literal("unlimited"), z.number().int().min(1).max(2000)]);
+export type CacheLimitGb = z.infer<typeof CacheLimitGb>;
+
 export const ServerSettings = z.object({
   telemetryEnabled: z.boolean().default(true),
   /** Transcription provider: "openai" (API key), "whispercpp" (local binary), "none" (no engine in this build: not a choice the editor can make). */
@@ -575,6 +579,8 @@ export const ServerSettings = z.object({
   taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX).default(DEFAULT_TASK_MODELS),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
+  /** Automatic disk budget for rebuildable caches (`"auto"` adapts to drive size, `"unlimited"` disables the cap, or a GiB limit). */
+  cacheLimitGb: CacheLimitGb.default("auto"),
   /** Unfinished alpha features opted into for testing (all off by default for public releases). */
   alphaFeatures: AlphaFeatures,
 });

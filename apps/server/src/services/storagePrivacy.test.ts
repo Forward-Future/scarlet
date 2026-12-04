@@ -7,7 +7,7 @@ import type { Ctx } from "../context.js";
 import { openDb } from "../db.js";
 import { Paths } from "../paths.js";
 import { createApp } from "../app.js";
-import { sweepLeftovers } from "./leftovers.js";
+import { sweepLeftovers, sweepOsTempLeftovers } from "./leftovers.js";
 import { seedSkills } from "./skills.js";
 
 let sandbox: string;
@@ -206,4 +206,87 @@ it("seeds regular skill files and skips symbolic and hard links", async () => {
     expect(seedSkills(app.ctx, seed)).toBe(1);
     expect(app.ctx.repos.skills.select().map(skill => skill.content)).toEqual(["Fixture instructions"]);
   } finally { await app.ctx.close(); }
+});
+
+it("sweeps abandoned proxy checkpoints, empty source chunk dirs, loudness temp files, and crashed scratch dirs", () => {
+  const paths = new Paths(join(sandbox, "library"));
+  paths.ensureRoot();
+  paths.ensureProject("prj_sample");
+  const uuid = "01234567-89ab-4cde-8012-3456789abcde";
+
+  // New temp file & scratch dir classes inside library tmp.
+  const tmpFiles = [`voice_0123456789ab.wav`, `sfx-${uuid}.wav`, `sgmedia-${uuid}.mp4`, `sg-backdrop-${uuid}.png`];
+  for (const f of tmpFiles) writeFileSync(join(paths.tmp, f), "tmp");
+  const tmpDirs = [`watch-edit-${uuid}`, `learn-clip-${uuid}`, `learn-audio-${uuid}`, `learn-thumb-${uuid}`, "linked-asset-abc123"];
+  for (const d of tmpDirs) {
+    mkdirSync(join(paths.tmp, d), { recursive: true });
+    writeFileSync(join(paths.tmp, d, "work.bin"), "tmp");
+  }
+  const handoff = join(paths.tmp, "linked-handoffs", "handoff12345");
+  mkdirSync(handoff, { recursive: true });
+  writeFileSync(join(handoff, "export.mp4"), "staged");
+
+  // Project-level leftovers: empty source-*, abandoned parts-v1-*, loudness/sound-levels .tmp, luts/looks .part.
+  const emptyChunks = join(paths.proxies("prj_sample"), "source-" + "a".repeat(64));
+  mkdirSync(emptyChunks, { recursive: true });
+  const partsDir = join(paths.proxies("prj_sample"), "parts-v1-" + "b".repeat(64));
+  mkdirSync(join(partsDir, "libx264"), { recursive: true });
+  writeFileSync(join(partsDir, "libx264", "part-0.mp4"), "partial");
+  writeFileSync(join(partsDir, "libx264", "join.ffconcat"), "ffconcat");
+  const loudTmp = join(paths.waveforms("prj_sample"), "loudness-" + "c".repeat(32) + ".json.12345.tmp");
+  const levelTmp = join(paths.waveforms("prj_sample"), "sound-levels-" + "d".repeat(32) + ".json.12345.tmp");
+  writeFileSync(loudTmp, "{}");
+  writeFileSync(levelTmp, "{}");
+  mkdirSync(join(paths.media("prj_sample"), "luts"), { recursive: true });
+  const lutPart = join(paths.media("prj_sample"), "luts", "film.cube.part");
+  writeFileSync(lutPart, "part");
+
+  // While a pending cache request exists, parts-v1-* stays for <7d (only inner manifest/part files older than 1d are swept).
+  const pausedCtx = {
+    paths,
+    db: { prepare: (sql: string) => ({ get: () => (sql.includes("source_cache_requests") ? { 1: 1 } : undefined) }) },
+    log: () => {},
+  } as unknown as Ctx;
+  const twoDaysLater = Date.now() + 2 * 86_400_000;
+  sweepLeftovers(pausedCtx, twoDaysLater);
+  expect(existsSync(partsDir)).toBe(true);
+  expect(existsSync(join(partsDir, "libx264", "join.ffconcat"))).toBe(false);
+  expect(existsSync(emptyChunks)).toBe(false);
+  expect(existsSync(loudTmp)).toBe(false);
+  expect(existsSync(levelTmp)).toBe(false);
+  expect(existsSync(lutPart)).toBe(false);
+  expect(existsSync(handoff)).toBe(false);
+  for (const f of tmpFiles) expect(existsSync(join(paths.tmp, f))).toBe(false);
+  for (const d of tmpDirs) expect(existsSync(join(paths.tmp, d))).toBe(false);
+
+  // Even a paused checkpoint older than 7 days is cleaned up; or after 1 day once no pending request remains.
+  const idleCtx = { paths, db: { prepare: () => ({ get: () => undefined }) }, log: () => {} } as unknown as Ctx;
+  expect(sweepLeftovers(idleCtx, twoDaysLater)).toBe(1);
+  expect(existsSync(partsDir)).toBe(false);
+});
+
+it("sweeps stale Scarlet OS temp directories without touching recent or unrelated folders", () => {
+  const fakeTmp = join(sandbox, "os-tmp");
+  mkdirSync(fakeTmp, { recursive: true });
+  const oldChrome = join(fakeTmp, "scarlet-chrome-abc");
+  const oldWebVideo = join(fakeTmp, "scarlet-web-video-xyz");
+  const freshConcat = join(fakeTmp, "scarlet-concat-now");
+  const unrelatedOld = join(fakeTmp, "other-app-old");
+  for (const d of [oldChrome, oldWebVideo, freshConcat, unrelatedOld]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "file.tmp"), "data");
+  }
+  const now = Date.now();
+  const twoDaysAgo = new Date(now - 2 * 86_400_000);
+  for (const d of [oldChrome, oldWebVideo, unrelatedOld]) {
+    utimesSync(join(d, "file.tmp"), twoDaysAgo, twoDaysAgo);
+    utimesSync(d, twoDaysAgo, twoDaysAgo);
+  }
+  const logs: string[] = [];
+  expect(sweepOsTempLeftovers(line => logs.push(line), now, fakeTmp)).toBe(2);
+  expect(existsSync(oldChrome)).toBe(false);
+  expect(existsSync(oldWebVideo)).toBe(false);
+  expect(existsSync(freshConcat)).toBe(true);
+  expect(existsSync(unrelatedOld)).toBe(true);
+  expect(logs).toHaveLength(1);
 });

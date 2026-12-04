@@ -3,7 +3,7 @@ import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
+import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, effectiveCacheLimitBytes, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
 import { jsonBody } from "./util.js";
 
@@ -12,9 +12,13 @@ export function storageRoutes(ctx: Ctx) {
   // A trashed project's row says when it goes for good, so Settings words it as the Trash does.
   r.get("/storage", async c => {
     const [projects, disk] = await Promise.all([storageProjects(ctx), libraryDisk(ctx)]);
+    const cacheLimitGb = ctx.settings().cacheLimitGb;
+    const cacheLimitBytes = effectiveCacheLimitBytes(ctx, disk);
     return c.json({
       projects: projects.map(p => p.deletedAt ? { ...p, purgeAt: purgeDate(p.deletedAt) } : p),
       ...(disk && { disk }),
+      cacheLimitGb,
+      cacheLimitBytes,
     });
   });
   r.post("/storage/cleanup", async c => {

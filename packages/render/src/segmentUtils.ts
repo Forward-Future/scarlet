@@ -39,10 +39,21 @@ export function concatFile(f: string): string {
   return `file '${path.resolve(f).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`;
 }
 
+/** Refresh `mtime` at most once an hour when a cached file is reused, so LRU pruning reflects real usage without extra SSD writes. */
+export const CACHE_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+
+export function touchCacheIfStale(file: string, mtimeMs: number, nowMs = Date.now()): void {
+  if (nowMs - mtimeMs < CACHE_TOUCH_INTERVAL_MS) return;
+  const at = new Date(nowMs);
+  void fs.utimes(file, at, at).catch(() => {});
+}
+
 export async function fileHasContent(file: string): Promise<boolean> {
   try {
     const stat = await fs.stat(file);
-    return stat.isFile() && stat.size > 0;
+    if (!stat.isFile() || stat.size <= 0) return false;
+    touchCacheIfStale(file, stat.mtimeMs);
+    return true;
   } catch {
     return false;
   }

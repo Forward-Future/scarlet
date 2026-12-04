@@ -3428,6 +3428,13 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .usage-lib-note { margin-top: 4px; font-size: 12px; line-height: 1.45; color: var(--color-muted); }
+.usage-cache-limit {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  margin-top: 12px; padding: 10px 12px; border-radius: 8px;
+  background: color-mix(in srgb, var(--color-raised) 36%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent);
+}
+.usage-cache-limit-select { width: 176px; flex: none; }
 .usage-dev { overflow: hidden; }
 .usage-dev-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -3448,6 +3455,8 @@
 @container (max-width: 480px) {
   .usage-band { padding: 16px; }
   .usage-storage-row { flex-wrap: wrap; gap: 6px 12px; }
+  .usage-cache-limit { flex-direction: column; align-items: stretch; }
+  .usage-cache-limit-select { width: 100%; }
 }
 
 /* Settings → Shortcuts: preset picker + timeline scrolling + click-to-rebind key table in Scarlet's achromatic studio palette. */

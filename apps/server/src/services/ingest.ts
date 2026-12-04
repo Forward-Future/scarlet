@@ -657,7 +657,7 @@ export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: str
     .map(audioTrack => ({ ...media, audioTrack }))
     .map(heard => [JSON.stringify(heardAudioKey(heardAudio(heard))), heard] as const)).values()];
   const named = (await Promise.all([everyWaveform(ctx, projectId, id), ...tracks.flatMap(heard => [
-    sourcePreviews.filesOf(ctx, heard), savedSpeakerTurns(ctx, projectId, heard),
+    sourcePreviews.filesOf(ctx, heard, { includeUnsharedHash: true }), savedSpeakerTurns(ctx, projectId, heard),
     sourceFile && emissionStorePaths(ctx, projectId, sourceFile, mediaFilePath(ctx.paths.media(projectId), media), heardAudio(heard)).catch(() => [])])])).flat();
   ctx.db.transaction(() => {
     removable();

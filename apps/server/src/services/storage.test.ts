@@ -4,7 +4,18 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { clearClaimedCache, clearSegments, pruneCaches, segmentFiles, storageProjects } from "./storage.js";
+import { accessToken } from "../auth.js";
+import {
+  AUTO_CACHE_FALLBACK_BYTES,
+  AUTO_CACHE_MAX_BYTES,
+  AUTO_CACHE_MIN_BYTES,
+  clearClaimedCache,
+  clearSegments,
+  pruneCaches,
+  resolveCacheLimitBytes,
+  segmentFiles,
+  storageProjects,
+} from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -192,4 +203,233 @@ it("evicts least-recently-used idle project caches when disk space is critically
   expect(existsSync(oldSeg)).toBe(false);
   expect(existsSync(oldProxy)).toBe(false);
   expect(existsSync(activeProxy)).toBe(true);
+});
+
+it("resolves automatic, numeric, and unlimited cache budgets across drive sizes", () => {
+  const GB = 1024 ** 3;
+  expect(resolveCacheLimitBytes("unlimited", { totalBytes: 500 * GB })).toBeNull();
+  expect(resolveCacheLimitBytes(10, { totalBytes: 500 * GB })).toBe(10 * GB);
+  expect(resolveCacheLimitBytes(50)).toBe(50 * GB);
+  expect(resolveCacheLimitBytes("auto", { totalBytes: 20 * GB })).toBe(AUTO_CACHE_MIN_BYTES);
+  expect(resolveCacheLimitBytes("auto", { totalBytes: 200 * GB })).toBe(20 * GB);
+  expect(resolveCacheLimitBytes("auto", { totalBytes: 2000 * GB })).toBe(AUTO_CACHE_MAX_BYTES);
+  expect(resolveCacheLimitBytes("auto")).toBe(AUTO_CACHE_FALLBACK_BYTES);
+});
+
+it("auto-prunes old segments, lossless playback copies, ephemeral playback renders, stale proxies, and archived caches", async () => {
+  const ctx = workspace.ctx;
+  const nowMs = Date.now();
+  const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
+  const setAge = (path: string, ageMs: number) => utimesSync(path, new Date(nowMs - ageMs), new Date(nowMs - ageMs));
+  ctx.db.prepare("UPDATE projects SET head = 'v2' WHERE id = ?").run(id);
+
+  // Active project segments: lossless FLAC & ALAC mixes prune at 7d, ordinary video segments at 14d.
+  const segDir = ctx.paths.segments(id);
+  const oldFlac = join(segDir, "a".repeat(64) + ".mp4.flac-192000.mp4");
+  const freshFlac = join(segDir, "b".repeat(64) + ".mp4.flac-192000.mp4");
+  const oldMix = join(segDir, "mix-" + "c".repeat(64) + ".m4a");
+  const midVideoSeg = join(segDir, "d".repeat(64) + ".mp4");
+  const oldVideoSeg = join(segDir, "e".repeat(64) + ".mp4");
+  for (const [file, age] of [
+    [oldFlac, 8 * DAY],
+    [freshFlac, 6 * DAY],
+    [oldMix, 8 * DAY],
+    [midVideoSeg, 10 * DAY],
+    [oldVideoSeg, 15 * DAY],
+  ] as const) {
+    writeFileSync(file, "seg");
+    setAge(file, age);
+  }
+
+  // Active project ephemeral playback renders: non-head prunes at 2h, head prunes at 24h.
+  const renDir = ctx.paths.renders(id);
+  const oldPlayback = join(renDir, "rnd_playold.mp4");
+  const freshHeadPlayback = join(renDir, "rnd_playhead.mp4");
+  const staleHeadPlayback = join(renDir, "rnd_playheadold.mp4");
+  for (const [file, rid, ver, age] of [
+    [oldPlayback, "rnd_playold", "v1", 3 * HOUR],
+    [freshHeadPlayback, "rnd_playhead", "v2", 3 * HOUR],
+    [staleHeadPlayback, "rnd_playheadold", "v2", 25 * HOUR],
+  ] as const) {
+    writeFileSync(file, "pb");
+    setAge(file, age);
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+      .run(rid, id, "k_" + rid, ver, "playback", "done", JSON.stringify({ id: rid, quality: "preview", path: rid + ".mp4" }), new Date(nowMs - age).toISOString());
+  }
+
+  // Active project proxies: source-* chunks prune at 3d, full proxies at 30d, orphaned parts-v1-* at 1d,
+  // and unused older sibling resolution variants of the same key prune at 1d.
+  const prxDir = ctx.paths.proxies(id);
+  const oldChunks = join(prxDir, "source-" + "1".repeat(64));
+  const freshChunks = join(prxDir, "source-" + "2".repeat(64));
+  const oldParts = join(prxDir, "parts-v1-" + "3".repeat(64));
+  const oldFullProxy = join(prxDir, "cached-" + "4".repeat(64) + ".mp4");
+  const recentFullProxy = join(prxDir, "cached-" + "5".repeat(64) + ".mp4");
+  const supersededSibling = join(prxDir, "cached-" + "5".repeat(64) + "-360.mp4");
+  mkdirSync(oldChunks, { recursive: true });
+  mkdirSync(freshChunks, { recursive: true });
+  mkdirSync(oldParts, { recursive: true });
+  writeFileSync(join(oldChunks, "v1-480-0.mp4"), "c");
+  writeFileSync(join(freshChunks, "v1-480-0.mp4"), "c");
+  writeFileSync(join(oldParts, "part.mp4"), "p");
+  writeFileSync(oldFullProxy, "p");
+  writeFileSync(recentFullProxy, "p");
+  writeFileSync(supersededSibling, "small");
+  setAge(join(oldChunks, "v1-480-0.mp4"), 4 * DAY);
+  setAge(oldChunks, 4 * DAY);
+  setAge(join(freshChunks, "v1-480-0.mp4"), 2 * DAY);
+  setAge(freshChunks, 2 * DAY);
+  setAge(join(oldParts, "part.mp4"), 2 * DAY);
+  setAge(oldParts, 2 * DAY);
+  setAge(oldFullProxy, 31 * DAY);
+  setAge(recentFullProxy, 1 * HOUR);
+  setAge(supersededSibling, 2 * DAY);
+
+  // Archived project: tighter retention (1d for segments/renders, 7d for full proxies).
+  const archId = ctx.repos.projects.insert(createProject("Archived")).id;
+  ctx.paths.ensureProject(archId);
+  ctx.db.prepare("UPDATE projects SET archived = 1, head = 'v1' WHERE id = ?").run(archId);
+  const archSeg = join(ctx.paths.segments(archId), "f".repeat(64) + ".mp4");
+  const archHead = join(ctx.paths.renders(archId), "rnd_archhead.mp4");
+  const archOldProxy = join(ctx.paths.proxies(archId), "cached-" + "6".repeat(64) + ".mp4");
+  const archFreshProxy = join(ctx.paths.proxies(archId), "cached-" + "7".repeat(64) + ".mp4");
+  writeFileSync(archSeg, "a");
+  writeFileSync(archHead, "a");
+  writeFileSync(archOldProxy, "a");
+  writeFileSync(archFreshProxy, "a");
+  setAge(archSeg, 2 * DAY);
+  setAge(archHead, 2 * DAY);
+  setAge(archOldProxy, 8 * DAY);
+  setAge(archFreshProxy, 3 * DAY);
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_archhead", archId, "k_arch", "v1", "full", "done", JSON.stringify({ id: "rnd_archhead", quality: "preview", path: "rnd_archhead.mp4" }), new Date(nowMs - 2 * DAY).toISOString());
+
+  await pruneCaches(ctx, { nowMs, freeBytes: 50 * 1024 ** 3 });
+
+  expect(existsSync(oldFlac)).toBe(false);
+  expect(existsSync(freshFlac)).toBe(true);
+  expect(existsSync(oldMix)).toBe(false);
+  expect(existsSync(midVideoSeg)).toBe(true);
+  expect(existsSync(oldVideoSeg)).toBe(false);
+
+  expect(existsSync(oldPlayback)).toBe(false);
+  expect(existsSync(freshHeadPlayback)).toBe(true);
+  expect(existsSync(staleHeadPlayback)).toBe(false);
+
+  expect(existsSync(oldChunks)).toBe(false);
+  expect(existsSync(freshChunks)).toBe(true);
+  expect(existsSync(oldParts)).toBe(false);
+  expect(existsSync(oldFullProxy)).toBe(false);
+  expect(existsSync(recentFullProxy)).toBe(true);
+  expect(existsSync(supersededSibling)).toBe(false);
+
+  expect(existsSync(archSeg)).toBe(false);
+  expect(existsSync(archHead)).toBe(false);
+  expect(existsSync(archOldProxy)).toBe(false);
+  expect(existsSync(archFreshProxy)).toBe(true);
+});
+
+it("enforces the automatic cache budget in priority LRU order without touching trashed originals or warm head previews", async () => {
+  const ctx = workspace.ctx;
+  const nowMs = Date.now();
+  const HOUR = 60 * 60 * 1000;
+  ctx.db.prepare("UPDATE projects SET head = 'v2', updated_at = '2026-12-03T12:00:00.000Z' WHERE id = ?").run(id);
+
+  // 1. Archived project (1 KB segment + 1 KB proxy)
+  const archId = ctx.repos.projects.insert(createProject("Archived")).id;
+  ctx.paths.ensureProject(archId);
+  ctx.db.prepare("UPDATE projects SET archived = 1, updated_at = '2026-11-01T00:00:00.000Z' WHERE id = ?").run(archId);
+  const archSeg = join(ctx.paths.segments(archId), "1".repeat(64) + ".mp4");
+  const archProxy = join(ctx.paths.proxies(archId), "cached-" + "1".repeat(64) + ".mp4");
+  writeFileSync(archSeg, Buffer.alloc(1000, 1));
+  writeFileSync(archProxy, Buffer.alloc(1000, 1));
+
+  // 2. Trashed project (1 KB original media + 1 KB rebuildable proxy)
+  const trashId = ctx.repos.projects.insert(createProject("Trashed")).id;
+  ctx.paths.ensureProject(trashId);
+  const trashOriginal = join(ctx.paths.media(trashId), "med_orig.mov");
+  writeFileSync(trashOriginal, Buffer.alloc(1000, 2));
+  ctx.repos.projects.putMedia(trashId, { id: "med_orig", name: "Original", path: "med_orig.mov", kind: "video" }, "ready");
+  const trashProxy = join(ctx.paths.proxies(trashId), "cached-" + "2".repeat(64) + ".mp4");
+  writeFileSync(trashProxy, Buffer.alloc(1000, 2));
+  ctx.repos.projects.softDelete(trashId);
+
+  // 3. Idle non-archived project (1 KB segment)
+  const idleId = ctx.repos.projects.insert(createProject("Idle")).id;
+  ctx.paths.ensureProject(idleId);
+  ctx.db.prepare("UPDATE projects SET updated_at = '2026-11-15T00:00:00.000Z' WHERE id = ?").run(idleId);
+  const idleSeg = join(ctx.paths.segments(idleId), "3".repeat(64) + ".mp4");
+  writeFileSync(idleSeg, Buffer.alloc(1000, 3));
+
+  // 4. Warm/newest project: old segment (1 KB), newer segment (1 KB), head preview (1 KB), full proxy (1 KB)
+  const warmOldSeg = join(ctx.paths.segments(id), "4".repeat(64) + ".mp4");
+  const warmNewSeg = join(ctx.paths.segments(id), "5".repeat(64) + ".mp4");
+  const warmHead = join(ctx.paths.renders(id), "rnd_warmhead.mp4");
+  const warmProxy = join(ctx.paths.proxies(id), "cached-" + "5".repeat(64) + ".mp4");
+  writeFileSync(warmOldSeg, Buffer.alloc(1000, 4));
+  writeFileSync(warmNewSeg, Buffer.alloc(1000, 5));
+  writeFileSync(warmHead, Buffer.alloc(1000, 6));
+  writeFileSync(warmProxy, Buffer.alloc(1000, 7));
+  utimesSync(warmOldSeg, new Date(nowMs - 5 * HOUR), new Date(nowMs - 5 * HOUR));
+  utimesSync(warmNewSeg, new Date(nowMs - 1 * HOUR), new Date(nowMs - 1 * HOUR));
+  ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+    .run("rnd_warmhead", id, "k_warmhead", "v2", "full", "done", JSON.stringify({ id: "rnd_warmhead", quality: "preview", path: "rnd_warmhead.mp4" }), new Date(nowMs - 2 * HOUR).toISOString());
+
+  // Total rebuildable cache = 8000 B (excluding trashOriginal). Budget = 3000 B -> evicts archived (2000), trashed cache (1000),
+  // idle (1000), and warmOldSeg (1000) = 5000 B freed, leaving warmNewSeg + warmHead + warmProxy (3000 B)!
+  const res = await pruneCaches(ctx, { nowMs, freeBytes: 50 * 1024 ** 3, maxCacheBytes: 3000, reason: "cache_limit" });
+  expect(res.reclaimedBytes).toBe(5000);
+  expect(existsSync(archSeg)).toBe(false);
+  expect(existsSync(archProxy)).toBe(false);
+  expect(existsSync(trashProxy)).toBe(false);
+  expect(existsSync(trashOriginal)).toBe(true);
+  expect(ctx.repos.projects.listDeleted().map(p => p.id)).toContain(trashId);
+  expect(existsSync(idleSeg)).toBe(false);
+  expect(existsSync(warmOldSeg)).toBe(false);
+  expect(existsSync(warmNewSeg)).toBe(true);
+  expect(existsSync(warmHead)).toBe(true);
+  expect(existsSync(warmProxy)).toBe(true);
+
+  // Tighter budget on a scheduled run (500 B) also trims the warm project's remaining segments/renders and proxy chunks before full proxies.
+  const warmChunks = join(ctx.paths.proxies(id), "source-" + "8".repeat(64));
+  mkdirSync(warmChunks, { recursive: true });
+  writeFileSync(join(warmChunks, "v1-480-0.mp4"), Buffer.alloc(1000, 8));
+  await pruneCaches(ctx, { nowMs, freeBytes: 50 * 1024 ** 3, maxCacheBytes: 1000, reason: "schedule" });
+  expect(existsSync(warmNewSeg)).toBe(false);
+  expect(existsSync(warmHead)).toBe(false);
+  expect(existsSync(warmChunks)).toBe(false);
+  expect(existsSync(warmProxy)).toBe(true);
+});
+
+it("persists cacheLimitGb via PATCH /api/settings and exposes effective cacheLimitBytes on GET /api/storage", async () => {
+  const headers = { Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json" };
+  const initial = await (await workspace.app.request("/api/storage", { headers })).json();
+  expect(initial.cacheLimitGb).toBe("auto");
+  expect(typeof initial.cacheLimitBytes).toBe("number");
+  expect(initial.cacheLimitBytes).toBeGreaterThanOrEqual(AUTO_CACHE_MIN_BYTES);
+  expect(initial.cacheLimitBytes).toBeLessThanOrEqual(AUTO_CACHE_MAX_BYTES);
+
+  const updated = await workspace.app.request("/api/settings", {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ cacheLimitGb: 25 }),
+  });
+  expect(updated.status).toBe(200);
+  expect((await updated.json()).settings.cacheLimitGb).toBe(25);
+  while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]);
+
+  const after = await (await workspace.app.request("/api/storage", { headers })).json();
+  expect(after.cacheLimitGb).toBe(25);
+  expect(after.cacheLimitBytes).toBe(25 * 1024 ** 3);
+
+  const unlimited = await workspace.app.request("/api/settings", {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ cacheLimitGb: "unlimited" }),
+  });
+  expect(unlimited.status).toBe(200);
+  const afterUnlimited = await (await workspace.app.request("/api/storage", { headers })).json();
+  expect(afterUnlimited.cacheLimitGb).toBe("unlimited");
+  expect(afterUnlimited.cacheLimitBytes).toBeNull();
 });

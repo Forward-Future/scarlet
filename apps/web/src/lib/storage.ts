@@ -1,4 +1,4 @@
-import type { StorageDisk, StorageProject } from "@scarlet/shared";
+import type { CacheLimitGb, StorageDisk, StorageProject, StorageResponse } from "@scarlet/shared";
 import type { ScarletApi } from "./api";
 import { IS_DESKTOP } from "./client";
 import { computerApi } from "./computerApi";
@@ -6,7 +6,13 @@ import { desktop, type StorageSize } from "./desktop";
 import { fmtBytes } from "./format";
 
 export type MeasuredProject = Omit<StorageProject, "segments" | "renders" | "proxies" | "unusedGraphics"> & StorageSize;
-export interface StorageScan { projects: MeasuredProject[]; disk?: StorageDisk; at: number }
+export interface StorageScan {
+  projects: MeasuredProject[];
+  disk?: StorageDisk;
+  cacheLimitGb?: CacheLimitGb;
+  cacheLimitBytes?: number | null;
+  at: number;
+}
 let current: StorageScan | undefined;
 let pending: Promise<StorageScan> | undefined;
 let owner: ScarletApi | undefined;
@@ -24,7 +30,11 @@ export function invalidateStorageScan() {
   current = undefined;
 }
 
-export function scanStorage(catalog?: StorageProject[], diskOverride?: StorageDisk): Promise<StorageScan> {
+export function scanStorage(
+  catalog?: StorageProject[],
+  diskOverride?: StorageDisk,
+  cacheMeta?: Pick<StorageResponse, "cacheLimitGb" | "cacheLimitBytes">,
+): Promise<StorageScan> {
   if (owner !== computerApi()) {
     owner = computerApi();
     invalidateStorageScan();
@@ -32,15 +42,23 @@ export function scanStorage(catalog?: StorageProject[], diskOverride?: StorageDi
   if (pending) return pending;
   const client = computerApi();
   const job = (async () => {
-    const response = catalog ? { projects: catalog, disk: diskOverride } : await client.storage();
-    const { projects, disk } = response;
+    const response: StorageResponse = catalog
+      ? { projects: catalog, disk: diskOverride, ...cacheMeta }
+      : await client.storage();
+    const { projects, disk, cacheLimitGb, cacheLimitBytes } = response;
     const sizes = await desktop.measureProjectStorage(projects);
     const rows = projects.map(({ id, name, deletedAt, purgeAt, busy, missingSource }) => {
       const size = sizes[id];
       if (!size) throw new Error("Project storage changed. Rescan to refresh.");
       return { id, name, deletedAt, purgeAt, busy, missingSource, ...size };
     });
-    return { at: Date.now(), projects: rows, ...(disk && { disk }) };
+    return {
+      at: Date.now(),
+      projects: rows,
+      ...(disk && { disk }),
+      ...(cacheLimitGb !== undefined && { cacheLimitGb }),
+      ...(cacheLimitBytes !== undefined && { cacheLimitBytes }),
+    };
   })();
   pending = job;
   // Settled here before any caller waiting on the job carries on, so a scan asked for right after one is a new one.
@@ -63,8 +81,10 @@ export function scheduleStorageScan() {
     const scan = () => {
       const client = computerApi();
       if (pending || document.hidden) return;
-      void client.storage().then(({ projects, disk }) => {
-        if (client === computerApi() && !projects.some(p => p.busy)) return scanStorage(projects, disk);
+      void client.storage().then(({ projects, disk, cacheLimitGb, cacheLimitBytes }) => {
+        if (client === computerApi() && !projects.some(p => p.busy)) {
+          return scanStorage(projects, disk, { cacheLimitGb, cacheLimitBytes });
+        }
       }).catch(() => {});
     };
     if (window.requestIdleCallback) idle = window.requestIdleCallback(scan);

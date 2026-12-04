@@ -18,6 +18,7 @@ export * from "./graph.js";
 export * from "./render.js";
 export * from "./renderEta.js";
 export * from "./segments.js";
+export { CACHE_TOUCH_INTERVAL_MS, touchCacheIfStale } from "./segmentUtils.js";
 export { captionFaces, captionFontStamps, captionFonts, type CaptionFace, type CaptionFonts } from "./segmentKey.js";
 export * from "./inspection.js";
 export * from "./soundPicture.js";

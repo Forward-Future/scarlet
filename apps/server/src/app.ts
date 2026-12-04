@@ -41,7 +41,7 @@ import { scanAheadOfPasses } from "./services/dialoguePrefetch.js";
 import { migrateDialogueOperations, settleClosingChecks } from "./services/tasks.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { continueReadyRuns, recoverTasks, wireContinueWhenReady } from "./services/taskRecovery.js";
-import { sweepLeftovers } from "./services/leftovers.js";
+import { sweepLeftovers, sweepOsTempLeftovers } from "./services/leftovers.js";
 import { syncLinkedMediaAllowlist } from "./services/mediaPath.js";
 import { recoverSourcePreviews } from "./services/sourcePreviews.js";
 import { recoverIngestInBackground, resumeImportsInBackground } from "./services/ingest.js";
@@ -118,6 +118,7 @@ export function createApp(options: ServerOptions): ScarletApp {
   }
   try {
     sweepLeftovers(ctx);
+    sweepOsTempLeftovers(ctx.log);
   } catch (err) {
     ctx.log(`[storage] couldn’t remove leftover working files: ${(err as Error).message}`);
   }

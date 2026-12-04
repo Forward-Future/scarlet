@@ -1,3 +1,5 @@
+import type { CacheLimitGb } from "./api.js";
+
 /** A cleanup selection is tied to the Trash generation the user reviewed. */
 export interface StorageSelection {
   id: string;
@@ -42,6 +44,10 @@ export interface StorageProject extends StorageSelection {
 export interface StorageResponse {
   projects: StorageProject[];
   disk?: StorageDisk;
+  /** Configured automatic cache budget (`"auto"`, `"unlimited"`, or a GiB cap). */
+  cacheLimitGb?: CacheLimitGb;
+  /** Effective automatic cache cap in bytes, or `null` when set to unlimited. */
+  cacheLimitBytes?: number | null;
 }
 
 export interface StorageCleanup {

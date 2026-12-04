@@ -156,3 +156,48 @@ it("lets the editor move Scarlet's library folder to another drive after checkin
     container.remove();
   }
 });
+
+it("lets the editor view and update the automatic cache limit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  invalidateStorageScan();
+  const storageSpy = vi.spyOn(api, "storage").mockResolvedValue({
+    projects: [],
+    disk: { freeBytes: 200 * 1024 ** 3, totalBytes: 500 * 1024 ** 3, low: false },
+    cacheLimitGb: "auto",
+    cacheLimitBytes: 30 * 1024 ** 3,
+  });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
+  const updateSpy = vi.spyOn(api, "updateSettings").mockResolvedValue({ settings: {} as never });
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<StorageSettings />));
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    const trigger = container.querySelector<HTMLButtonElement>("#storage-cache-limit")!;
+    expect(trigger).toBeTruthy();
+    expect(trigger.textContent).toContain("Automatic (30 GB)");
+
+    // Open the PreferenceSelect listbox and pick "25 GB".
+    storageSpy.mockResolvedValue({
+      projects: [],
+      disk: { freeBytes: 200 * 1024 ** 3, totalBytes: 500 * 1024 ** 3, low: false },
+      cacheLimitGb: 25,
+      cacheLimitBytes: 25 * 1024 ** 3,
+    });
+    await act(async () => trigger.click());
+    const opt25 = [...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.trim() === "25 GB") as HTMLElement;
+    expect(opt25).toBeTruthy();
+    await act(async () => opt25.click());
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    expect(updateSpy).toHaveBeenCalledWith({ cacheLimitGb: 25 });
+    expect(container.querySelector<HTMLButtonElement>("#storage-cache-limit")?.textContent).toContain("25 GB");
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Cache limit updated");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

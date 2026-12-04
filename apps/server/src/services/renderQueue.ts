@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
+import { isLinkedMedia, mediaFilePath, touchCacheIfStale } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -35,7 +35,7 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { prepareSourceProxies } from "./sourcePreviews.js";
-import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
+import { isLibraryDiskCritical, maybePruneCacheInBackground, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 const yieldCacheWorker = Symbol("yield cache worker");
@@ -288,8 +288,11 @@ export class RenderQueue {
   private available(render: Render): boolean {
     if (render.state !== "done" || !render.path) return false;
     try {
-      const file = statSync(join(this.ctx.paths.renders(render.projectId), render.path), { throwIfNoEntry: false });
-      return !!file?.isFile() && file.size > 0;
+      const fullPath = join(this.ctx.paths.renders(render.projectId), render.path);
+      const file = statSync(fullPath, { throwIfNoEntry: false });
+      if (!file?.isFile() || file.size <= 0) return false;
+      touchCacheIfStale(fullPath, file.mtimeMs);
+      return true;
     } catch {
       return false;
     }
@@ -469,6 +472,9 @@ export class RenderQueue {
     this.ctx.bus.renderFinished({ renderId: saved.id, projectId: saved.projectId, state: outcome.state });
     recordRenderFinished(this.ctx, saved, { exported: hadExport });
     if (outcome.state === "done" && saved.export) this.recordExportActivity(saved);
+    if (outcome.state === "done" && (saved.kind === "full" || saved.kind === "export")) {
+      maybePruneCacheInBackground(this.ctx, saved.projectId);
+    }
     return saved;
   }
 
@@ -665,12 +671,12 @@ export class RenderQueue {
       const fontDirs = [this.ctx.paths.styleGuidesLibrary, this.ctx.paths.attachments(project.id)];
       const chromePath = this.ctx.options.env?.SCARLET_CHROME || undefined;
       const opts = { mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal } as const;
+      // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
+      if (isLibraryDiskCritical(this.ctx)) {
+        await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
+        if (signal.aborted) return;
+      }
       if (render.kind === "full" || render.kind === "export") {
-        // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
-        if (isLibraryDiskCritical(this.ctx)) {
-          await awaitUnlessAborted(relieveDiskSpaceIfLow(this.ctx, project.id), signal);
-          if (signal.aborted) return;
-        }
         const custom = render.kind === "export" ? {
           exportHeight: render.height, exportRange: render.range ?? undefined, omitCaptions: render.exportOptions?.omitCaptions,
           best: render.exportOptions?.bestQuality,

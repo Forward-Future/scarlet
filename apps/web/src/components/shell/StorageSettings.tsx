@@ -1,14 +1,38 @@
 import { useEffect, useMemo, useState } from "react";
-import type { StorageCleanup } from "@scarlet/shared";
+import type { CacheLimitGb, StorageCleanup } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
 import { desktop, isDesktop, type DesktopInfo, type DeveloperStorage, type LibraryTargetInfo } from "../../lib/desktop";
 import { fmtBytes, plural, trashedLine } from "../../lib/format";
 import { freedSpace, invalidateStorageScan, lastStorageScan, scanStorage, type MeasuredProject } from "../../lib/storage";
 import { useProjectStore } from "../../stores/project";
+import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
 
 const INITIAL_STORAGE_ROWS = 6;
+const GB = 1024 ** 3;
+const PRESET_LIMITS_GB = [10, 25, 50, 100] as const;
+
+function fmtLimitBytes(bytes: number): string {
+  const gb = bytes / GB;
+  if (gb >= 1 && Math.abs(gb - Math.round(gb)) < 0.05) return `${Math.round(gb)} GB`;
+  return fmtBytes(bytes);
+}
+
+function autoLimitLabel(totalBytes?: number, effectiveBytes?: number | null, setting?: CacheLimitGb): string {
+  const bytes = setting === "auto" && effectiveBytes
+    ? effectiveBytes
+    : totalBytes && totalBytes > 0
+      ? Math.min(30 * GB, Math.max(5 * GB, Math.floor(totalBytes * 0.1)))
+      : undefined;
+  return bytes ? `Automatic (${fmtLimitBytes(bytes)})` : "Automatic";
+}
+
+function parseCacheLimit(raw: string): CacheLimitGb {
+  if (raw === "auto" || raw === "unlimited") return raw;
+  const gb = Number(raw);
+  return Number.isInteger(gb) && gb >= 1 ? gb : "auto";
+}
 
 const sumBytes = (rows: { bytes: number }[]) => rows.reduce((sum, r) => sum + r.bytes, 0);
 const totalLabel = (rows: { bytes: number }[]) => fmtBytes(sumBytes(rows));
@@ -111,6 +135,7 @@ export function StorageSettings() {
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo>();
   const [libraryAction, setLibraryAction] = useState<PendingLibraryChange>();
   const [movingLibrary, setMovingLibrary] = useState(false);
+  const [savingLimit, setSavingLimit] = useState(false);
 
   async function refresh() {
     setLoading(true);
@@ -182,6 +207,41 @@ export function StorageSettings() {
       setMovingLibrary(false);
     }
   }
+
+  async function updateCacheLimit(raw: string) {
+    const next = parseCacheLimit(raw);
+    if (!scan || scan.cacheLimitGb === next) return;
+    setSavingLimit(true);
+    setError("");
+    setNotice("");
+    try {
+      await computerApi().updateSettings({ cacheLimitGb: next });
+      invalidateStorageScan();
+      await refresh();
+      setNotice(
+        next === "unlimited"
+          ? "Automatic cache limit turned off. Scarlet still frees space if the drive gets critically low."
+          : "Cache limit updated. Older cached files past this limit trim automatically.",
+      );
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSavingLimit(false);
+    }
+  }
+
+  const cacheLimitOptions = useMemo(() => {
+    const current = scan?.cacheLimitGb;
+    const opts: { value: string; label: string }[] = [
+      { value: "auto", label: autoLimitLabel(scan?.disk?.totalBytes, scan?.cacheLimitBytes, current) },
+      ...PRESET_LIMITS_GB.map(gb => ({ value: String(gb), label: `${gb} GB` })),
+      { value: "unlimited", label: "Unlimited" },
+    ];
+    if (typeof current === "number" && !PRESET_LIMITS_GB.includes(current as (typeof PRESET_LIMITS_GB)[number])) {
+      opts.splice(opts.length - 1, 0, { value: String(current), label: `${current} GB` });
+    }
+    return opts;
+  }, [scan?.cacheLimitGb, scan?.cacheLimitBytes, scan?.disk?.totalBytes]);
 
   const trash = useMemo(
     () => [...(scan?.projects.filter(p => p.deletedAt) ?? [])].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
@@ -430,6 +490,28 @@ export function StorageSettings() {
               </button>
             )}
           </div>
+
+          {scan?.cacheLimitGb !== undefined && (
+            <div className="usage-cache-limit">
+              <div className="min-w-0 flex-1">
+                <label className="block text-[12.5px] font-medium text-fg" htmlFor="storage-cache-limit">
+                  Automatic cache limit
+                </label>
+                <p className="mt-0.5 text-[11.5px] text-muted">
+                  Trims older previews and proxies past this size or when disk space runs low. Originals stay untouched.
+                </p>
+              </div>
+              <div className="usage-cache-limit-select">
+                <PreferenceSelect
+                  id="storage-cache-limit"
+                  value={String(scan.cacheLimitGb)}
+                  disabled={savingLimit || movingLibrary}
+                  options={cacheLimitOptions}
+                  onChange={next => void updateCacheLimit(next)}
+                />
+              </div>
+            </div>
+          )}
 
           {scan && !active.length && <p className="usage-empty">No projects in this library.</p>}
           {scan && active.length > 0 && !notableCache.length && (
