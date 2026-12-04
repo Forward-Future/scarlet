@@ -38,11 +38,11 @@ const router = createBrowserRouter(createRoutesFromElements(
     <Route path="/register" element={<Navigate to="/" replace />} />
     <Route element={<AppShell />} hydrateFallbackElement={<BootSplash />} errorElement={<RouteErrorScreen />}>
       <Route index element={<ProjectsPage />} />
+      <Route path="/settings/kits" element={<Navigate to="/settings#import-export" replace />} />
       <Route path="/settings" lazy={async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage })}>
         <Route path="skills" lazy={async () => ({ Component: (await import("./pages/SkillsPage")).SkillsPage })} />
         <Route path="styles" lazy={async () => ({ Component: (await import("./pages/StyleGuidesPage")).StyleGuidesPage })} />
         <Route path="learn" lazy={async () => ({ Component: (await import("./pages/LearnPage")).LearnPage })} />
-        <Route path="kits" lazy={async () => ({ Component: (await import("./pages/KitsPage")).KitsPage })} />
         <Route path="style-guides" element={<LegacyStyleRedirect to="/settings/styles" />} />
       </Route>
       <Route path="/settings/skills/new" lazy={loadSkillEditor} />

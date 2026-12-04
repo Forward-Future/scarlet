@@ -83,9 +83,9 @@ export function KitReview({ path, plan, onClose, onDone }: { path: string; plan:
 
   const same = of("same").length;
   return (
-    <Modal open focusSelf width={680} title={`Bring in “${plan.name}”`} onClose={() => { if (!busy) onClose(); }} footer={<>
+    <Modal open focusSelf width={680} title={`Import “${plan.name}”`} onClose={() => { if (!busy) onClose(); }} footer={<>
       <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
-      <button type="button" className="btn-primary" disabled={busy || nothing} onClick={() => void bringIn()}>{busy ? "Bringing in…" : "Bring in"}</button>
+      <button type="button" className="btn-primary" disabled={busy || nothing} onClick={() => void bringIn()}>{busy ? "Importing…" : "Import"}</button>
     </>}>
       <div className="kit-page">
         {conflicts.length > 0 && (

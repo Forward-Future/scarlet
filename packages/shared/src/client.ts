@@ -25,7 +25,7 @@ import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, C
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
-import type { ImportKitRequest, ImportKitResult, KitChoices, KitPlan, KitPreference } from "./kits.js";
+import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
 import type { Skill, SkillVersion, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
 import type { BuiltInStyleSound } from "./builtInSfx.js";
 import type {
@@ -849,6 +849,12 @@ export class ScarletClient extends ClientTransport {
   }
 
   // Editing kits
+  kitHistory() {
+    return this.get<{ imports: KitImport[] }>("/kits/history");
+  }
+  undoKitImport(id: string, body: UndoKitImportRequest) {
+    return this.post<{ imports: KitImport[] }>(`/kits/history/${encodeURIComponent(id)}/undo`, body);
+  }
   kitChoices() {
     return this.get<KitChoices>("/kits/library");
   }

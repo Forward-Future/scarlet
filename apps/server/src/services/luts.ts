@@ -5,7 +5,7 @@
  * the clips it is on.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { fileInDirectory, lutProblem } from "@scarlet/render";
@@ -13,6 +13,7 @@ import { SavedLut } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { atomicWriteFileSync } from "../util.js";
 import { badRequest, notFound } from "../errors.js";
 
 export const MAX_LUT_BYTES = 64 * 1024 * 1024;
@@ -49,19 +50,11 @@ export function listLuts(ctx: Pick<Ctx, "paths">): SavedLut[] {
   }
 }
 
-let updates: Promise<void> = Promise.resolve();
-
-/** Change the saved list. Changes wait their turn, so two imports finishing together both stay listed. */
-function updateManifest(ctx: Pick<Ctx, "paths">, change: (luts: SavedLut[]) => SavedLut[]): Promise<void> {
-  const run = updates.then(async () => {
-    mkdirSync(ctx.paths.luts, { recursive: true, mode: 0o700 });
-    const file = manifestPath(ctx);
-    const tmp = `${file}.tmp.${randomUUID()}`;
-    writeFileSync(tmp, JSON.stringify(change(listLuts(ctx)), null, 2), { mode: 0o600 });
-    await rename(tmp, file);
-  });
-  updates = run.catch(() => undefined);
-  return run;
+/** Keep reading and replacing the small index together, including inside an import undo transaction. */
+export function writeLuts(ctx: Pick<Ctx, "paths">, change: (items: SavedLut[]) => SavedLut[]) {
+  const file = manifestPath(ctx);
+  const tmp = `${file}.tmp.${randomUUID()}`;
+  atomicWriteFileSync(file, JSON.stringify(change(listLuts(ctx)), null, 2), tmp, { flag: "wx", mode: 0o600 });
 }
 
 /** "Teal_orange-v2.cube" → "Teal orange v2". */
@@ -71,12 +64,12 @@ function friendlyName(filename: string): string {
 }
 
 /** Save a LUT's text for every project. The same file under the same name is the one already saved. */
-export async function importLut(ctx: Pick<Ctx, "paths" | "log">, input: { filename: string; text: string; name?: string }): Promise<SavedLut> {
+export async function importLut(ctx: Pick<Ctx, "paths" | "log">, input: { filename: string; text: string; name?: string; separate?: boolean }): Promise<SavedLut> {
   const extension = extname(input.filename).toLowerCase();
   const problem = lutProblem(input.text, extension);
   if (problem) throw badRequest("bad_lut", problem);
   const name = (input.name?.trim() || friendlyName(input.filename)).slice(0, 120);
-  const same = listLuts(ctx).find(l => {
+  const same = !input.separate && listLuts(ctx).find(l => {
     const file = lutFile(ctx, l);
     return l.name === name && !!file && readFileSync(file, "utf8") === input.text;
   });
@@ -90,7 +83,7 @@ export async function importLut(ctx: Pick<Ctx, "paths" | "log">, input: { filena
     await writeFile(part, input.text, { mode: 0o600 });
     await rename(part, dest);
     const lut: SavedLut = { id, name, fileName: basename(input.filename), path, size: Buffer.byteLength(input.text), createdAt: now() };
-    await updateManifest(ctx, luts => [lut, ...luts]);
+    writeLuts(ctx, luts => [lut, ...luts]);
     ctx.log(`[luts] saved ${lut.id}`);
     return lut;
   } catch (err) {
@@ -105,12 +98,12 @@ export async function deleteLut(ctx: Pick<Ctx, "paths" | "log">, lutId: string):
   const file = existing && lutFile(ctx, existing);
   if (!existing || !file) throw notFound("LUT");
   await rm(file, { force: true });
-  await updateManifest(ctx, luts => luts.filter(l => l.id !== lutId));
+  writeLuts(ctx, luts => luts.filter(l => l.id !== lutId));
   ctx.log(`[luts] deleted ${lutId}`);
 }
 
 /** Publish a verified file received from a linked device through the normal serialized manifest writer. */
-export function setLinkedLut(ctx: Pick<Ctx, "paths">, lut: SavedLut) {
+export async function setLinkedLut(ctx: Pick<Ctx, "paths">, lut: SavedLut) {
   if (!lutFile(ctx, lut)) throw badRequest("bad_lut", "Invalid LUT file.");
-  return updateManifest(ctx, current => [lut, ...current.filter(item => item.id !== lut.id)]);
+  writeLuts(ctx, current => [lut, ...current.filter(item => item.id !== lut.id)]);
 }

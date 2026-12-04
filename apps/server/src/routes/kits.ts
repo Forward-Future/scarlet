@@ -1,11 +1,12 @@
 import { Readable } from "node:stream";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { ImportKitRequest, KIT_EXTENSION, KitPreference } from "@scarlet/shared";
+import { ImportKitRequest, KIT_EXTENSION, KitPreference, UndoKitImportRequest } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { safeFileName } from "../services/fileName.js";
 import { importKit, inspectKit, kitChoices, makeKit } from "../services/kits.js";
+import { kitHistory, undoKitImport } from "../services/kitHistory.js";
 import { writeZip } from "../zip.js";
 import { jsonBody } from "./util.js";
 
@@ -17,6 +18,13 @@ export function kitRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
   r.get("/kits/library", (c) => c.json(kitChoices(ctx)));
+
+  r.get("/kits/history", c => c.json({ imports: kitHistory(ctx) }));
+  r.post("/kits/history/:id/undo", async c => {
+    const { items } = await jsonBody(c, UndoKitImportRequest);
+    undoKitImport(ctx, c.var.user, c.req.param("id"), items);
+    return c.json({ imports: kitHistory(ctx) });
+  });
 
   // A file the desktop app saves where the editor picked, as it does an exported video.
   r.get("/kits/export", async (c) => {

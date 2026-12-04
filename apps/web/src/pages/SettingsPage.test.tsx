@@ -694,11 +694,11 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Learn", "Kits", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Learn", "Shortcuts"], ["Usage", "Advanced", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; what it signs in to and the footage have sections of their own.
-  for (const card of [".check-in-preferences", ".learning-preferences"]) expect(el.querySelector(card)).not.toBeNull();
+  for (const card of [".check-in-preferences", ".learning-preferences", "#import-export"]) expect(el.querySelector(card)).not.toBeNull();
   for (const id of ["#hosts", "#youtube-settings", "#linked-settings", "#tr-provider", "#media-storage"]) expect(el.querySelector(id)).toBeNull();
   await press("Accounts");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Accounts");
@@ -736,4 +736,53 @@ it("marks Skills while one was changed on two computers", async () => {
   const marked = [...el.querySelectorAll(".settings-nav a")].filter(a => a.querySelector(".settings-nav-dot"));
   expect(marked.map(a => [a.textContent, a.getAttribute("title")])).toEqual([["Skills", "“my-style” was changed on two computers"]]);
   useSkillsStore.setState(useSkillsStore.getInitialState());
+});
+
+it("keeps the old import link in view as General loads and stops following it on user input", async () => {
+  let resize = () => {};
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect = disconnect;
+  });
+  const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  await open("/settings#import-export");
+  reveal.mockClear();
+  resize();
+  expect(reveal.mock.instances[0]).toBe(el.querySelector("#import-export"));
+  window.dispatchEvent(new Event("wheel"));
+  expect(disconnect).toHaveBeenCalled();
+});
+
+it("shows imported preferences immediately in General and refreshes them again after undo", async () => {
+  const name = "talkingToYou";
+  vi.spyOn(desktop, "pickFile").mockResolvedValue("/settings.scarlet-kit");
+  vi.spyOn(api, "inspectKit").mockResolvedValue({
+    name: "Writing", digest: "one", items: [], missingFonts: [],
+    preferences: [{ key: name, mine: "", theirs: "Short sentences.", selected: true }],
+  });
+  const show = (talkingToYou: string) => vi.mocked(api.settings).mockResolvedValue({ settings: { ...settings, talkingToYou }, transcriptionAvailable: true });
+  vi.spyOn(api, "importKit").mockImplementation(async () => {
+    show("Short sentences.");
+    return { added: 0, updated: 1 };
+  });
+  vi.spyOn(api, "kitHistory").mockResolvedValue({ imports: [{
+    id: "one", name: "Writing", createdAt: "2026-12-04T18:00:00Z",
+    items: [{ id: "setting", kind: "preference", name, action: "updated", state: "available" }],
+  }] });
+  vi.spyOn(api, "undoKitImport").mockImplementation(async () => {
+    show("");
+    return { imports: [] };
+  });
+  await open();
+  const field = el.querySelector<HTMLTextAreaElement>(".talking-to-you-field")!;
+  await press("Import…");
+  await press("Import");
+  expect(field.value).toBe("Short sentences.");
+  await press("Import history");
+  await press("Select all");
+  await press("Undo selected…");
+  await press("Undo changes");
+  expect(field.value).toBe("");
 });

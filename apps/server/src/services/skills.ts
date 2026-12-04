@@ -19,7 +19,7 @@ type MirrorLocation = Pick<Skill, "id" | "name"> & {
 };
 
 /** Scoped paths are read only to clean up pre-global skill mirrors. */
-function skillDiskPath(ctx: Ctx, skill: MirrorLocation): string {
+export function skillDiskPath(ctx: Ctx, skill: Omit<MirrorLocation, "id">): string {
   const parts: string[] = [skill.scope];
   if (skill.scope === "personal") parts.push(skill.ownerId ?? "");
   if (skill.scope === "project") parts.push(skill.projectId ?? "");

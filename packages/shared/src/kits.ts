@@ -112,6 +112,26 @@ export const ImportKitRequest = z.object({
 export type ImportKitRequest = z.input<typeof ImportKitRequest>;
 export interface ImportKitResult { added: number; updated: number }
 
+/** One actual change, with only the information needed to review and undo it. */
+export interface KitImportItem {
+  id: string;
+  kind: KitKind | "preference";
+  name: string;
+  action: "added" | "updated";
+  state: "available" | "undone" | "protected";
+  reason?: string;
+  /** Other changes that must be undone at the same time. */
+  requires?: string[];
+}
+export interface KitImport {
+  id: string;
+  name: string;
+  createdAt: string;
+  items: KitImportItem[];
+}
+export const UndoKitImportRequest = z.object({ items: z.array(z.string().min(1).max(256)).min(1).max(4000) });
+export type UndoKitImportRequest = z.infer<typeof UndoKitImportRequest>;
+
 // A name as the prompt reads it: after a space, bracket, quote or Markdown mark, and ending at one. A path isn't one.
 const reference = (sign: string) => new RegExp(`(^|[\\s(\\["'“‘\`*_])${sign}([a-z0-9][a-z0-9-]*)(?=[\\s.,;:!?)\\]"'”’\`*_]|$)`, "gim");
 const HEADER = /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/;

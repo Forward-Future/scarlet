@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
+
+/** Re-read the visible preferences after import or undo, keeping any unsaved text in place. */
+export const SettingsRevision = createContext(0);
 
 /**
  * One engine setting the same for every project, read when shown and saved as chosen. The choice shows at once and
  * goes back to what it was if the engine refuses it. `choose` says whether the engine kept it.
  */
 export function useServerSetting<K extends keyof ServerSettings>(key: K) {
+  const revision = useContext(SettingsRevision);
   const [value, setValue] = useState<ServerSettings[K] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -15,7 +19,7 @@ export function useServerSetting<K extends keyof ServerSettings>(key: K) {
     let current = true;
     void computerApi().settings().then(r => { if (current) setValue(r.settings[key]); }).catch(e => { if (current) setError(errorMessage(e)); });
     return () => { current = false; };
-  }, [key]);
+  }, [key, revision]);
   // Two choices made one after the other are both on their way: the later one's answer is the one that shows, so the
   // earlier answer never puts back a list without what the later one added.
   const latest = useRef(0);

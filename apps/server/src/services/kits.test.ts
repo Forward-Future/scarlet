@@ -1,15 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { skillOperation, type ImportKitRequest, type ImportKitResult, type KitAction, type KitChoices, type KitPlan, type StyleGuideRecord } from "@scarlet/shared";
+import { skillOperation, type ImportKitRequest, type ImportKitResult, type KitAction, type KitChoices, type KitImport, type KitPlan, type StyleGuideRecord } from "@scarlet/shared";
+import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { openZip, textEntry, writeZip } from "../zip.js";
 import { importLut, listLuts } from "./luts.js";
-import { createSkill, skillHistory, updateSkill } from "./skills.js";
+import { createSkill, seedSkillList, skillDiskPath, skillHistory, updateSkill } from "./skills.js";
 import { createStyleGuide, findStyleGuideAsset, saveStyleGuideAsset, updateStyleGuide } from "./styleGuides.js";
 import { getTransitionPack, importTransitionPack, listTransitionPacks } from "./transitions.js";
 
@@ -58,6 +59,10 @@ async function bring(app: ScarletApp, path: string, action?: KitAction, preferen
 }
 const skill = (app: ScarletApp, name: string) => app.ctx.repos.skills.select("name = ?", [name])[0];
 const style = (app: ScarletApp, name: string) => app.ctx.repos.styleGuides.select("name = ?", [name])[0];
+const history = async (app: ScarletApp) => (await request<{ imports: KitImport[] }>(app, "/kits/history")).imports;
+const item = (entry: KitImport, name: string) => entry.items.find(i => i.name === name)!;
+const undo = (app: ScarletApp, entry: KitImport, ...names: string[]) =>
+  request<{ imports: KitImport[] }>(app, `/kits/history/${entry.id}/undo`, { items: names.map(name => item(entry, name).id) });
 
 /** A library with one of each: a style that uses its own font file and an imported transition. */
 async function furnished() {
@@ -180,6 +185,8 @@ it("chooses the editor's own skills and leaves out the ones every library has, u
   expect((await inspect(there, file)).items.find(i => i.name === example.name)).toMatchObject({ status: "update", turns: "on" });
   await bring(there, file);
   expect(skill(there, example.name)).toMatchObject({ enabled: true, source: "bundled", version: 1 });
+  await undo(there, (await history(there))[0]!, example.name);
+  expect(skill(there, example.name)).toMatchObject({ enabled: false, source: "bundled", version: 1 });
 });
 
 it("takes preferences only where asked, and suggests the ones the editor never set", async () => {
@@ -192,6 +199,18 @@ it("takes preferences only where asked, and suggests the ones the editor never s
   await bring(there, file, undefined, { defaultStyle: "replace", talkingToYou: "append", checkIn: "replace" });
   expect(there.ctx.settings()).toMatchObject({ talkingToYou: "Say times as 1:05.\nKeep it short.", checkIn: "more", learningChecks: true });
   expect(style(there, "neon")!.isDefault).toBe(true);
+});
+
+it("undoing a customized built-in does not opt out of the original arriving in a later release", async () => {
+  const matt = library("matt"), there = library("sam");
+  const stock = [{ folder: "intro", content: text("intro", "Original.") }];
+  seedSkillList(matt.ctx, stock);
+  updateSkill(matt.ctx, user, skill(matt, "intro")!, { content: text("intro", "Customized.") });
+  await bring(there, await save(matt));
+  await undo(there, (await history(there))[0]!, "intro");
+  expect(skill(there, "intro")).toBeUndefined();
+  seedSkillList(there.ctx, stock);
+  expect(skill(there, "intro")?.content).toBe(stock[0]!.content);
 });
 
 it("says which fonts and local files an item counts on, and which fonts are missing where it is opened", async () => {
@@ -211,6 +230,249 @@ it("imports exactly what was reviewed", async () => {
   const matt = await furnished(), there = library("sam"), file = await save(matt);
   await expect(request(there, "/kits/import", { path: file, digest: "another" })).rejects.toThrow(/changed/);
   expect(skill(there, "cuts")).toBeUndefined();
+  expect(await history(there)).toEqual([]);
+});
+
+it("leaves no partial import on disk if saving history fails", async () => {
+  const there = library("sam"), { ctx } = there;
+  const mine = createSkill(ctx, user, { name: "cuts", content: text("cuts", "Keep mine.") });
+  const file = await save(await furnished());
+  ctx.db.exec("CREATE TRIGGER fail_import BEFORE INSERT ON kit_imports BEGIN SELECT RAISE(ABORT, 'cannot save history'); END");
+  await expect(bring(there, file, "replace")).rejects.toThrow();
+  expect(await history(there)).toEqual([]);
+  expect(skill(there, "cuts")).toEqual(mine);
+  expect(readFileSync(skillDiskPath(ctx, mine), "utf8")).toBe(mine.content);
+  expect(existsSync(skillDiskPath(ctx, { ...mine, name: "talking-head" }))).toBe(false);
+  expect(style(there, "neon")).toBeUndefined();
+  expect(listLuts(ctx)).toEqual([]);
+  expect(listTransitionPacks(ctx)).toEqual([]);
+});
+
+it("remembers only what changed and lets the editor undo one addition after reopening without the file", async () => {
+  const matt = library("matt"), there = library("sam");
+  for (const name of ["same", "skip", "intro", "outro"]) createSkill(matt.ctx, user, { name, content: text(name, "From Matt.") });
+  const same = createSkill(there.ctx, user, { name: "same", content: text("same", "From Matt.") });
+  const skipped = createSkill(there.ctx, user, { name: "skip", content: text("skip", "Mine.") });
+  const file = await save(matt);
+  await bring(there, file, "skip");
+  await bring(there, file, "skip");
+  rmSync(file);
+  await there.ctx.close();
+  open.splice(open.indexOf(there), 1);
+  const reopened = library("sam");
+  const entries = await history(reopened);
+  expect(entries).toHaveLength(1);
+  const entry = entries[0]!;
+  expect(entry).toMatchObject({ name: "Matt", createdAt: expect.any(String) });
+  expect(entry.items.map(i => i.name).sort()).toEqual(["intro", "outro"]);
+  expect(item(entry, "intro")).toMatchObject({ kind: "skill", action: "added", state: "available" });
+  const { imports } = await undo(reopened, entry, "intro");
+  expect(item(imports[0]!, "intro").state).toBe("undone");
+  expect(item(imports[0]!, "outro").state).toBe("available");
+  expect(await history(reopened)).toEqual(imports);
+  expect(skill(reopened, "intro")).toBeUndefined();
+  expect(skill(reopened, "outro")).toBeDefined();
+  expect(skill(reopened, "same")).toEqual(same);
+  expect(skill(reopened, "skip")).toEqual(skipped);
+  await expect(undo(reopened, entry, "intro", "outro")).rejects.toThrow();
+  expect(skill(reopened, "outro")).toBeDefined();
+});
+
+it("rechecks the entire selection at undo time and keeps edits made after opening history", async () => {
+  const matt = await furnished(), there = library("sam");
+  await bring(there, await save(matt));
+  const entry = (await history(there))[0]!;
+  expect(item(entry, "talking-head").state).toBe("available");
+  updateSkill(there.ctx, user, skill(there, "talking-head")!, { content: text("talking-head", "My new instructions.") });
+  await expect(undo(there, entry, "Teal", "talking-head")).rejects.toThrow();
+  expect(listLuts(there.ctx)).toHaveLength(1);
+  expect(skill(there, "talking-head")!.content).toContain("My new instructions.");
+  expect(item((await history(there))[0]!, "talking-head")).toMatchObject({ state: "protected", reason: expect.any(String) });
+});
+
+it("lets the editor unwind successive updates to the same skill in reverse order", async () => {
+  const matt = library("matt"), there = library("sam");
+  const original = createSkill(matt.ctx, user, { name: "intro", content: text("intro", "First.") });
+  await bring(there, await save(matt));
+  updateSkill(matt.ctx, user, original, { content: text("intro", "Second.") });
+  await bring(there, await save(matt));
+  const [latest, earlier] = await history(there);
+  expect(item(earlier!, "intro").state).toBe("protected");
+  const { imports } = await undo(there, latest!, "intro");
+  expect(skill(there, "intro")!.content).toBe(original.content);
+  expect(item(imports[1]!, "intro").state).toBe("available");
+  await undo(there, earlier!, "intro");
+  expect(skill(there, "intro")).toBeUndefined();
+});
+
+it("keeps references intact, including new uses outside the import", async () => {
+  const there = library("sam");
+  await bring(there, await save(await furnished()));
+  const entry = (await history(there))[0]!;
+  expect(item(entry, "Film burn").requires).toContain(item(entry, "neon").id);
+  await expect(undo(there, entry, "Film burn")).rejects.toThrow();
+  expect(listTransitionPacks(there.ctx)).toHaveLength(1);
+  createSkill(there.ctx, user, { name: "new", content: text("new", "Run /cuts.") });
+  await expect(undo(there, entry, "cuts", "talking-head")).rejects.toThrow();
+  expect(item((await history(there))[0]!, "cuts").state).toBe("protected");
+  await undo(there, entry, "Film burn", "neon", "talking-head");
+  expect(listTransitionPacks(there.ctx)).toEqual([]);
+  expect(style(there, "neon")).toBeUndefined();
+  expect(skill(there, "cuts")).toBeDefined();
+});
+
+it("restores replaced items, including the previous default and the files behind old names", async () => {
+  const matt = await furnished(), there = library("sam");
+  const mine = createSkill(there.ctx, user, { name: "cuts", content: text("cuts", "Barely cut."), enabled: false });
+  const guide = createStyleGuide(there.ctx, user, { name: "neon", instructions: "Mine.", isDefault: true });
+  const lut = await importLut(there.ctx, { filename: "teal.cube", text: cube(0.5) });
+  const burn = await importTransitionPack(there.ctx, { filename: "b.mov", stream: Readable.from(bytes("my burn")), name: "Film burn" });
+  const file = await save(matt);
+  await bring(there, file, "replace");
+  const entry = (await history(there))[0]!;
+  expect(item(entry, "cuts").action).toBe("updated");
+  await undo(there, entry, ...entry.items.map(i => i.name));
+  expect(skill(there, "cuts")).toMatchObject({ id: mine.id, content: mine.content, enabled: false });
+  expect(skillHistory(there.ctx, mine.id).some(v => v.content.includes("Cut tight."))).toBe(true);
+  expect(style(there, "neon")).toMatchObject({ id: guide.id, instructions: "Mine.", isDefault: true });
+  expect(style(there, "neon-old")).toBeUndefined();
+  expect(listLuts(there.ctx)).toEqual([lut]);
+  expect(listTransitionPacks(there.ctx)).toEqual([burn]);
+  expect(readFileSync(getTransitionPack(there.ctx, burn.id)!.file, "utf8")).toBe("my burn");
+  expect((await inspect(there, file)).items.find(i => i.name === "cuts")!.status).toBe("conflict");
+});
+
+it("keeps an imported color file used by saved footage", async () => {
+  const there = library("sam"), { ctx } = there;
+  await bring(there, await save(await furnished()));
+  const entry = (await history(there))[0]!;
+  const lut = listLuts(ctx)[0]!;
+  const project = ctx.repos.projects.insert(createProject("Interview"));
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 3 }]);
+  timeline.tracks[0]!.effects = [{ type: "lut", params: { file: lut.path }, enabled: true }];
+  ctx.repos.versions.insert({ version: "v1", projectId: project.id, parent: null, changeId: null, createdAt: entry.createdAt, timeline });
+  ctx.repos.projects.update(project.id, { head: "v1" });
+  await expect(undo(there, entry, "Teal")).rejects.toThrow();
+  expect(item((await history(there))[0]!, "Teal").state).toBe("protected");
+  expect(readFileSync(join(ctx.paths.luts, lut.path), "utf8")).toBe(cube());
+});
+
+it("protects both sides of a replacement and files edited outside Scarlet", async () => {
+  const there = library("sam"), { ctx } = there;
+  createStyleGuide(ctx, user, { name: "neon", instructions: "Original." });
+  await bring(there, await save(await furnished()), "replace");
+  const entry = (await history(there))[0]!;
+  updateStyleGuide(ctx, user, style(there, "neon-old")!, { instructions: "Edited since." });
+  writeFileSync(join(ctx.paths.luts, listLuts(ctx)[0]!.path), cube(0.3));
+  const current = (await history(there))[0]!;
+  expect(item(current, "neon").state).toBe("protected");
+  expect(item(current, "Teal").state).toBe("protected");
+  await expect(undo(there, entry, "neon", "talking-head")).rejects.toThrow();
+  expect(style(there, "neon-old")!.instructions).toBe("Edited since.");
+  expect(style(there, "neon")!.instructions).toBe("Bright.");
+});
+
+it("keeps the old name of a replaced style when a later skill uses that name", async () => {
+  const matt = library("matt"), there = library("sam");
+  createStyleGuide(matt.ctx, user, { name: "neon", instructions: "Bright." });
+  createStyleGuide(there.ctx, user, { name: "neon", instructions: "Subtle." });
+  await bring(there, await save(matt), "replace");
+  const entry = (await history(there))[0]!;
+  createSkill(there.ctx, user, { name: "intro", content: text("intro", "Use @neon-old.") });
+  expect(item((await history(there))[0]!, "neon").state).toBe("protected");
+  await expect(undo(there, entry, "neon")).rejects.toThrow();
+  expect(style(there, "neon-old")!.instructions).toBe("Subtle.");
+});
+
+it("keeps files added under an imported style even when the style itself looks unchanged", async () => {
+  const there = library("sam");
+  await bring(there, await save(await furnished()));
+  const entry = (await history(there))[0]!;
+  const path = join(there.ctx.paths.styleGuideDir(style(there, "neon")!.id), "my-notes.txt");
+  writeFileSync(path, "Keep these notes.");
+  await expect(undo(there, entry, "neon", "talking-head")).rejects.toThrow();
+  expect(item((await history(there))[0]!, "neon").state).toBe("protected");
+  expect(readFileSync(path, "utf8")).toBe("Keep these notes.");
+});
+
+it("keeps a same-size change even when the original modification time is restored", async () => {
+  const there = library("sam");
+  const original = await importLut(there.ctx, { filename: "teal.cube", text: cube(0.5) });
+  const file = join(there.ctx.paths.luts, original.path);
+  // Set an exact whole second before import so restoring it loses no timestamp precision.
+  const time = 1_700_000_000;
+  utimesSync(file, time, time);
+  const before = statSync(file, { bigint: true });
+  await bring(there, await save(await furnished()), "replace");
+  const entry = (await history(there))[0]!;
+  const edited = cube(0.6);
+  writeFileSync(file, edited);
+  utimesSync(file, time, time);
+  expect(statSync(file, { bigint: true })).toMatchObject({ size: before.size, ino: before.ino, mtimeNs: before.mtimeNs });
+  await expect(undo(there, entry, "Teal")).rejects.toThrow();
+  expect(item((await history(there))[0]!, "Teal").state).toBe("protected");
+  expect(readFileSync(file, "utf8")).toBe(edited);
+});
+
+it("restores changed style files on undo and recognises the update if imported again", async () => {
+  const matt = await furnished(), there = library("sam");
+  await bring(there, await save(matt));
+  const original = style(there, "neon")!, source = style(matt, "neon")!;
+  const asset = (await findStyleGuideAsset(matt.ctx, source.id, source.assets[0]!.id))!;
+  writeFileSync(asset.path, "next");
+  updateStyleGuide(matt.ctx, user, source, { instructions: "New instructions." });
+  const next = await save(matt);
+  await bring(there, next);
+  const file = (await findStyleGuideAsset(there.ctx, original.id, original.assets[0]!.id))!.path;
+  expect(readFileSync(file, "utf8")).toBe("next");
+  const [latest, earlier] = await history(there);
+  expect(item(earlier!, "neon").state).toBe("protected");
+  await undo(there, latest!, "neon");
+  expect(style(there, "neon")).toMatchObject({ id: original.id, instructions: "Bright." });
+  expect(readFileSync(file, "utf8")).toBe("font");
+  expect((await inspect(there, next)).items.find(i => i.name === "neon")!.status).toBe("update");
+  expect(item((await history(there))[1]!, "neon").state).toBe("available");
+  await undo(there, earlier!, "neon", "talking-head");
+  expect(style(there, "neon")).toBeUndefined();
+});
+
+it("undoes selected preferences without overwriting later changes or removing the imported style", async () => {
+  const matt = await furnished(), there = library("sam");
+  createStyleGuide(there.ctx, user, { name: "mine", isDefault: true });
+  matt.ctx.repos.settings.update({ talkingToYou: "Keep it short.", learningChecks: false });
+  there.ctx.repos.settings.update({ talkingToYou: "My words." });
+  const file = await save(matt, { preferences: ["talkingToYou", "learningChecks", "defaultStyle"] });
+  await bring(there, file, undefined, { talkingToYou: "append", learningChecks: "replace", defaultStyle: "replace" });
+  const entry = (await history(there))[0]!;
+  expect(item(entry, "talkingToYou")).toMatchObject({ kind: "preference", action: "updated" });
+  there.ctx.repos.settings.update({ learningChecks: true });
+  await undo(there, entry, "talkingToYou", "defaultStyle");
+  expect(there.ctx.settings()).toMatchObject({ talkingToYou: "My words.", learningChecks: true });
+  expect(style(there, "mine")!.isDefault).toBe(true);
+  expect(style(there, "neon")!.isDefault).toBe(false);
+  expect(item((await history(there))[0]!, "learningChecks").state).toBe("protected");
+});
+
+it("protects an earlier preference until later imports are undone, even when the value matches again", async () => {
+  const matt = library("matt"), there = library("sam");
+  there.ctx.repos.settings.update({ talkingToYou: "A" });
+  for (const value of ["B", "C", "B"]) {
+    matt.ctx.repos.settings.update({ talkingToYou: value });
+    const file = await save(matt, { preferences: ["talkingToYou"] });
+    await bring(there, file, undefined, { talkingToYou: "replace" });
+  }
+  const [last, middle, first] = await history(there);
+  expect(item(first!, "talkingToYou").state).toBe("protected");
+  await expect(undo(there, first!, "talkingToYou")).rejects.toThrow();
+  expect(there.ctx.settings().talkingToYou).toBe("B");
+  await undo(there, last!, "talkingToYou");
+  expect(there.ctx.settings().talkingToYou).toBe("C");
+  expect(item((await history(there))[2]!, "talkingToYou").state).toBe("protected");
+  await undo(there, middle!, "talkingToYou");
+  expect(there.ctx.settings().talkingToYou).toBe("B");
+  expect(item((await history(there))[2]!, "talkingToYou").state).toBe("available");
+  await undo(there, first!, "talkingToYou");
+  expect(there.ctx.settings().talkingToYou).toBe("A");
 });
 
 it("refuses a kit made to write outside its folder, and one from a newer Scarlet", async () => {

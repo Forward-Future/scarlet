@@ -1,3 +1,5 @@
+import { ImportExportSettings } from "./ImportExportSettings";
+import { SettingsRevision } from "../components/shell/useServerSetting";
 import { AboutSettings } from "../components/shell/AboutSettings";
 import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
@@ -317,7 +319,6 @@ const tabGroups: SettingsTab[][] = [
     { id: "tools", label: "Skills", to: "/settings/skills" },
     { id: "style-guides", label: "Styles", to: "/settings/styles" },
     { id: "learn", label: "Learn", to: "/settings/learn" },
-    { id: "kits", label: "Kits", to: "/settings/kits" },
     { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
   ],
   [
@@ -341,7 +342,24 @@ export function SettingsPage() {
   const legacyStylesMatch = useMatch("/settings/style-guides");
   const styleGuides = stylesMatch || legacyStylesMatch;
   const learn = useMatch("/settings/learn");
-  const kits = useMatch("/settings/kits");
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (hash !== "#import-export") return;
+    const card = document.getElementById("import-export");
+    if (!card?.parentElement) return;
+    // The cards above arrive as their settings load. Keep the old link in view until the editor takes over.
+    const reveal = () => card.scrollIntoView({ block: "nearest" });
+    const observer = new ResizeObserver(reveal);
+    const events = ["wheel", "pointerdown", "keydown"] as const;
+    const stop = () => {
+      observer.disconnect();
+      for (const event of events) window.removeEventListener(event, stop, true);
+    };
+    observer.observe(card.parentElement);
+    for (const event of events) window.addEventListener(event, stop, { capture: true, passive: true });
+    reveal();
+    return stop;
+  }, [hash]);
   // A section with something for the editor to do carries the amber dot, as the menus do.
   const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined, tools: useSkillConflict() };
   const skillsUnread = useSkillsStore(s => s.status === "idle");
@@ -358,7 +376,7 @@ export function SettingsPage() {
     else navigate(returnTo ?? "/", { replace: !!returnTo });
   });
   if (movedTabs[hash]) return <Navigate replace to={movedTabs[hash]} />;
-  const asked = skills ? "tools" : styleGuides ? "style-guides" : learn ? "learn" : kits ? "kits" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash];
+  const asked = skills ? "tools" : styleGuides ? "style-guides" : learn ? "learn" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash];
   const current = tabs.find(t => t.id === asked && listed(t)) ?? tabs[0]!;
   const tab = current.id;
   const backLabel = returnTo ? "Back to project" : "Projects";
@@ -399,9 +417,12 @@ export function SettingsPage() {
             </header>
             {tab === "general" && (
               <>
-                <TalkingToYouSettings />
-                <CheckInSettings />
-                <LearningSettings />
+                <SettingsRevision.Provider value={revision}>
+                  <TalkingToYouSettings />
+                  <CheckInSettings />
+                  <LearningSettings />
+                </SettingsRevision.Provider>
+                <ImportExportSettings onChanged={() => setRevision(n => n + 1)} />
               </>
             )}
             {tab === "accounts" && (
@@ -434,7 +455,7 @@ export function SettingsPage() {
                 <EditingToolsSettings />
               </>
             )}
-            {(tab === "style-guides" || tab === "learn" || tab === "kits") && <Outlet />}
+            {(tab === "style-guides" || tab === "learn") && <Outlet />}
             {tab === "shortcuts" && <ShortcutsSettings />}
             {tab === "usage" && (
               <div className="usage-page">

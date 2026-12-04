@@ -12,6 +12,9 @@ import type {
   ImportKitRequest,
   ImportKitResult,
   KitChoices,
+  KitImport,
+  KitImportItem,
+  UndoKitImportRequest,
   KitPlan,
   KitPreference,
   CreateNoteRequest,
@@ -902,9 +905,29 @@ export class MockClient implements ScarletApi {
       preferences: [{ key: "checkIn", mine: "Balanced", theirs: "More", selected: true }],
     });
   }
+  private imports: KitImport[] = [];
+  async kitHistory() {
+    return this.latency({ imports: this.imports });
+  }
+  async undoKitImport(id: string, body: UndoKitImportRequest) {
+    this.imports = this.imports.map(entry => entry.id !== id ? entry : {
+      ...entry, items: entry.items.map(item => body.items.includes(item.id) ? { ...item, state: "undone" as const } : item),
+    });
+    return this.kitHistory();
+  }
   async importKit(body: ImportKitRequest): Promise<ImportKitResult> {
-    const actions = Object.values(body.choices ?? {});
-    return this.latency({ added: actions.filter(a => a === "add").length, updated: actions.filter(a => a === "replace").length });
+    const plan = await this.inspectKit();
+    const items: KitImportItem[] = [];
+    for (const { id, kind, name } of plan.items) {
+      const choice = body.choices?.[id];
+      if (choice && choice !== "skip") items.push({ id, kind, name, action: choice === "add" ? "added" : "updated", state: "available" });
+    }
+    for (const name of Object.keys(body.preferences ?? {})) {
+      items.push({ id: name, kind: "preference", name, action: "updated", state: "available" });
+    }
+    if (items.length) this.imports.unshift({ id: newId("import"), name: plan.name, createdAt: new Date().toISOString(), items });
+    const added = items.filter(i => i.action === "added").length;
+    return this.latency({ added, updated: items.length - added });
   }
   async transitions(): Promise<{ packs: import("@scarlet/shared").TransitionPack[] }> {
     this.requireAuth();

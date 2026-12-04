@@ -74,13 +74,13 @@ export class SettingsRepo {
   }
 
   update(patch: Record<string, unknown>): ServerSettings {
-    this.db.transaction(() => {
+    this.db.savepoint(() => {
       const previous = this.get();
       const merged = ServerSettings.parse(deepMerge(previous as unknown as Record<string, unknown>, patch));
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
       this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(merged));
-    }, "immediate")();
+    });
     return this.get();
   }
 }
