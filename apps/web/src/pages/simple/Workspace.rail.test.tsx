@@ -3018,13 +3018,13 @@ describe("the workspace and its column of edits", () => {
     try {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
-      // Under each bubble: what it starts after and why, or that it is starting.
+      // Under each bubble: what it starts after, with why on hover, or that it is starting.
       const lines = Object.fromEntries([...container.querySelectorAll<HTMLElement>(".queue-chat .queue-row")]
-        .map(row => [row.querySelector(".queue-text")?.textContent, row.querySelector(".queue-next")?.textContent]));
+        .map(row => [row.querySelector(".queue-text")?.textContent, [row.querySelector(".queue-next")?.textContent, row.querySelector(".queue-next")?.getAttribute("title")]]));
       expect(lines).toEqual({
-        "0:09 make that bigger": "Starts after 0:07, which is working close by",
-        "Add captions": "Starts after “Remove the wipe transitions…”, which is working on the whole video",
-        "0:17 the graphic says parallel computering": "Starting…",
+        "0:09 make that bigger": ["After 0:07", "Starts after 0:07, which is working close by"],
+        "Add captions": ["After the current edit", "Starts after “Remove the wipe transitions…”, which is working on the whole video"],
+        "0:17 the graphic says parallel computering": ["Starting…", null],
       });
       // In Working, a row names the time it starts after, and its tip says why.
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];

@@ -2979,10 +2979,11 @@ export function Workspace() {
   /**
    * Where a queued request stands, said in place of a bare "Up next" (the editor asked on 2026-12-03: a fix at 3:04 read
    * "Up next" in the chat and in Working with nothing saying why it hadn't started). Held behind another request, it
-   * names that one and why they take turns: `word` for the row in Working ("After 2:44"), `line` for under its bubble
-   * ("Starts after 2:44, which is working on the whole video"). With nothing holding it, it is "Starting…", and once
-   * that has lasted, "Waiting for an agent": every agent that could run it is busy. What waits on the editor is said
-   * as before.
+   * names that one: `word` for the row in Working and `short` for the one line under its bubble ("After 2:44", "After
+   * the current edit"), with `line` on hover to say why they take turns ("Starts after 2:44, which is working on the
+   * whole video"; under the bubble it wrapped to three lines beside the buttons, 2026-12-03). With nothing
+   * holding it, it is "Starting…", and once that has lasted, "Waiting for an agent": every agent that could run it is
+   * busy. What waits on the editor is said as before.
    */
   const holdOf = useMemo(() => queueHolds(tasks, changes, queueMapSpot), [tasks, changes, queueMapSpot]);
   const [queueNow, setQueueNow] = useState(() => Date.now());
@@ -2994,7 +2995,7 @@ export function Workspace() {
     const named = cutName(task.context);
     return { name: named ?? shortName(pendingSpotLabel(task)) };
   };
-  const queueStatus = (task: Task): { word: string; line: string } | undefined => {
+  const queueStatus = (task: Task): { word: string; short: string; line: string } | undefined => {
     if (editingPaused || task.state !== "queued") return undefined;
     const hold = holdOf(task);
     if (hold) {
@@ -3002,16 +3003,17 @@ export function Workspace() {
       const wholeAhead = !locatedSpot(hold.task) && hold.task.context.editIndex === undefined && hold.task.context.cutIndex === undefined;
       const line = `Starts after ${place.name}${holdReason(hold, wholeAhead)}`;
       // A row names the time it starts after. Following on in its own conversation, or behind a request with no one
-      // place, it keeps the queue's words: the line under its bubble and the row's tip say the rest.
+      // place, it keeps the queue's words: the line under its bubble and the hovers say the rest.
       const next = nextQueuedId === task.id ? "Up next" : "Queued";
-      return { word: place.time && hold.why !== "same-thread" ? `After ${place.time}` : next, line };
+      const short = place.time ? `After ${place.time}` : hold.running ? "After the current edit" : "After an earlier edit";
+      return { word: place.time && hold.why !== "same-thread" ? `After ${place.time}` : next, short, line };
     }
     // Waiting on the editor, or held while its words are in the message box to change: said as before.
     if (waitFor(task) || (task.rewordingUntil && Date.parse(task.rewordingUntil) > queueNow)) return undefined;
     // Its connection dropped, and Scarlet tries it again by itself after a moment.
-    if (task.retryAfter) return { word: "Reconnecting…", line: "Connection lost. Trying again…" };
-    return queueNow < startingUntil(task) ? { word: "Starting…", line: "Starting…" }
-      : { word: "Waiting for an agent", line: "Waiting for an agent to be free" };
+    if (task.retryAfter) return { word: "Reconnecting…", short: "Reconnecting…", line: "Connection lost. Trying again…" };
+    return queueNow < startingUntil(task) ? { word: "Starting…", short: "Starting…", line: "Starting…" }
+      : { word: "Waiting for an agent", short: "Waiting for an agent", line: "Waiting for an agent to be free" };
   };
   // "Starting…" turns to "Waiting for an agent" when its time is up, with nothing else changing to redraw it.
   const nextStartingEnd = queued.reduce<number | undefined>((soonest, task) => {
@@ -3527,8 +3529,8 @@ export function Workspace() {
   const steerItems = queuedItems.map(item => {
     const task = queued.find(t => t.id === item.id);
     const run = task && steerInto?.(task);
-    const status = task && queueStatus(task)?.line;
-    return { ...item, ...(status && { status }), ...(run && { steer: task.steeringInto === run.id ? "steering" as const : "ready" as const }) };
+    const status = task && queueStatus(task);
+    return { ...item, ...(status && { status: status.short, why: status.line }), ...(run && { steer: task.steeringInto === run.id ? "steering" as const : "ready" as const }) };
   });
   const steer = (id: string) => void queueAction(steerTask(id)).catch(() => {});
   const stopWorking = (taskIds: readonly string[], queuedOnly = false) => {

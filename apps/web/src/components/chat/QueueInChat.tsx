@@ -26,20 +26,22 @@ export interface QueuedRequest {
    */
   steer?: "ready" | "steering";
   /**
-   * Where it stands, said in place of "Up next" / "Queued": what it starts after and why ("Starts after 2:44, which is
-   * working on the whole video"), "Starting…" while nothing holds it, or "Waiting for an agent" once that has lasted.
+   * Where it stands, on one short line in place of "Up next" / "Queued": what it starts after ("After 2:44", "After the
+   * current edit"), "Starting…" while nothing holds it, or "Waiting for an agent" once that has lasted.
    * What it waits for when that is the editor (`waits`) still wins for the first.
    */
   status?: string;
+  /** The whole of `status`, on hover: "Starts after 2:44, which is working on the whole video". */
+  why?: string;
 }
 
 /**
  * The requests waiting their turn, in the chat as the editor's other messages are: each a bubble at the chat's right,
  * in running order, after the request Scarlet is on and just above the message box (the editor chose this on
- * 2026-11-24). Under each bubble one small line says where it stands: what it starts after and why (`status`, "Starts
- * after 2:44, which is working on the whole video"; the editor asked on 2026-12-03, when a bare "Up next" read as
- * stuck), "Starting…" while nothing holds it, in amber what it waits for when that is the editor ("Waits for your
- * calls"), and "Up next" / "Queued" where no status is given. Its
+ * 2026-11-24). Under each bubble one small line says where it stands: what it starts after (`status`, "After 2:44"; the
+ * editor asked on 2026-12-03, when a bare "Up next" read as stuck) with why on hover (`why`), "Starting…" while nothing
+ * holds it, in amber what it waits for when that is the editor ("Waits for your calls"), and "Up next" / "Queued" where
+ * no status is given. Its
  * pencil, or a click on its words, hands them to the message box to change, and × takes it out of the queue; both stay
  * visible alongside the play mark ("Start now, before your calls") when a request is held back. One that waits behind
  * the request Scarlet is on has Steer (`onSteer`), which sends its words into that run now, as the editor's latest
@@ -84,7 +86,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
       : steering ? <span className="queue-next is-steering" role="status">Steering…</span>
       : first && waits ? onWaits ? <button type="button" className="queue-next is-waiting queue-waits-go" title="Answer Scarlet’s question" onClick={onWaits}>{waits}</button>
         : <span className="queue-next is-waiting">{waits}</span>
-      : <span className={item.status ? "queue-next is-held" : "queue-next"}>{item.status ?? (first ? "Up next" : "Queued")}</span>;
+      : <span className={item.status ? "queue-next is-held" : "queue-next"} title={hoverOf(item)}>{item.status ?? (first ? "Up next" : "Queued")}</span>;
     return <div key={item.id} className={editing ? "queue-row is-rewording" : "queue-row"}>
       {item.revisionTarget && <RevisionTargetHeader target={item.revisionTarget} />}
       <div className={item.revisionTarget ? "queue-bubble is-revision" : "queue-bubble"}>
@@ -123,7 +125,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
       <div className="queue-foot">
         <button type="button" className="queue-remove" aria-label={`Remove all ${run.length} from the queue: ${head.text}`}
           title={`Remove all ${run.length} from the queue`} onClick={() => run.forEach(item => onRemove(item.id))}><Icon name="x" size={11} /></button>
-        {!isPaused && <span className={head.status ? "queue-next is-held" : "queue-next"}>{head.status ?? (first ? "Up next" : "Queued")}</span>}
+        {!isPaused && <span className={head.status ? "queue-next is-held" : "queue-next"} title={hoverOf(head)}>{head.status ?? (first ? "Up next" : "Queued")}</span>}
       </div>
     </div>;
   };
@@ -146,6 +148,9 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
     </div>}
   </div>;
 }
+
+/** What a request's line says on hover: why it waits, unless the line already says it all. */
+const hoverOf = (item: QueuedRequest) => item.why && item.why !== item.status ? item.why : undefined;
 
 /**
  * The queue in running order, with the same request asked in a row about different spots, such as Add pressed on
