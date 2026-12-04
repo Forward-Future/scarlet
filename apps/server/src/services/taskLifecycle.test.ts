@@ -597,6 +597,24 @@ it("cancels and suppresses learning checks when the chosen assistant is broken o
   expect(get(check2!.id).state).toBe("cancelled");
 });
 
+it("does not give a waiting host another edit on a sign-in that failed during the wait", async () => {
+  const edit = await request();
+  const [check] = checksOf(edit, "learning_check");
+  expect((await claim(check!.id))?.state).toBe("claimed");
+  const poll = api<{ task: Task | null }>("POST", `/hosts/${hostId}/claim?wait=3`, { agents: ["claude", "codex"], checkAgents: [] });
+  await vi.waitFor(() => expect(app.ctx.bus.listenerCount("task.queued")).toBeGreaterThan(0));
+
+  await api("POST", `/tasks/${edit.id}/complete`, { state: "failed", error: "Not logged in · Please run /login", ifStartedAt: edit.startedAt });
+  expect(get(check!.id).state).toBe("cancelled");
+  expect(get(edit.id).retryTaskId).toBeUndefined();
+  const next = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Trim pauses", createdBy: editor });
+  expect(checksOf(next, "learning_check")).toHaveLength(0);
+  const other = app.ctx.repos.projects.insert(createProject("Other project"));
+  const ready = createTask(app.ctx, { projectId: other.id, kind: "edit", agent: "codex", instruction: "Cut the intro", createdBy: editor });
+  expect((await poll).body.task?.id).toBe(ready.id);
+  expect(get(next.id).state).toBe("queued");
+});
+
 it("tries a request again by itself when its connection drops, then leaves it to the editor's Retry", async () => {
   const notice = "There was a network issue connecting to the server, please try again.";
   const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });

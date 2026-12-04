@@ -190,19 +190,15 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
     let mut state = std::mem::take(&mut *st.lock().unwrap());
     let outcome = match outcome {
         Ok(outcome) => outcome,
-        // A thread that can't be resumed, here or by the fallback, which keeps none: the host starts a fresh run.
-        Err(error) if opts.resume_session.is_some() && !state.turn_requested && !opts.cancel.is_cancelled() => {
-            let message = format!("{error:#}");
-            if !mxc_fallback && is_mxc_unavailable(&message) {
-                return Err(message);
-            }
-            log_fallback(opts, super::codex_app_server::fallback_reason(&error));
-            return Ok(Some(RunResult { resume_failed: true, error: Some(message), ..Default::default() }));
-        }
         Err(error) if !state.turn_requested && !opts.cancel.is_cancelled() => {
             let message = format!("{error:#}");
             if !mxc_fallback && is_mxc_unavailable(&message) {
                 return Err(message);
+            }
+            // A missing thread can start afresh. A rejected sign-in would fail again with the same credentials.
+            if opts.resume_session.is_some() && !super::task_runner::is_auth_error(&message) {
+                log_fallback(opts, super::codex_app_server::fallback_reason(&error));
+                return Ok(Some(RunResult { resume_failed: true, error: Some(message), ..Default::default() }));
             }
             if is_terminal_codex_error(&message) {
                 return Ok(Some(RunResult::failed(message)));

@@ -379,7 +379,11 @@ read -r request
 printf '%s\n' '{"id":1,"result":{}}'
 read -r request
 read -r request
-case "$request" in *'"method":"thread/resume"'*'"threadId":"t1"'*) ;; *) printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"no rollout found"}}'; exit 0 ;; esac
+case "$request" in
+  *'"method":"thread/resume"'*'"threadId":"t1"'*) ;;
+  *'"threadId":"signed-out"'*) printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"401 Unauthorized: Missing bearer or basic authentication in header"}}'; exit 0 ;;
+  *) printf '%s\n' '{"id":2,"error":{"code":-32600,"message":"no rollout found"}}'; exit 0 ;;
+esac
 printf '%s\n' '{"id":2,"result":{"thread":{"id":"t1","ephemeral":false},"model":"m","approvalPolicy":"never","activePermissionProfile":{"id":"scarlet"}}}'
 read -r request
 case "$request" in *'"text":"The editor answered'*) ;; *) exit 4 ;; esac
@@ -405,6 +409,9 @@ cat >/dev/null
         // A thread Codex no longer has runs nothing, and no `codex exec` fallback: the host starts afresh.
         let gone = run("t0").await;
         assert!(gone.resume_failed && !gone.ok, "{gone:?}");
+        let denied = run("signed-out").await;
+        assert!(!denied.resume_failed && !denied.ok, "{denied:?}");
+        assert!(denied.error.as_deref().unwrap().contains("401 Unauthorized"), "{denied:?}");
         std::fs::remove_dir_all(codex_home_dir(dir.path())).unwrap();
     }
 

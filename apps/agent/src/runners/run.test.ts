@@ -379,6 +379,14 @@ describe("runClaude", { timeout: 20_000 }, () => {
     expect(await args()).toEqual(expect.arrayContaining(["--resume", "gone"]));
   });
 
+  it("does not start over when Claude rejects the sign-in before a resumed session opens", async () => {
+    const error = "Not logged in · Please run /login";
+    const denied = JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 0, errors: [error] });
+    const { result } = await run(runClaude, { lines: [denied], code: 1 }, { resumeSession: "s9" });
+    expect(result).toMatchObject({ ok: false, error });
+    expect(result.resumeFailed).toBeUndefined();
+  });
+
   it("keeps the resumed session id when the CLI carries on without announcing one, and shows its errors", async () => {
     const { result, events } = await run(runClaude, {
       lines: [claudeText("m1", "Carrying on."), '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Rate limited"}'],

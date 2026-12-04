@@ -202,7 +202,8 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         } else {
             Some(exit_error("claude", &outcome))
         };
-        return RunResult { ok, summary, error, exit_code: outcome.code, resume_failed: !ok && opts.resume_session.is_some() && !s.started, ..session };
+        let resume_failed = !ok && opts.resume_session.is_some() && !s.started && !error.as_deref().is_some_and(super::task_runner::is_auth_error);
+        return RunResult { ok, summary, error, exit_code: outcome.code, resume_failed, ..session };
     }
     RunResult::failed("claude exited before starting")
 }
