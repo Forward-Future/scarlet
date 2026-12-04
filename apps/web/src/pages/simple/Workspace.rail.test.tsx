@@ -3093,6 +3093,30 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector(".edit-card")).toBeNull();
     expect(lowBody.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
     expect(multiPill.classList.contains("is-active")).toBe(false);
+
+    // A finished edit still opens and replays from chat, but only the Done heading reveals its row.
+    await act(async () => singlePill.click());
+    const keep = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
+      .find(b => b.textContent?.trim() === "Keep")!;
+    const done = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")]
+      .find(b => b.textContent?.startsWith("Done"))!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => keep.click());
+      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+      expect(done.textContent).toBe("Done1");
+      expect(done.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => singlePill.click());
+      expect(container.querySelector(".edit-card")?.textContent).toContain("Move Kotlin sponsor segue to 3:23");
+      expect(done.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => done.click());
+      expect(done.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => done.click());
+      await act(async () => singlePill.click());
+      expect(done.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ends the reply to a render request with Open Export, which opens Export instead of rendering from the chat", async () => {

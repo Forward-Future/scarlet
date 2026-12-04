@@ -344,6 +344,15 @@ export function Workspace() {
       ? { ...was, ...(workingEmpty && { working: false }), ...(railDoneCount === 0 && { done: false }), ...(railLowCount === 0 && { low: false }) }
       : was);
   }, [railWorkingCount, pendingRequests.length, railDoneCount, railLowCount]);
+  // Navigation can reveal Safe edits and Working. Only the Done heading opens Done.
+  function revealRailSections(sections: RailSection[]) {
+    const low = sections.includes("low");
+    const working = sections.includes("working");
+    if (!low && !working) return;
+    setRailOpen(was => (low && !was.low) || (working && !was.working)
+      ? { ...was, low: was.low || low, working: was.working || working }
+      : was);
+  }
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
   // Each request's pair stays the same object until its open list changes, and its setter is always the same one, so
@@ -356,9 +365,8 @@ export function Workspace() {
     const held = listPairs.get(threadId);
     if (held && held[0] === open) return held;
     const setOpen: PassList[1] = held?.[1] ?? (next => {
-      // A row that is with Scarlet or decided is under Working or Done: going to it opens that part of the column.
       const to = typeof next === "function" ? next(listsNow.current[threadId]) : next;
-      if (to === "working" || to === "done") setRailOpen(was => was[to] ? was : { ...was, [to]: true });
+      if (to === "working") revealRailSections([to]);
       setLists(all => {
         const open = typeof next === "function" ? next(all[threadId]) : next;
         return open === all[threadId] ? all : { ...all, [threadId]: open };
@@ -1001,9 +1009,7 @@ export function Workspace() {
     if (showing && !threadTimeline.leaving && matchesEdit(showing, ref) && thread.id === focus?.threadId && sameWay) {
       if (railRow) {
         const sec = rail.view().display.sectionOf(railRow.key) ?? railRow.section;
-        if (sec === "low" || sec === "working" || sec === "done") {
-          setRailOpen(was => was[sec] ? was : { ...was, [sec]: true });
-        }
+        revealRailSections([sec]);
       }
       setOpenedFrom(from ? { run: from, ref: { changeId: ref.changeId, spot: ref.spot } } : undefined);
       player.pause();
@@ -2383,7 +2389,7 @@ export function Workspace() {
   }, [appliedTarget?.version, reviewingEdit, openContinuousBroll]);
   const editOpen = !!reviewingEdit;
   const openEditKey = reviewingEdit && editKey(reviewingEdit);
-  // Opening a Safe/Working/Done edit unfolds its section.
+  // Opening a Safe or Working edit unfolds its section.
   // Manually refolding that section while the same edit stays open keeps it folded,
   // and an already-open edit moving into Working does not expand a collapsed Working section.
   const lastUnfoldedSection = useRef<{ openKey?: string; key?: string }>({});
@@ -2393,15 +2399,15 @@ export function Workspace() {
     const openKey = reviewingEdit && focusThread ? `${focusThread.id}:${openEditKey}` : openCall && pass ? `call:${pass.id}:${openCall.index}` : undefined;
     const prev = lastUnfoldedSection.current;
     if (!openKey) { lastUnfoldedSection.current = {}; return; }
-    const key = sec === "working" || sec === "done" || sec === "low" ? `${sec}:${openKey}` : undefined;
-    if (!key || (sec !== "working" && sec !== "done" && sec !== "low")) {
+    if (sec !== "working" && sec !== "low") {
       lastUnfoldedSection.current = { openKey };
       return;
     }
+    const key = `${sec}:${openKey}`;
     if (prev.key === key) return;
     lastUnfoldedSection.current = { openKey, key };
     if (sec === "working" && prev.openKey === openKey) return;
-    setRailOpen(was => was[sec] ? was : { ...was, [sec]: true });
+    revealRailSections([sec]);
   }, [openDisplaySection, reviewingEdit, focusThread, openEditKey, openCall, pass]);
   // The edit that's open, for a rejection that lands after the editor stepped on: only the edit it was sent from closes.
   const openEditNow = useRef(openEditKey);
@@ -3253,19 +3259,7 @@ export function Workspace() {
       else if (calls[0] !== undefined) actions.pass?.openCall(calls[0]);
       return;
     }
-    const unfoldLow = matches.some(m => m.section === "low");
-    const unfoldWorking = matches.some(m => m.section === "working");
-    const unfoldDone = matches.some(m => m.section === "done");
-    if (unfoldLow || unfoldWorking || unfoldDone) {
-      setRailOpen(was => {
-        const next = {
-          working: was.working || unfoldWorking,
-          done: was.done || unfoldDone,
-          low: was.low || unfoldLow,
-        };
-        return next.working === was.working && next.done === was.done && next.low === was.low ? was : next;
-      });
-    }
+    revealRailSections(matches.map(m => m.section));
     const already = spotlightRef.current?.replyId === replyId;
     const currentRow = (reviewingEdit && focusThread ? view.findForEdit(focusThread.id, reviewingEdit) : undefined)
       ?? (openCall && passThread ? view.findForCall(passThread.id, openCall.index) : undefined)
