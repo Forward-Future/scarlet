@@ -4,6 +4,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
+import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
 import { jsonBody } from "./util.js";
 
@@ -17,6 +18,8 @@ export function storageRoutes(ctx: Ctx) {
       ...(disk && { disk }),
     });
   });
+  // Settings › Media › All media: every file the editor added, project by project. Another computer asks it over the link.
+  r.get("/storage/media", async c => c.json({ projects: await libraryMedia(ctx) }));
   r.post("/storage/cleanup", async c => {
     const { kind, projects, scopes } = await jsonBody(c, z.object({
       kind: z.enum(["cache", "trash"]),

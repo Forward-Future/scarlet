@@ -12,6 +12,7 @@ import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { KeptCallRanges } from "./threadTimeline.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
+import type { LibraryMediaResponse } from "./libraryMedia.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, DialogueVoiceRoles, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
@@ -1173,6 +1174,10 @@ export class ScarletClient extends ClientTransport {
 
   storage() {
     return this.get<StorageResponse>("/storage");
+  }
+  /** Every file the editor added to their projects on this computer, by project. */
+  libraryMedia() {
+    return this.get<LibraryMediaResponse>("/storage/media");
   }
   cleanStorage(selection: StorageCleanup) {
     return this.post<{ projects: number }>("/storage/cleanup", selection);

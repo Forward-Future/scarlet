@@ -21,6 +21,7 @@ export * from "./wsEvents.js";
 export * from "./checkIn.js";
 export * from "./telemetry.js";
 export * from "./storage.js";
+export * from "./libraryMedia.js";
 export * from "./importFilename.js";
 export {
   apiPathId,

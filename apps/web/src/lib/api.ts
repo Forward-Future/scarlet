@@ -63,6 +63,7 @@ export type ScarletApi = Pick<
   | "activity"
   | "serverActivity"
   | "storage"
+  | "libraryMedia"
   | "cleanStorage"
   | "trash"
   | "restoreProject"

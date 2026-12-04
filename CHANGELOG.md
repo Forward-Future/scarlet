@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## December 4, 2026
+
+- Settings › Media now has All media: every file you’ve added, listed project by project, on this computer and your other computers, with its length and size and a way to show it in Finder.
+
 ## December 3, 2026
 
 - Fixes you ask for after a full edit now follow the skill the video was made with, including rules you just approved.
