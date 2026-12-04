@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyOps, createProject, makeMediaClip, planPlaybackSegments, planSegments, spanningSections, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
+import * as programAudio from "./programAudio.js";
 import { pictureTimeline } from "./segmentKey.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import {
@@ -216,9 +217,15 @@ it.skipIf(process.platform === "win32")("says before encoding that an FFmpeg wit
   const options = { mediaRoot: dir, quality: "delivery" as const, hwaccel: "none" as const, exportHeight: 90,
     exportRange: { start: 1, end: 2 }, segmentSeconds: 1, ffmpegPath };
   const file = path.join(dir, "no-text-captions.mp4");
-  const refused = renderFullCached(project, timeline, cache, file, { ...options, captionRenderer: "drawtext" });
-  await expect(refused).rejects.toBeInstanceOf(ffmpeg.MissingFilterError);
-  await expect(refused).rejects.toThrow(ffmpeg.missingTextFilterMessage("draw the video’s captions"));
+  const mix = vi.spyOn(programAudio, "renderProgramAudio");
+  try {
+    const refused = renderFullCached(project, timeline, cache, file, { ...options, captionRenderer: "drawtext" });
+    await expect(refused).rejects.toBeInstanceOf(ffmpeg.MissingFilterError);
+    await expect(refused).rejects.toThrow(ffmpeg.missingTextFilterMessage("draw the video’s captions"));
+    expect(mix).not.toHaveBeenCalled();
+  } finally {
+    mix.mockRestore();
+  }
   expect(syncFs.existsSync(file)).toBe(false);
   // Nothing was encoded before the check.
   expect(syncFs.existsSync(cache) ? await fs.readdir(cache) : []).toEqual([]);
