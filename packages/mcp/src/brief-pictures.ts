@@ -67,7 +67,7 @@ type Shown = { clip: MediaClip; order: number; box: Box };
 const near = (a: number, b: number, by: number) => Math.abs(a - b) <= by;
 
 /** Whether an asset can opaquely cover the frame behind it (non-alpha video/image/graphic, or a full-frame rendered graphic). */
-function isOpaqueAsset(asset: MediaAsset | undefined): asset is MediaAsset {
+export function isOpaqueAsset(asset: MediaAsset | undefined): asset is MediaAsset {
   if (!asset) return false;
   if (asset.kind === "graphic") return asset.graphic?.fullFrame === true || asset.hasAlpha === false;
   return (asset.kind === "video" || asset.kind === "image") && !asset.hasAlpha;

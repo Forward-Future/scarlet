@@ -1,6 +1,7 @@
 /**
  * What the closing check of a pass lists about the picture, beside the dialogue:
  * - `brief`: the video switches picture and back within a moment
+ * - `returnFraming`: a full-screen overlay or B-roll ends back onto a lower-track picture (usually the camera) that then changes zoom/framing or jump-cuts shortly afterward
  * - `offPicture`: a recording laid over the main picture is off it while it still shows what it showed
  * - `moveAcrossCut`: a gliding zoom or pan runs across a moment where the screen changes to a new page, tab or demo
  * - `clippedText`: the frame's edge cuts through lines of text (or leaves out text the speaker reads aloud)
@@ -8,7 +9,7 @@
  * - `smallText`: text in the framed screen is smaller than the readability bar at the video's size
  * - `blankScreen`: the framed screen shows almost nothing (a blank canvas or loading placeholder)
  *
- * Each was either already in a save's report (`briefPictures`, `framed`) or directly measured by screen perception,
+ * Each was either already in a save's report (`briefPictures`, `returnFraming`, `framed`) or directly measured by screen perception,
  * and passes read past them (project 88 on 2026-11-21; project 444 on 2026-11-24 left 12 sliding zooms across demo
  * changes, cut-off text, covered pricing/chat text, unreadable small text, and a 2 s "Loading scene…" hold). The
  * closing check lists them beside the repeats and silences, each to be fixed or kept with a reason. Like those it is
@@ -20,6 +21,7 @@ import { round2 } from "./analysis.js";
 import type { BriefPicture } from "./brief-pictures.js";
 import type { Corner } from "./framing.js";
 import type { FramedStretch } from "./framing-report.js";
+import type { ReturnFraming, ReturnFramingChange } from "./return-framing.js";
 
 // A type, not an interface: it travels as the check's passthrough findings.
 export type PictureFinding = {
@@ -27,6 +29,7 @@ export type PictureFinding = {
   id: string;
   /**
    * `brief`: a picture on screen for under a second between two others.
+   * `returnFraming`: full-screen B-roll or a full-screen graphic ends back onto a lower-track picture that then changes framing/zoom or jump-cuts shortly afterward.
    * `offPicture`: a recording laid over the main picture elsewhere is off picture here while it still shows what it showed beside it.
    * `moveAcrossCut`: a gliding zoom or pan runs across a switch to a new screen, page or demo.
    * `clippedText`: the frame's edge slices through lines of text or leaves out a passage being read aloud.
@@ -34,7 +37,7 @@ export type PictureFinding = {
    * `smallText`: text on screen is smaller than the readability bar at the video's size.
    * `blankScreen`: the framed screen shows almost nothing (blank or loading screen).
    */
-  kind: "brief" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
+  kind: "brief" | "returnFraming" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
   /** Timeline seconds. */
   from: number; to: number;
   /** For `brief`: the clips on screen through it, and the ones before and after it, top first. */
@@ -43,6 +46,14 @@ export type PictureFinding = {
   recordingCuts?: BriefPicture["recordingCuts"];
   /** For `brief`: true when an upper-track graphic or overlay faded out to reveal the picture beneath and another faded back in. */
   throughFade?: true;
+  /** For `returnFraming`: seconds before the shift, kind of shift, ending overlay clip, next clip on a cut, zoom before/after, and move settle time. */
+  seconds?: number;
+  change?: ReturnFramingChange;
+  overlay?: string;
+  afterClip?: string;
+  fromZoom?: number;
+  toZoom?: number;
+  moveTo?: number;
   /** Recording whose picture the finding is about. */
   mediaId?: string;
   /** For `offPicture` and `blankScreen`: lines of text shown there. */
@@ -73,15 +84,22 @@ interface HeardWord { mediaId: string; index: number; start: number; end: number
 
 const r2 = round2;
 const KIND_ORDER: Record<PictureFinding["kind"], number> = {
-  brief: 0, offPicture: 1, moveAcrossCut: 2, blankScreen: 3, playerControls: 4, underCover: 5, clippedText: 6, smallText: 7,
+  brief: 0, returnFraming: 1, offPicture: 2, moveAcrossCut: 3, blankScreen: 4, playerControls: 5, underCover: 6, clippedText: 7, smallText: 8,
 };
 
 /**
- * The picture findings on a version: its brief pictures, off-picture stretches where the recording still shows what it
- * showed, and framing problems across every framed or stand-in stretch (glides across screen changes, clipped text,
- * content under an inset, small unreadable text, and blank/loading screens).
+ * The picture findings on a version: its brief pictures, quick framing shifts or jump cuts after returning from
+ * full-screen overlays, off-picture stretches where the recording still shows what it showed, and framing problems
+ * across every framed or stand-in stretch (glides across screen changes, clipped text, content under an inset, small
+ * unreadable text, and blank/loading screens).
  */
-export function pictureFindings(tl: Timeline, brief: readonly BriefPicture[], framed: readonly FramedStretch[], words: readonly HeardWord[]): PictureFinding[] {
+export function pictureFindings(
+  tl: Timeline,
+  brief: readonly BriefPicture[],
+  framed: readonly FramedStretch[],
+  words: readonly HeardWord[],
+  returns: readonly ReturnFraming[] = [],
+): PictureFinding[] {
   const mediaClips = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => ({ trackId: t.id, clip: c })));
   const clips = new Map(mediaClips.map(({ clip }) => [clip.id, clip] as const));
   const usedIds = new Set<string>();
@@ -112,6 +130,21 @@ export function pictureFindings(tl: Timeline, brief: readonly BriefPicture[], fr
       ? `${clip.mediaId}@${(clip.sourceIn + (at - clip.timelineIn) * (clip.speed ?? 1)).toFixed(1)}` : `${b.from.toFixed(1)}`;
     out.push({ id: uniqueId(`picture-brief:${key}`), kind: "brief", from: b.from, to: b.to, shows: b.shows, before: b.before, after: b.after,
       ...(b.recordingCuts?.length && { recordingCuts: b.recordingCuts }), ...(b.throughFade && { throughFade: true }) });
+  }
+
+  for (const r of returns) {
+    const clip = clips.get(r.shows);
+    const key = clip && r.from >= clip.timelineIn - 0.05 && r.from <= clipEnd(clip) + 0.05
+      ? `${clip.mediaId}@${(clip.sourceIn + Math.max(0, r.from - clip.timelineIn) * (clip.speed ?? 1)).toFixed(1)}` : `${r.mediaId}@t${r.from.toFixed(1)}`;
+    out.push({
+      id: uniqueId(`picture-return:${key}`), kind: "returnFraming",
+      from: r.from, to: r.to, seconds: r.seconds, change: r.change,
+      overlay: r.overlay, shows: [r.shows], mediaId: r.mediaId,
+      ...(r.afterClip && { afterClip: r.afterClip }),
+      ...(r.fromZoom !== undefined && { fromZoom: r.fromZoom }),
+      ...(r.toZoom !== undefined && { toZoom: r.toZoom }),
+      ...(r.moveTo !== undefined && { moveTo: r.moveTo }),
+    });
   }
 
   const off: PictureFinding[] = [];

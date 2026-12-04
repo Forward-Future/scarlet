@@ -3,6 +3,7 @@ import { applyOps, emptyTimeline, Transform, type MediaAsset, type Timeline } fr
 import type { BriefPicture } from "./brief-pictures.js";
 import { framingReport, type BesideEvidence, type FramedStretch } from "./framing-report.js";
 import { pictureFindings } from "./picture-check.js";
+import { returnFramings } from "./return-framing.js";
 import type { ScreenLine } from "./screen-reading.js";
 
 const clip = (id: string, mediaId: string, timelineIn: number, sourceIn: number, seconds: number) => ({ id, kind: "media", mediaId, timelineIn, sourceIn,
@@ -248,5 +249,30 @@ describe("pictureFindings", () => {
     const slide = applyOps(emptyTimeline("p-slide"), [
       { op: "addClip", trackId: "v1", clip: { id: "slide", kind: "media", mediaId: "screen", timelineIn: 0, sourceIn: 20, sourceOut: 30, volume: 0 } }]);
     expect(pictureFindings(slide, [], framingReport(null, slide, media, canvas, [], [], evidence), []).filter(f => f.kind === "playerControls")).toEqual([]);
+  });
+
+  it("includes returnFraming findings with source-anchored IDs that survive earlier timeline shifts", () => {
+    const media: MediaAsset[] = [
+      { id: "camera", kind: "video", name: "cam", path: "cam.mp4", width: 1920, height: 1080, hasAlpha: false },
+      { id: "broll", kind: "graphic", name: "broll", path: "broll.mp4", width: 1920, height: 1080, hasAlpha: false, duration: 6,
+        graphic: { source: "graphics/broll/index.html", fullFrame: true } },
+    ];
+    const canvas = { width: 1920, height: 1080 };
+    const build = (shift: number) => applyOps(emptyTimeline("p-ret"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v1", clip: { id: "c1", kind: "media", mediaId: "camera", timelineIn: shift, sourceIn: 100, sourceOut: 112.5, volume: 1 } },
+      { op: "addClip", trackId: "v1", clip: { id: "c2", kind: "media", mediaId: "camera", timelineIn: shift + 12.5, sourceIn: 114, sourceOut: 124, volume: 1,
+        transform: Transform.parse({ scale: 1.15 }) } },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "broll", timelineIn: shift + 4, sourceIn: 0, sourceOut: 6, volume: 0 } },
+    ]);
+    const a = pictureFindings(build(0), [], [], [], returnFramings(build(0), media, canvas));
+    const b = pictureFindings(build(7), [], [], [], returnFramings(build(7), media, canvas));
+    expect(a).toEqual([{
+      id: "picture-return:camera@110.0", kind: "returnFraming",
+      from: 10, to: 12.5, seconds: 2.5, change: "framingCut",
+      overlay: "g1", shows: ["c1"], mediaId: "camera", afterClip: "c2",
+      fromZoom: 1, toZoom: 1.15,
+    }]);
+    expect(b[0]!.id).toBe(a[0]!.id);
   });
 });
