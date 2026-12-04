@@ -7,8 +7,8 @@ category: Examples
 # Matt’s talking-head edit
 
 A bare `/matt-talking-head` edits the entire video end to end in the active style, chaining each pass in this order:
-1. /dialogue-pass (settle takes, repeats, silences, and notes to the editor first).
-2. Sponsor segue placement (/sponsor-segue — if a sponsor segue was recorded, move it from the end or pick-up into the most organic spot in the first ~50% of the video leading into the integration).
+1. Lip sync check, then /dialogue-pass (settle takes, repeats, silences, and notes to the editor first).
+2. Sponsor segue placement (/sponsor-segue — if a sponsor segue was recorded, move it from the end or pick-up into a natural break near the midpoint of the edited story leading into the integration).
 3. Dialogue sound (/clean-up-audio, then /even-levels, plus /music-under-speech if a music bed is present).
 4. Synchronized screen demos (/frame-screen).
 5. B-roll, editorial cards, and motion graphics (/b-roll, /motion-graphics, and /split-edits in the active style).
@@ -16,6 +16,8 @@ A bare `/matt-talking-head` edits the entire video end to end in the active styl
 7. Transitions and polish (/transitions with a stepped wipe and swoosh only when returning from a sponsor integration, plus /color-match when the active style has a saved color look or multiple cameras need matching).
 
 Each section below calls the skill it builds on and states what changes; where they differ, this style wins. If I name a single pass, source, selection, or cut (for example, “just dialogue” or “only B-roll”), work only on that. Keep an existing edit’s composition and sync. For separate camera, screen, and mic recordings, play the dialogue mic once and carry cuts across all synchronized tracks so the mouth, voice, and screen action stay lined up.
+
+Check actual mouth movement against speech near the start, middle and end, including the final camera insets. A weak match or an offset from another recording is no basis for a shift. Correct only a lead or lag supported by this recording, and verify it again in the finished edit.
 
 ## Choose the take
 
@@ -35,7 +37,7 @@ A note never plays in the finished video. Cut a clear one with its lead-in and t
 
 ## Things to add later
 
-Sometimes I introduce something for the viewer to see or hear — like “let me show you…”, “take a look at this”, “watch this” or “here’s what he said” — when it clearly isn’t on my screen recording and isn’t in the project’s Media. Whenever Scarlet can capture it from the web, build it with the active style’s card templates, or draw it cleanly, cut any accompanying editor note and add it directly. Otherwise keep my line, leave a To do at that spot saying what needs to be added and quoting my line, and list it in your reply with where it lands.
+Sometimes I introduce something for the viewer to see or hear — like “let me show you…”, “take a look at this”, “watch this” or “here’s what he said” — when it clearly isn’t on my screen recording and isn’t in the project’s Media. Whenever Scarlet can capture it from the web, set it in one of the active style’s cards, or draw it cleanly, cut any accompanying editor note and add it directly. Otherwise keep my line, leave a To do at that spot saying what needs to be added and quoting my line, and list it in your reply with where it lands.
 
 ## Pace
 
@@ -55,7 +57,7 @@ Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Br
 
 ## Sponsor segue
 
-/sponsor-segue right after the dialogue pass and before audio cleanup, screen framing, B-roll, and punch-ins. If I recorded a sponsor segue (usually at the end of the recording after the outro, after brainstorming the tie-in), move the clean take into the most organic, seamless spot within the first ~50% of the video — as close to 50% as possible — leading straight into the sponsor integration clip (or leaving a To do right after the segue if the integration clip isn’t in Media yet). If the video has no sponsor segue, skip this step cleanly.
+/sponsor-segue right after the dialogue pass and before audio cleanup, screen framing, B-roll, and punch-ins. If I recorded a sponsor segue (usually at the end of the recording after the outro, after brainstorming the tie-in), move the clean take into a natural break near the midpoint of the edited story, leading straight into the sponsor integration clip (or leaving a To do right after the segue if the integration clip isn’t in Media yet). Keep the original ending. If the ad is missing, save the wipe and sound for when there is an actual return from it. If the video has no sponsor segue, skip this step cleanly.
 
 ## Dialogue sound
 
@@ -72,31 +74,35 @@ Use a two-frame audio crossfade at dialogue joins and a straight picture cut. Br
 
 /frame-screen, with these changes.
 
-Watch the framed demo back as it plays before you finish, so a frame that jumps around too quickly or a strip of my camera showing past the screen’s edge never reaches me. Show the whole of what I am presenting with the rest of the page it is on. A move every ten seconds or so is fine while I go from one thing to the next.
+Show what I read for the whole reading. Fill the available space with the passage and follow it as I move on. For a product, show the whole object. Check the framed result for jumps, clipped words and exposed camera edges.
 
 ## B-roll, motion graphics, and design
 
 /b-roll, /motion-graphics, and /split-edits in the active style, run as part of every bare `/matt-talking-head` edit after screen demos are framed and before camera punch-ins, with these changes:
 
 - **Build directly — do not stop at To-dos.** Override /b-roll’s “First, describe / make nothing” step. Directly source, render, and place B-roll, editorial cards, and motion graphics across the cut timeline. Leave a To do only when something genuinely cannot be captured from the web or drawn (such as proprietary footage not in Media or a custom clip that must be recorded separately).
-- **Use the active style’s editorial card templates for tweets, posts, and articles.** Whenever the active style has saved tweet/article Graphics templates, instantiate them directly with `graphic_render` by passing `styleGuideId`, `graphicId`, `duration`, and `fields` (filling the template's listed slots — author, publication, dateline, tag, kicker, headline, byline, excerpt, highlight, footer, ticker, and highlight timing — never redrawing or copying the template HTML from scratch). Fall back to custom clean high-contrast editorial cards only when no style template applies. Rotate across the four dynamic framings instead of repeating one back-to-back:
-  - **Side-rail card:** shift my camera left (`timeline_framing` `align: "left"`) beside a slow-scrolling right rail, overlapping the card across the seam.
-  - **2/3–1/3 split card:** keep my camera large on the left (`[0, 0, 66.7, 100]` via `faces` + `timeline_framing` `region`) beside a 1/3 slow-scrolling graphic column on the right (`[66.7, 0, 100, 100]`).
-  - **Full-screen editorial stage:** full-bleed slow-scrolling backdrop with a centered card and live line-by-line highlight sweep for longer quotes, decisive article excerpts, or a clean visual reset.
-  - **PiP floating card:** float a crisp styled card directly over uninterrupted camera for fast proof hits, or pair a full-screen editorial stage with a compact camera PiP inset.
+- **Use the original.** Start with the links and footage I supplied. Show the actual post, article, announcement or price chart. Highlight the words in place as I say them. Float a short post beside me, leaving my camera where it is when it fits. Keep a run of related sources in one layout, swapping only the content. Vary layouts between topics.
+  - **Side rail:** shift my camera left (`timeline_framing` `align: "left"`) beside a right rail, overlapping the capture across the seam.
+  - **2/3–1/3 split:** keep my camera large on the left (`[0, 0, 66.7, 100]` via `faces` + `timeline_framing` `region`) beside a 1/3 graphic column on the right (`[66.7, 0, 100, 100]`).
+  - **Full screen:** a large centered capture with a line-by-line highlight for longer quotes, decisive article excerpts, or a clean visual reset.
+  - **Floating capture:** float a tightly cropped capture over uninterrupted camera for fast proof hits, or pair a full-screen editorial stage with a compact camera PiP inset.
 - **Keep me on camera beside other visual proof by default:**
   - **60/40 split** (`[0, 0, 60, 100]` visual + `[60, 0, 100, 100]` camera) for animated charts, graphs, and key webpage moments; start in 60/40 during the setup and expand to **full-screen** right on a dramatic payoff line.
   - **50/50 split** (`[0, 0, 50, 100]` and `[50, 0, 100, 100]`) for naturally square concept analogies (like a Sudoku grid verifying fast vs. solving slowly) where I walk through both halves on camera beside the animation.
   - **Camera side-shift over the studio** (`timeline_framing` `align: "left"` or `"right"`, keeping my real studio edge-to-edge and headroom intact) for progressive vertical headline stacks, portraits of people I introduce, previous video thumbnails, or transparent illustrated props over the open studio half beside me.
   - **Framing me in every split or side-shift:** always place my face from where `faces` finds me across the stretch, showing my full head with clear headroom above my hair, my full shoulders, mic, and hands naturally inside the column, steady across dialogue cuts with a crisp edge or subtle seam shadow.
-- **Reserve full-screen** for external 16:9 video clips (interviews, demos — bridged with brief J/L cuts via /split-edits), detailed website navigation or code walkthroughs with purposeful zooms, and dramatic payoff beats.
-- **Shape the whole video’s visual rhythm and craft.** Front-load visual momentum in the opening 15–30 s hook (escalating post cards, brand marks, quick 2–3 card reaction bursts around my face), then alternate proof-heavy visual stretches with clean talking-head breathers. Keep conceptual explainers cohesive with the active style; use softly blurred/dimmed live A-cam behind big quotes or hero stats, freeze-frame callouts or speed-ramped scrolls for dense demos, flanking minimal icons + 1–2 word labels on quick feature beats, a quiet translucent dark “EDITOR’S NOTE” lower-third for jargon, and an occasional slow subtle push-in on high-stakes direct questions. Do not add sound effects anywhere in the edit except on full-screen wipe transitions.
+- **Reserve full-screen** for longer readings, external 16:9 video clips (interviews, demos — bridged with brief J/L cuts via /split-edits), detailed website navigation or code walkthroughs with purposeful zooms, and dramatic payoff beats.
+- **Shape the whole video’s visual rhythm and craft.** Use a graphic where it gives the viewer something specific to see, the opening included, and leave a strong moment on camera alone. Keep conceptual explainers cohesive with the active style. Show a product in action, a relevant example, or the result I’m describing. Scroll only to reveal the next point. If all a shot shows is a repository or a page going by, stay on me. A close-up or brief freeze can clarify a dense demo. Save the occasional slow push-in for a high-stakes question. The only added sound effect is the swoosh on the full-screen wipe returning from an actual sponsor segment.
+
+Show the change I’m explaining in steps timed to my words. Check names and technical terms against the source. Show each quoted line just once, with no words scrolling behind it, and hold still while the viewer reads. Move my camera with the panel on entry and exit. Ease camera moves over about 0.75 seconds and screen moves over about 1.2 seconds, with a gentle start and a long soft landing.
+
+If an exact source is missing, use another genuine view or leave it out. Mark a promised visual that still needs my help. Never imitate a post, invent a chart or pass off a transcription as a screenshot. Use the same checks across the whole edit, including the opening and later mentions. A scrolling page with no clear point adds nothing. Check every source in the finished frame at small player size. Crop empty margins, cut out unrelated sections with a visible break, or recapture at higher resolution. Keep attribution and enough context to preserve the meaning.
 
 ## Camera punch-ins
 
 /punch-in on the **remaining uninterrupted full-screen camera stretches** after screen demos and B-roll/card layouts are placed (skip stretches already framed as screen demos, split-screens, side-shifts, or full-screen B-roll/graphics).
 
-Punch in or out at every jump cut between sentences on full-screen camera footage, and change the framing on a beat between sentences about every ten to fifteen seconds where no cut falls for a while so the picture keeps moving. Skip punching in or out within about three seconds after returning from full-screen B-roll, a full-screen graphic, or a screen demo — land already in the target framing on the return frame, hold the returning framing steady through the first cut, or end the cutaway cleanly on the cut instead (and when returning from full-screen straight into a split-screen or side-rail, land already framed in that layout rather than zooming in from wide). Re-check nearby camera framing whenever full-screen B-roll is added later over an already-punched-in timeline. Keep the camera framing steady through mid-sentence cuts; punch in or out mid-sentence only when my body position or placement in the frame changes enough to make the framing change necessary. Apply this rule once the dialogue cuts are in and again on any cut I approve later, then look at a few of them in the edit (`timeline_frame`) to check each punch-in keeps my face whole and steady.
+Punch in or out at every jump cut between sentences on full-screen camera footage. Where no cut falls, leave my framing alone unless a line earns the emphasis. Skip punching in or out within about three seconds after returning from full-screen B-roll, a full-screen graphic, or a screen demo — land already in the target framing on the return frame, hold the returning framing steady through the first cut, or end the cutaway cleanly on the cut instead (and when returning from full-screen straight into a split-screen or side-rail, land already framed in that layout rather than zooming in from wide). Re-check nearby camera framing whenever full-screen B-roll is added later over an already-punched-in timeline. Keep the camera framing steady through mid-sentence cuts; punch in or out mid-sentence only when my body position or placement in the frame changes enough to make the framing change necessary. Apply this rule once the dialogue cuts are in and again on any cut I approve later, then look at a few of them in the edit (`timeline_frame`) to check each punch-in keeps my face whole and steady.
 
 ## Transitions, sponsor returns, and color
 
@@ -115,3 +121,15 @@ Punch in or out at every jump cut between sentences on full-screen camera footag
 - **Captions.** /add-captions in the active style.
 - **Slide B-roll.** Time each supplied slide or requested reveal to the words that introduce it. For new slide art, use one visual idea, a real screenshot, portrait, logo or headline where it helps, large type and few words. Keep the upper right open in the artwork. On a reveal, hold the setup in place and add only the new element. Put spoken detail and sourcing in the slide notes and check the rendered slide at video size.
 - **Cold-open hook.** Only when I ask for a hook, suggest one from later in the video for my approval before placing anything in front.
+
+## Before you hand it back
+
+Watch and listen to the finished video from start to end, over the final composition rather than the separate parts:
+
+- My voice matches my mouth, and no retry is left in.
+- Each visual is real, relevant and readable on a phone, and everything I read stays up while I read it, with the highlight on my words.
+- Each graphic explains its point, with names and facts checked and nothing that only decorates.
+- The camera moves smoothly and on purpose, with no jump, flash or black frame on the way in or out of a visual.
+- The sponsor segue, its wipe and its sound are right, and there are none without a sponsor.
+
+A problem found once is usually elsewhere too: look for it through the whole video and fix every one. Fix what you are sure of, and bring me only what is mine to decide.

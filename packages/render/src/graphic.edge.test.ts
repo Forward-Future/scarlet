@@ -120,6 +120,17 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
       if (req.url === "/moved") { res.writeHead(302, { location: "/article" }); res.end(); return; }
       res.writeHead(200, { "content-type": "text/html" });
       if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"></div></body></html>`); return; }
+      if (req.url === "/quote") {
+        res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0;font:20px/30px monospace">
+          <div style="display:none">Only these words</div>
+          <div style="position:absolute;opacity:0">Only these words</div>
+          <div style="position:absolute;top:180px;height:30px;overflow:hidden">Preview<br><span>Collapsed words</span></div>
+          <div style="position:absolute;top:215px;white-space:nowrap;overflow:hidden;width:4ch;text-overflow:ellipsis">Long caption</div>
+          <div style="margin-left:40px;width:12ch">Only <b>these</b> words matter.</div>
+          <div style="margin-left:60px">These words &amp; $5.00</div>
+          <div style="margin-top:450px">Still below</div><p>Price<br>changed</p></body>`);
+        return;
+      }
       res.end(`<!doctype html><html><head><title>Field notes</title></head><body style="margin:0;font:16px sans-serif">
         <h1 style="margin:0;height:100px">Opening</h1><p>Words a reader sees.</p>
         <div style="height:1500px"></div><h2 style="height:50px">Far down</h2><h3></h3></body></html>`);
@@ -133,6 +144,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const capture = await capturePage({ url: `${base}/moved`, width: 400, height: 300, fullPage: true, maxHeight: 1000 });
     expect(capture).toMatchObject({ title: "Field notes", url: `${base}/article`, width: 400, height: 1000 });
     expect(capture.text).toContain("Words a reader sees.");
+    expect(capture.quotes).toBeUndefined();
     expect(capture.png.readUInt32BE(16)).toBe(400);
     expect(capture.png.readUInt32BE(20)).toBe(1000);
     // The heading past the picture's foot and the empty one are left out.
@@ -146,6 +158,32 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     // Headings stay fractions of the picture, whatever its density.
     expect(capture.headings[0]).toMatchObject({ text: "Opening", box: { left: 0, top: 0, right: 1 } });
   }, process.platform === "win32" ? 180_000 : 60_000);
+
+  it("locates only the quoted words on each line of the actual capture, including inline markup and repeated phrases", async () => {
+    const opts = { url: `${base}/quote`, width: 400, height: 300, scale: 2,
+      locate: ["ONLY  these words", "these words", "$5.00", "Still below", "absent", "Price changed", "Collapsed words", "Long caption"] };
+    const shot = await capturePage(opts);
+    const [wrapped, repeated, price, below, absent] = shot.quotes!;
+    expect(wrapped!.matches).toHaveLength(1);
+    const [first, second] = wrapped!.matches[0]!;
+    expect(wrapped!.matches[0]).toHaveLength(2);
+    expect(first!.left).toBeCloseTo(0.1, 3);
+    expect(first!.right).toBeLessThan(0.45);
+    expect(second!.top).toBeGreaterThan(first!.bottom);
+    expect(second!.right).toBeLessThan(first!.right);
+    expect(repeated!.matches).toHaveLength(2);
+    expect(repeated!.matches[0]![0]!.left).toBeGreaterThan(first!.left);
+    expect(repeated!.matches[1]![0]!.left).toBeCloseTo(0.15, 3);
+    expect(price!.matches[0]![0]!.left).toBeGreaterThan(0.5);
+    expect(below!.matches).toEqual([]);
+    expect(absent!.matches).toEqual([]);
+    expect(shot.quotes!.slice(6).map(q => q.matches)).toEqual([[], []]);
+    const full = await capturePage({ ...opts, fullPage: true, scale: 1 });
+    expect(full.quotes![3]!.matches[0]![0]!.top).toBeGreaterThan(0.75);
+    expect(full.quotes![5]!.matches[0]).toHaveLength(2);
+    expect(full.quotes![0]!.matches[0]![0]!.left).toBeCloseTo(first!.left, 3);
+    expect(full.quotes![0]!.matches[0]![1]!.top * full.height).toBeCloseTo(second!.top * shot.height / 2, 1);
+  }, process.platform === "win32" ? 180_000 : 30_000);
 
   it("keeps a long page drawn sharp to what one picture holds, and refuses a window too large for one", async () => {
     const capture = await capturePage({ url: `${base}/article`, width: 400, height: 300, scale: 2, fullPage: true, maxHeight: 1000 });

@@ -45,18 +45,22 @@ const CONTRACTED: Record<string, string> = {
  * With `cutOffWords`, a first attempt may stop on a word the next one says longer ("so perfect, so perfectly
  * realistic", "we want, we wanted"): a word of three letters or more that the second saying's word starts with,
  * when it is the last word before the second saying.
+ *
+ * `said` is the words as written. A compound said twice ("post-quantum, post-quantum cryptography") is the two words it
+ * is made of, which its single token hides.
  */
 export function findRestarts(tokens: readonly string[], starts: readonly number[], ends: readonly number[],
-  options: { cutOffWords?: boolean } = {}): Restart[] {
+  options: { cutOffWords?: boolean; said?: readonly string[] } = {}): Restart[] {
   const key = tokens.map(t => { const k = t.replace(/['’]/g, ""); return CONTRACTED[k] ?? k; });
   const found: Restart[] = [];
   const paired = new Set<number>();
   const n = key.length;
+  const compound = (i: number) => new Set(options.said?.[i]?.toLowerCase().split(/[-\u2010\u2011]/).filter(part => /\p{L}/u.test(part))).size > 1;
   const same = (a: number, b: number) => !!key[a] && key[a] === key[b];
   for (let i = 0; i < n - 1;) {
     let best: Restart | undefined;
     if (key[i]) {
-      for (let j = i + 2; j < n && j <= i + 2 * RESTART_WITHIN_WORDS + 2; j++) {
+      for (let j = i + (compound(i) ? 1 : 2); j < n && j <= i + 2 * RESTART_WITHIN_WORDS + 2; j++) {
         if (!same(i, j) || paired.has(j)) continue;
         let length = 0;
         while (i + length < j && j + length < n && same(i + length, j + length)) length++;
@@ -65,7 +69,8 @@ export function findRestarts(tokens: readonly string[], starts: readonly number[
         const between = j - (i + length);
         const distinct = new Set(key.slice(i, i + length)).size;
         if (between <= RESTART_WITHIN_WORDS && starts[j]! - ends[i + length - 1]! <= RESTART_WITHIN_SECONDS &&
-          ((length >= 3 && distinct >= 2) || (length === 2 && distinct === 2 && between <= 1))) {
+          ((length >= 3 && distinct >= 2) || (length === 2 && distinct === 2 && between <= 1) ||
+            (length === 1 && between <= 1 && compound(i)))) {
           if (!best || length > best.length) best = { at: i, length, next: j };
           continue;
         }

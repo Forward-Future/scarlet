@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { ScarletClient } from "@scarlet/shared";
+import { ScarletClient, type TranscriptSegment } from "@scarlet/shared";
 import { fileInDirectory, heardAudioKey } from "@scarlet/render";
 import { createProject } from "@scarlet/timeline";
 import { createApp } from "../app.js";
@@ -13,7 +13,7 @@ import { accessToken } from "../auth.js";
 import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { UhmDetector } from "../transcribe/uhm.js";
 import { EmissionFile } from "../transcribe/emissions.js";
-import { CLASSES, CTC_LETTERS, SAMPLE_RATE, SEPARATOR } from "../transcribe/ctcAlign.js";
+import { alignerHeard, CLASSES, CTC_LETTERS, SAMPLE_RATE, SEPARATOR } from "../transcribe/ctcAlign.js";
 import { emissionStore } from "./recordingAudio.js";
 import { bundledWhisperModel } from "../transcribe/localModel.js";
 import * as ffmpeg from "../render/ffmpeg.js";
@@ -24,7 +24,11 @@ vi.mock("@scarlet/render", async original => ({
   speechActivityOf: async () => [{ start: 4, end: 5 }],
 }));
 // Word alignment downloads a model and runs a worker; these tests cover scan scheduling, not timing.
-vi.mock("../transcribe/wordAlign.js", async original => ({ ...await original<typeof import("../transcribe/wordAlign.js")>(), alignWords: async (_ctx: unknown, _wav: string, segments: unknown) => segments }));
+// "loop" stands for a word the aligner can't find in the audio.
+vi.mock("../transcribe/wordAlign.js", async original => ({ ...await original<typeof import("../transcribe/wordAlign.js")>(), alignWords: async (_ctx: unknown, _wav: string, segments: TranscriptSegment[]) => {
+  for (const word of segments.flatMap(s => s.words)) if (word.text !== "unmeasured") alignerHeard.set(word, word.text !== "loop");
+  return segments;
+} }));
 vi.mock("../render/ffmpeg.js", async original => ({
   ...await original<typeof import("../render/ffmpeg.js")>(),
   extractWav: async (_file: string, target: string) => {
@@ -219,6 +223,34 @@ it("caches silence and retries speech when the configured model omits word timin
   expect(await (await request("checkpoints", 0)).json()).toEqual([{ start: 0, end: 60 }]);
   ctx.repos.settings.update({ transcription: { openaiModel: "whisper-1" } });
   expect(await (await request("checkpoints", 0)).json()).toEqual([]);
+});
+
+it.each(["unmeasured", "short"])("keeps the original words when a retry is %s", async retry => {
+  const { request } = await cloudScanFixture();
+  const said = (...words: string[]) => Response.json({ text: words.join(" "), words: words.map((word, i) => ({ word, start: 10 + i, end: 10.5 + i })) });
+  const upload = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(said("we", "have", "loop")).mockResolvedValueOnce(said(retry));
+  expect(await (await request("detections", 60)).json()).toMatchObject({ segments: [{ words: [{ text: "we" }, { text: "have" }, { text: "loop" }] }] });
+  expect(upload).toHaveBeenCalledTimes(2);
+});
+
+it("reads a page again when Whisper got stuck on words that aren't in the audio, and keeps the better reading", async () => {
+  const { request } = await cloudScanFixture();
+  const said = (...words: string[]) => Response.json({ text: words.join(" "), words: words.map((word, i) => ({ word, start: 10 + i, end: 10.5 + i })) });
+  const upload = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(said("we", "have", "loop", "loop"))
+    .mockResolvedValueOnce(said("post", "quantum", "crypta", "post", "quantum"));
+  // The second reading hears the page alone, so its words are timed from the page's own start.
+  expect(await (await request("detections", 60)).json()).toMatchObject({ segments: [{ words: [
+    { text: "post", start: 70 }, { text: "quantum", start: 71 }, { text: "crypta" }, { text: "post" }, { text: "quantum" }] }] });
+  expect(upload).toHaveBeenCalledTimes(2);
+  // No better the second time: the first reading stands, timed with the audio it was heard with.
+  upload.mockResolvedValueOnce(said("we", "have", "loop")).mockResolvedValueOnce(said("loop", "loop"));
+  expect(await (await request("detections", 120)).json()).toMatchObject({ segments: [{ words: [{ text: "we", start: 122 }, { text: "have" }, { text: "loop" }] }] });
+  expect(upload).toHaveBeenCalledTimes(4);
+  // A page read well is read once.
+  upload.mockResolvedValueOnce(said("hello"));
+  expect((await request("detections", 0)).ok).toBe(true);
+  expect(upload).toHaveBeenCalledTimes(5);
 });
 
 it("rechecks another engine's settings after extraction and before sending audio", async () => {

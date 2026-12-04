@@ -6,6 +6,11 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Fixes you ask for after a full edit now follow the skill the video was made with, including rules you just approved.
+- The camera no longer flashes through for an instant between a graphic and the shot beside it.
+- Scarlet puts real screenshots straight into your saved graphic designs, and can find the exact lines you read on a webpage to highlight them.
+- Scarlet catches more restarts in stretches it first misheard.
+- B-roll and graphics follow what you’re saying: real posts and pages, held still while they’re read, and no graphics added just to fill the opening.
 - Scarlet listens to your video only with Gemini models now. OpenAI stopped accepting sound from Scarlet, so GPT-6 Astra Audio failed each time it was asked to listen.
 - Scarlet no longer says Gemini is signed out while you are signed in, which kept it from listening to and watching your finished video.
 - Graphics and overlays Scarlet adds now hold at full presence right up to a cut instead of fading out or dropping off right before a jump cut.

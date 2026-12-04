@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod/v3";
 import {
   BUILT_IN_STYLE_SOUNDS,
+  CapturePhrases,
   dbToLinearGain,
   extractGraphicSlots,
   GraphicFieldValue,
@@ -24,6 +25,10 @@ import {
 import type { Author } from "@scarlet/timeline";
 import { round3 } from "./analysis.js";
 import { errorText, json, type ToolRegistrar, type ToolResult } from "./tool-result.js";
+
+const TemplateField = z.union([...GraphicFieldValue.options, z.object({
+  path: z.string().trim().min(1).describe("Picture in the task artifact directory to keep with this graphic"),
+})]);
 
 interface GraphicsDeps {
   tool: ToolRegistrar;
@@ -71,16 +76,36 @@ export function registerGraphics(deps: GraphicsDeps) {
     return { html, assets };
   }
 
+  /** Only an explicit file slot reads an artifact. A caption can itself be a file name. */
+  async function picturesInFields(given: Record<string, z.infer<typeof TemplateField>>) {
+    const fields: Record<string, GraphicFieldValue> = {};
+    const assets: Array<{ name: string; data: Buffer<ArrayBuffer> }> = [];
+    const attached = new Map<string, string>();
+    for (const [slot, value] of Object.entries(given)) {
+      if (typeof value !== "object" || Array.isArray(value)) { fields[slot] = value; continue; }
+      const { path } = value;
+      let name = attached.get(path);
+      if (!name) {
+        const data = await deps.readArtifact(path);
+        name = `picture-${assets.length + 1}/${basename(path).replace(/[^\w.-]+/g, "-")}`;
+        assets.push({ name, data });
+        attached.set(path, name);
+      }
+      fields[slot] = name;
+    }
+    return { fields, assets };
+  }
+
   const checkPictures = (checks: Array<{ time: number; jpeg?: string }>): ToolResult["content"] =>
     checks.filter(c => c.jpeg).map(c => ({ type: "image" as const, mimeType: "image/jpeg", data: c.jpeg! }));
 
   tool(
     "graphic_render",
-    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). Whenever an active style already has a saved HTML graphic (such as a tweet, post, article, split, or PiP card), instantiate it directly by passing styleGuideId, graphicId, and fields (matching its listed slots, e.g. ticker, publication, dateline, tag, headline, excerpt, highlight, footerLeft, footerRight, exitDuration — pass "" or [] to hide optional slots, and keep exitDuration 0 when ending on a cut) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, stepped corners, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp — keep the background transparent for overlays over A-cam footage, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. When the graphic ends on a cut, hold it at full presence through its final frame with no fade-out or exit animation so it survives until the cut. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields/replacements or read it with graphic_get, change it, and render again with basedOn, then point the clip at the new mediaId (updateClip). For a different length, render it again with the new duration: a graphic's clip at another speed skips or repeats its frames, so its motion stutters. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt" : ""}. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
+    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, headline, highlight or exitDuration — pass "" or [] to hide optional slots, and keep exitDuration 0 when ending on a cut) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, stepped corners, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp — keep the background transparent for overlays over A-cam footage, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. When the graphic ends on a cut, hold it at full presence through its final frame with no fade-out or exit animation so it survives until the cut. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields/replacements or read it with graphic_get, change it, and render again with basedOn, then point the clip at the new mediaId (updateClip). For a different length, render it again with the new duration: a graphic's clip at another speed skips or repeats its frames, so its motion stutters. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt" : ""}. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
     {
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
       graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
-      fields: z.record(GraphicFieldValue).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, exitDuration (0 to hold cleanly through a cut); pass \"\" or [] to hide an optional slot"),
+      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, exitDuration (0 to hold cleanly through a cut); pass \"\" or [] to hide an optional slot. For a picture saved in the task folder pass {path: 'capture.png'} as that slot value, including for web_capture output. Plain strings remain literal"),
       replacements: z.array(GraphicReplacement).max(60).optional().describe("Exact text replacements applied server-side on styleGuideId/graphicId (or basedOn) when a custom template has no named slots"),
       html: z.string().min(1).max(500_000).optional().describe("Custom complete HTML document (omit when using styleGuideId + graphicId)"),
       ...(deps.caps.files ? { path: z.string().optional().describe("Or an HTML file in the task artifact directory") } : {}),
@@ -104,11 +129,12 @@ export function registerGraphics(deps: GraphicsDeps) {
         return errorText("Pass styleGuideId + graphicId without html, path, or basedOn.");
       }
       const page = path ? await pageFromArtifact(path) : undefined;
+      const pictures = fields && await picturesInFields(fields);
       const context = deps.task?.context;
       const playhead = context && !context.mediaId ? context.time : undefined;
       const fd = new FormData();
       fd.append("options", JSON.stringify({
-        styleGuideId, graphicId, fields, replacements,
+        styleGuideId, graphicId, fields: pictures?.fields, replacements,
         basedOn, duration, width, height, fps, name, checkTimes,
         checkAt: checkAt ?? playhead ?? 0, pictures: deps.caps.images,
         provenance: { name: deps.author.name, model: deps.author.model },
@@ -116,7 +142,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       const source = page?.html ?? html;
       // As a file, so its line breaks arrive as written.
       if (source !== undefined) fd.append("html", new Blob([source], { type: "text/html" }), "index.html");
-      for (const asset of page?.assets ?? []) fd.append("asset", new Blob([asset.data]), asset.name);
+      for (const asset of [...(page?.assets ?? []), ...(pictures?.assets ?? [])]) fd.append("asset", new Blob([asset.data]), asset.name);
       const result = await client.renderGraphic(deps.projectId, fd);
       const checks = result.checks.map(({ jpeg: _jpeg, ...c }) => c);
       const fadesOut = result.media?.graphic?.fadesOut === true;
@@ -150,22 +176,24 @@ export function registerGraphics(deps: GraphicsDeps) {
     "Open a page on the web in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320 and its words stay crisp however far the edit zooms or crops into them. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale; leave them out unless the shot needs another layout, such as a phone-width page. The page gets a moment after it loads for what it draws late. Use it for B-roll of an article, a post or a site: frame the picture any way you like (a page for graphic_render that links the file, ffmpeg, your own tools), then bring the result in with asset_add, with source { url, capture: this file, region: the part you used }, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters).",
     {
       url: z.string().describe("The page's web address"),
+      locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view."),
       width: z.number().int().min(320).max(3840).optional().describe("Browser width in CSS pixels; default 1920"),
       height: z.number().int().min(240).max(4000).optional().describe("Browser height in CSS pixels; default 1080"),
       scale: z.number().min(1).max(4).optional().describe("Pixels drawn per CSS pixel, 1 to 4; default 4, which over 1920 × 1080 is 8K (7680 × 4320)"),
       fullPage: z.boolean().optional().describe("The whole page down to its end, not the window alone"),
       path: z.string().optional().describe("Where to save it in the task artifact directory; default capture-<host>-<time>.png"),
     },
-    async ({ url, width, height, scale, fullPage, path }) => {
+    async ({ url, width, height, scale, fullPage, path, locate }) => {
+      type Box = { left: number; top: number; right: number; bottom: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; scale?: number;
-        headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }> }>(
-        `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, ...(scale !== undefined && { scale }) });
+        headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
+        `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }) });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
       const saved = await deps.writeArtifact(path ?? `capture-${host}-${Date.now()}.png`, Buffer.from(shot.png, "base64"));
       return json({ path: saved, width: shot.width, height: shot.height, ...(shot.scale && shot.scale !== 1 && { scale: shot.scale }), title: shot.title, url: shot.url,
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
-        text: shot.text });
+        ...(shot.quotes && { quotes: shot.quotes }), text: shot.text });
     },
   );
 

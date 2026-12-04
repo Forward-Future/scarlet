@@ -20,6 +20,18 @@ describe("restarts", () => {
     expect(said("a model that just outputs something so that outputs something so wild").found).toEqual([{ at: 2, length: 5, next: 7, again: 4 }]);
   });
 
+  it("counts a compound as the words it is made of", () => {
+    const compound = (text: string) => {
+      const words = text.split(" ");
+      return findRestarts(words.map(w => w.toLowerCase().replace(/[^a-z0-9]/g, "")), words.map((_, i) => i * .4), words.map((_, i) => i * .4 + .3), { said: words });
+    };
+    expect(compound("the NIST post-quantum, post-quantum cryptography standards")).toEqual([{ at: 2, length: 1, next: 3 }]);
+    expect(compound("the NIST post-quantum crypta post-quantum cryptography standards")).toEqual([{ at: 2, length: 1, next: 4 }]);
+    // One word twice is ordinary speech, and so is a compound that comes back later in the sentence.
+    expect(compound("the standards the post-quantum world and its post-quantum math")).toEqual([]);
+    expect(compound("it was so-so and so-so")).toEqual([]);
+  });
+
   it("finds a first attempt said again with one word added or dropped, on three words that match", () => {
     expect(said("so we can see exactly how mechanical watch how a mechanical watch works").found).toEqual([{ at: 5, length: 3, next: 8, again: 4 }]);
     expect(said("we see how a mechanical watch how mechanical watch works").found).toEqual([{ at: 2, length: 4, next: 6, again: 3 }]);

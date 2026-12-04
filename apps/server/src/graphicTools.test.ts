@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -14,8 +14,8 @@ import { createApp, type ScarletApp } from "./app.js";
 let dir: string, workspace: ScarletApp, api: ScarletClient, projectId: string;
 const sessions: Client[] = [];
 
-async function session(capabilities: AgentCapabilities, task?: Task) {
-  const server = createScarletMcpServer(api, { projectId, author: { type: "agent", name: "Fixture", model: "opus" }, capabilities, task, taskId: task?.id });
+async function session(capabilities: AgentCapabilities, task?: Task, workDir?: string) {
+  const server = createScarletMcpServer(api, { projectId, workDir, author: { type: "agent", name: "Fixture", model: "opus" }, capabilities, task, taskId: task?.id });
   const client = new Client({ name: "graphic-tools-test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
@@ -112,6 +112,26 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const result = JSON.parse(textOf(missing));
     expect(result).toMatchObject({ added: false, missingFonts: [{ family: "Brand Nope", sample: "Hi" }], next: expect.stringContaining("A font the editor named: ask them"), installedFonts: expect.arrayContaining([expect.any(String)]) });
     expect(images(missing)).toEqual([]);
+  });
+
+  it("keeps a task picture with a saved design after the task folder goes away", async () => {
+    const work = await mkdtemp(join(dir, "pictures-"));
+    const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="red"/></svg>';
+    const file = join(work, "first capture.svg");
+    await writeFile(file, picture);
+    const { styleGuide } = await api.createStyleGuide({ name: "source-cards", description: "Test cards", instructions: "Show the source." });
+    await api.updateStyleGuide(styleGuide.id, { graphics: [{
+      id: "gfx_capture", name: "Capture", kind: "graphic", editableText: true, duration: 1, width: 320, height: 180,
+      html: '<!doctype html><body style="background:transparent"><img src="{{picture}}"></body>',
+    }] });
+    const call = await session(agentCapabilities("claude"), undefined, work);
+    const result = await call("graphic_render", { styleGuideId: styleGuide.id, graphicId: "gfx_capture", fields: { picture: { path: file } } });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    const { source, checks } = JSON.parse(textOf(result));
+    await rm(work, { recursive: true });
+    const src = /<img src="([^"]+)"/.exec(await readFile(source, "utf8"))![1]!;
+    expect(await readFile(join(dirname(source), src), "utf8")).toBe(picture);
+    expect(checks[0].box).toBeTruthy();
   });
 
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {

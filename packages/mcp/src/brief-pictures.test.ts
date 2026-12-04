@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, emptyTimeline, type MediaAsset, type Timeline } from "@scarlet/timeline";
+import { applyOps, clipEnd, emptyTimeline, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import {
   BRIEF_FADE_NEXT,
   BRIEF_PICTURES_NEXT,
@@ -202,6 +202,19 @@ describe("flashesOntoCuts", () => {
     expect(insert.timelineIn).toBeCloseTo(86.32, 6);
     expect(insert.sourceIn).toBeCloseTo(99.94, 6);
     expect(insert.kind === "media" && insert.keyframes!.map(k => k.time)).toEqual([expect.closeTo(0.06, 6), expect.closeTo(1.06, 6)]);
+  });
+
+  it("slows a graphic drawn two frames too short so it ends on the cut, and leaves one that would slow visibly", () => {
+    // Crypto2 at 2:25 (2026-12-03): the graphic ended at 145.70 and the camera cut to the next take at 145.779.
+    const drawn = (seconds: number) => media.map(m => m.id === "screen" ? { ...m, duration: 100 + seconds } : m) as MediaAsset[];
+    const after = over(83.05, 86.25);
+    const { ops, met } = flashesOntoCuts(plain, after, drawn(3.2), canvas, all);
+    expect(met).toEqual([{ from: 86.25, to: 86.32, seconds: 0.07, clips: ["insert"] }]);
+    const insert = applyOps(after, ops).tracks.find(t => t.id === "v_demo")!.clips[0] as MediaClip;
+    expect(insert).toMatchObject({ timelineIn: 83.05, sourceIn: 100 });
+    expect(insert.sourceOut).toBeCloseTo(103.2, 6);
+    expect(clipEnd(insert)).toBeCloseTo(86.32, 6);
+    expect(flashesOntoCuts(plain, over(85.75, 86.25), drawn(0.5), canvas, all).met).toEqual([]);
   });
 
   it("leaves a longer brief picture, an audible insert, one already in the video and a clip it can't name to the run", () => {

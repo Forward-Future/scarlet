@@ -24,7 +24,7 @@ import { askFor, audioLane, pageWhisperLane, whisperLane, type AudioWork } from 
 import { emissionStore, emissionStorePaths, recordingWav } from "./recordingAudio.js";
 import { VERBATIM_PROMPT as verbatim } from "../transcribe/saidWords.js";
 import { handOver, SEAM_CONTEXT, segmentsWithin } from "../transcribe/seams.js";
-import { SAMPLE_RATE } from "../transcribe/ctcAlign.js";
+import { alignerHeard, SAMPLE_RATE } from "../transcribe/ctcAlign.js";
 
 /**
  * How a page is read: bump when a change to it should read saved pages again. 2: Whisper and the aligner hear the page
@@ -58,6 +58,22 @@ async function localModelIdentity(runtime: LocalRuntime) {
   return Promise.all([executable, model,
     ...(runtime.script ? [fileStamp(runtime.script)] : [])]);
 }
+
+/** A recognizer can loop over one phrase and hide the words actually spoken. Compare only
+ * measured words inside the page itself. The first reading also has context on either side. */
+function alignmentOnPage(segments: DialogueDetections["segments"], offset: number, from: number, to: number) {
+  let heard = 0, unheard = 0;
+  for (const segment of segments) for (const word of segment.words) {
+    const at = offset + (word.start + word.end) / 2;
+    if (at < from || at >= to) continue;
+    const matched = alignerHeard.get(word);
+    if (matched === true) heard++;
+    if (matched === false) unheard++;
+  }
+  const words = heard + unheard;
+  return { heard, unheard, words, share: words ? unheard / words : 0 };
+}
+const READ_AGAIN = 0.1;
 
 type ScanWord = DialogueDetections["segments"][number]["words"][number];
 
@@ -281,7 +297,7 @@ export function dialogueDetector(ctx: Ctx) {
         const detectors = () => Promise.allSettled([uhm.detect(wav, from, signal),
           recording.pcm(speechActivityStart(from), to).then(pcm => speechActivityOf(pcm, speechActivityStart(from), from, to))]);
         type Speech = Awaited<ReturnType<typeof transcribeWindow>>;
-        const align = async (speech: PromiseSettledResult<Speech>, [acoustic, activity]: Awaited<ReturnType<typeof detectors>>) => {
+        const align = async (speech: PromiseSettledResult<Speech>, [acoustic, activity]: Awaited<ReturnType<typeof detectors>>, at = { wav: heard, from: readFrom, to: readTo }) => {
           signal.throwIfAborted();
           if (speech.status === "rejected") throw speech.reason;
           if (acoustic.status === "rejected") throw acoustic.reason;
@@ -290,8 +306,8 @@ export function dialogueDetector(ctx: Ctx) {
           // model's output for this audio is the recording's: what its transcript's alignment has saved is read, and
           // the rest is inferred from the whole recording's decode and saved for the transcript.
           try {
-            const emissions = { file: await emissionStore(ctx, projectId, file, pageAudio(media, stream)), offset: readFrom, duration: readTo - readFrom, wav: async () => recording.wav };
-            const words = await alignWords(ctx, heard, speech.value.segments, { language: speech.value.language ?? policy.settings.language, signal, emissions });
+            const emissions = { file: await emissionStore(ctx, projectId, file, pageAudio(media, stream)), offset: at.from, duration: at.to - at.from, wav: async () => recording.wav };
+            const words = await alignWords(ctx, at.wav, speech.value.segments, { language: speech.value.language ?? policy.settings.language, signal, emissions });
             return { acoustic, activity, words, unaligned: false };
           } catch (err) {
             signal.throwIfAborted();
@@ -311,8 +327,21 @@ export function dialogueDetector(ctx: Ctx) {
             return align(speech, detected);
           });
         }
+        let read = { from: readFrom, to: readTo };
+        const first = alignmentOnPage(page.words, readFrom, from, to);
+        if (first.share > READ_AGAIN && (readFrom !== from || readTo !== to)) {
+          // Try the page alone once. A failed, unmeasured or nearly empty retry must not erase a useful reading.
+          const speech = await settled(inWhisperLane(() => transcribeWindow(wav, verbatim)));
+          const again = speech.status === "fulfilled" && speech.value.segments.length
+            ? await inLane(() => align(speech, [page.acoustic, page.activity], { wav, from, to })) : undefined;
+          signal.throwIfAborted();
+          const second = again && alignmentOnPage(again.words, from, from, to);
+          const better = second && second.heard > 0 && second.heard >= first.heard && second.share < first.share;
+          if (again && better) { page = again; read = { from, to }; }
+          ctx.log(`[dialogue] page read again media=${logId(media.id)} ${from}-${to}: ${first.unheard} of ${first.words} words weren't in the audio${second ? `, then ${second.unheard} of ${second.words}` : ""}${better ? "" : "; kept the first reading"}`);
+        }
         const { acoustic, activity, words, unaligned } = page;
-        const segments = segmentsWithin(onSourceClock(words, readFrom, readTo), from, to);
+        const segments = segmentsWithin(onSourceClock(words, read.from, read.to), from, to);
         const result: DialogueDetections = { segments, acoustic: acoustic.value, speechActivity: activity.value };
         if (unaligned) unalignedPages.add(result);
         if (media.voiceRoles) {

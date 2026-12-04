@@ -86,6 +86,26 @@ it("builds the one prompt every host uses, with answers in the system prompt for
   expect((await api("GET", `/tasks/${task.id}/prompt?workDir=a%0Ab`)).status).toBe(400);
 });
 
+it("gives a fix the skill the editor made the video with, in full, though the fix names none", async () => {
+  const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Made with a skill" });
+  const guide = app.ctx.repos.skills.select("1=1").find(s => s.name === "dialogue-pass")!;
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const ask = async (instruction: string, context?: Record<string, unknown>) => {
+    const { body } = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, { kind: "edit", agent: "claude", instruction, ...(context && { context }) });
+    await api("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id });
+    return body.task;
+  };
+  const prompt = async (task: Task) => (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body.systemPrompt;
+  const first = await ask("Cut it", { skillIds: [guide.id] });
+  expect(await prompt(first)).not.toContain("The editor made this video with this skill");
+  await api("POST", `/tasks/${first.id}/complete`, { state: "done" });
+  const fix = await prompt(await ask("The graphic at 3:04 has the wrong word"));
+  expect(fix).toMatch(/## dialogue-pass\n\n[\s\S]*?The editor made this video with this skill/);
+  expect(fix).not.toContain(`skillId "${guide.id}"`);
+  // The ones this video wasn't made with are still read on demand.
+  expect(fix).toMatch(/## add-captions\n\n[^\n]*\n\nRead this workflow when it applies/);
+});
+
 it("names the agent in a project's history as the interface does, never by its id or its model's", async () => {
   const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "History fixture" });
   const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
