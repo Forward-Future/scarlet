@@ -12,7 +12,8 @@ const flashTimers = new WeakMap<HTMLElement, number>();
  */
 function chatRowOf(taskId: string): { scroll: HTMLElement; flash: HTMLElement } | undefined {
   const escaped = CSS.escape(taskId);
-  const run = document.querySelector<HTMLElement>(`#simple-chat :is([data-run="${escaped}"], [data-queued="${escaped}"])`)
+  const run = document.querySelector<HTMLElement>(`#conversation-panel:not([hidden]) .conversation-turn:not([hidden]) :is([data-run="${escaped}"], [data-queued="${escaped}"])`)
+    ?? document.querySelector<HTMLElement>(`#simple-chat :is([data-run="${escaped}"], [data-queued="${escaped}"])`)
     ?? document.querySelector<HTMLElement>(`.review-rail [data-run="${escaped}"]`);
   if (!run) return;
   // In the edits rail, a revision inside a folded Working section lights that section's header instead.
@@ -51,7 +52,7 @@ export function showRequestInChat(runId: string) {
  * "Scarlet is editing". A press brings that request into the middle of the chat and lights it for a moment;
  * with several at work, each press goes on to the next.
  */
-export function TimelineWorking({ tasks, rootOf = task => task.resumeRootId ?? task.id }: { tasks: readonly Task[];
+export function TimelineWorking({ tasks, rootOf = task => task.resumeRootId ?? task.id, onShow }: { tasks: readonly Task[]; onShow?(runId: string): void;
   /** The request an attempt belongs to, by its first attempt (`requestRoots`): the chat names a request's block for it. */
   rootOf?(task: Task): string;
 }) {
@@ -61,7 +62,11 @@ export function TimelineWorking({ tasks, rootOf = task => task.resumeRootId ?? t
     const task = tasks[next.current % tasks.length]!;
     next.current += 1;
     // After a pause, a restart or a retry Scarlet works under a later attempt, and the block keeps its first one's name.
-    showRequestInChat(rootOf(task));
+    const id = rootOf(task);
+    if (onShow) {
+      onShow(id);
+      requestAnimationFrame(() => showRequestInChat(id));
+    } else showRequestInChat(id);
   };
   return <button type="button" className="timeline-working" title="Show in the chat"
     aria-label="Scarlet is editing. Show in the chat" onClick={e => { blurOnPointerClick(e); show(); }}>

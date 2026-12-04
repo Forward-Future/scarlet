@@ -646,12 +646,19 @@ it("omits the removed dictation review and workspace layout settings", async () 
   expect(el.textContent).not.toContain("Classic workspace layout");
 });
 
-it("hides Alpha features in Advanced once every alpha feature has graduated", async () => {
+it("offers Edits and conversations in Advanced, off by default", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
   useUiStore.setState({ alphaFeatures: {} });
 
   await open("/settings#advanced");
-  expect(el.querySelector("#alpha")).toBeNull();
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Edits and conversations"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  await act(async () => { toggle.click(); });
+  expect(save).toHaveBeenCalledWith({ alphaFeatures: { unifiedReview: true } });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await act(async () => { toggle.click(); });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: false } });
   expect(el.querySelector('[role="switch"][aria-label="Expanded transitions & packs"]')).toBeNull();
   expect(el.querySelector('[role="switch"][aria-label="Video versions"]')).toBeNull();
 });

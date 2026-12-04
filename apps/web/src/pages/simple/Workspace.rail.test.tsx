@@ -49,7 +49,7 @@ describe("the workspace and its column of edits", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders the chat, the column of edits and the player side by side", async () => {
+  function setupReview() {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const asking = Task.parse({
@@ -97,6 +97,127 @@ describe("the workspace and its column of edits", () => {
       ],
     });
 
+    return { db, data };
+  }
+
+  it("keeps one conversation in review until Done, restores drafts, and reopens it for a new answer", async () => {
+    const { db, data } = setupReview();
+    const oldHosts = useHostsStore.getState();
+    const question = "What is inference?";
+    const first = Task.parse({ id: "question", projectId: PRJ, kind: "edit", agent: "claude", instruction: question,
+      createdBy: { type: "human", name: "Editor" }, state: "done", summary: "Using a trained model.",
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z" });
+    const next = Task.parse({ ...first, id: "follow", instruction: "Give me an example.", context: { threadId: first.id },
+      state: "running", summary: null, createdAt: "2026-11-24T10:02:00.000Z", finishedAt: undefined });
+    const tasks = [first];
+    const update = () => useProjectStore.setState({ current: { ...data, tasks: [...tasks], changes: [], notes: [] } });
+    const create = vi.fn(async () => { tasks.push(next); update(); return next; });
+    const click = async (selector: string) => {
+      const button = container.querySelector<HTMLButtonElement>(selector);
+      expect(button, selector).toBeTruthy();
+      await act(async () => { button!.click(); });
+    };
+    const review = ".review-rail-list .conversation-row";
+    const panel = () => container.querySelector<HTMLElement>("#conversation-panel")!;
+    const type = async (text: string) => { await act(async () => useUiStore.getState().setAgentDraft(text)); };
+    const toggle = async (unifiedReview: boolean) => {
+      await act(async () => useUiStore.getState().setAlphaFeatures({ unifiedReview }));
+    };
+    try {
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ createTask: create as never });
+      update();
+      await toggle(true);
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      expect(panel().hidden).toBe(true);
+      expect(container.querySelector(review)?.textContent).toBe(question + "New answer");
+      await type("An unfinished new request");
+      await click(review);
+      expect(panel().hidden).toBe(false);
+      expect(panel().textContent).toContain(first.summary);
+      expect(container.querySelector(review)?.textContent).toBe(question);
+      expect(container.querySelectorAll(".composer-input textarea").length).toBe(1);
+      await type(next.instruction);
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+      expect(panel().hidden).toBe(true);
+      expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
+      await click(review);
+      expect(useUiStore.getState().agentDraft).toBe(next.instruction);
+      await click('[title="Move this conversation to Done"]');
+      expect(container.querySelector(review)).toBeNull();
+      await toggle(false);
+      expect(panel()).toBeNull();
+      expect(container.querySelector("#simple-chat .simple-chat")?.textContent).toContain(first.summary);
+      await toggle(true);
+      expect(container.querySelector(review)).toBeNull();
+      await click(".review-rail-foot .review-sec:last-of-type");
+      await click(".review-sec-body[aria-label=Done] .conversation-row");
+      await click("#conversation-panel .composer-send");
+      expect(create).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+        instruction: next.instruction, context: expect.objectContaining({ threadId: first.id }),
+      }));
+      expect(panel().hidden).toBe(false);
+      expect(container.querySelectorAll(".conversation-row")).toHaveLength(0);
+      expect(container.querySelector(".review-sec-body[aria-label=Working]")?.textContent).toContain(question);
+      await click('[aria-label="Close conversation"]');
+      tasks[1] = { ...next, state: "done", summary: "Predicting the next word.", finishedAt: "2026-11-24T10:03:00.000Z" };
+      await act(async () => update());
+      expect(container.querySelectorAll(".conversation-row")).toHaveLength(1);
+      expect(container.querySelector(review)?.textContent).toBe(question + "New answer");
+      expect(panel().hidden).toBe(true);
+      expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
+      await click(review);
+      expect(panel().textContent).toContain(first.summary);
+      expect(panel().textContent).toContain(tasks[1].summary);
+      expect(container.querySelector(review)?.textContent).toBe(question);
+    } finally {
+      useHostsStore.setState(oldHosts, true);
+    }
+  });
+
+  it("keeps the open edit and its draft separate from the conversation and a new question", async () => {
+    const { data } = setupReview();
+    const question = Task.parse({ id: "question", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "What is inference?", createdBy: { type: "human", name: "Editor" }, state: "done",
+      summary: "Using a trained model.", createdAt: "2026-11-24T10:00:00.000Z" });
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: data.project.head!,
+      edits: id === change.id ? [{ changeId: change.id, spot: 0, label: "Opening", range: { start: 1, end: 3 }, previous: [], check: "Check the cut." }] : [],
+    }));
+    useProjectStore.setState({ current: { ...data, changes: [change], tasks: [question], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const click = async (selector: string) => {
+      const button = container.querySelector<HTMLButtonElement>(selector);
+      expect(button, selector).toBeTruthy();
+      await act(async () => { button!.click(); });
+    };
+    await click(".review-rail-list button.simple-edit");
+    expect(container.querySelector(".edit-card")).toBeTruthy();
+    await act(async () => useUiStore.getState().setAgentDraft("Shorten this cut"));
+    const target = useUiStore.getState().agentContext;
+    expect(target).toHaveProperty("changeId");
+    await click(".conversation-row");
+    expect(useUiStore.getState().agentDraft).toBe("");
+    expect(useUiStore.getState().agentContext).toBeNull();
+    expect(container.querySelector(".edit-card")).toBeTruthy();
+    await act(async () => useUiStore.getState().setAgentDraft("Can you give an example?"));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(container.querySelector(".edit-card")).toBeTruthy();
+    expect(useUiStore.getState().agentDraft).toBe("Shorten this cut");
+    expect(useUiStore.getState().agentContext).toEqual(target);
+    await click(".composer-aim-clear");
+    expect(useUiStore.getState().agentDraft).toBe("");
+    expect(container.querySelector(".edit-card")).toBeTruthy();
+    await click(".review-rail-list button.simple-edit");
+    expect(useUiStore.getState().agentDraft).toBe("Shorten this cut");
+    await click(".conversation-row");
+    expect(useUiStore.getState().agentDraft).toBe("Can you give an example?");
+  });
+
+  it("renders the chat, the column of edits and the player side by side", async () => {
+    setupReview();
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 

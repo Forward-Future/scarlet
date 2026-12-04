@@ -1,3 +1,4 @@
+import { ConversationButton, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -71,8 +72,9 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort, selected, spotlightRows, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
+export function ReviewRail({ conversations, projectId, store, open, onOpen, lowSort, onLowSort, selected, spotlightRows, quietWorking = false, onDoneLow, onStopWorking, onHover, compact = false, reserve = 0, hidden = false }: {
   projectId: string;
+  conversations?: ConversationList;
   store: RailStore;
   open: { working: boolean; done: boolean; low?: boolean };
   onOpen(section: "working" | "done" | "low", open: boolean): void;
@@ -114,11 +116,35 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
   const [tip, setTip] = useState<RowTooltip | null>(null);
   const [tipLeft, setTipLeft] = useState<number | null>(null);
   const view = store.view();
-  const { need, optional, pastHour, display } = view;
+  const { optional, pastHour, display } = view;
   const sections = display.sections;
   const working = display.working;
-  const done = display.done;
-  const hasYouRows = sections.you.length > 0;
+  const questions = (section: "you" | "done") => conversations?.rows
+    .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
+    .map(r => <ConversationButton key={r.thread.id} thread={r.thread} status={r.status}
+      selected={conversations.selected} open={conversations.open} />) ?? [];
+  const reviewQuestions = questions("you"), doneQuestions = questions("done");
+  // WebKit does not anchor scroll position when a new answer arrives above
+  // the edit being read. Compensate only when the first edit was scrolled past.
+  const combined = !!conversations;
+  const previousTop = useRef<{ offset: number; count: number }>(undefined);
+  useLayoutEffect(() => {
+    const scroll = host.current?.querySelector<HTMLElement>(".review-rail-scroll");
+    const first = scroll?.querySelector<HTMLElement>(".review-rail-list > .simple-edits");
+    const was = previousTop.current;
+    if (!combined || !scroll || !first) {
+      previousTop.current = undefined;
+      return;
+    }
+    const offset = first.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+    if (was && was.count !== reviewQuestions.length && scroll.scrollTop > 0 && scroll.scrollTop >= was.offset) {
+      scroll.scrollTop += offset - was.offset;
+    }
+    previousTop.current = { offset, count: reviewQuestions.length };
+  }, [combined, reviewQuestions.length, sections.you.length, hidden]);
+  const need = view.need + reviewQuestions.length;
+  const done = display.done + doneQuestions.length;
+  const hasYouRows = sections.you.length > 0 || reviewQuestions.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
   const hasMultipleLowRequests = new Set(sections.low.map(r => r.latestThreadOrder)).size > 1;
   const showSortToggle = showConfident && (hasMultipleLowRequests || activeLowSort === "request");
@@ -346,6 +372,16 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
+        const request = conversations && key === "working" && !row.open && row.workingRunId
+          ? conversations.threadForRun(row.workingRunId) : undefined;
+        const current = conversations?.selected ? request?.id === conversations.selected : row.on;
+        const picture = conversations && (key === "you" || key === "working") && !row.placeLabel
+          ? conversations.thumbnail(row.displayAt) : undefined;
+        const poster = conversations && (key === "you" || key === "working") &&
+          <span className="review-poster" aria-hidden="true">
+            <Icon name={request && request.tasks.length > 1 ? "chat" : "film"} size={19} />
+            {picture && <img key={picture} src={picture} loading="lazy" alt="" onError={e => { e.currentTarget.hidden = true; }} />}
+          </span>;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <Fragment key={row.key}>
@@ -357,8 +393,8 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
             data-paused={workingState === "pending" && paused ? "" : undefined}
             data-spotlight={spotlight}>
           <button type="button"
-            className={["simple-edit", row.on && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
-            aria-current={row.on || undefined}
+            className={["simple-edit", poster && "with-poster", current && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
+            aria-current={current || undefined}
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
             disabled={!row.open && !row.showInChat}
@@ -368,24 +404,28 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
             aria-label={ariaLabel}
             onClick={letGo(() => {
               const fresh = freshRow(row.key);
+              if (request) return conversations?.open(request.id);
+              if (fresh?.open) conversations?.close();
               if (!fresh?.open) return fresh?.showInChat?.();
               if (row.section === "working") setPressedInWorking(row.key);
               fresh.open();
             })}
             onPointerEnter={() => onHover?.(row.mark, row.hover)}
             onPointerLeave={() => onHover?.()}>
-            {lead}
+            {poster || lead}
             <span className="simple-pass-label">
               {(row.rejected || row.skipped) && <RejectedMark />}
               {row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
               {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
-              <span className="simple-pass-words simple-edit-words">{row.label}</span>
+              <span className="simple-pass-words simple-edit-words">{request?.title ?? row.label}
+                {poster && !request && <small className="review-poster-time">{rowTime}</small>}
+              </span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
               {moment && <span className="simple-pass-more" aria-expanded={moment.unfolded} title={moment.unfolded ? "Hide its edits" : "Show its edits"}
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
-            {!statusWord && value && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+            {!statusWord && value && (!poster || row.decided) && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
             </span>}
@@ -396,6 +436,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
             </span>}
+            {poster && <Icon name="chevron" size={12} />}
           </button>
           {canStopRow && <span className="simple-row-stop"
             onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
@@ -415,7 +456,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
               aria-label={`Unkeep ${row.label}`} title={unkeepTip}
               onClick={letGo(() => { const fresh = freshRow(row.key); if (fresh) unkeepRow(fresh); })}>Unkeep</button>
           </span>}
-          <AimRow on={row.on}>{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
+          <AimRow on={row.on}>{poster}{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
           {row.nests.map(nest => nest.node)}
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
             {moment.subRows.map(m => <li key={m.key} className={m.unkeep ? "has-unkeep" : undefined} data-working={m.busy && !m.asks ? "busy" : undefined}>
@@ -470,13 +511,14 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
           title="Stop all edits in progress and waiting"
           onClick={letGo(() => onStopWorking!(display.workingTaskIds, false))}>Stop all</button>
       </div> : toggle}
-      <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{renderSectionList(key)}</div>
+      <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{key === "done" && doneQuestions}{renderSectionList(key)}</div>
     </>;
   };
 
-  return <ChatRail compact={compact} railRef={host} id="simple-review-rail" className="review-rail" label="Edit lists"
-    side="left" resizes="edits" storageKey="scarlet.simpleReviewWidth" initialWidth={sideRailWidth}
-    minWidth={REVIEW_RAIL_MIN} beside="simple-chat" reserve={reserve} hidden={hidden}>
+  const contents = <>
+    {conversations && <header className="conversation-heading"><h2>Edits</h2>
+      <button type="button" onClick={conversations.history}><Icon name="history" size={14} />History</button>
+    </header>}
     <header className="review-rail-head" data-tauri-drag-region="deep">
       <h2>
         <span>Needs review</span>
@@ -491,6 +533,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
     </header>
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">
+        {reviewQuestions}
         {renderSectionList("you")}
         {showConfident && <div className={[
           "review-tier-sep",
@@ -518,5 +561,11 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
       {tip.meta && <span className="review-rail-tip-meta">{tip.meta}</span>}
       {tip.detail && <span className="review-rail-tip-detail">{tip.detail}</span>}
     </div>}
+  </>;
+  if (conversations) return <aside ref={host} id="simple-review-rail" className="review-rail" aria-label="Edit lists" hidden={hidden}>{contents}</aside>;
+  return <ChatRail compact={compact} railRef={host} id="simple-review-rail" className="review-rail" label="Edit lists"
+    side="left" resizes="edits" storageKey="scarlet.simpleReviewWidth" initialWidth={sideRailWidth}
+    minWidth={REVIEW_RAIL_MIN} beside="simple-chat" reserve={reserve} hidden={hidden}>
+    {contents}
   </ChatRail>;
 }
