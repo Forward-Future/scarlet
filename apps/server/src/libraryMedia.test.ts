@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -41,7 +41,7 @@ it("lists every project's own files with their size, and leaves out what Scarlet
   expect(projects.map((p: { id: string }) => p.id).sort()).toEqual([empty, interview].sort());
   const files = projects.find((p: { id: string }) => p.id === interview).files;
   expect(files.map((f: { name: string }) => f.name)).toEqual(["A-cam.mov", "Gone.wav"]);
-  expect(files[0]).toMatchObject({ kind: "video", duration: 12, size: 5, storage: "library", file: join(ctx.paths.media(interview), "med_a.mov") });
+  expect(files[0]).toMatchObject({ kind: "video", duration: 12, size: 5, storage: "library", file: realpathSync.native(join(ctx.paths.media(interview), "med_a.mov")) });
   expect(files[0].missing).toBeUndefined();
   expect(files[1]).toMatchObject({ missing: true });
   expect(files[1].size).toBeUndefined();
