@@ -73,7 +73,7 @@ describe("the workspace and its column of edits", () => {
       changes: db.changes,
       notes: db.notes,
       renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), asking],
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), asking],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -373,7 +373,7 @@ describe("the workspace and its column of edits", () => {
       changes: db.changes,
       notes: db.notes,
       renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user"),
+      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -1182,7 +1182,7 @@ describe("the workspace and its column of edits", () => {
       changes: db.changes,
       notes: db.notes,
       renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), workingTask],
+      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), workingTask],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -1248,7 +1248,7 @@ describe("the workspace and its column of edits", () => {
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
     const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
       .find(t => t.changes.some(c => c.id === change.id))!.id;
-    const baseTasks = db.tasks.filter(t => t.state !== "waiting_for_user");
+    const baseTasks = db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running");
     let data: ProjectData = {
       id: PRJ,
       project: { ...project, editingPaused: false },
@@ -3018,7 +3018,8 @@ describe("the workspace and its column of edits", () => {
       };
       await act(async () => { useProjectStore.setState({ current: data }); });
       await act(async () => {});
-      expect(workingBody.hidden).toBe(true);
+      // Only the request about the whole video is left there.
+      expect([...workingBody.querySelectorAll("button.simple-edit .edit-row-time")].map(t => t.textContent)).toEqual(["All"]);
       expect(container.querySelector(".simple-timeline-band")).toBeNull();
     } finally {
       useHostsStore.setState(prevHosts, true);

@@ -100,7 +100,10 @@ describe("the × on a queued request", () => {
     expect(draft()).toBe("");
 
     // Working auto-opens for the card actions and lets the editor remove each without touching the draft.
-    const workingRows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+    // The typed request is there too, first, as it is about the whole video.
+    const working = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+    expect(working[0]!.textContent).toContain("AllLower the music.");
+    const workingRows = working.slice(1);
     expect(workingRows.map(li => li.querySelector(".simple-edit-words")?.textContent)).toEqual(["B-roll of the launch", "Opening title"]);
     await act(async () => workingRows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
     await act(async () => {});
@@ -117,5 +120,52 @@ describe("the × on a queued request", () => {
     await act(async () => {});
     expect(cancelTask).toHaveBeenLastCalledWith("task_typed", true);
     expect(draft()).toBe("Lower the music.");
+  });
+
+  it("lists every request in Working: the whole-video one at work, the ones waiting behind it in order, and one that has saved and carries on", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const request = (id: string, state: "running" | "queued", minute: number, words: string, context = {}, changeIds: string[] = []) => Task.parse({
+      id, projectId: PRJ, kind: "edit", agent: "claude", instruction: words, state, createdBy: { type: "human", name: "Editor" },
+      changeIds, createdAt: `2026-12-03T10:0${minute}:00.000Z`, context: { message: words, ...context },
+    });
+    const data: ProjectData = {
+      id: PRJ, project: { ...project, editingPaused: false }, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], renders: db.renders,
+      tasks: [
+        request("task_second", "queued", 3, "1:27 make the screenshots bigger everywhere"),
+        request("task_first", "queued", 2, "Make the slide-outs smoother"),
+        request("task_all", "running", 1, "Add scrolling text to every graphic"),
+        request("task_saved", "running", 4, "Cut this", { time: 6, version: project.head! }, ["chg_gone"]),
+      ],
+      taskEvents: {}, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] ol > li > button')];
+    expect([...container.querySelectorAll(".review-sec")].map(b => b.textContent)).toContain("Working4");
+    expect(rows().map(r => [r.querySelector(".edit-row-time")?.textContent, r.querySelector(".simple-edit-words")?.textContent])).toEqual([
+      ["All", "Add scrolling text to every graphic"],
+      ["All", "Make the slide-outs smoother"],
+      ["All", "1:27 make the screenshots bigger everywhere"],
+      ["0:06", "Cut this"],
+    ]);
+    expect(rows().map(r => r.querySelector(".simple-edit-check")?.textContent)).toEqual(["Working…", "Up next", "Queued", "Working…"]);
+    // A press shows the request in the chat: its block while Scarlet is on it, its bubble while it waits.
+    await act(async () => rows()[0]!.click());
+    expect(container.querySelector('#simple-chat [data-run="task_all"]')?.matches("[data-flash], :has([data-flash])")).toBe(true);
+    await act(async () => rows()[1]!.click());
+    expect(container.querySelector('#simple-chat [data-queued="task_first"]')?.hasAttribute("data-flash")).toBe(true);
   });
 });

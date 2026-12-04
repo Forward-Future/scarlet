@@ -76,7 +76,7 @@ import { REVIEW_RAIL_MIN, ReviewRail, sideRailWidth } from "./ReviewRail";
 import { RailStore, ReviewRailContext, type RailRow, type RailSection, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
 import { runNow } from "../../lib/runNow";
 import { useHandedOffModel } from "../../lib/workingModel";
-import { TimelineWorking } from "../../components/review/TimelineWorking";
+import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
 import { Turn } from "./Turn";
 import { ChatSlotContext, ChatSlotStore } from "./chatSlots";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./RevisionTargetHeader";
@@ -108,6 +108,9 @@ function pendingSpotLabel(task: Task): string {
   if (!stripped) return raw || "New edit";
   return `${stripped.charAt(0).toUpperCase()}${stripped.slice(1)}`;
 }
+/** Said where a row's time goes, for a request with no one time in the video, and in full on hover. */
+const requestPlace = ({ context }: Task) => context.mediaId || context.markedRange?.mediaId
+  ? { label: "File", full: "Raw file" } : { label: "All", full: "Whole video" };
 /** How long a request nothing holds back reads "Starting…" before it says it waits for an agent to be free. */
 export const STARTING_MS = 15_000;
 /** Why a request waits for the one it starts after, said after its name ("Starts after 2:44, which …"). */
@@ -3046,20 +3049,35 @@ export function Workspace() {
     setSelectedPendingSpot(cur => ({ taskId, keepView: false, openCount: (cur?.openCount ?? 0) + 1 }));
     player.seek(range.start, true);
   };
+  // Every other request of the editor's that is queued or running is listed there too, for as long as it runs: one about
+  // the whole video, or one that has saved and carries on (the editor asked on 2026-12-03, when Working said 0 while
+  // Scarlet worked through every graphic and two requests waited on it). A request about one cut or edit has that row.
+  const otherWork = useMemo(() => {
+    const listed = new Set(pendingSpotTasks.map(({ task }) => task.id));
+    const turn = new Map(queued.map((task, i) => [task.id, i]));
+    const place = (task: Task) => task.state === "queued" ? turn.get(task.id) ?? queued.length : -1;
+    return requestTasks.filter(task => isProjectEditTask(task) && task.createdBy.type === "human" && !listed.has(task.id)
+      && (task.state === "queued" || task.state === "claimed" || task.state === "running")
+      && task.context.editIndex === undefined && task.context.cutIndex === undefined)
+      .sort((a, b) => place(a) - place(b));
+  }, [requestTasks, pendingSpotTasks, queued]);
   useLayoutEffect(() => {
-    if (!pendingSpotTasks.length) {
+    if (!pendingSpotTasks.length && !otherWork.length) {
       rail.report("__pending_spots__");
       return;
     }
-    const rows: RailRow[] = pendingSpotTasks.map(({ task, original, range }) => {
-      const display = range ?? original;
+    const work: { task: Task; original?: TimeRange; range?: TimeRange }[] = [...pendingSpotTasks, ...otherWork.map(task => ({ task, original: taskSpotRange(task) }))];
+    const rows: RailRow[] = work.map(({ task, original, range }) => {
+      const display = range ?? original ?? { start: 0, end: 0 };
+      const noTime = original ? undefined : requestPlace(task);
       const busy = isWorking(task.state);
       const held = busy ? undefined : queueStatus(task);
       const status = busy
         ? (handedOffAt(task) ?? "Working…")
         : editingPaused ? undefined : held?.word ?? (nextQueuedId === task.id ? "Up next" : "Queued");
       const fullText = requestText(task).trim();
-      const label = pendingSpotLabel(task);
+      // A time the editor wrote stays in the words of a row that doesn't lead with one.
+      const label = noTime && fullText ? `${fullText.charAt(0).toUpperCase()}${fullText.slice(1)}` : pendingSpotLabel(task);
       const events = busy ? taskEvents?.[task.id] : undefined;
       const liveStep = events?.length ? runNow(events) : undefined;
       return {
@@ -3068,6 +3086,7 @@ export function Workspace() {
         threadOrder: ordered.length + 1,
         at: display.start,
         displayAt: display.start,
+        ...(noTime && { placeLabel: noTime.label }),
         mark: range?.start,
         place: "working",
         label,
@@ -3093,11 +3112,12 @@ export function Workspace() {
         on: activePendingSpot?.task.id === task.id,
         version: 0,
         tipText: fullText || label,
-        tipMeta: display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start),
+        tipMeta: noTime?.full ?? (display.end > display.start ? `${preciseRange(display.start, display.end)} · ${lengthLabel(display.end - display.start)}` : clockLabel(display.start)),
         tipDetail: liveStep ?? (held && held.line !== held.word ? held.line : undefined),
         logControl: "open-edit",
         logLabel: "Working edit",
         open: range ? () => openPendingSpotRef.current(task.id, range) : undefined,
+        showInChat: () => showRequestInChat(rootOf(task)),
         members: [],
         hadCheck: false,
         nests: [],
@@ -3109,7 +3129,7 @@ export function Workspace() {
       rows,
       listLoaded: true,
     });
-  }, [rail, pendingSpotTasks, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, taskEvents, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rail, pendingSpotTasks, otherWork, editingPaused, nextQueuedId, queueStatusKey, handedOffAt, taskEvents, ordered.length, rootOf, activePendingSpot?.task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => rail.report("__pending_spots__"), [rail]);
   // Exporting is the next step once the video has edits and nothing waits: no question, no pass, no flagged edit the
   // editor hasn't decided, and no request Scarlet is on or has waiting its turn. The header's Export is white until

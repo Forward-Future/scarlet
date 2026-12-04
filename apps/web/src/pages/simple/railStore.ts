@@ -63,6 +63,8 @@ export interface RailRow {
   at: number;
   /** Displayed clock timestamp (e.g. reviewRange.start while flagged and waiting, else `at`). */
   displayAt: number;
+  /** Said where the time goes, for a request with no one time in the video ("All"). */
+  placeLabel?: string;
   /** Where its marker lights on the timeline while hovering. */
   mark?: number;
   hover?: HoveredReviewRow;
@@ -127,6 +129,8 @@ export interface RailRow {
   logControl: "open-pass-item" | "open-edit";
   logLabel: string;
   open?: () => void;
+  /** Shows the row's request in the chat, for a row with no edit to open. ↑ and ↓ don't stop on it. */
+  showInChat?: () => void;
   /** Every applied edit this row represents, used for Keep, Unkeep, and Keep all. */
   members: readonly RailEditMember[];
   /** Custom unkeep handler for waiting pass calls. */
@@ -709,7 +713,7 @@ export function buildUnifiedRail(
 
 function rowSignature(row: RailRow): string {
   return JSON.stringify([
-    row.key, row.threadOrder, row.requestLabel ?? null, row.at, row.displayAt, row.mark ?? null, row.place,
+    row.key, row.threadOrder, row.requestLabel ?? null, row.at, row.displayAt, row.placeLabel ?? null, row.mark ?? null, row.place,
     row.label, row.rawLabel ?? null, row.editKind ?? null,
     row.stretch ? [row.stretch.start, row.stretch.end] : null,
     row.clipIds ?? null, row.overlayClipIds ?? null, row.brollSectionId ?? null,
@@ -720,7 +724,7 @@ function rowSignature(row: RailRow): string {
     row.decided, row.rejected, row.skipped, row.countsAsNeed, row.hasNeedNest,
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,
     row.spent ?? null, row.tipText ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
-    row.logControl, row.logLabel, !!row.open, !!row.unkeepCall, row.unkeepTip ?? null, !!row.hadCheck,
+    row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.unkeepCall, row.unkeepTip ?? null, !!row.hadCheck,
     row.callIndex ?? null,
     row.members.map(m => [m.threadId, editKey(m.edit), m.canUnkeep]),
     row.nests.map(n => [n.key, !!n.needs, n.version ?? ""]),

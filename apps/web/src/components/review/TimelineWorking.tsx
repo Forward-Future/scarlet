@@ -6,10 +6,14 @@ import { StepMark } from "./RunBundle";
 const FLASH_MS = 1200;
 const flashTimers = new WeakMap<HTMLElement, number>();
 
-/** The chat or edits-rail row for a request at work: its own line of what it is doing, not one of a request drawn inside it. */
+/**
+ * The chat or edits-rail row for a request: its own line of what it is doing, not one of a request drawn inside it, or
+ * its bubble while it waits its turn.
+ */
 function chatRowOf(taskId: string): { scroll: HTMLElement; flash: HTMLElement } | undefined {
   const escaped = CSS.escape(taskId);
-  const run = document.querySelector<HTMLElement>(`#simple-chat [data-run="${escaped}"], .review-rail [data-run="${escaped}"]`);
+  const run = document.querySelector<HTMLElement>(`#simple-chat :is([data-run="${escaped}"], [data-queued="${escaped}"])`)
+    ?? document.querySelector<HTMLElement>(`.review-rail [data-run="${escaped}"]`);
   if (!run) return;
   // In the edits rail, a revision inside a folded Working section lights that section's header instead.
   const foldedSection = run.closest<HTMLElement>(".review-sec-body[hidden]");
@@ -23,6 +27,23 @@ function chatRowOf(taskId: string): { scroll: HTMLElement; flash: HTMLElement } 
   const now = [...run.querySelectorAll<HTMLElement>(".req-now")].find(row => row.closest("[data-run]") === run);
   // A request under a cut's or an edit's row is small enough to light whole; a request's block lights its working line.
   return { scroll: now ?? run, flash: run.classList.contains("subunit") ? run : now ?? run };
+}
+
+/** Bring a request into the middle of the chat and light it for a moment. `runId` is its first attempt's. */
+export function showRequestInChat(runId: string) {
+  const row = chatRowOf(runId);
+  if (!row) return;
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  row.scroll.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
+  const prev = flashTimers.get(row.flash);
+  if (prev !== undefined) window.clearTimeout(prev);
+  row.flash.removeAttribute("data-flash");
+  void row.flash.offsetWidth;
+  row.flash.setAttribute("data-flash", "");
+  flashTimers.set(row.flash, window.setTimeout(() => {
+    row.flash.removeAttribute("data-flash");
+    flashTimers.delete(row.flash);
+  }, FLASH_MS));
 }
 
 /**
@@ -40,19 +61,7 @@ export function TimelineWorking({ tasks, rootOf = task => task.resumeRootId ?? t
     const task = tasks[next.current % tasks.length]!;
     next.current += 1;
     // After a pause, a restart or a retry Scarlet works under a later attempt, and the block keeps its first one's name.
-    const row = chatRowOf(rootOf(task));
-    if (!row) return;
-    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    row.scroll.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
-    const prev = flashTimers.get(row.flash);
-    if (prev !== undefined) window.clearTimeout(prev);
-    row.flash.removeAttribute("data-flash");
-    void row.flash.offsetWidth;
-    row.flash.setAttribute("data-flash", "");
-    flashTimers.set(row.flash, window.setTimeout(() => {
-      row.flash.removeAttribute("data-flash");
-      flashTimers.delete(row.flash);
-    }, FLASH_MS));
+    showRequestInChat(rootOf(task));
   };
   return <button type="button" className="timeline-working" title="Show in the chat"
     aria-label="Scarlet is editing. Show in the chat" onClick={e => { blurOnPointerClick(e); show(); }}>
