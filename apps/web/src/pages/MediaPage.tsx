@@ -428,7 +428,7 @@ export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, on
           <ImportProgress localImport={localImport} />
         </div>
       )}
-      {sends.map(send => <div key={send.id} className="card mb-3 px-3 py-2.5"><SendProgress send={send} /></div>)}
+      {sends.map(send => <div key={send.id} className="card mb-3 px-3 py-2.5"><SendProgress send={send} detailed /></div>)}
       <InlineError>{processing.error || pickerError || cacheError || relinkError}</InlineError>
       <UploadList items={items} onDismiss={dismiss} />
       {media.length === 0 ? (

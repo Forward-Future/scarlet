@@ -13,7 +13,8 @@ import { LINK_PORT } from "./transport.js";
 
 /** Another computer running Scarlet in the editor's Tailscale account, as scarlet-net reports it. */
 export const NetPeer = z.object({ id: z.string().min(1), name: z.string(), ips: z.array(z.string()), online: z.boolean(),
-  lastSeen: z.string().optional(), os: z.string().optional() });
+  lastSeen: z.string().optional(), os: z.string().optional(),
+  route: z.enum(["local", "direct", "relay"]).optional().catch(undefined), relay: z.string().optional() });
 export type NetPeer = z.infer<typeof NetPeer>;
 export const NetStatus = z.object({ state: z.string(), authURL: z.string().optional(), account: z.string().optional(),
   self: NetPeer.optional(), peers: z.array(NetPeer) });

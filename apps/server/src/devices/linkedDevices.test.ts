@@ -35,7 +35,7 @@ class Account {
 }
 class Computer implements LinkNet {
   static count=0;
-  node:string; ip:string; signedIn=false; asked=false; online=true; stopped=false;
+  node:string; ip:string; signedIn=false; asked=false; online=true; stopped=false; route?: "local" | "direct" | "relay"; relay?: string;
   private proxies=new Map<string,Promise<number>>();
   private servers:Server[]=[];
   constructor(private account:Account, readonly user:string, readonly options:NetOptions) {
@@ -47,7 +47,7 @@ class Computer implements LinkNet {
     if (this.stopped) throw new Error("stopped");
     if (!this.signedIn) return {state:"NeedsLogin",peers:[],...(this.asked&&{authURL:"https://login.example/a/"+this.node})};
     const peers=[...this.account.computers.values()].filter(c=>c!==this&&c.user===this.user&&c.signedIn&&c.options.hostname.startsWith("scarlet-"))
-      .map(c=>({id:c.node,name:c.options.hostname,ips:[c.ip],online:c.online&&!c.stopped}));
+      .map(c=>({id:c.node,name:c.options.hostname,ips:[c.ip],online:c.online&&!c.stopped,...(c.route&&{route:c.route}),...(c.relay&&{relay:c.relay})}));
     return {state:"Running",account:this.user+"@example.com",self:{id:this.node,name:this.options.hostname,ips:[this.ip],online:true},peers};
   }
   async login() { this.asked=true; if (this.account.approve) this.signedIn=true; return this.status(); }
@@ -762,11 +762,28 @@ it("sends files to a project on another computer with progress, and pauses, resu
   const arrived = async () => (await studio.client.media(project.id)).media.map(m => m.name).sort();
   const partial = async () => (await readdir(studio.ctx.paths.media(project.id)).catch(() => [])).filter(n => n.endsWith(".part"));
 
+  // Advertise a relay route so FileSend exposes how the transfer is connected.
+  for (const c of account.computers.values()) if (c.options.hostname.includes("studio")) { c.route = "relay"; c.relay = "sfo"; }
+  await laptop.links.refresh();
+
   expect((await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [join(laptop.root, "gone.mp4")] })).status).toBe(400);
   const started = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
   const id = started.sends[0]!.id;
-  expect(started.sends[0]).toMatchObject({ projectId: project.id, destination: studio.links.id, state: "sending", name: "a.png", file: 1, files: 2 });
-  expect((await call("PUT", "/" + id, { paused: true })).sends[0]).toMatchObject({ state: "paused" });
+  expect(started.sends[0]).toMatchObject({
+    projectId: project.id, destination: studio.links.id, state: "sending", name: "a.png", file: 1, files: 2,
+    route: "relay", relay: "sfo",
+    items: [
+      { name: "a.png", state: "sending" },
+      { name: "b.png", sent: 0, state: "queued" },
+    ],
+  });
+  expect((await call("PUT", "/" + id, { paused: true })).sends[0]).toMatchObject({
+    state: "paused",
+    items: [
+      { name: "a.png", state: "paused" },
+      { name: "b.png", sent: 0, state: "queued" },
+    ],
+  });
   // What was already on its way settles, then nothing more leaves.
   await new Promise(r => setTimeout(r, 300));
   const held = (await call("GET")).sends[0]!;
@@ -774,6 +791,18 @@ it("sends files to a project on another computer with progress, and pauses, resu
   await new Promise(r => setTimeout(r, 300));
   expect((await call("GET")).sends[0]).toEqual(held);
   expect(await arrived()).toEqual([]);
+
+  // If no bytes have moved for >8s while actively sending, phase flips to stalled and stale rate is hidden.
+  const liveJob = laptop.links.sends["jobs"].get(id)!;
+  liveJob.paused = false;
+  liveJob.phase = "sending";
+  liveJob.rate = 5_000_000;
+  liveJob.lastChunkAt = Date.now() - 10_000;
+  const stalled = laptop.links.sends.list()[0]!;
+  expect(stalled.phase).toBe("stalled");
+  expect(stalled.rate).toBeUndefined();
+  liveJob.paused = true;
+  liveJob.rate = undefined;
 
   // Scarlet restarts while it is paused: the next engine has it, still paused, and it finishes from there.
   laptop.links.sends["jobs"].get(id)!.controller.abort();
@@ -793,9 +822,15 @@ it("sends files to a project on another computer with progress, and pauses, resu
   expect(await arrived()).toEqual(["a.png", "b.png"]);
   expect(laptop.ctx.db.prepare("SELECT 1 FROM linked_sends").all()).toEqual([]);
 
-  // The other computer out of reach: it waits instead of failing.
+  // The other computer out of reach: it waits instead of failing and reports the retry count.
   for (const c of account.computers.values()) if (c.options.hostname.includes("studio")) c.online = false;
   await laptop.links.refresh();
   await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
-  await vi.waitFor(async () => expect((await call("GET")).sends[0]).toMatchObject({ state: "waiting", sent: 0 }), { timeout: 5000 });
+  await vi.waitFor(async () => expect((await call("GET")).sends[0]).toMatchObject({
+    state: "waiting", sent: 0, retries: 1,
+    items: [
+      { name: "a.png", sent: 0, state: "waiting" },
+      { name: "b.png", sent: 0, state: "queued" },
+    ],
+  }), { timeout: 5000 });
 }, 60_000);

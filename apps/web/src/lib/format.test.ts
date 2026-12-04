@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, authorLabel, clock, clockRange, distinctClock, fmtBytes, initials, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, removedSeconds, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, authorLabel, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, removedSeconds, tokenBreakdown, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -173,4 +173,16 @@ it("rounds remaining export time honestly into plain human buckets", () => {
   expect(remainingTimeLabel(-5)).toBe("");
   expect(remainingTimeLabel(Number.NaN)).toBe("");
   expect(remainingTimeLabel(Number.POSITIVE_INFINITY)).toBe("");
+});
+
+it("formats transfer speeds cleanly and ignores non-positive or non-finite values", () => {
+  expect(fmtRate(0)).toBe("");
+  expect(fmtRate(-10)).toBe("");
+  expect(fmtRate(Number.NaN)).toBe("");
+  expect(fmtRate(Number.POSITIVE_INFINITY)).toBe("");
+  expect(fmtRate(0.2)).toBe("1 B/s");
+  expect(fmtRate(512.4)).toBe("512 B/s");
+  expect(fmtRate(512 * 1024)).toBe("512 KB/s");
+  expect(fmtRate(14.8 * 1024 ** 2)).toBe("14.8 MB/s");
+  expect(fmtRate(1.12 * 1024 ** 3)).toBe("1.12 GB/s");
 });

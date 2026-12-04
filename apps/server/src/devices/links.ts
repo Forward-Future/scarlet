@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { getRequestListener } from "@hono/node-server";
-import { ProjectSummary, type ComputerKind, type DeviceIdentity, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
+import { ProjectSummary, type ComputerKind, type DeviceIdentity, type FileSendRoute, type HandoffResponse, type DeviceProjects, type LinkedComputer, type LinkedDevicesView, type PeerConnectionStatus } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken, resolveToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -328,6 +328,15 @@ export class DeviceLinks {
       const status = this.peerStatus(r);
       return { ...peerIdentity(r), online: status === "online", status };
     });
+  }
+
+  /** How this computer is currently reaching a linked computer over the link, when known. */
+  peerRoute(id: string): { route: FileSendRoute; relay?: string } | undefined {
+    const row = this.row(id);
+    if (!row || this.last.state !== "Running") return undefined;
+    const peer = this.last.peers.find(p => p.id === row.node);
+    if (!peer?.route) return undefined;
+    return { route: peer.route, ...(peer.relay && { relay: peer.relay }) };
   }
 
   /** Every computer met, as Settings and the Projects list show it. */

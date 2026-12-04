@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netns"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tstest/integration"
@@ -204,6 +205,30 @@ func TestControlURLMustBeLoopback(t *testing.T) {
 	}
 	if _, err := Start(Config{Dir: t.TempDir(), Hostname: "scarlet-test", Token: strings.Repeat("t", 32), Forward: "127.0.0.1:1", ControlURL: "https://evil.example"}); err == nil {
 		t.Fatal("Start accepted non-loopback ControlURL")
+	}
+}
+
+func TestPeerRoute(t *testing.T) {
+	cases := []struct {
+		name      string
+		peer      *ipnstate.PeerStatus
+		wantRoute string
+		wantRelay string
+	}{
+		{"nil", nil, "", ""},
+		{"idle with home relay only", &ipnstate.PeerStatus{Relay: "sfo", Active: false}, "", ""},
+		{"private ipv4 lan", &ipnstate.PeerStatus{CurAddr: "192.168.1.42:41641", Relay: "sfo", Active: true}, "local", ""},
+		{"ipv4-mapped ipv6 lan", &ipnstate.PeerStatus{CurAddr: "[::ffff:10.0.0.8]:41641", Active: true}, "local", ""},
+		{"ipv6 ula lan", &ipnstate.PeerStatus{CurAddr: "[fd12:3456::1]:41641", Active: true}, "local", ""},
+		{"public ipv4 direct", &ipnstate.PeerStatus{CurAddr: "203.0.113.9:41641", Relay: "sfo", Active: true}, "direct", ""},
+		{"active derp relay", &ipnstate.PeerStatus{Relay: "sfo", Active: true}, "relay", "sfo"},
+		{"peer relay", &ipnstate.PeerStatus{PeerRelay: "198.51.100.2:41641:vni:1", Active: true}, "relay", ""},
+	}
+	for _, tc := range cases {
+		route, relay := peerRoute(tc.peer)
+		if route != tc.wantRoute || relay != tc.wantRelay {
+			t.Errorf("%s: got (%q, %q), want (%q, %q)", tc.name, route, relay, tc.wantRoute, tc.wantRelay)
+		}
 	}
 }
 
