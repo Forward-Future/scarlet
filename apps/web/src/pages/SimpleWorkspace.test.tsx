@@ -3154,9 +3154,11 @@ it("prepares waiting calls before the first click and skips a call the editor al
   await show();
   expect(call()).toBeNull();
   expect(listen).not.toHaveBeenCalled();
-  // The two waiting calls are prepared side by side.
-  const warmed = prepare.mock.calls.filter(([, version]) => version === data.timeline!.version).map(([, , positions]) => positions[0]);
-  expect(warmed.sort((a, b) => a! - b!)).toEqual([0, 9]);
+  // A call's Before asks for [lead-in, end, start]. Ordinary edits on this same
+  // timeline ask for section starts in ascending order.
+  const warmed = prepare.mock.calls.filter(([, version, times]) => version === data.timeline!.version && times[1]! > times[2]!)
+    .map(([, , positions]) => positions);
+  expect(warmed.sort((a, b) => a[0]! - b[0]!)).toEqual([[0, 3, 2], [9, 12, 11]]);
   await reviewCalls();
   expect(call().querySelector(".edit-card-count")?.textContent).toBe("Cut 0:02");
   const listens = listen.mock.calls.length;
@@ -5964,7 +5966,31 @@ it("plays an applied cut's After from the version the cut made, so the join soun
   expect(playhead()).toBe(11);
 });
 
-it("warms the edit ↑ goes back to as well as the next one", async () => {
+it("prepares the flagged passage and folded safe edits before a click, across requests", async () => {
+  const timeline = { ...data.timeline!, tracks: [
+    { ...makeTrack("video", "Video"), clips: [makeMediaClip(data.media.find(m => m.kind === "video")!.id, 0, 120, 0)] },
+  ] };
+  data = { ...data, timeline, renders: [], fullRenderKeys: undefined };
+  useProjectStore.setState({ current: data });
+  const changes = data.changes.filter(c => c.state === "approved");
+  const first = changes.find(c => c.id === "chg_approved_2")!;
+  const other = changes.find(c => threadWith(c.id).id !== threadWith(first.id).id)!;
+  const edit = (changeId: string, start: number) => ({ changeId, spot: 0, label: "Graphic", range: { start, end: start + 1 }, previous: [] });
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_, thread) => ({ version: timeline.version,
+    edits: thread === threadWith(first.id).id
+      ? [{ ...edit(first.id, 10), check: CHECK, reviewRange: { start: 70, end: 71 } }]
+      : thread === threadWith(other.id).id ? [edit(other.id, 30)] : [] }));
+  const play = vi.spyOn(player, "previewRange");
+  await showFolded();
+  const prepared = () => vi.mocked(api.preparePlayback).mock.calls
+    .filter(([, version]) => version === timeline.version).flatMap(([, , times]) => times);
+  await vi.waitFor(() => expect(prepared()).toEqual(expect.arrayContaining([68, 72, 28, 32])));
+  expect(prepared()).not.toContain(8);
+  expect(play).not.toHaveBeenCalled();
+  expect(editPanel()).toBeNull();
+});
+
+it("prepares every safe cut before opening the list and reuses the previous cut on ↑", async () => {
   const ranges = [{ start: 45.75, end: 46.25 }, { start: 60, end: 61 }, { start: 80, end: 82 }];
   const before = { ...data.timeline!, version: "v_before", tracks: [
     { ...makeTrack("video", "Video"), clips: [makeMediaClip(data.media.find(m => m.kind === "video")!.id, 0, 120, 0)] },
@@ -5983,12 +6009,14 @@ it("warms the edit ↑ goes back to as well as the next one", async () => {
   vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits });
   await event(d => ({ ...d, changes: d.changes.filter(c => c.id === "chg_approved_2"),
     tasks: d.tasks.filter(t => t.changeIds.includes("chg_approved_2")), notes: [] }));
-  await show();
+  await showFolded();
   const warmed = (at: number) => vi.mocked(api.preparePlayback).mock.calls.some(([, version, times]) => version === before.version && times.includes(at));
-  expect(warmed(60)).toBe(false);
-  // The last edit opens straight from the list. Keep would go round to the first: only ↑ goes to the second.
+  for (const range of ranges) expect(warmed(range.start)).toBe(true);
+  vi.mocked(api.preparePlayback).mockClear();
+  await showPart("Safe edits");
   await click(appliedRows()[2]!);
-  await vi.waitFor(() => expect(warmed(60)).toBe(true));
+  await press("ArrowUp");
+  expect(warmed(60)).toBe(false);
 });
 
 it("starts an applied cut's After once, on the player it stays on, and plays nothing on the working edit meanwhile", async () => {

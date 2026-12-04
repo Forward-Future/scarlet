@@ -9,6 +9,7 @@ import { besides, removedSince } from "../../lib/removedSince";
 import { rebaseCut } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
+import type { ReviewTarget } from "./reviewPlayback";
 import { singleCutDraft, type SingleCutDrafts } from "./useCutReview";
 
 type Version = Timeline | string;
@@ -215,16 +216,17 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
 /** Decisions prepared at once. The engine renders two files at a time. */
 const PREPARING_AT_ONCE = 2;
 
-function sameTarget(a: CutToPrepare, b: CutToPrepare) {
+function sameTarget(a: ReviewTarget, b: ReviewTarget) {
+  if ("times" in a || "times" in b) return a.key === b.key;
   return idOf(a.before) === idOf(b.before) && a.cut.start === b.cut.start && a.cut.end === b.cut.end &&
     (a.after && idOf(a.after.version)) === (b.after && idOf(b.after.version));
 }
 
 /** Prepare the next two decisions at a time. The open decoder takes priority when playback is waiting for media. */
-export function usePrepareReviewCuts(project: Project, settingsRevision: number | undefined, targets: CutToPrepare[],
+export function usePrepareReview(project: Project, settingsRevision: number | undefined, targets: ReviewTarget[],
   drafts: SingleCutDrafts, plans: Map<string, PreparedCut>, openCut?: { version: string; removed: TimeRange; key?: string }) {
   const context = useMemo(() => fullRenderContext(project) + "/" + (settingsRevision ?? 0), [project, settingsRevision]);
-  const queue = useMemo(() => targets.map(target => ({ target, key: JSON.stringify([target.key, idOf(target.before), target.after && idOf(target.after.version),
+  const queue = useMemo(() => targets.map(target => ({ target, key: "times" in target ? target.key : JSON.stringify([target.key, idOf(target.before), target.after && idOf(target.after.version),
     target.cut.start, target.cut.end, target.single, target.nearby]) })), [targets]);
   const order = useMemo(() => JSON.stringify(queue.map(entry => entry.key)), [queue]);
   const latest = useRef({ queue, openCut });
@@ -238,7 +240,7 @@ export function usePrepareReviewCuts(project: Project, settingsRevision: number 
     if (mediaPaused || IS_MOCK) return;
     let closed = false;
     let previousFirst: string | undefined;
-    const running = new Map<string, { target: CutToPrepare; controller: AbortController }>();
+    const running = new Map<string, { target: ReviewTarget; controller: AbortController }>();
     let handoff: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | undefined;
     const finishHandoff = () => {
       if (!handoff) return;
@@ -256,7 +258,7 @@ export function usePrepareReviewCuts(project: Project, settingsRevision: number 
       const { playing, playbackReady } = usePlayerStore.getState();
       const available = !document.hidden && (!playing || playbackReady);
       if (document.hidden) finishHandoff();
-      const upcoming = queue.find(entry => !openCut?.key || entry.target.key !== openCut.key);
+      const upcoming = queue.find(entry => !("times" in entry.target) && (!openCut?.key || entry.target.key !== openCut.key));
       const first = upcoming?.key;
       const firstCut = upcoming?.target.key;
       const plan = firstCut && plans.get(firstCut);
@@ -272,10 +274,13 @@ export function usePrepareReviewCuts(project: Project, settingsRevision: number 
       }
       for (const [key, { controller, target }] of running) {
         if (wanted.some(entry => entry.key === key)) continue;
+        // A cold Play can take ownership of these same sections. Leave them with the engine
+        // while the player connects. Its queue yields unrelated work to the viewer.
+        if ("times" in target && !available && !document.hidden && queue.some(entry => entry.key === key)) continue;
         running.delete(key);
         // The engine and source time map can disagree by a fraction of a frame on a moved call.
-        const sameCut = openCut?.key && target.key ? openCut.key === target.key : openCut && idOf(target.before) === openCut.version &&
-          target.cut.start === openCut.removed.start && target.cut.end === openCut.removed.end;
+        const sameCut = !("times" in target) && (openCut?.key && target.key ? openCut.key === target.key : openCut && idOf(target.before) === openCut.version &&
+          target.cut.start === openCut.removed.start && target.cut.end === openCut.removed.end);
         // Give the foreground stream time to acquire its own owner on an in-flight render.
         if (sameCut && !document.hidden && !queue.some(entry => entry.key === key)) {
           finishHandoff();
@@ -284,22 +289,26 @@ export function usePrepareReviewCuts(project: Project, settingsRevision: number 
       }
       for (const next of wanted) if (!running.has(next.key)) start(next);
     };
-    const start = ({ key, target }: { key: string; target: CutToPrepare }) => {
+    const start = ({ key, target }: { key: string; target: ReviewTarget }) => {
       const controller = new AbortController();
       running.set(key, { target, controller });
-      void prepareCut(id, fps, target, controller.signal, drafts, plan => {
+      const onPlan = (plan: PreparedCut) => {
         if (controller.signal.aborted || closed || (running.get(key)?.controller !== controller && handoff?.controller !== controller)) return;
         plans.set(plan.key, plan);
         // Preserve the first candidate while filling the rest of a long pass.
         if (plans.size > 8) {
-          const keep = new Set(latest.current.queue.slice(0, 7).map(entry => entry.target.key));
+          const keep = new Set(latest.current.queue.filter(entry => !("times" in entry.target)).slice(0, 7).map(entry => entry.target.key));
           keep.add(latest.current.openCut?.key);
           const lowest = [...plans.keys()].find(k => !keep.has(k));
           if (lowest) plans.delete(lowest);
         }
         if (latest.current.openCut?.key === plan.key) refreshOpen(n => n + 1);
-        else if (latest.current.queue.find(entry => entry.target.key !== latest.current.openCut?.key)?.key === key) setParked({ key, context, plan });
-      }, media).then(() => true, () => false).then(done => {
+        else if (latest.current.queue.find(entry => !("times" in entry.target) && entry.target.key !== latest.current.openCut?.key)?.key === key) setParked({ key, context, plan });
+      };
+      const work = "times" in target
+        ? api.preparePlayback(id, target.version, target.times, controller.signal)
+        : prepareCut(id, fps, target, controller.signal, drafts, onPlan, media);
+      void work.then(() => true, () => false).then(done => {
         if (running.get(key)?.controller !== controller || closed) return;
         prepared.add(key);
         // A preparation that failed, say on a moment's engine error, is tried again a little later, twice at most.
@@ -329,6 +338,6 @@ export function usePrepareReviewCuts(project: Project, settingsRevision: number 
     };
   }, [context, id, fps, drafts, plans, mediaPaused]);
   useEffect(() => { queueMicrotask(() => reconcile.current?.()); }, [order, openKey]);
-  const upcoming = queue.find(entry => !openCut?.key || entry.target.key !== openCut.key);
+  const upcoming = queue.find(entry => !("times" in entry.target) && (!openCut?.key || entry.target.key !== openCut.key));
   return !mediaPaused && parked?.context === context && parked.key === upcoming?.key ? parked.plan : undefined;
 }

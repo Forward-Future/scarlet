@@ -8,6 +8,7 @@ import { DELIVERY_AUDIO_REVISION, FfmpegError, MissingFilterError, missingTextFi
 import { createProject, makeMediaClip, planTransitions, sha256, stableStringify, timelineFromKeepRanges, type Effect, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
+import { editorFirst } from "./editorFirst.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 import { storeVersion } from "./timeline.js";
@@ -82,11 +83,58 @@ it("yields a speculative fragment to playback, then finishes it before resuming 
   for (const render of [full, warm, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
 });
 
+it("lets Play interrupt a long inspection preview and resumes it under the same request", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const order: string[] = [];
+  vi.spyOn(ctx.render, "renderRange").mockImplementationOnce(async (_p, _t, _r, _file, opts) => {
+    order.push("inspect");
+    await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+  }).mockImplementation(async (_p, _t, _r, file) => { order.push("resume"); writeFileSync(file, "inspection"); });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file) => {
+    order.push(range.start ? "play" : "prepare"); writeFileSync(file, "fragment");
+  });
+  const inspection = ctx.renders.request({ ...section(), quality: "preview" });
+  const input = { projectId: project.id, version, kind: "playback", quality: "preview" } as const;
+  const next = ctx.renders.request({ ...input, range: { start: 0, end: 4 }, speculative: true }, "next");
+  expect(order).toEqual(["inspect"]);
+  const playing = ctx.renders.request({ ...input, range: { start: 8, end: 12 } }, "viewer");
+  await settle();
+  expect(order).toEqual(["inspect", "play", "resume", "prepare"]);
+  for (const render of [inspection, next, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
+});
+
+it.each(["delivery", "saved preview", "requested full preview"] as const)("never interrupts an explicit %s for playback", async mode => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  let finish!: () => void;
+  let background: (() => boolean) | undefined;
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    background = editorFirst.current();
+    await new Promise<void>(resolve => { finish = resolve; });
+    writeFileSync(file, "finished");
+  });
+  const input = { projectId: project.id, version, kind: "full", range: null,
+    quality: mode === "delivery" ? "delivery" : "preview" } as const;
+  const render = mode === "requested full preview" ? ctx.renders.request(input)
+    : ctx.renders.request(input, crypto.randomUUID(), { ticket: 2, name: "Movie.mp4" });
+  const playing = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
+  try {
+    expect(encode.mock.calls[0]![4].signal?.aborted).toBe(false);
+    expect(background?.()).toBe(false);
+    expect(ctx.repos.renders.get(playing.id)?.state).toBe("queued");
+  } finally { finish(); await settle(); }
+  expect(encode).toHaveBeenCalledTimes(1);
+  for (const job of [render, playing]) expect(ctx.repos.renders.get(job.id)?.state).toBe("done");
+});
+
 it("promotes the same preparation when its viewer arrives and preserves playback when the preparation leaves", async () => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });
   let finish!: () => void;
+  let background: (() => boolean) | undefined;
   const encode = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementationOnce(async (_p, _t, _r, _c, out, opts) => {
+    background = editorFirst.current();
     await new Promise<void>(resolve => {
       finish = resolve;
       opts.signal!.addEventListener("abort", () => resolve(), { once: true });
@@ -95,7 +143,9 @@ it("promotes the same preparation when its viewer arrives and preserves playback
   }).mockImplementation(async (_p, _t, _r, _c, out) => { writeFileSync(out, "second fragment"); });
   const input = { projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 } } as const;
   const warm = ctx.renders.request({ ...input, speculative: true }, "next");
+  expect(background?.()).toBe(true);
   expect(ctx.renders.request(input, "viewer").id).toBe(warm.id);
+  expect(background?.()).toBe(false);
   const other = ctx.renders.request({ ...input, range: { start: 8, end: 12 } }, "second viewer");
   ctx.renders.release(warm.id, "next");
   expect(encode.mock.calls[0]![5].signal?.aborted).toBe(false);

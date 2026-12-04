@@ -3,7 +3,7 @@ import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
-import { appliedReviewChange, makeTimeMap, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -23,7 +23,8 @@ import { usePlaybackCache } from "../../components/player/usePlaybackCache";
 import { notifyMonitor } from "../../components/player/CaughtUp";
 import { focusAround } from "../../components/player/SimpleProgress";
 import { useCutReview, type SingleCutDrafts } from "../../components/review/useCutReview";
-import { callToPrepare, editToPrepare, usePrepareReviewCuts, type PreparedCut, type CutToPrepare } from "../../components/review/usePrepareNextCut";
+import { callToPrepare, editToPrepare, usePrepareReview, type PreparedCut } from "../../components/review/usePrepareNextCut";
+import { reviewPassage, reviewPlaybackQueue } from "../../components/review/reviewPlayback";
 import { CutWordsLine } from "../../components/review/CutTranscript";
 import { editDetail, editTransitionWord } from "../../lib/editDetail";
 import { editSource } from "../../components/review/EditSource";
@@ -1894,12 +1895,16 @@ export function Workspace() {
     : prevFromCall && "edit" in prevFromCall ? prevFromCall.edit : undefined;
   const previousCall = onCall ? (prevFromCall && "call" in prevFromCall ? prevFromCall.call : undefined)
     : prevFromEdit && "call" in prevFromEdit ? prevFromEdit.call : undefined;
+  const needSections = activeReview && !workingCache.cache?.url && !shownProject.mediaPaused &&
+    (railView.sections.you.length > 0 || railView.sections.low.length > 0);
+  const reviewSections = useMemo(() => {
+    if (!needSections || !timeline || head !== timeline.version) return [];
+    try { return planPlaybackSegments(shownProject, timeline); }
+    catch { return []; } // An unplannable timeline is reported by the player when opened.
+  }, [needSections, timeline, head, fps]); // eslint-disable-line react-hooks/exhaustive-deps
   const reviewQueue = useMemo(() => {
     if (!activeReview || !timeline || head !== timeline.version) return [];
-    const queue = new Map<string, CutToPrepare>();
-    const add = (key: string, target?: CutToPrepare) => {
-      if (target && !queue.has(key)) queue.set(key, { ...target, key });
-    };
+    const queue = reviewPlaybackQueue(head, reviewSections);
     const addCall = (call?: CutAssessment) => {
       if (!pass || !call) return;
       const prior = returningCall?.index === call.index ? returningCall : undefined;
@@ -1914,9 +1919,9 @@ export function Workspace() {
         target.before = callTimeline;
         if (target.after && savedAfter.timeline) target.after = { ...target.after, version: savedAfter.timeline };
       }
-      add(callPlaybackKey(call.index, typeof target.before === "string" ? target.before : target.before.version), target);
+      queue.addCut(callPlaybackKey(call.index, typeof target.before === "string" ? target.before : target.before.version), target);
     };
-    const addEdit = (edit: ThreadEdit, thread: Thread | undefined, edits: ThreadEdit[]) => {
+    const addEdit = (edit: ThreadEdit, thread: Thread | undefined, edits: readonly ThreadEdit[]) => {
       if (!edit.beforeCut || !thread) return;
       const base = edit === cutEdit ? cutBase : viewBaseOf(edit, thread, edits);
       const target = editToPrepare(edit, cutChange(edit, thread.changes), edits, afterOf, base);
@@ -1930,21 +1935,45 @@ export function Workspace() {
         if (rebasedCut) target.nearby = [];
         if (target.after && afterTimeline) target.after = { ...target.after, version: afterTimeline, ...rebasedCut && { removed: undefined } };
       }
-      add(editPlaybackKey(edit, target.after && (typeof target.after.version === "string" ? target.after.version : target.after.version.version), base), target);
+      queue.addCut(editPlaybackKey(edit, target.after && (typeof target.after.version === "string" ? target.after.version : target.after.version.version), base), target);
     };
     // An editor can open a cold card before its row is reached. Finish that audition file while its stream plays.
     if (openCall && (!openCallBack || returningCall) && !conflict) addCall(openCall);
     if (reviewingEdit) addEdit(reviewingEdit, focusThread, threadEdits);
-    if (priorityRow) {
-      if (priorityRow.call !== undefined && priorityRow.threadId === passThread?.id)
-        addCall(allCalls.find(call => call.index === priorityRow.call && !sentBack(call.index)));
-      if (priorityRow.editKey) {
-        const thread = focusThread?.id === priorityRow.threadId ? focusThread : passThread?.id === priorityRow.threadId ? passThread : undefined;
-        const edits = thread === focusThread ? threadEdits : passEdits;
-        const hovered = thread && edits.find(e => !!e.beforeCut && editKey(e) === priorityRow.editKey);
-        if (hovered && !(thread === focusThread ? revisingEdit : passRevising)(hovered)) addEdit(hovered, thread, edits);
+    // Follow the same cross-request order as the review column, including folded Safe edits.
+    // Only calls and removals need a separate Before/After plan. Other rows share the working stream.
+    const byThread = new Map(threads.map(thread => [thread.id, thread]));
+    const rows = [...railView.sections.you, ...railView.sections.low].filter(isSteppableRailRow);
+    const calls = new Map(waitingCalls.map(call => [call.index, call]));
+    const addRow = (row: UnifiedRailRow | undefined) => {
+      if (!row) return;
+      if (row.isCall) {
+        if (row.threadId === passThread?.id && row.callIndex !== undefined) addCall(calls.get(row.callIndex));
+        return;
       }
-    }
+      const edit = row.editRef ?? row.members[0]?.edit;
+      if (!edit || edit.rejected || rail.info(row.threadId)?.listLoaded === false) return;
+      if (edit.beforeCut) {
+        const thread = byThread.get(row.threadId);
+        const edits = thread === focusThread ? threadEdits : thread === passThread ? passEditList : rail.info(row.threadId)?.edits;
+        addEdit(edit, thread, edits ?? [edit]);
+        return;
+      }
+      if (!reviewSections.length) return;
+      const check = edit.check ? edit.reviewRange ?? edit.checks?.findLast(c => c.reviewRange)?.reviewRange : undefined;
+      const range = row.moment ? momentRange({ edits: row.members.map(m => m.edit) }) : row.continuousBroll ? row.stretch : edit.range;
+      queue.addPassage(reviewPassage(edit, cutDuration ?? 0, range, check));
+      // A single row can ask for several different moments.
+      for (const cue of edit.checks ?? []) {
+        if (cue.reviewRange && cue.reviewRange !== check) queue.addPassage(reviewPassage(edit, cutDuration ?? 0, range, cue.reviewRange));
+      }
+    };
+    const hovered = priorityRow && rows.find(r => r.hover?.threadId === priorityRow.threadId &&
+      r.hover.editKey === priorityRow.editKey && r.hover.call === priorityRow.call);
+    const here = rows.findIndex(r => r.key === openRailRow?.key);
+    const orderedRows = new Set([hovered, rows[here + 1], rows[here - 1], ...rows.slice(here + 2), ...rows.slice(0, here + 1)]);
+    orderedRows.forEach(addRow);
+    // The open request can have its located edits before the column reports its rows.
     addCall(upcomingCall);
     if (upcomingEdit) addEdit(upcomingEdit, onCall ? passThread : focusThread, onCall ? passEditList : threadEdits);
     // After the next one, the one before: the editor steps back less often than on.
@@ -1956,15 +1985,15 @@ export function Workspace() {
       else addEdit(item.edit, passThread, passEditList);
     }
     if (passThread?.id !== focusThread?.id) flaggedEdits.forEach(edit => addEdit(edit, focusThread, threadEdits));
-    return [...queue.values()];
-  }, [activeReview, timeline, head, pass, review, liveReview, returningCall, placed, forYouOrder, openCall?.index, openCallBack, conflict, onCall, reviewingEdit, upcomingCall, upcomingEdit,
+    return queue.finish();
+  }, [activeReview, timeline, head, railVersion, openRailRow?.key, threads, reviewSections, cutDuration, pass, review, liveReview, returningCall, placed, forYouOrder, openCall?.index, openCallBack, conflict, onCall, reviewingEdit, upcomingCall, upcomingEdit,
     flaggedEdits, threadEdits, passEditList, passEdits, passThread, focusThread, toWorkingCut, placing, priorityRow, previousEdit, previousCall,
     beforeTimeline, afterTimeline, appliedSide, madeBy, callTimeline, needsSingleCut, single.preview, listening?.side, versionAfter, savedAfter.timeline, !!preparedCall]); // eslint-disable-line react-hooks/exhaustive-deps
   const openVersion = versionBefore ?? head;
   const openCut = !activeReview ? undefined : beforeCut ?? (openCall && openVersion && heard ? { version: openVersion, removed: heard } : undefined);
   const openPlaybackKey = cutEdit ? editPlaybackKey(cutEdit, appliedAfterVersion, cutBase)
     : listening && beforeVersion ? callPlaybackKey(listening.index, beforeVersion) : undefined;
-  const nextCutPlayback = usePrepareReviewCuts(shownProject, current.renderSettingsRevision, reviewQueue, draftCache, preparedCandidates,
+  const nextCutPlayback = usePrepareReview(shownProject, current.renderSettingsRevision, reviewQueue, draftCache, preparedCandidates,
     openCut && { ...openCut, key: openPlaybackKey });
 
   // ⌘Z takes a Keep back, and opens this edit again. It goes by the name its tag in the box has.

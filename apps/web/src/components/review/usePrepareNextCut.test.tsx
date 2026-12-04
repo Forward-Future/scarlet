@@ -7,7 +7,8 @@ import type { Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
-import { callToPrepare, prepareCut, type PreparedCut, usePrepareReviewCuts, type CutToPrepare } from "./usePrepareNextCut";
+import { reviewPlaybackQueue, reviewPassage, type ReviewTarget } from "./reviewPlayback";
+import { callToPrepare, prepareCut, type PreparedCut, usePrepareReview } from "./usePrepareNextCut";
 
 const project = createProject("Review");
 const original = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]), version: "original" };
@@ -18,8 +19,8 @@ const review: CutReview = { original, proposed, firstCut: false, cuts: [{ remove
 const target = { ...callToPrepare({} as Change, call, cut, original, review)!, key: "call-2" };
 const drafts = new Map();
 const plans = new Map();
-function Review({ upcoming = [target], paused = false, opened }: { upcoming?: CutToPrepare[]; paused?: boolean; opened?: { version: string; removed: TimeRange; key?: string } }) {
-  const parked = usePrepareReviewCuts({ ...project, mediaPaused: paused }, 0, upcoming, drafts, plans, opened);
+function Review({ upcoming = [target], paused = false, opened }: { upcoming?: ReviewTarget[]; paused?: boolean; opened?: { version: string; removed: TimeRange; key?: string } }) {
+  const parked = usePrepareReview({ ...project, mediaPaused: paused }, 0, upcoming, drafts, plans, opened);
   return <output data-next={parked?.key} data-open-file={opened?.key && plans.get(opened.key)?.after.window?.url} />;
 }
 
@@ -225,4 +226,46 @@ it("updates an open cut with its completed file and makes the next cut available
   await act(() => root.render(<Review upcoming={[target, next]} opened={{ key: target.key, version: original.version, removed: cut }} />));
   expect(host.querySelector("output")?.dataset).toMatchObject({ next: "next", openFile: "proposed" });
   expect(api.cutPlaybackFile).toHaveBeenCalledTimes(2); // These two decisions reuse the same version, range and file.
+});
+
+it("prepares every section once, starts the next edit before a long tail and leaves the player alone", async () => {
+  const sections = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: (i + 1) * 4 }));
+  const queue = reviewPlaybackQueue(original.version, sections);
+  const edit = { changeId: "title", spot: 0, label: "Title", previous: [], range: { start: 1, end: 21 } };
+  queue.addPassage(reviewPassage(edit, 48));
+  queue.addPassage(reviewPassage(edit, 48, edit.range, { start: 43, end: 47 }));
+  queue.addPassage({ start: 4, end: 8 });
+  const waiting: (() => void)[] = [];
+  const calls = vi.mocked(api.preparePlayback).mockImplementation(() => new Promise<void>(done => { waiting.push(done); }));
+  const upcoming = queue.finish();
+  await act(() => root.render(<Review upcoming={upcoming} />));
+  const starts = () => calls.mock.calls.map(([, , times]) => times);
+  expect(starts()).toEqual([[0, 4, 8], [40, 44]]);
+  expect(api.cutPlaybackFile).not.toHaveBeenCalled();
+  expect(host.querySelector("output")?.dataset.next).toBeUndefined();
+  await act(async () => usePlayerStore.setState({ playing: true, playbackReady: false }));
+  expect(calls.mock.calls[0]![3].aborted).toBe(false);
+  await act(async () => { for (const ready of waiting.splice(0)) ready(); });
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => usePlayerStore.setState({ playbackReady: true }));
+  expect(starts()).toEqual([[0, 4, 8], [40, 44], [12, 16, 20]]);
+  await act(() => root.render(<Review upcoming={upcoming} paused />));
+  expect(calls.mock.calls[2]![3].aborted).toBe(true);
+});
+
+it("keeps the next cut ready beside ordinary edits and drops sections from the previous version", async () => {
+  const upcoming = (version: string) => {
+    const queue = reviewPlaybackQueue(version, [{ start: 0, end: 4 }]);
+    queue.addPassage({ start: 0, end: 4 });
+    queue.addCut(target.key, target);
+    return queue.finish();
+  };
+  vi.mocked(api.cutPlaybackFile).mockImplementation(async (_, version, range) => ({ url: version, ...range }));
+  const calls = vi.mocked(api.preparePlayback).mockImplementation(() => new Promise(() => {}));
+  await act(() => root.render(<Review upcoming={upcoming("one")} />));
+  expect(host.querySelector("output")?.dataset.next).toBe(target.key);
+  await act(() => root.render(<Review upcoming={upcoming("two")} />));
+  expect(calls.mock.calls[0]![3].aborted).toBe(true);
+  expect(calls.mock.calls.map(([, version]) => version)).toEqual(["one", "two"]);
+  expect(api.cutPlaybackFile).toHaveBeenCalledTimes(2);
 });
