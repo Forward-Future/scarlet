@@ -20,6 +20,26 @@ afterEach(() => db.close());
 
 const NEW_INDEXES = ["timeline_versions_meta", "changes_reverts", "changes_kept"];
 
+it("serves validated timeline JSON on cold and warm reads, respecting defaults, rollbacks and purges", () => {
+  const { id } = seed();
+  const read = () => repos.versions.timelineJson(id, "ver_a");
+  // Older versions can omit defaults. Unknown fields must still be stripped.
+  const legacy = { version: "ver_a", projectId: id, extra: "old field" };
+  const write = db.prepare("UPDATE timeline_versions SET json = ? WHERE project_id = ? AND version = 'ver_a'");
+  expect(() => db.transaction(() => {
+    write.run(JSON.stringify({ ...legacy, name: "never committed" }), id);
+    expect(JSON.parse(read()!).name).toBe("never committed");
+    throw Error("roll back");
+  })()).toThrow("roll back");
+  write.run(JSON.stringify(legacy), id);
+  const cold = read()!;
+  expect(JSON.parse(cold)).toEqual({ version: "ver_a", projectId: id, name: "Main", parent: null, tracks: [], markers: [], background: "#000000" });
+  repos.versions.get(id, "ver_a")!.timeline.name = "local copy";
+  expect(read()).toBe(cold);
+  db.prepare("DELETE FROM timeline_versions WHERE project_id = ? AND version = 'ver_a'").run(id);
+  expect(read()).toBeNull();
+});
+
 /** The queries as they were before the indexes, word for word, to compare what they find. */
 const BEFORE = {
   links: `SELECT v.version, v.parent, v.change_id AS changeId, v.description, v.created_at AS createdAt,

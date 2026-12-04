@@ -13,7 +13,7 @@ import { audioMapArgs, type HeardAudio } from "./audioTrack.js";
 import { FFMPEG_BASE_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, ffSeconds, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 
 const DECODE_RATE = 16000;
-const nativeS16le = endianness() === "LE";
+const littleEndian = endianness() === "LE";
 export const WAVEFORM_CACHE_VERSION = 5;
 // 24 hours at the engine's 100 points/second. The binary file holds two float32s per point.
 export const MAX_WAVEFORM_POINTS = 24 * 60 * 60 * 100;
@@ -68,7 +68,7 @@ async function decodePcm(file: string, opts: { from?: number; to?: number; chann
 
 function pcmSamples(bytes: Buffer): Int16Array {
   const count = Math.floor(bytes.length / 2);
-  if (nativeS16le && bytes.byteOffset % 2 === 0) return new Int16Array(bytes.buffer, bytes.byteOffset, count);
+  if (littleEndian && bytes.byteOffset % 2 === 0) return new Int16Array(bytes.buffer, bytes.byteOffset, count);
   const samples = new Int16Array(count);
   for (let i = 0; i < count; i++) samples[i] = bytes.readInt16LE(i * 2);
   return samples;
@@ -137,24 +137,30 @@ export async function extractWaveformFull(
     count = peak = squares = 0;
     end = Math.floor((points + 1) * DECODE_RATE / pointsPerSecond);
   };
-  const add = (value: number) => {
-    peak = Math.max(peak, Math.abs(value));
-    squares += value * value;
-    count++;
-    if (++samples === end) flush();
-  };
   await runCapture(resolveFfmpeg(opts.ffmpegPath), pcmArgs(file, opts), {
     signal: opts.signal,
     onStdoutBytes: opts.onProgress && duration > 0 ? bytes => opts.onProgress!(Math.min(1, bytes / (2 * duration * DECODE_RATE))) : undefined,
     onStdoutChunk(chunk) {
-      let i = 0;
-      if (carry !== undefined && chunk.length) {
-        add((carry | (chunk[0]! << 8)) << 16 >> 16);
-        carry = undefined;
-        i++;
+      // A pipe can split a sample between chunks. Normally the bytes are already aligned.
+      if (carry !== undefined) chunk = Buffer.concat([Buffer.of(carry), chunk]);
+      carry = chunk.length % 2 ? chunk[chunk.length - 1] : undefined;
+      const pcm = pcmSamples(chunk);
+      // Work a bucket at a time so the inner loop only measures the sound.
+      for (let i = 0; i < pcm.length;) {
+        const take = Math.min(end - samples, pcm.length - i);
+        const stop = i + take;
+        let max = peak, sum = squares;
+        for (; i < stop; i++) {
+          const value = pcm[i]!;
+          max = Math.max(max, Math.abs(value));
+          sum += value * value;
+        }
+        peak = max;
+        squares = sum;
+        count += take;
+        samples += take;
+        if (samples === end) flush();
       }
-      for (; i + 1 < chunk.length; i += 2) add(chunk.readInt16LE(i));
-      if (i < chunk.length) carry = chunk[i];
     },
   });
   if (count || !points) flush();
@@ -226,10 +232,10 @@ export function encodeWaveformCache(cache: WaveformCache): Buffer {
   buf.writeUInt32LE(cache.pointsPerSecond, 4);
   buf.writeFloatLE(cache.duration, 8);
   buf.writeUInt32LE(n, 12);
-  for (let i = 0; i < n; i++) {
-    buf.writeFloatLE(cache.peaks[i]!, 16 + i * 4);
-    buf.writeFloatLE(cache.rms[i] ?? 0, 16 + (n + i) * 4);
-  }
+  const data = new Float32Array(buf.buffer, buf.byteOffset + 16, 2 * n);
+  data.set(cache.peaks);
+  data.set(cache.rms.subarray(0, n), n);
+  if (!littleEndian) buf.subarray(16).swap32();
   return buf;
 }
 
@@ -240,13 +246,15 @@ export function decodeWaveformCache(buf: Buffer): WaveformCache {
   const n = buf.readUInt32LE(12);
   if (n > MAX_WAVEFORM_POINTS) throw new Error("Recording exceeds the waveform cache budget.");
   if (buf.length < 16 + n * 8) throw new Error("truncated waveform cache");
-  const peaks = new Float32Array(n);
-  const rms = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    peaks[i] = buf.readFloatLE(16 + i * 4);
-    rms[i] = buf.readFloatLE(16 + (n + i) * 4);
-  }
-  return { pointsPerSecond, duration, peaks, rms };
+  // Copy whole arrays, including from unaligned buffer slices, without retaining the input.
+  const read = (offset: number) => {
+    const values = new Float32Array(n);
+    const bytes = Buffer.from(values.buffer);
+    buf.copy(bytes, 0, offset, offset + bytes.length);
+    if (!littleEndian) bytes.swap32();
+    return values;
+  };
+  return { pointsPerSecond, duration, peaks: read(16), rms: read(16 + n * 4) };
 }
 
 let vadFactory: ReturnType<typeof loadVad> | undefined;

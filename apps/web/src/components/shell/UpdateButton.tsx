@@ -3,7 +3,6 @@ import type { ComputerUpdate } from "@scarlet/shared";
 import { useAppUpdate } from "../../lib/appUpdate";
 import { computerNames, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { desktop } from "../../lib/desktop";
-import { changesSince, parseChangelog, plainChange } from "../../lib/changelog";
 
 const RING = 2 * Math.PI * 5;
 const build = (revision: string) => <span className="font-mono">{revision.slice(0, 7)}</span>;
@@ -15,7 +14,12 @@ function changesIn(revision: string) {
   let read = changes.get(revision);
   if (!read) {
     // Nothing read is not kept: the updater can name a build before its checkout has fetched it.
-    read = desktop.updateChangelog(revision).then(text => text ? changesSince(parseChangelog(text)) : undefined, () => undefined)
+    // Leave the bundled release history out of startup until there's an update to compare.
+    read = desktop.updateChangelog(revision).then(async text => {
+      if (!text) return;
+      const { changesSince, parseChangelog, plainChange } = await import("../../lib/changelog");
+      return changesSince(parseChangelog(text)).map(plainChange);
+    }).catch(() => undefined)
       .then(list => { if (!list) changes.delete(revision); return list ?? []; });
     changes.set(revision, read);
   }
@@ -53,7 +57,7 @@ function UpdateHint({ id, revision, title, children }: { id: string; revision: s
     {children}
     {news.length > 0 && <span className="update-hint-news">
       <span className="text-fg">What’s new</span>
-      <ul>{news.slice(0, MOST_CHANGES).map(change => <li key={change}>{plainChange(change)}</li>)}</ul>
+      <ul>{news.slice(0, MOST_CHANGES).map((change, i) => <li key={i}>{change}</li>)}</ul>
       {news.length > MOST_CHANGES && <span>And {news.length - MOST_CHANGES} more in Settings › About once it’s installed.</span>}
     </span>}
   </span></span>;

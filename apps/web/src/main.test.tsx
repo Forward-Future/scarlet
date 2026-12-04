@@ -42,10 +42,22 @@ const startupScreen = async () => (await import("./components/shell/BootSplash")
 it("shows the startup screen while the native handshake is still to come, with the editor unloaded", async () => {
   Object.assign(window, { __TAURI_INTERNALS__: {} });
   info.mockReturnValueOnce(new Promise(() => {}));
-  await import("./main");
-  const Startup = await startupScreen();
-  expect(shown().map(element => typeof element === "object" && element.type)).toEqual([Startup]);
-  expect(loadEditor).not.toHaveBeenCalled();
+  // Recovery and update controls must not pull the editor or the full release history into startup.
+  const loaded = vi.fn();
+  vi.doMock("./stores/auth", () => { loaded("auth"); return {}; });
+  vi.doMock("./lib/changelog", () => { loaded("changelog"); return {}; });
+  vi.doMock("./lib/client", () => { loaded("client"); return {}; });
+  try {
+    await import("./main");
+    const Startup = await startupScreen();
+    expect(shown().map(element => typeof element === "object" && element.type)).toEqual([Startup]);
+    expect(loadEditor).not.toHaveBeenCalled();
+    expect(loaded).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("./stores/auth");
+    vi.doUnmock("./lib/changelog");
+    vi.doUnmock("./lib/client");
+  }
 });
 
 it("requires a successful native handshake before loading even a demo", async () => {

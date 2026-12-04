@@ -59,6 +59,7 @@ import {
   needsPerspectiveStage,
   overlayPosition,
   proxyHeightForClip,
+  repeatAlpha,
   resolveTransform,
   roundedCanvasAspect,
   signed,
@@ -460,7 +461,7 @@ async function writeFilterGraph(
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
       // smoothly by `1/fps` per frame even for VFR, non-project-fps, or slow-motion sources.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, frameAspect, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, frameAspect, constantAlpha: opaque, nextName: () => `tf${labelN++}` });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
@@ -487,11 +488,15 @@ async function writeFilterGraph(
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
+      // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
+      const fit = transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }, frameAspect);
+      const fittedOnce = opaque && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
+      if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
         chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
       }
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
-      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }, frameAspect));
+      if (!fittedOnce) chain.push(...fit);
     } else {
       // A still whose picture doesn't change over the clip (no keyframes, mask or picture effects) is fitted once and
       // that one picture repeated: every frame would have come out the same. Fades still run on every frame. A drop
@@ -573,7 +578,9 @@ async function writeFilterGraph(
     let body: string[];
     let canvasAligned = false;
     if (tf.mask && identity) {
-      body = [maskFilter(tf.mask)];
+      const mask = maskFilter(tf.mask);
+      const fixed = !opts.singleFrame && !tf.mask.animated && !trackEffects?.length;
+      body = [fixed ? repeatAlpha(mask, `mask${labelN++}`) : mask];
       canvasAligned = true;
     } else if (tf.mask) {
       const stages = smoothTransformStages(tf, W, H, { fps, startTime: 0, source: { width: W, height: H, hasAlpha: true }, nextName: () => `tf${labelN++}` });
@@ -939,7 +946,8 @@ async function writeFilterGraph(
         hasCaptionLayer = true;
         // Frosted-glass backdrop blur layers sit directly beneath the caption foreground pills.
         for (const blur of chromeCaptions.blurs) {
-          const maskPre = opts.singleFrame ? [] : ["-loop", "1", "-framerate", fnum(fps), "-t", fnum(D)];
+          // alphamerge holds its last mask, so decode the PNG once on the same clock as before.
+          const maskPre = opts.singleFrame ? [] : ["-framerate", fnum(fps)];
           const maskIdx = addInput(maskPre, blur.maskFile);
           const mainLbl = label("gm");
           const srcLbl = label("gs");

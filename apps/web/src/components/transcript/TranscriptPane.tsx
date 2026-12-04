@@ -175,14 +175,17 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
     if (!nodes?.length) return;
     const at = indexWordTimes(words);
     let previous: HTMLElement | undefined;
-    let near: HTMLElement[] = [];
-    // The sentence around the word the playhead is on is lit, and the word itself more.
-    const sentence = (i: number) => {
+    let nearStart = 0, nearEnd = -1;
+    // Consecutive words usually share a sentence. Only touch words entering or leaving the highlight.
+    const highlight = (i: number) => {
       const ends = (k: number) => /[.?!…]["”’)]*$/.test(words[k]?.word.text ?? "");
-      let a = i, b = i;
+      let a = Math.max(0, i), b = i;
       while (a > 0 && i - a < 30 && !ends(a - 1)) a--;
-      while (b < words.length - 1 && b - i < 30 && !ends(b)) b++;
-      return Array.from({ length: b - a + 1 }, (_, k) => nodes[a + k]!).filter(Boolean);
+      while (b >= 0 && b < words.length - 1 && b - i < 30 && !ends(b)) b++;
+      for (let k = nearStart; k <= nearEnd; k++) if (k < a || k > b) nodes[k]?.removeAttribute("data-near");
+      for (let k = a; k <= b; k++) if (k < nearStart || k > nearEnd) nodes[k]?.setAttribute("data-near", "");
+      nearStart = a;
+      nearEnd = b;
     };
     const update = ({ time, playing }: ReturnType<typeof usePlayerStore.getState>) => {
       const index = at(time);
@@ -191,9 +194,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
       previous?.removeAttribute("data-current");
       next?.setAttribute("data-current", "");
       previous = next;
-      for (const node of near) node.removeAttribute("data-near");
-      near = next ? sentence(index) : [];
-      for (const node of near) node.setAttribute("data-near", "");
+      highlight(next ? index : -1);
       if (!next || Date.now() - userScrolledAt.current < 2500) return;
       const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       if (playing) next.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
@@ -205,7 +206,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
     };
     update(usePlayerStore.getState());
     const unsubscribe = usePlayerStore.subscribe(update);
-    return () => { unsubscribe(); previous?.removeAttribute("data-current"); for (const node of near) node.removeAttribute("data-near"); };
+    return () => { unsubscribe(); previous?.removeAttribute("data-current"); highlight(-1); };
   }, [words]);
 
   // One list of terms both finds the matches and says how many words each one underlines.

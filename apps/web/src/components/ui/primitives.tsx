@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
-import { errorMessage } from "../../lib/client";
+import { errorMessage } from "../../lib/requestError";
 import { ReportLink } from "../shell/ReportLink";
 
 /** Render a formatted clock or range with any `.123` millisecond suffix dimmed and slightly smaller. */

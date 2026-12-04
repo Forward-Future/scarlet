@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { errorMessage } from "./client";
+import { errorMessage } from "./requestError";
 import { desktop } from "./desktop";
 import { clearUpdatePlace, saveUpdatePlace } from "./updatePlace";
 import { buildPercent, refreshUpdateStatus, useUpdateStatus } from "./updateStatus";

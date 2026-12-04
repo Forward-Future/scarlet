@@ -59,6 +59,25 @@ it("reads live project metadata without loading timelines or counting project ac
   for (const view of ["project", "header"]) expect((await api("GET", path + "?view=" + view)).status).toBe(404);
 });
 
+it("sends the same timeline for the workspace, current cut and named version, including escaped text", async () => {
+  const { ctx } = workspace;
+  const path = "/projects/" + project.id;
+  expect((await (await api("GET", path + "?view=workspace")).json()).timeline).toBeNull();
+  const name = 'Interview "one"\n🎬';
+  const timeline = storeVersion(ctx, project.id, { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 12 }]), name }, { parent: null });
+  ctx.repos.projects.update(project.id, { head: timeline.version, name });
+  const decode = vi.spyOn(ctx.repos.versions, "get");
+  for (const suffix of ["?view=workspace", "/timeline", "/timeline?version=" + timeline.version]) {
+    const response = await api("GET", path + suffix);
+    expect(response.headers.get("content-type")).toMatch(/^application\/json/);
+    const body = await response.json();
+    expect(body.timeline).toEqual(JSON.parse(JSON.stringify(timeline)));
+    if (suffix.startsWith("?")) expect(body.project.name).toBe(name);
+  }
+  expect(decode).not.toHaveBeenCalled();
+  expect((await api("GET", path + "/timeline?version=missing")).status).toBe(404);
+});
+
 it("projects simultaneous edit lists from one history read and returns just the requested threads", async () => {
   const { ctx } = workspace;
   const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 120 }]), { parent: null });

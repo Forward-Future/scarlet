@@ -25,9 +25,12 @@ export function timelineRoutes(ctx: Ctx) {
     const version = c.req.query("version");
     const branch = branchForAttempt(ctx, id, requestAttempt(c.req.raw));
     const project = resolveBranchHeader(ctx, id, branch);
-    if (version && version !== "head") return c.json({ timeline: resolveTimeline(ctx, project, version) });
-    const row = project.head ? ctx.repos.versions.get(id, project.head) : null;
-    return c.json({ timeline: row?.timeline ?? resolveTimeline(ctx, ensureBranchHead(ctx, id, branch)) });
+    const named = version && version !== "head";
+    const wanted = named ? version : project.head;
+    const timeline = wanted ? ctx.repos.versions.timelineJson(id, wanted) : null;
+    if (timeline !== null) return c.body(`{"timeline":${timeline}}`, 200, { "Content-Type": "application/json" });
+    if (named) throw notFound(`version ${version}`);
+    return c.json({ timeline: resolveTimeline(ctx, ensureBranchHead(ctx, id, branch)) });
   });
 
   r.get("/projects/:id/versions", (c) => {

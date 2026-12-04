@@ -257,12 +257,17 @@ it("retains the crop of each held preview-sheet cell and releases the old pictur
 });
 
 it("loads the picture and the sound as one wave, and lands them together when they finish within a beat", async () => {
+  // A busy runner can pause between the stills finishing and the lane hold starting.
+  // Keep that handoff in the same instant and start partway through a wave.
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  vi.advanceTimersByTime(1000);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(84);
   const releases: (() => void)[] = [];
   vi.mocked(api.waveform).mockImplementation((mediaId, from, to) =>
     new Promise(resolve => releases.push(() => resolve({ mediaId, from, to, peaks: [.5, .8] }))));
-  const nap = (ms: number) => act(() => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const scrubber = (id: string) => <TimelineScrubber duration={8} playhead={0} frameAt={t => `/${id}/frame/${t}`} onSeek={() => {}}
     waveform={{ source: { ...data.media[0]!, id, hasAudio: true }, media: [] }} />;
   const strip = () => container.querySelector<HTMLElement>(".timeline-filmstrip")!;
@@ -278,7 +283,7 @@ it("loads the picture and the sound as one wave, and lands them together when th
   expect(strip().style.getPropertyValue("--wave-phase")).toMatch(/^-\d+\.\d{3}s$/);
   expect(ripple()?.style.getPropertyValue("--wave-phase")).toMatch(/^-\d+\.\d{3}s$/);
   // The stills are in, but the sound is moments away: they wait for it.
-  await nap(160);
+  await tick(160);
   await loadStills();
   expect(strip().querySelectorAll("img[data-loaded]")).toHaveLength(2);
   expect(strip().classList).toContain("is-loading");
@@ -294,7 +299,7 @@ it("loads the picture and the sound as one wave, and lands them together when th
   await show(scrubber("picture-first"));
   await loadStills();
   expect(strip().classList).toContain("is-loading");
-  await nap(300);
+  await tick(300);
   expect(strip().classList).not.toContain("is-loading");
   expect(ripple()).not.toBeNull();
   await act(async () => releases.shift()!());
@@ -303,7 +308,7 @@ it("loads the picture and the sound as one wave, and lands them together when th
   // The sound first: the stills keep waiting, and show as soon as they are in.
   await show(scrubber("sound-first"));
   await act(async () => releases.shift()!());
-  await nap(300);
+  await tick(300);
   expect(ripple()).toBeNull();
   expect(strip().classList).toContain("is-loading");
   await loadStills();

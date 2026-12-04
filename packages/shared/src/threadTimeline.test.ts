@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as timeline from "@scarlet/timeline";
 import { adjustCut, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges } from "@scarlet/timeline";
 import { buildThreads, type Thread } from "./threads.js";
 import { Task } from "./tasks.js";
@@ -14,6 +15,18 @@ const change = Change.parse({ id: "batch", projectId: "project", threadId: "requ
 function thread(changes: Change[]) { return buildThreads({ changes, notes: [], tasks: [] })[0]!; }
 
 describe("reviewing one thread on the working interview timeline", () => {
+  it("places a named passage without inspecting every join for missing footage", () => {
+    const inspect = vi.spyOn(timeline, "straightenJoinFades");
+    try {
+      const range = { start: 12, end: 19 };
+      const review = thread([{ ...change, toVersion: head.version, timelineEdits: [{ label: "Opening", range }] }]);
+      expect(threadTimeline(review, head, links, () => earlier, 30)).toMatchObject([{ label: "Opening", range }]);
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      inspect.mockRestore();
+    }
+  });
+
   it("keeps 30 independent edits, preserves links through a revision, and excludes other threads and undone work", () => {
     const named = Array.from({ length: 30 }, (_, i) => {
       const start = i < 8 ? 101 : i * 100;

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, makeTimeMap, sameContent, timelineDuration, type TimeRange } from "@scarlet/timeline";
+import { CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, intervalCandidates, makeTimeMap, sameContent, timelineDuration, type TimeRange } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import { usePlaybackCache } from "../../components/player/usePlaybackCache";
 import type { PreparedCut } from "../../components/review/usePrepareNextCut";
@@ -136,12 +136,16 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     // The open request's own cuts first; then any other request's, as the column lists them on the video now. On
     // Matt's video a cut asked for in its own request ("1:59 – 2:00 cut this") sat between the pass's cuts as a
     // nameless grey gap a press couldn't open, and no row said which edit made it (2026-12-01).
-    const own = threadEdits.map(edit => ({ thread: focusThread, edit }));
-    const others = (everyEdit ?? []).filter(o => o.thread.id !== focusThread?.id);
+    // Look up nearby joins once per gap, retaining request order when two cuts match equally well.
+    type Candidate = { thread?: Thread; edit: ThreadEdit };
+    const time = ({ edit }: Candidate) => edit.at ?? edit.range.start;
+    const index = (list: readonly Candidate[]) => intervalCandidates(list.filter(({ edit }) => !shown.has(edit) && edit.beforeCut), time, time);
+    const own = index(threadEdits.map(edit => ({ thread: focusThread, edit })));
+    const others = index((everyEdit ?? []).filter(o => o.thread.id !== focusThread?.id));
     const match = (at: number, removed: TimeRange) => {
       const len = removed.end - removed.start;
-      const nearest = (list: readonly { thread?: Thread; edit: ThreadEdit }[]) => list
-        .filter(({ edit: e }) => !shown.has(e) && e.beforeCut && Math.abs((e.at ?? e.range.start) - at) < 2 / fps)
+      const nearest = (find: typeof own) => find(at - 2 / fps, at + 2 / fps)
+        .filter(candidate => Math.abs(time(candidate) - at) < 2 / fps)
         .sort((a, b) => {
           const da = Math.abs((a.edit.beforeCut!.removed.end - a.edit.beforeCut!.removed.start) - len);
           const db = Math.abs((b.edit.beforeCut!.removed.end - b.edit.beforeCut!.removed.start) - len);
