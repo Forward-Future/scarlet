@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isAddRequest, isProjectEditTask, isRejectRequest, type Task, type Thread } from "@scarlet/shared";
+import { isAddRequest, isProjectEditTask, isRejectRequest, requestText, type Task, type Thread } from "@scarlet/shared";
 import { useWorkingProgress } from "../../components/review/RunBundle";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
-import { aimOf, threadRuns } from "../../lib/requestRuns";
+import { clock } from "../../lib/format";
+import { aboutOne, aimOf, threadRuns } from "../../lib/requestRuns";
 import "./conversations.css";
 
 type Receipt = { answer: string; done: boolean };
@@ -14,7 +15,19 @@ export type ConversationRow = {
   section: "you" | "done";
   status?: string;
   answer?: string;
+  answerTime?: string;
 };
+
+const typedRequest = (t: Task) => t.createdBy.type === "human" && !isAddRequest(t) && !isRejectRequest(t);
+
+// A question about an edit shares the original request's thread. Keep the topic
+// through follow-ups without renaming the original in History or changing its ID.
+export function editConversation(thread: Thread): Thread {
+  const topic = thread.question ?? thread.tasks.findLast(t => t.state !== "cancelled" && typedRequest(t) &&
+    (t.context.editIndex !== undefined || t.context.cutIndex !== undefined));
+  const title = topic && typedRequest(topic) ? requestText(topic).trim() : undefined;
+  return title && title !== thread.title ? { ...thread, title } : thread;
+}
 
 // A completed request with no edits is an answer. Use the actual result, so a question
 // that prompted edits and an edit request that prompted an explanation both land correctly.
@@ -31,13 +44,14 @@ export function conversationRow(thread: Thread, receipt?: Receipt): Conversation
   const run = threadRuns(thread).findLast(r => r.task.state !== "cancelled");
   if (!run) return;
   const request = aimOf(run);
-  if (request.createdBy.type !== "human" || isAddRequest(request) || isRejectRequest(request)) return;
+  if (!typedRequest(request)) return;
   const task = run.task;
   if (!isProjectEditTask(task) || task.retryTaskId || task.state !== "done" || !(task.reply?.trim() || task.summary?.trim())) return;
   if (run.attempts.some(t => t.changeIds.length || thread.changes.some(c => c.taskId === t.id))) return;
   const answer = JSON.stringify([task.id, task.finishedAt]);
   const seen = receipt?.answer === answer;
-  return { thread, answer, section: seen && receipt.done ? "done" : "you", status: seen ? undefined : "New answer" };
+  const answerTime = aboutOne(run) && request.context.time !== undefined ? clock(request.context.time) : undefined;
+  return { thread, answer, answerTime, section: seen && receipt.done ? "done" : "you", status: seen ? undefined : "New answer" };
 }
 
 function loadReceipts(key: string): Receipts {
@@ -57,10 +71,11 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
     showHistory(false);
     if (enabled) save({ key, receipts: loadReceipts(key) });
   }, [enabled, key]);
-  const active = enabled && saved.key === key ? threads.find(t => t.id === selected) : undefined;
+  const selectedThread = enabled && saved.key === key ? threads.find(t => t.id === selected) : undefined;
+  const active = useMemo(() => selectedThread && !history ? editConversation(selectedThread) : selectedThread, [selectedThread, history]);
   const rows = useMemo(() => enabled ? threads.flatMap(thread => {
     const row = conversationRow(thread, saved.receipts[thread.id]);
-    return row ? [row] : [];
+    return row ? [{ ...row, thread: editConversation(thread) }] : [];
   }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, threads, saved]);
   const current = rows.find(row => row.thread.id === active?.id);
   const doneCount = rows.filter(row => row.section === "done").length;
@@ -113,14 +128,19 @@ export function WorkingStep({ task, thread, callTime }: {
   return <>{words}</>;
 }
 
-export function ConversationButton({ thread, status, selected, open }: {
-  thread: Thread; status?: string; selected?: string; open(id: string): void;
+export function ConversationButton({ thread, status, answerTime, selected, open }: {
+  thread: Thread; status?: string; answerTime?: string; selected?: string; open(id: string): void;
 }) {
   const expanded = selected === thread.id;
   return <button type="button" className="conversation-row" title={thread.title}
     aria-expanded={expanded} aria-controls={expanded ? "conversation-panel" : undefined} onClick={() => open(thread.id)}>
     <span className="review-poster"><Icon name="chat" size={19} /></span>
-    <span className="conversation-label"><span>{thread.title}</span>{status && <small>{status}</small>}</span>
+    <span className="conversation-label">
+      <span>{thread.title}</span>
+      {(status || answerTime) && <small className={status ? "is-need" : undefined}>
+        {answerTime && `${answerTime} · `}{status ?? "Answered"}
+      </small>}
+    </span>
     <Icon name="chevron" size={12} />
   </button>;
 }

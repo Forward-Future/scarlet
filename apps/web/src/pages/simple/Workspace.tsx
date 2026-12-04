@@ -2311,6 +2311,9 @@ export function Workspace() {
     const items: FeedItem[] = [];
     ordered.forEach((thread, index) => {
       items.push({ kind: "thread", thread, index, at: parseTimestamp(thread.createdAt) });
+      // A conversation shows just one thread. Turn already orders its requests by time.
+      // Moving revisions outside it would put every later follow-up above them.
+      if (unified) return;
       const runs = threadRuns(thread);
       if (!runs.length) return;
       const firstCuts = firstCutDeliveries(thread);
@@ -2327,7 +2330,7 @@ export function Workspace() {
       }
     });
     return items.sort((a, b) => a.at - b.at);
-  }, [cardActionsInRail, ordered, tasks]);
+  }, [cardActionsInRail, ordered, tasks, unified]);
 
   // The open edit's card sits right on top of the timeline, above the passage it cut, so watching the join and deciding
   // happen in one place. It is one row: how many still wait, Scarlet's note as a small caption, then the controls. Its

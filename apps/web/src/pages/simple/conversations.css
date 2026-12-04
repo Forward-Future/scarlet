@@ -99,7 +99,7 @@
   display: block; color: var(--color-muted); font-weight: 400; font-size: 12px; line-height: 18px;
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
 }
-[data-conversations] .conversation-label small { color: var(--color-warn); }
+[data-conversations] .conversation-label small.is-need { color: var(--color-warn); }
 [data-conversations] .review-poster-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-conversations] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
 [data-conversations] .is-on .review-poster-time.is-need { color: var(--color-warn); }

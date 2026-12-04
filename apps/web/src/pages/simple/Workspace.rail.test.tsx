@@ -229,6 +229,44 @@ describe("the workspace and its column of edits", () => {
     expect(shown().querySelectorAll("li")).toHaveLength(2);
   });
 
+  it("keeps an edit question, its answer and a later conversation follow-up in order", async () => {
+    const { data } = setupReview();
+    const first = Task.parse({ id: "original", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Tighten the introduction", createdBy: { type: "human", name: "Editor" },
+      state: "done", summary: "Tightened the introduction.", createdAt: "2026-11-24T10:00:00.000Z" });
+    const question = Task.parse({ ...first, id: "about-cut", instruction: "Revision with history",
+      context: { threadId: first.id, changeId: "cut", editIndex: 0, time: 450, message: "Any other demos?" },
+      summary: "There are four more demos.", createdAt: "2026-11-24T10:02:00.000Z" });
+    const follow = Task.parse({ ...first, id: "follow", instruction: "Add three more.", context: { threadId: first.id },
+      state: "running", summary: null, createdAt: "2026-11-24T10:03:00.000Z" });
+    const update = (...tasks: Task[]) => useProjectStore.setState({ current: { ...data, tasks, changes: [], notes: [] } });
+    update(first, question);
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    expect(row.title).toBe(question.context.message);
+    expect(row.textContent).toContain("7:30 · New answer");
+    await act(async () => row.click());
+    expect(row.textContent).toContain("7:30 · Answered");
+    expect(panel.querySelector(".composer-ask-text")).toBeNull();
+    expect(panel.querySelector(".composer-destination")?.textContent).toContain(question.context.message);
+    const order = () => [...panel.querySelectorAll(".unit[data-run]")].map(el => el.getAttribute("data-run"));
+    await act(async () => update(first, question, follow));
+    expect(order()).toEqual([first.id, question.id, follow.id]);
+    expect(panel.querySelector(".unit:last-of-type .req-now-text")).toBeTruthy();
+    await act(async () => update(first, question, { ...follow, state: "done", summary: "Added three demos." }));
+    expect(order()).toEqual([first.id, question.id, follow.id]);
+    expect(panel.textContent).toContain(question.summary);
+    expect(panel.textContent!.indexOf(question.summary!)).toBeLessThan(panel.textContent!.indexOf(follow.instruction));
+    expect(panel.textContent).toContain("Added three demos.");
+    expect(panel.querySelector("h2")?.textContent).toBe(question.context.message);
+
+    const asking = { ...question, id: "which", state: "waiting_for_user" as const, question: "Which demos?" };
+    await act(async () => update(first, asking));
+    expect(panel.querySelector(".composer-ask-text")?.textContent).toBe(asking.question);
+  });
+
   it("keeps one conversation in review until Done, restores drafts, and reopens it for a new answer", async () => {
     const { db, data } = setupReview();
     const oldHosts = useHostsStore.getState();
