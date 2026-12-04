@@ -537,3 +537,27 @@ it("opens Trash with the keyboard on the dialog, not on the first project's Rest
   expect(document.activeElement).toBe(dialog);
   expect(dialog.tabIndex).toBe(-1);
 });
+
+it("lists every project moved to Trash in a batch, whatever order the Trash reads come back in", async () => {
+  const deletedAt = new Date(Date.now() - 60_000).toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const names = ["Interview", "Launch film", "B-roll", "Podcast", "Teaser", "Recap"];
+  const trashedAfter = (n: number) => names.slice(0, n).map((name, i) => ({ id: `prj_${i}`, name, deletedAt, purgeAt }));
+  const reads: Array<() => void> = [];
+  vi.spyOn(api, "trash").mockImplementation(() => {
+    // Each read answers with what was in Trash when it was asked.
+    const answer = { projects: trashedAfter(names.length - useProjectStore.getState().list.length) };
+    return new Promise(resolve => reads.push(() => resolve(answer)));
+  });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({});
+  const list = names.map((name, i) => ({ id: `prj_${i}`, name })) as unknown as ReturnType<typeof useProjectStore.getState>["list"];
+  useProjectStore.setState({ list });
+  await mount(<TrashButton />);
+  // The batch moves one project at a time, and the Trash is read again after each.
+  for (let left = names.length - 1; left >= 0; left--) {
+    await act(async () => useProjectStore.setState({ list: list.slice(names.length - left) }));
+  }
+  // The newest read answers first; the older ones, finished after it, must not take projects off the list.
+  await act(async () => { for (const read of reads.reverse()) read(); });
+  expect([...el.querySelectorAll("button")].some(b => b.textContent?.includes(`Trash (${names.length})`))).toBe(true);
+});
