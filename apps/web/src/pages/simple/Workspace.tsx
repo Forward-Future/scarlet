@@ -659,6 +659,7 @@ export function Workspace() {
   const [replyQuestion, setReplyQuestion] = useState<Task>();
   const replyThread = threads.find(t => t.id === replyTo);
   const conversation = notesMode ? undefined : conversations.active;
+  const browsingHistory = unified && !notesMode && conversations.history;
   useLayoutEffect(() => {
     if (notesMode) conversations.select(undefined);
   }, [notesMode, conversations.select]);
@@ -670,11 +671,15 @@ export function Workspace() {
     openDraft(current.id, replyTo);
     conversations.select(undefined);
   }
+  function backToEdits() {
+    if (useUiStore.getState().speaking) return;
+    closeConversation();
+    conversations.showHistory(false);
+  }
   function openConversation(id: string) {
     if (useUiStore.getState().speaking) return;
     if (conversation?.id === id) return closeConversation();
     conversations.select(id);
-    conversations.showHistory(false);
   }
   const replyGone = !!replyTo && !replyThread;
   // Words chosen in the transcript that just took the box off a call to start a new edit: they are the message's, even
@@ -722,7 +727,7 @@ export function Workspace() {
   const dismissedAim = useRef<string | undefined>(undefined);
   /** Aim the message box at one cut, one edit or a whole proposal of a request, as the editor asked. */
   function aimAt(thread: Thread, target: AgentContext, label: string) {
-    closeConversation();
+    backToEdits();
     dismissedAim.current = undefined;
     aimForItem.current = itemIsOpen.current;
     countAim();
@@ -948,7 +953,7 @@ export function Workspace() {
   }
   /** Opening an edit takes whatever else had the player: a call, a suggestion, a clip from Media, the last visit's side and words. */
   function leaveForEdit() {
-    if (unified) conversations.showHistory(false);
+    if (browsingHistory) backToEdits();
     setQuestionSpot(undefined);
     startVisit();
     player.pause();
@@ -1104,7 +1109,7 @@ export function Workspace() {
   function replyToThread(thread: Thread, questionTask?: Task) {
     // As Revise does, Answer waits for a message being spoken to go out: aiming the box now would drop it.
     if (useUiStore.getState().speaking) return;
-    closeConversation();
+    backToEdits();
     if (dismissedAim.current?.startsWith("ask:")) dismissedAim.current = undefined;
     const question = (questionTask && questions.find(q => q.id === questionTask.id))
       ?? questions.find(q => thread.tasks.some(x => x.id === q.id))
@@ -2656,7 +2661,7 @@ export function Workspace() {
     }
     // While the editor is already answering a live waiting question and didn't navigate to another
     // cut/edit or mode, newly arriving questions join the back of the queue instead of switching away.
-    if (conversation && navigated) closeConversation();
+    if ((conversation || browsingHistory) && navigated) backToEdits();
     if (!navigated && liveAnsweredQuestionRef.current) return;
     settleAim.current("moved");
   }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone, conversation?.id]);
@@ -3868,10 +3873,14 @@ export function Workspace() {
         can overlap or slice chat text. */}
     {!compact && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || (unified && conversations.history)}
+  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || browsingHistory}
     conversations={unified ? {
       rows: conversations.rows, selected: conversation?.id, open: openConversation, close: closeConversation,
-      history: () => { closeConversation(); conversations.showHistory(true); },
+      history: () => {
+        if (useUiStore.getState().speaking) return;
+        closeConversation();
+        conversations.showHistory(true);
+      },
       thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
       threadForRun: run => threads.find(t => t.tasks.some(task => rootOf(task) === run)),
     } : undefined}
@@ -3910,8 +3919,8 @@ export function Workspace() {
               onRemove={note => void useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {})} />}
             {unified && !notesMode && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
             {unified && reviewList}
-            {unified && !notesMode && conversations.history && <ConversationHistory threads={ordered}
-              selected={conversation?.id} open={openConversation} back={() => conversations.showHistory(false)} />}
+            {browsingHistory && <ConversationHistory threads={ordered}
+              selected={conversation?.id} open={openConversation} back={backToEdits} />}
             {!unified && chatContent}
             {compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
             {compact && !notesMode && queueRows}
@@ -3931,7 +3940,8 @@ export function Workspace() {
         </ChatRail>
         {/* Notes mode edits nothing, so the edits column steps aside while it's on and the player takes its room. */}
         {!unified && reviewList}
-        {unified && <ConversationPanel thread={conversation} transcriptOpen={transcript} close={closeConversation} finish={conversations.finish}>
+        {unified && <ConversationPanel thread={conversation} history={browsingHistory} transcriptOpen={transcript}
+          close={conversation ? closeConversation : backToEdits} finish={conversations.finish}>
           {chatContent}
           {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
             onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}

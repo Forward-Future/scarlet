@@ -298,6 +298,34 @@ it("spotlights only the selected reply’s rows", async () => {
   }
 });
 
+it("keeps both sort choices beside Safe edits for one request without changing the fold", async () => {
+  const store = new RailStore();
+  const onOpen = vi.fn();
+  try {
+    report(store);
+    store.setLowSort("request");
+    const render = (low: boolean) => act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low }} onOpen={onOpen}
+        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: () => undefined, threadForRun: () => undefined }} />,
+    ));
+    const sort = () => container.querySelector<HTMLElement>(".review-tier-sep [aria-label='Sort safe edits']")!;
+    const selected = () => sort().querySelector('[aria-pressed="true"]')?.textContent;
+    await render(false);
+    expect(selected()).toBe("By request");
+    await act(async () => sort().querySelector("button")!.click());
+    expect(selected()).toBe("By time");
+    expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(true);
+    await render(true);
+    await act(async () => sort().querySelector<HTMLButtonElement>("button:last-child")!.click());
+    expect(selected()).toBe("By request");
+    expect(container.querySelector(".review-request-sep")).toBeTruthy();
+    expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+  } finally {
+    store.dispose();
+  }
+});
+
 it("sorts Safe edits by video time by default and switches cleanly to request groups with dividers", async () => {
   const store = new RailStore();
   try {

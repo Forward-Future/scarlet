@@ -175,6 +175,49 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("opens History in place, steps back one level at a time, and keeps separate drafts", async () => {
+    const { data } = setupReview();
+    const task = Task.parse({ id: "history-question", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "What is inference?", createdBy: { type: "human", name: "Editor" }, state: "done",
+      summary: "Using a trained model.", createdAt: "2026-11-24T10:00:00.000Z" });
+    useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    const edits = container.querySelector<HTMLElement>("#simple-review-rail")!;
+    await act(async () => useUiStore.getState().setAgentDraft("Unsent edit"));
+    await click(".review-rail .conversation-heading button");
+    const list = container.querySelector<HTMLElement>(".conversation-history")!;
+    const item = list.querySelector<HTMLButtonElement>(".conversation-row")!;
+    await act(async () => item.click());
+    expect(edits.hidden).toBe(true);
+    expect(list.hidden).toBe(true);
+    expect(panel.hidden).toBe(false);
+    expect(panel.hasAttribute("data-over-list")).toBe(true);
+    expect(panel.textContent).toContain(task.summary);
+    await act(async () => useUiStore.getState().setAgentDraft("Unsent follow-up"));
+    await click('[aria-label="Back to History"]');
+    expect(list.hidden).toBe(false);
+    expect(document.activeElement).toBe(item);
+    expect(panel.hidden).toBe(true);
+    await act(async () => item.click());
+    expect(useUiStore.getState().agentDraft).toBe("Unsent follow-up");
+    await escape();
+    expect(list.hidden).toBe(false);
+    expect(edits.hidden).toBe(true);
+    await escape();
+    expect(edits.hidden).toBe(false);
+    expect(container.querySelector(".conversation-history")).toBeNull();
+    expect(useUiStore.getState().agentDraft).toBe("Unsent edit");
+    await click(".review-rail-list .conversation-row");
+    expect(panel.hidden).toBe(false);
+    expect(edits.hidden).toBe(false);
+    expect(panel.hasAttribute("data-history")).toBe(false);
+    expect(useUiStore.getState().agentDraft).toBe("Unsent follow-up");
+  });
+
   it("keeps the open edit and its draft separate from the conversation and a new question", async () => {
     const { data } = setupReview();
     const question = Task.parse({ id: "question", projectId: PRJ, kind: "edit", agent: "claude",
