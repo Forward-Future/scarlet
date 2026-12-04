@@ -1,3 +1,4 @@
+import { useCutFrame } from "../../components/review/previewFrame";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import type { JoinClock } from "../../lib/joinClock";
@@ -35,7 +36,8 @@ export function SelectedCutFrame({ url, time, fps }: { url: string; time: number
       video?.removeEventListener("canplay", ready);
     };
   }, [url, time, fps]);
-  return needed && <img src={url} alt="Selected edit frame" draggable={false}
+  const frame = useCutFrame(needed ? url : undefined);
+  return needed && <img src={frame} alt="Selected edit frame" draggable={false}
     className="pointer-events-none absolute inset-0 h-full w-full rounded-[inherit] object-contain opacity-0"
     onLoad={e => { e.currentTarget.style.opacity = "1"; }} />;
 }

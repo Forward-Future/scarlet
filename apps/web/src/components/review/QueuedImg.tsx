@@ -1,3 +1,4 @@
+import { useCutFrame } from "./previewFrame";
 import { useCallback, useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 
 // The window reaches the engine over at most six connections, and an image holds one until its picture arrives.
@@ -52,7 +53,8 @@ export function useStillTurn(src: string | undefined) {
 /** An image whose request waits for one of the stills' connections. It keeps its place in the layout meanwhile. */
 export function QueuedImg({ src, onLoad, onError, ...props }: ImgHTMLAttributes<HTMLImageElement> & { src?: string }) {
   const [shown, release, attach] = useStillTurn(src);
-  return <img {...props} ref={attach} src={shown}
+  const frame = useCutFrame(shown);
+  return <img {...props} ref={attach} src={frame}
     onLoad={e => { release(); onLoad?.(e); }}
     onError={e => { release(); onError?.(e); }} />;
 }

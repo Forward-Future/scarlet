@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { QueuedImg, STILL_CONNECTIONS } from "./QueuedImg";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,4 +63,25 @@ it("loads a still under StrictMode, whose first effect is undone before the pict
   view.show(<StrictMode>{strip(["/frame?strict"])}</StrictMode>);
   expect(view.requested()).toEqual(["/frame?strict"]);
   view.unmount();
+});
+
+it("aborts unfinished cut frames when a new strip takes over or the editor closes", () => {
+  const calls: AbortSignal[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation((_, init) => {
+    calls.push(init!.signal!);
+    return new Promise(() => {});
+  });
+  const view = mount();
+  const frames = (version: string) => [1, 2, 3].map(i => `/projects/p/versions/${version}/frame?frame=${i}`);
+  try {
+    view.show(strip(frames("first")));
+    expect(calls.map(c => c.aborted)).toEqual([false, false]);
+    expect(view.requested()).toEqual([]);
+    view.show(strip(frames("next")));
+    expect(calls.map(c => c.aborted)).toEqual([true, true, false, false]);
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+  }
+  expect(calls.every(c => c.aborted)).toBe(true);
 });
