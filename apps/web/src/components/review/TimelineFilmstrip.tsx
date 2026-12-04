@@ -119,6 +119,14 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   const carry = useContext(HeldStillsContext);
   const view = carry && start === carry.start && duration === carry.duration ? "full" : `${start}/${duration}`;
   const [held, setHeld] = useState(() => heldFor(carry, view));
+  // The video's finished render takes over from single frames on the same lane, and every picture on it is a new one.
+  // What it showed stays until they land, as for a timeline built again, instead of the lane going blank by itself.
+  const [source, setSource] = useState(cached?.id);
+  if (source !== cached?.id) {
+    setSource(cached?.id);
+    const shown = carry?.held.current;
+    if (shown && shown.subject === carry.subject && shown.view === view) setHeld(shown);
+  }
   const overlay = useRef<HTMLDivElement>(null);
   const complete = preview !== null && (duration <= 0 || (count > 0 && wanted.every(src => settled.has(src))));
   const hasPicture = wanted.some(src => settled.get(src));
@@ -133,7 +141,7 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   const reveal = !waiting && (aligned ? complete : hasPicture || complete);
   useLayoutEffect(() => {
     const el = overlay.current;
-    if (el && held && held.cells[0]?.parentElement !== el) {
+    if (el && held && held.cells.some(cell => cell.parentElement !== el)) {
       for (const cell of held.cells) cell.removeAttribute("data-covered");
       el.replaceChildren(...held.cells);
     }

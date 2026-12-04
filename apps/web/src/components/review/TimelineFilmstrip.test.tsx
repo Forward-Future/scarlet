@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MediaLanes, type PreviewStrip } from "./TimelineFilmstrip";
+import { PlayerTimeline } from "./TimelineScrubber";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -69,4 +70,39 @@ it("keeps its stills when resized while hidden in full screen and re-measures on
   resize(960);
   expect(stillUrls()).toHaveLength(10);
   expect(strip().classList.contains("is-loading")).toBe(true);
+});
+
+it("keeps its pictures up when the video's finished render takes over from single frames, until the render's own are in", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(480);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(54);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  // The first timeline after a project opens: nothing was drawn before it.
+  const show = (previewStrip?: PreviewStrip) => act(async () => root.render(<PlayerTimeline start={0} duration={60} subjectKey="prj:main"
+    frameAt={time => `https://engine.test/frame/${time.toFixed(2)}`} previewStrip={previewStrip} onSeek={() => {}} onScrubStart={() => () => {}} />));
+  const load = async () => {
+    for (let i = 0; i < 20; i++) await act(async () => {
+      for (const img of container.querySelectorAll(".timeline-filmstrip img[src]")) img.dispatchEvent(new Event("load"));
+    });
+  };
+  const strip = () => container.querySelector<HTMLElement>(".timeline-filmstrip")!;
+  const held = () => [...container.querySelectorAll<HTMLImageElement>(".filmstrip-held img")].map(img => img.getAttribute("src"));
+  await show();
+  await load();
+  const frames = [...strip().querySelectorAll("img")].map(img => img.getAttribute("src"));
+  expect(frames).toHaveLength(5);
+  expect(strip().classList.contains("is-loading")).toBe(false);
+
+  await show({ id: "rnd_done", version: "v1", fps: 30 });
+  expect(strip().classList.contains("is-loading")).toBe(true);
+  expect(held()).toEqual(frames);
+  expect(container.querySelector(".filmstrip-wait")).toBeNull();
+
+  await load();
+  expect(strip().classList.contains("is-loading")).toBe(false);
+  await act(async () => { await new Promise(done => setTimeout(done, 700)); });
+  expect(held()).toEqual([]);
 });
