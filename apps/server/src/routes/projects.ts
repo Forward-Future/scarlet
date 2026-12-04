@@ -123,9 +123,12 @@ export function projectRoutes(ctx: Ctx) {
       const snapshot = ctx.db.transaction(() => {
         const header = resolveBranchHeader(ctx, id, branch);
         const project = { ...header, media: ctx.repos.projects.listMedia(id) };
-        return { project, timeline: project.head ? resolveTimeline(ctx, project, "head") : null };
+        const timeline = project.head ? ctx.repos.versions.timelineJson(id, project.head) : "null";
+        if (timeline === null) throw notFound(`version ${project.head}`);
+        return { project, timeline };
       })();
-      return c.json({ ...snapshot, project: { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) } });
+      const project = { ...snapshot.project, media: await annotateMissingMedia(ctx, id, snapshot.project.media) };
+      return c.body(`{"project":${JSON.stringify(project)},"timeline":${snapshot.timeline}}`, 200, { "Content-Type": "application/json" });
     }
     const project = resolveBranchProject(ctx, id, branch);
     const annotated = { ...project, media: await annotateMissingMedia(ctx, id, project.media) };

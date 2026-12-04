@@ -14,7 +14,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { TranscriptPane } from "./TranscriptPane";
 import { findWords } from "./transcriptSearch";
-import { forgetTranscriptPages } from "./useTranscriptWindow";
+import { forgetTranscriptPages, useTranscriptWindow } from "./useTranscriptWindow";
 
 const duration = 60;
 const db = buildDb();
@@ -64,6 +64,64 @@ it("reads a finished transcript once, however often the column is mounted again 
   expect(commits).toHaveBeenCalledTimes(1);
   expect(container.querySelector("[data-w]")!.textContent).toBe("word0");
   expect(api.transcript).toHaveBeenCalledTimes(read);
+});
+
+it("reads an hour in six requests and reuses its individual minutes, including speech crossing a boundary", async () => {
+  const long = { ...source, duration: 3600 };
+  const segments = [[10, 11], [59, 60], [59, 61], [60, 62], [599, 601], [3599, 3600]].map(([start, end], i) => ({
+    id: String(i), start: start!, end: end!, text: String(i), words: [],
+  }));
+  vi.mocked(api.transcript).mockImplementation(async (mediaId, q) => ({
+    id: long.transcriptId, mediaId, segments: segments.filter(s => s.end > q!.from! && s.start < q!.to!),
+  }));
+  function Passage({ start, end, audio = false }: { start: number; end: number; audio?: boolean }) {
+    const { transcripts } = useTranscriptWindow(long, null, [long], { start, end }, audio);
+    return <>{transcripts[0]?.segments.map(s => s.id).join(",")}</>;
+  }
+  await act(async () => root.render(<Passage start={0} end={3600} />));
+  expect(container.textContent).toBe("0,1,2,3,4,5");
+  const reads = () => vi.mocked(api.transcript).mock.calls.map(([, q]) => [q?.from, q?.to]);
+  expect(reads()).toEqual(Array.from({ length: 6 }, (_, i) => [i * 600, (i + 1) * 600]));
+  await act(async () => root.render(<Passage key="first" start={0} end={60} />));
+  expect(container.textContent).toBe("0,1,2");
+  await act(async () => root.render(<Passage key="second" start={60} end={120} />));
+  expect(container.textContent).toBe("2,3");
+  expect(reads()).toHaveLength(6);
+  // A cut card that asks for per-input sound analysis still needs the original, short windows.
+  await act(async () => root.render(<Passage key="card" start={0} end={120} audio />));
+  expect(reads().slice(6)).toEqual([[0, 60], [60, 120], [120, 180]]);
+});
+
+it("skips removed minutes and rereads unfinished batches with their updated word times", async () => {
+  const long = { ...source, duration: 360 };
+  const timeline = timelineFromKeepRanges(PRJ, long.id, [{ start: 0, end: 120 }, { start: 240, end: 360 }]);
+  let offset = 0;
+  vi.mocked(api.transcript).mockImplementation(async (mediaId, q) => {
+    const start = q!.from! + 59 + offset;
+    return { id: long.transcriptId, mediaId, language: "en", aligning: { through: 10 }, segments: [
+      { id: String(start), start, end: start + 2, text: "across", words: [{ text: "across", start, end: start + 2 }] },
+    ] };
+  });
+  function Passage() {
+    const { transcripts } = useTranscriptWindow(undefined, timeline, [long], { start: 0, end: Infinity });
+    const t = transcripts[0];
+    return <>{t?.language}/{t?.aligning?.through}/{t?.segments.map(s => s.words[0]?.start).join(",")}</>;
+  }
+  await act(async () => root.render(<Passage />));
+  expect(container.textContent).toBe("en/10/59,299");
+  offset = 0.25;
+  await act(async () => root.render(<Passage key="reopened" />));
+  expect(container.textContent).toBe("en/10/59.25,299.25");
+  expect(vi.mocked(api.transcript).mock.calls.map(([, q]) => [q?.from, q?.to])).toEqual([[0, 120], [240, 360], [0, 120], [240, 360]]);
+});
+
+it("falls back to individual minutes if a combined read fails, so only the missing page needs a retry", async () => {
+  vi.mocked(api.transcript).mockRejectedValueOnce(new Error("Combined read failed")).mockRejectedValueOnce(new Error("Missing minute"));
+  await act(async () => root.render(<MemoryRouter><TranscriptPane source={{ ...source, duration: 120 }} onAsk={() => {}} /></MemoryRouter>));
+  expect(container.querySelector("[data-w]")!.textContent).toBe("word60");
+  await act(async () => button("Retry transcript")!.click());
+  expect(container.querySelectorAll("[data-w]")).toHaveLength(120);
+  expect(vi.mocked(api.transcript).mock.calls.map(([, q]) => [q?.from, q?.to])).toEqual([[0, 120], [0, 60], [60, 120], [0, 60]]);
 });
 
 it("retries a missing page when the rest of the transcript is already visible", async () => {
@@ -401,6 +459,24 @@ it("steps through search matches with next/previous buttons and clears the query
   await act(async () => clear.click());
   expect(container.querySelector(".transcript-search-count")).toBeNull();
   expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("");
+});
+
+it("only changes sentence highlights that enter or leave the playhead's window", async () => {
+  await mount();
+  const set = vi.spyOn(Element.prototype, "setAttribute");
+  const remove = vi.spyOn(Element.prototype, "removeAttribute");
+  // With no punctuation the first 31 words are lit. Moving one word adds just the next one.
+  await act(async () => usePlayerStore.setState({ time: 1.5 }));
+  expect(set.mock.calls.filter(([key]) => key === "data-near")).toHaveLength(1);
+  expect(remove.mock.calls.filter(([key]) => key === "data-near")).toHaveLength(0);
+  expect(at(31).hasAttribute("data-near")).toBe(true);
+  expect(at(1).hasAttribute("data-current")).toBe(true);
+  await act(async () => usePlayerStore.setState({ time: 59.5 }));
+  expect(at(28).hasAttribute("data-near")).toBe(false);
+  expect(at(29).hasAttribute("data-near")).toBe(true);
+  expect(at(59).hasAttribute("data-near")).toBe(true);
+  await act(async () => usePlayerStore.setState({ time: 61 }));
+  expect(container.querySelector("[data-near], [data-current]")).toBeNull();
 });
 
 it("follows the playhead without gliding when motion is reduced, and glides again when it isn't", async () => {

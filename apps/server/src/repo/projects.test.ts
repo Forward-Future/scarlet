@@ -172,6 +172,25 @@ it("keeps a project's threads until one of its edits, requests or notes changes,
   expect(repos.projects.threads(project.id)).toBe(kept);
 });
 
+it("reads a shared version once when counting consecutive requests in the library", () => {
+  const { id } = repos.projects.insert(createProject("Interview"));
+  for (let i = 0; i <= 3; i++) {
+    const version = "v" + i, parent = i ? "v" + (i - 1) : null;
+    const createdAt = new Date(i * 1000).toISOString();
+    const timeline = { ...timelineFromKeepRanges(id, "camera", [{ start: 0, end: 60 }]), version };
+    repos.versions.insert({ version, projectId: id, parent, timeline, changeId: i ? "change" + i : null, createdAt });
+    if (parent) repos.changes.put(Change.parse({
+      id: "change" + i, projectId: id, threadId: "thread" + i, state: "approved", fromVersion: parent, toVersion: version,
+      description: "Mark a passage", author: { type: "agent", name: "Scarlet" }, createdAt,
+      timelineEdits: [{ label: "Passage", range: { start: i, end: i + 1 }, check: "Check this passage." }],
+    }));
+  }
+  repos.projects.update(id, { head: "v3" });
+  const read = vi.spyOn(repos.versions, "get");
+  expect(repos.projects.summaries(id)[0]!.pendingChanges).toBe(3);
+  expect(read.mock.calls.filter(([, v]) => v === "v1")).toHaveLength(1);
+});
+
 it("counts unkept flagged edits and to-do markers on approved changes, updates when kept/unkept, and scopes by active branch", () => {
   const project = repos.projects.insert(createProject("Video"));
   const count = () => repos.projects.summaries(project.id)[0]!.pendingChanges;

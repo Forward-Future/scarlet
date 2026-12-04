@@ -323,8 +323,10 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   };
   // Where the working cut jumps in its footage. Two clips that carry on from one another are not a join.
   // Straighten audio crossfades and asymmetric join fades first so fade overhangs don't register as early joins or shorten cut gaps.
-  const headTracks = straightenJoinFades(head, fps);
-  const joins = [...new Set(headTracks.flatMap(track => {
+  // Most requests have no cut to place. Only scan the tracks when an edit needs a join or a gap.
+  let straightened: Timeline["tracks"] | undefined;
+  const headTracks = () => straightened ??= straightenJoinFades(head, fps);
+  const findJoins = () => [...new Set(headTracks().flatMap(track => {
     const placed = track.clips.flatMap(clip => {
       try { return [{ clip, ...clipRange(clip) }]; } catch { return []; }
     }).sort((x, y) => x.start - y.start);
@@ -335,8 +337,10 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
       return [...(last && carriesOn(last, item) ? [] : [item.start]), ...(next && carriesOn(item, next) ? [] : [item.end])];
     });
   }))].sort((x, y) => x - y);
+  let joinTimes: number[] | undefined;
   /** The joins within `slack` of a time, nearest first: it was named or mapped a hair off one and so sits inside the clip beside it. */
   const joinsNear = (t: number, slack = NAMED_SLACK) => {
+    const joins = joinTimes ??= findJoins();
     const low = firstIndex(joins, j => j >= t - slack);
     const near: number[] = [];
     for (let i = low; i < joins.length && joins[i]! <= t + slack; i++) near.push(joins[i]!);
@@ -541,7 +545,7 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   const piecesOf = (timeline: Timeline) => {
     let cached = piecesCache.get(timeline);
     if (!cached) {
-      const tracks = timeline === head ? headTracks : straightenJoinFades(timeline, fps);
+      const tracks = timeline === head ? headTracks() : straightenJoinFades(timeline, fps);
       cached = tracks.map(track => track.clips.flatMap((clip): MediaPiece[] => {
         if (clip.kind !== "media" || clip.enabled === false) return [];
         return [{ ...clip, end: clipEnd(clip) }];
@@ -555,7 +559,8 @@ export function threadTimeline(thread: Thread, head: Timeline, links: ReviewVers
   // apart (a crossfade moves the sound's), so nearby edges on separate tracks may be one place.
   // Two distinct edges on the same track have surviving footage between them, even if it is only one frame.
   const skips: Array<{ at: number; gap: Footage & { track: number } }> = [];
-  piecesOf(head).forEach((track, trackIndex) => {
+  const needsGaps = adrift.length > 0 || listed.some(edit => edit.beforeCut && edit.at !== undefined && !edit.rejected);
+  if (needsGaps) piecesOf(head).forEach((track, trackIndex) => {
     const first = track[0]!, last = track.at(-1)!;
     if (first.timelineIn <= 0.5 / fps) skips.push({ at: 0, gap: { mediaId: first.mediaId, start: -Infinity, end: first.sourceIn, track: trackIndex } });
     if (last.end >= duration - 2 / fps) skips.push({ at: duration, gap: { mediaId: last.mediaId, start: last.sourceOut, end: Infinity, track: trackIndex } });

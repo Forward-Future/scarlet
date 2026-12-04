@@ -7,6 +7,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## December 4, 2026
 
 - Google no longer gets signed out when Scarlet runs several Gemini tasks at once or opens while offline.
+- Scarlet does less work when opening large projects and long transcripts, and exports videos with fixed masks and freeze frames faster.
 - Settings › Media now has All media: every file you’ve added, listed project by project, on this computer and your other computers, with its length and size and a way to show it in Finder.
 - Skills stay the same on all your computers: edits made on two of them are combined, and where both changed the same words, you can accept or reject each change. Before, one edit could be lost, or the skill could come back renamed and Scarlet would use the standard one instead.
 

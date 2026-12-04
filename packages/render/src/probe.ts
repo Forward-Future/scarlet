@@ -212,6 +212,7 @@ export async function withDecoderFallback<D extends "cuda" | "videotoolbox", T>(
 // Import, proxy chunks and render inspection often probe the same MP4. Keep
 // bounded JSON strings so every caller still gets independent mutable metadata.
 const probeCache = new Map<string, { stamp: string; json: string; measured?: number }>();
+const pendingProbes = new Map<string, { stamp: string; result: Promise<ProbeResult>; stop: AbortController; readers: number }>();
 
 /**
  * Seconds a file runs, from reading every packet of its picture and sound once: for a file whose container leaves its
@@ -279,16 +280,49 @@ export async function probeMedia(
   const info = await stat(file, { bigint: true }).catch(() => undefined);
   opts.signal?.throwIfAborted();
   const stamp = probeFileStamp(info);
+  if (!stamp) return readProbe(file, bin, key, stamp, opts.signal);
+
+  // Several thumbnails can ask about the same recording before the first probe
+  // finishes. Share that read (including any full-file duration scan), never a
+  // mutable result or a read of a file that has since been replaced.
+  let job = pendingProbes.get(key);
+  if (job?.stamp !== stamp || job.stop.signal.aborted) {
+    const stop = new AbortController();
+    const result = readProbe(file, bin, key, stamp, stop.signal).finally(() => {
+      if (pendingProbes.get(key)?.stop === stop) pendingProbes.delete(key);
+    });
+    job = { stamp, result, stop, readers: 0 };
+    pendingProbes.set(key, job);
+  }
+  job.readers++;
+  const { signal } = opts;
+  const result = signal ? await new Promise<ProbeResult>((resolve, reject) => {
+    const cancel = () => {
+      // The last reader waits for the process to exit before cleaning up its input.
+      if (--job.readers === 0) job.stop.abort(signal.reason);
+      else reject(signal.reason);
+    };
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    job.result.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  }) : await job.result;
+  signal?.throwIfAborted();
+  if (job.readers === 1 && result.path === file) return result;
+  return { ...structuredClone(result), path: file };
+}
+
+async function readProbe(file: string, bin: string, key: string, stamp?: string, signal?: AbortSignal): Promise<ProbeResult> {
   let json = cachedHeaders(key, stamp);
   if (!json) {
     const { stdout } = await runCapture(
       bin,
       ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_data", ...LOCAL_MEDIA_INPUT, file],
-      { signal: opts.signal },
+      { signal },
     );
     const source = stdout.toString("utf8");
     json = JSON.parse(source) as FfprobeOutput;
-    if (stamp && stdout.length <= 128 * 1024) {
+    // A slow probe of a replaced file must not evict the replacement's headers.
+    if (stamp && stdout.length <= 128 * 1024 && pendingProbes.get(key)?.stop.signal === signal) {
       // A file that changed takes the newest place too: setting a key that is there keeps its old place.
       probeCache.delete(key);
       probeCache.set(key, { stamp, json: source });
@@ -328,7 +362,7 @@ export async function probeMedia(
     const kept = probeCache.get(key);
     if (kept?.stamp === stamp && kept?.measured !== undefined) duration = kept.measured;
     else {
-      duration = await measuredDuration(file, opts.signal);
+      duration = await measuredDuration(file, signal);
       const entry = probeCache.get(key);
       if (entry && entry.stamp === stamp) entry.measured = duration;
     }
@@ -347,7 +381,7 @@ export async function probeMedia(
   let color = isStillImage ? undefined : pictureColorOf(video, json.format?.tags);
   // A camera that names its Log curve only in its own metadata (a Sony's XML) is read there.
   if (video && !isStillImage && !color?.hdr && !color?.log && /\b(mov|mp4)\b/.test(formatName ?? "")) {
-    const camera = await cachedCameraColor(file, stamp, opts.signal);
+    const camera = await cachedCameraColor(file, stamp, signal);
     if (camera) color = { ...color, ...camera };
   }
   const videoStart = Number(video?.start_time) - Number(json.format?.start_time);

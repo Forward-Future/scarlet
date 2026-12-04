@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { appLog, errorName } from "../../lib/appLog";
 import { desktop } from "../../lib/desktop";
-import { useAuthStore } from "../../stores/auth";
 import { ReportLink } from "./ReportLink";
 
 /**
@@ -28,6 +27,8 @@ export function StartupRecovery({ title, detail, showLogs = false, waiting = fal
     setResetting(true);
     setFeedback("");
     try {
+      // The store brings in the editor. A normal launch only needs the recovery controls themselves.
+      const { useAuthStore } = await import("../../stores/auth");
       await desktop.changeLibraryLocation("", "reset");
       await useAuthStore.getState().bootstrap();
     } catch (error) {

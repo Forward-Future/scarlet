@@ -7,7 +7,6 @@ import { startUiLog } from "./lib/uiLog";
 import { BootSplash } from "./components/shell/BootSplash";
 import { StartupRecovery } from "./components/shell/StartupRecovery";
 import { ReportProblemHost } from "./components/shell/ReportProblem";
-import { UpdateButton } from "./components/shell/UpdateButton";
 import { ReleaseUpdateNotice } from "./components/shell/ReleaseUpdateNotice";
 import { canRestartForUpdate } from "./lib/appUpdate";
 import { enableUpdateStatus } from "./lib/updateStatus";
@@ -49,8 +48,9 @@ async function launch() {
       Object.assign(window, { scarletCanRestartForUpdate: canRestartForUpdate });
     }
     restoreLastProject();
-    const [{ App }, { restoreAgentSelection, useUiStore }, { startRequestLog }, { restoreShortcuts }, hosts] = await Promise.all([
+    const [{ App }, { UpdateButton }, { restoreAgentSelection, useUiStore }, { startRequestLog }, { restoreShortcuts }, hosts] = await Promise.all([
       import("./App"),
+      import("./components/shell/UpdateButton"),
       import("./stores/ui"),
       import("./lib/requestLog"),
       import("./stores/shortcuts"),

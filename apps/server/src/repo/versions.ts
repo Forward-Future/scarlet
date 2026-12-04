@@ -57,7 +57,7 @@ export class VersionsRepo {
     this.cachedBytes -= entry.bytes;
   }
 
-  private remember(key: string, row: VersionRow, json = JSON.stringify(row.timeline)) {
+  private remember(key: string, row: VersionRow, json: string) {
     const { timeline: _timeline, ...rest } = row;
     // JavaScript strings take up to two bytes a character.
     const bytes = (key.length + json.length) * 2;
@@ -76,6 +76,20 @@ export class VersionsRepo {
   }
 
   get(projectId: string, version: string): VersionRow | null {
+    const found = this.read(projectId, version);
+    if (!found) return null;
+    return found.cached ? { ...found.row, timeline: JSON.parse(found.json) as Timeline } : found.row;
+  }
+
+  /** The same validated timeline as get(), ready to send without decoding and encoding every clip again. */
+  timelineJson(projectId: string, version: string): string | null {
+    const found = this.read(projectId, version);
+    if (!found) return null;
+    if (found.cached) return found.json;
+    return found.json ?? JSON.stringify(found.row.timeline);
+  }
+
+  private read(projectId: string, version: string) {
     const key = JSON.stringify([projectId, version]);
     const cached = this.validated.get(key);
     if (cached) {
@@ -88,8 +102,8 @@ export class VersionsRepo {
         this.validated.delete(key);
         this.validated.set(key, cached);
         const { author, ...row } = cached.row;
-        return { ...row, author: author && { ...author }, changeId: cached.row.changeId ?? found.change_id ?? null,
-          timeline: JSON.parse(cached.json) as Timeline };
+        return { cached: true as const, json: cached.json,
+          row: { ...row, author: author && { ...author }, changeId: cached.row.changeId ?? found.change_id ?? null } };
       }
       this.forget(key);
       return null;
@@ -99,8 +113,10 @@ export class VersionsRepo {
       .get(projectId, version) as Raw | undefined;
     if (!raw) return null;
     const row = toRow(raw, Timeline.parse(JSON.parse(raw.json)));
-    if (raw.json.length * 2 <= VersionsRepo.entryLimit) this.remember(key, row);
-    return row;
+    // Legacy versions can acquire defaults during validation. Never send their unparsed database text.
+    const json = raw.json.length * 2 <= VersionsRepo.entryLimit ? JSON.stringify(row.timeline) : undefined;
+    if (json !== undefined) this.remember(key, row, json);
+    return { cached: false as const, row, json };
   }
 
   /** Older versions have no stored duration; only those need the full timeline to calculate it. */

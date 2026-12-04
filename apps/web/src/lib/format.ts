@@ -1,6 +1,7 @@
 import { AGENT_LABEL } from "@scarlet/shared";
 import { clock } from "@scarlet/timeline";
 import type { Author } from "@scarlet/timeline";
+export { fileBaseName } from "./fileName";
 
 export function relTime(iso?: string): string {
   if (!iso) return "";
@@ -51,11 +52,6 @@ export function absTime(iso?: string): string {
 /** Parse an ISO timestamp to epoch ms, returning 0 when absent or invalid. */
 export function parseTimestamp(iso?: string | null): number {
   return Date.parse(iso ?? "") || 0;
-}
-
-/** Last path segment across POSIX and Windows separators, falling back to the input string. */
-export function fileBaseName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
 export function initials(name: string): string {

@@ -58,6 +58,16 @@ describe("removedSince with footage in another order", () => {
 });
 
 describe("besides", () => {
+  it("checks only nearby cuts in a long pass, including a non-overlapping cut shifted by a full second", () => {
+    const gaps = Array.from({ length: 300 }, (_, i) => ({ at: i * 4, removed: { start: i * 5 + 1, end: i * 5 + 1.25 } }));
+    let reads = 0;
+    const shown = gaps.map(({ at, removed }) => ({ at, removed: {
+      get start() { reads++; return removed.start - 1; }, end: removed.end - 1,
+    } })).reverse();
+    expect(besides(gaps, shown, 30)).toEqual([]);
+    expect(reads).toBeLessThan(gaps.length * 10);
+  });
+
   it("leaves out the passages already shown, and the slivers they leave", () => {
     const removals = [{ removed: { start: 10, end: 20 }, at: 10 }, { removed: { start: 30, end: 31 }, at: 20 }];
     expect(besides(removals, [{ start: 12, end: 19.95 }, { start: 30, end: 31 }], 30)).toEqual([

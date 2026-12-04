@@ -49,6 +49,50 @@ export function transcriptChunks(source: MediaAsset | undefined, assets: MediaAs
   return [...chunks.values()];
 }
 
+// Open long transcripts in ten-minute stretches, but keep the same minute pages for later cut reviews.
+// Per-input audio analysis decodes the requested time range, so its reads stay small.
+const PAGES_PER_READ = 10;
+function loadPages(chunks: Chunk[], cache: Map<string, Page>, audioSources: boolean) {
+  const reads: Promise<void>[] = [];
+  const read = (first: Chunk, last = first) => api.transcript(first.mediaId, {
+    from: first.from, to: last.to, granularity: "word", ...(audioSources ? { audioSources } : {}),
+  });
+  for (let i = 0; i < chunks.length; i++) {
+    const first = chunks[i]!;
+    const stored = cache.get(first.key);
+    if (stored) { reads.push(stored.done); continue; }
+    const kept = readPages.get(pageKey(first, audioSources));
+    if (kept) {
+      cache.set(first.key, { data: kept, done: Promise.resolve() });
+      continue;
+    }
+    const batch = [first];
+    while (!audioSources && batch.length < PAGES_PER_READ) {
+      const next = chunks[i + 1];
+      if (!next || next.mediaId !== first.mediaId || next.from !== chunks[i]!.to
+          || cache.has(next.key) || readPages.has(pageKey(next, audioSources))) break;
+      batch.push(next);
+      i++;
+    }
+    const request = read(first, batch.at(-1)!);
+    for (const chunk of batch) {
+      // Match the engine's overlap rule. A segment crossing a minute belongs to both pages, whole.
+      // If a larger request fails, recover the readable pages and leave just the missing ones for Retry.
+      const data = batch.length === 1 ? request : request.then(t => ({
+        ...t, segments: t.segments.filter(s => s.end > chunk.from && s.start < chunk.to),
+      }), () => read(chunk));
+      const page: Page = { done: data.then(transcript => {
+        page.data = transcript;
+        // Words still being aligned move under the same ID until they are final.
+        if (!transcript.aligning) keepPage(pageKey(chunk, audioSources), transcript);
+      }, err => { page.error = errorMessage(err); }) };
+      cache.set(chunk.key, page);
+      reads.push(page.done);
+    }
+  }
+  return reads;
+}
+
 /** The transcript of `range`, read in pages with the page either side of it read ahead. */
 export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Timeline | null, media: MediaAsset[], range: { start: number; end: number }, audioSources = false) {
   // A source with no sound has no transcript to show or to make, like a silent clip in the edit.
@@ -96,26 +140,12 @@ export function useTranscriptWindow(source: MediaAsset | undefined, timeline: Ti
     let active = true;
     const retained = new Set([...visible, ...adjacent].map(chunk => chunk.key));
     for (const key of cache.current.keys()) if (!retained.has(key)) cache.current.delete(key);
-    const load = (chunk: Chunk) => {
-      const stored = cache.current.get(chunk.key);
-      if (stored) return stored.done;
-      const kept = readPages.get(pageKey(chunk, audioSources));
-      const page: Page = kept ? { data: kept, done: Promise.resolve() }
-        : { done: api.transcript(chunk.mediaId, { from: chunk.from, to: chunk.to, granularity: "word", ...(audioSources ? { audioSources } : {}) })
-          .then(data => {
-            page.data = data;
-            // Words still being aligned move under the same ID until they are final.
-            if (!data.aligning) keepPage(pageKey(chunk, audioSources), data);
-          }, err => { page.error = errorMessage(err); }) };
-      cache.current.set(chunk.key, page);
-      return page.done;
-    };
-    const reads = visible.map(load);
+    const reads = loadPages(visible, cache.current, audioSources);
     if (result.loading) {
       void Promise.all(reads).then(() => { if (active) redraw(); });
     } else {
       // All visible pages have already been drawn. Warm their neighbors without rebuilding the transcript.
-      for (const chunk of adjacent) void load(chunk);
+      loadPages(adjacent, cache.current, audioSources);
     }
     return () => { active = false; };
   }, [visible, adjacent, attempt, audioSources, result.loading]);

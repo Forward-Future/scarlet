@@ -2,6 +2,58 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## December 4, 2026 speed review
+
+The clearest gains were opening the project library, reading long transcripts, and exporting footage with a fixed mask. These measurements compare `a21ec9977` with the changes on the same Mac. Other jobs were running, so small timing differences are inconclusive. All projects were disposable.
+
+| Work measured | Before | After |
+| --- | ---: | ---: |
+| JavaScript in the entry file before the native handshake | 626 KB | 68 KB |
+| First library response, 32 projects | 92.1 ms | 46.4 ms |
+| Saved versions read to count outstanding edits in that library | 65 | 34 |
+| First workspace response, 1,200 clips | 7.0 ms | 4.6 ms |
+| Repeat workspace response | 4.8 ms | 3.5 ms |
+| Requests to open an uncached hour of continuous transcript | 60 | 6 |
+| Find the remaining timeline gaps among 500 removals and 250 displayed cuts | 7.0 ms | 0.057 ms |
+| File scans for four simultaneous first reads of one recording | 4 | 1 |
+| Encode an hour of waveform data for storage | 2.2 ms | 0.07 ms |
+| Decode the saved waveform | 0.85 ms | 0.10 ms |
+| Six-second export with a fixed circular mask, Mac hardware encoder | 2.96 s | 1.06 s |
+| Same export, software encoder | 2.73 s | 0.51 s |
+
+**Opening and editing.** The entry sizes are uncompressed production builds. React loads separately in both builds. The editor still loads after the native handshake, and release notes load only when needed. Startup recovery and problem reporting remain available if the editor fails. Time to an interactive native window was not measured.
+
+Library and workspace times are medians from nine alternating pairs of fresh engines using `node apps/server/scripts/bench-editor.mjs 1 600 48 --layered --media`. The library skips scanning joins when no cut needs them and shares recent versions while counting edits. The workspace sends already validated timeline data directly. The gap and waveform rows time individual calculations. The waveform format stayed byte-compatible. A ten-minute waveform took less processor time but about the same elapsed time to build.
+
+**Playback and import.** Transcript reads combine up to ten consecutive minutes while keeping individual minutes reusable. Tests cover unfinished alignment, gaps, minute boundaries and failed reads. Playback changes only the words entering or leaving the sentence highlight. Simultaneous media reads share a scan until the file changes or the last reader cancels. No transcription model, playback buffer size or cache format changed.
+
+**4K cache check.** In one run of `packages/render/bench/editor-media.mjs` on the updated build, the engine prepared the first playback section in 862 ms from the original, 619 ms from the smaller preview copy, and about 1 ms when already cached. Six source thumbnails took 1.41 s from the original and 0.22 s from the preview copy. A 12-second 1080p export from this generated 4K source took 3.08 s cold and 56 ms cached. These compare cache states within the same build.
+
+**Export quality.** The export rows are medians of five alternating pairs using the bundled 360p sample at 30 fps, keeping seconds 1–4 and 8–11 as two sections. Both sections had the same fixed circular mask. A repeat export reused both sections and took about 39 ms with hardware encoding. Ordinary unmasked exports showed no reliable gain of that size. Fixed masks, eligible freeze frames and static caption blur masks avoid repeating work on every frame.
+
+All 180 decoded frames matched with software encoding. Frame times and decoded audio matched the original for both encoders, including cached exports. Mac hardware encoding varied slightly even between runs of the original build. In four additional masked exports per build, each frame scored at least 0.998 against the first original export on the structural similarity scale, where 1 is identical. Transparent footage with rounded borders also varied in a separate test of the original renderer. The new mask shortcut excludes that case. Native presentation latency, Windows and Linux remain unmeasured in this pass.
+
+### Risk in this patch
+
+The two changes most worth testing on other machines are **medium risk**.
+
+- **Reusing a fixed mask.** A mistake could freeze transparency that should change. Animated masks and footage with varying transparency keep their existing rendering path. Compare moving edges, frame timing and caption blur on Windows and Linux.
+- **Sharing simultaneous file scans.** Cancelling one import must leave other readers running. Replacing a file must discard the earlier result. Automated tests cover both cases. A useful follow-up is to repeat them on a slow external drive.
+
+The remaining changes are lower risk. The main things to watch are startup recovery when the engine fails, transcript selection during playback, and reading older projects. No cache validity checks were relaxed.
+
+### Changes left for separate testing
+
+| Risk | Possible next change | What to verify first |
+| --- | --- | --- |
+| Medium | Fingerprint while copying on drives that cannot clone files | Measure first playable frame and total import time. Reject files changed during the copy. Automatic import already links or clones when possible. |
+| Medium | Draw only visible paragraphs of very long transcripts | Preserve selection across pages, search, keyboard navigation and following the playhead. |
+| High | Run more cache, export or transcription jobs together, or fetch more playback sections ahead | Measure stalls, seek latency and memory while editing 4K footage. Background work has previously slowed both playback and transcription. |
+| High | Reuse previews with fewer checks on the source file or selected audio track | Prove that replacing or relinking footage and switching tracks can never return stale pictures or sound. |
+| High | Copy compressed video across cuts or combine more export sections | Compare every frame and audio timestamp across joins, variable frame rates, effects, cancellation and resumed exports. |
+
+## Earlier measurements
+
 Measured on an 18-core Apple M5 Max running macOS 26.6.2. Timings are wall time. Engine benchmarks use throwaway libraries. FFmpeg 9.0.2, Whisper, Uhm and speaker identification run locally. Renderer benchmarks use a headless DOM unless a measurement identifies the native window. Physical input-to-display latency and Windows GPU performance are unmeasured.
 
 ## November 16 follow-up on large edits and media review

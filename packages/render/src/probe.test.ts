@@ -1,7 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, spawnStats } from "./exec.js";
 import { hevcRowParallel, hexDump, probeMedia, probeToAssetFields } from "./probe.js";
 
@@ -18,7 +19,12 @@ it("reads the length of a recording whose container leaves it out, once for as l
     const screen = await record("screen.webm", ["-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=3.2", "-f", "lavfi", "-i", "sine=duration=3.2"]);
     const voice = await record("voice.webm", ["-f", "lavfi", "-i", "sine=duration=2.5"]);
     for (const [file, seconds] of [[screen, 3.2], [voice, 2.5]] as const) {
-      const probe = await probeMedia(file);
+      const before = { ...spawnStats };
+      const [probe, other] = await Promise.all([probeMedia(file), probeMedia(file)]);
+      expect(spawnStats.ffprobe - before.ffprobe).toBe(1);
+      expect(spawnStats.ffmpeg - before.ffmpeg).toBe(1);
+      expect(other).toEqual(probe);
+      expect(other.raw).not.toBe(probe.raw);
       expect((probe.raw as { format?: { duration?: string } }).format?.duration).toBeUndefined();
       expect(probe.duration).toBeCloseTo(seconds, 1);
       expect(probeToAssetFields(probe).duration).toBeCloseTo(seconds, 1);
@@ -27,6 +33,67 @@ it("reads the length of a recording whose container leaves it out, once for as l
       expect(spawnStats.ffmpeg + spawnStats.ffprobe).toBe(spawned);
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("stops a shared probe only when its last reader leaves and lets a new reader retry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-cancel-"));
+  const file = join(dir, "camera.mp4");
+  const first = new AbortController(), second = new AbortController();
+  const listening = vi.spyOn(second.signal, "addEventListener");
+  let worker!: AbortSignal, finish!: () => void;
+  const run = vi.spyOn(exec, "runCapture").mockImplementationOnce(async (_bin, _args, opts) => {
+    worker = opts!.signal!;
+    await new Promise<void>(resolve => { finish = resolve; });
+    worker.throwIfAborted();
+    throw new Error("expected the worker to stop");
+  }).mockResolvedValue({ code: 0, stdout: Buffer.from('{"format":{"duration":"2"}}'), stderr: "" });
+  try {
+    await writeFile(file, "fixture");
+    const a = probeMedia(file, { signal: first.signal });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    const b = probeMedia(file, { signal: second.signal });
+    await vi.waitFor(() => expect(listening).toHaveBeenCalled());
+    first.abort(new Error("left"));
+    await expect(a).rejects.toThrow("left");
+    expect(worker.aborted).toBe(false);
+    second.abort(new Error("last"));
+    expect(worker.aborted).toBe(true);
+    expect((await probeMedia(file)).duration).toBe(2);
+    finish();
+    await expect(b).rejects.toThrow("last");
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    finish?.();
+    listening.mockRestore();
+    run.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("reads a replaced file even while the previous probe is still running", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-probe-replace-"));
+  const file = join(dir, "camera.mp4");
+  const answer = (duration: number) => ({ code: 0, stdout: Buffer.from(JSON.stringify({ format: { duration } })), stderr: "" });
+  let finish!: () => void;
+  const run = vi.spyOn(exec, "runCapture").mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return answer(1);
+  }).mockResolvedValue(answer(2));
+  try {
+    await writeFile(file, "one");
+    const first = probeMedia(file);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await writeFile(file, "replacement");
+    expect((await probeMedia(file)).duration).toBe(2);
+    finish();
+    expect((await first).duration).toBe(1);
+    expect((await probeMedia(file)).duration).toBe(2);
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    finish?.();
+    run.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 it("tells an HEVC configuration whose pictures decode across their rows from one whose don't", () => {

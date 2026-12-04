@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as exec from "./exec.js";
 import { runCapture, resolveFfmpeg } from "./exec.js";
 import { audition } from "./inspection.js";
 import { extractFrame } from "./frame.js";
@@ -82,6 +83,16 @@ describe("a cached waveform", () => {
     expect(Array.from(decoded.rms)).toEqual([0, 0]);
   });
 
+  it("keeps the existing little-endian bytes and reads an unaligned slice independently", () => {
+    const original = { pointsPerSecond: 100, duration: 1, peaks: Float32Array.of(0, 0.5, 1).subarray(1), rms: Float32Array.of(0.25) };
+    const file = Buffer.from("53574631640000000000803f020000000000003f0000803f0000803e00000000", "hex");
+    expect(encodeWaveformCache(original)).toEqual(file);
+    const slice = Buffer.concat([Buffer.of(0), file]).subarray(1);
+    const decoded = decodeWaveformCache(slice);
+    slice.fill(0);
+    expect(decoded).toEqual({ ...original, rms: Float32Array.of(0.25, 0) });
+  });
+
   it("refuses a file that is not a waveform, or one cut short", () => {
     const file = encodeWaveformCache({ pointsPerSecond: 50, duration: 1, peaks: Float32Array.from([0.5, 1]), rms: Float32Array.from([0.5, 1]) });
     expect(() => decodeWaveformCache(Buffer.alloc(0))).toThrow("not a waveform cache");
@@ -93,6 +104,21 @@ describe("a cached waveform", () => {
 });
 
 describe("a decoded waveform", () => {
+  it("keeps exact peaks and levels when chunks split both samples and uneven buckets", async () => {
+    // At 6000 points per second the first buckets contain 2, 3 and 3 samples. The last is short.
+    const bytes = Buffer.alloc(14);
+    [-32768, 0, 8192, -16384, 0, 0, 4096].forEach((value, i) => bytes.writeInt16LE(value, i * 2));
+    const run = vi.spyOn(exec, "runCapture").mockImplementation(async (_bin, _args, opts) => {
+      for (const chunk of [bytes.subarray(0, 3), bytes.subarray(3, 8), bytes.subarray(8)]) await opts!.onStdoutChunk!(chunk);
+      return { stdout: Buffer.alloc(0), stderr: "", code: 0 };
+    });
+    try {
+      const cache = await extractWaveformFull("unused", 0, 6000);
+      expect(cache.peaks).toEqual(Float32Array.of(1, 0.5, 0.125));
+      expect(cache.rms).toEqual(Float32Array.of(Math.sqrt(1 / 2), Math.sqrt((0.25 ** 2 + 0.5 ** 2) / 3), Math.sqrt(0.125 ** 2 / 2)));
+    } finally { run.mockRestore(); }
+  });
+
   it("places a late microphone on the recording clock in the cache, a seek and an audition", async () => {
     const file = join(dir, "late-mic.mkv");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=20:d=2",

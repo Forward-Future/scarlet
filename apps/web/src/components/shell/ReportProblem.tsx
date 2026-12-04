@@ -6,8 +6,8 @@
  */
 import { useEffect, useId, useState } from "react";
 import { desktop, isDesktop } from "../../lib/desktop";
-import { errorMessage } from "../../lib/client";
-import { fileBaseName } from "../../lib/format";
+import { errorMessage } from "../../lib/requestError";
+import { fileBaseName } from "../../lib/fileName";
 import { reportWords, useProblemReport, type SentReport } from "../../lib/problemReportStore";
 import { InlineError, Modal, Spinner } from "../ui/primitives";
 

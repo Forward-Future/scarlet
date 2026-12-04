@@ -89,11 +89,23 @@ export class ProjectsRepo {
       const headTimeline = this.review.versions.get(projectId, head)?.timeline;
       if (headTimeline) {
         const versions = this.review.versions;
+        // Consecutive requests often share a version. Keep the previous before/after pair while
+        // reading the next version, without holding the entire decoded history in memory.
+        const recent = new Map<string, Timeline>();
         options = {
           branch,
           head: headTimeline,
           links: versions.links(projectId),
-          readVersion: version => versions.get(projectId, version)?.timeline,
+          readVersion: version => {
+            const known = recent.get(version);
+            if (known) return known;
+            const timeline = versions.get(projectId, version)?.timeline;
+            if (timeline) {
+              recent.set(version, timeline);
+              if (recent.size > 3) recent.delete(recent.keys().next().value!);
+            }
+            return timeline;
+          },
           fps,
           media: this.listMedia(projectId),
         };

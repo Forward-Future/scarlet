@@ -699,6 +699,11 @@ export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
   return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
 }
 
+/** The mask and incoming alpha stay fixed. Draw them on the first frame and keep each new frame's colour. */
+export function repeatAlpha(filter: string, name: string): string {
+  return `split[${name}a][${name}b];[${name}b]trim=end_frame=1,${filter},alphaextract[${name}m];[${name}a][${name}m]alphamerge`;
+}
+
 /**
  * Corner rounding and optional border stroke around the layer.
  * - Square border: fast native `pad`.
@@ -719,8 +724,7 @@ function cornerAndBorderFilters(
       // Every frame of an opaque layer of one size gets the same alpha, so it is drawn on the first frame alone and
       // laid on each (alphamerge repeats its last mask). geq on every frame took a tenth of a 4K picture-in-picture
       // section's render; the pixels are the same.
-      const name = opts.nextName();
-      return [`split[${name}a][${name}b];[${name}b]trim=end_frame=1,${corners},alphaextract[${name}m];[${name}a][${name}m]alphamerge`];
+      return [repeatAlpha(corners, opts.nextName())];
     }
     return [corners];
   }
@@ -878,6 +882,8 @@ export function fittedLayerSize(
 let fallbackTransformLabel = 0;
 export interface SmoothTransformContext {
   fps: number;
+  /** Video whose alpha is known to stay fixed after the clip and track effects. */
+  constantAlpha?: boolean;
   /** Clip-local time in seconds at `perspective`'s first frame (`on = 1`). */
   startTime: number;
   /** Stored size, alpha and sample aspect ratio (`sampleAspectRatio`; 1 when absent). */
@@ -955,6 +961,7 @@ export function smoothTransformStages(
       }
       if (tf.mask) {
         if (tf.mask.animated) animate.push(maskFilter(tf.mask));
+        else if (ctx.constantAlpha && !base.shadow && !base.borderWidth) prepare.push(repeatAlpha(maskFilter(tf.mask), nextName()));
         else prepare.push(maskFilter(tf.mask));
       }
     }

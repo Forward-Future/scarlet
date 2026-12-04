@@ -1,4 +1,4 @@
-import { clipEnd, mainFootage, makeTimeMap, timelineDuration, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, firstIndex, intervalCandidates, mainFootage, makeTimeMap, timelineDuration, type TimeRange, type Timeline } from "@scarlet/timeline";
 
 export interface Removal {
   /** The footage that came out, in the clock of the earlier version. */
@@ -29,7 +29,7 @@ export function removedSince(before: Timeline, now: Timeline, fps: number): Remo
     const from = at <= 1e-6 ? 0 : toBefore(at, "left");
     const right = at >= end - 1e-6 ? beforeEnd : toBefore(at, "right");
     if (from === null || right === null) continue;
-    const to = Math.min(right, played.find(t => t > from + 0.5 / fps) ?? right);
+    const to = Math.min(right, played[firstIndex(played, t => t > from + 0.5 / fps)] ?? right);
     if (to - from < 0.5 / fps) continue;
     const last = out.at(-1);
     if (last && from <= last.removed.end + 1e-6 && to >= last.removed.start - 1e-6) {
@@ -45,12 +45,16 @@ export type ShownRemoval = TimeRange | { removed: TimeRange; at?: number };
 /** What is left of each removal once the passages already shown are taken out, leaving out slivers under a few frames. */
 export function besides(removals: Removal[], shown: readonly ShownRemoval[], fps: number): Removal[] {
   const normalized = shown.map(item => "removed" in item ? item : { removed: item, at: undefined });
+  // A long pass compares hundreds of gaps with hundreds of already-shown cuts. Only overlaps and
+  // cuts shifted by up to a second (below) can change a gap. Keep their original subtraction order.
+  const nearby = intervalCandidates(normalized, s => s.removed.start, s => s.removed.end);
   const tol = 2 / fps;
   const out: Removal[] = [];
   for (const { removed, at } of removals) {
     // A removal rigidly shifted by a small picture-sync offset from an already-shown cut of the same length is that
     // same cut in another track's clock — not a separate neighboring sliver beside its edge.
-    const sameShiftedCut = normalized.some(s => {
+    const candidates = nearby(removed.start - 1, removed.end + 1);
+    const sameShiftedCut = candidates.some(s => {
       const dStart = removed.start - s.removed.start;
       const dEnd = removed.end - s.removed.end;
       if (dStart * dEnd <= 0 || Math.abs(dStart - dEnd) > tol) return false;
@@ -59,7 +63,7 @@ export function besides(removals: Removal[], shown: readonly ShownRemoval[], fps
     });
     if (sameShiftedCut) continue;
     let pieces: TimeRange[] = [removed];
-    for (const { removed: s } of normalized) pieces = pieces.flatMap(p => s.end <= p.start || s.start >= p.end ? [p]
+    for (const { removed: s } of candidates) pieces = pieces.flatMap(p => s.end <= p.start || s.start >= p.end ? [p]
       : [{ start: p.start, end: s.start }, { start: s.end, end: p.end }].filter(q => q.end > q.start));
     for (const piece of pieces) if (piece.end - piece.start >= 3 / fps) out.push({ removed: piece, at });
   }

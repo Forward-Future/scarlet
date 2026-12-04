@@ -64,7 +64,7 @@ it("sends a report of what stopped Scarlet in one press", async () => {
 it("offers to switch back to the default library when a custom library drive is disconnected", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const change = vi.spyOn(desktop, "changeLibraryLocation").mockResolvedValue("/default/data");
-  vi.spyOn(desktop, "engineStatus").mockResolvedValue({ state: "starting", url: null, error: null } as never);
+  const reconnect = vi.spyOn(desktop, "engineStatus").mockResolvedValue({ state: "starting", url: null, error: null } as never);
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
@@ -73,7 +73,10 @@ it("offers to switch back to the default library when a custom library drive is 
     ));
     const resetBtn = [...container.querySelectorAll("button")].find(b => b.textContent === "Use default library")!;
     expect(resetBtn.className).toBe("btn-primary");
-    await act(async () => resetBtn.click());
+    await act(async () => {
+      resetBtn.click();
+      await vi.waitFor(() => expect(reconnect).toHaveBeenCalled());
+    });
     expect(change).toHaveBeenCalledWith("", "reset");
   } finally {
     await act(async () => root.unmount());
