@@ -490,17 +490,19 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     </ol>;
   };
 
+  const sectionLabel = (name: string, count: number, bump?: typeof workingBump) => <>
+    <span>{name}</span>
+    <b key={bump?.seq ?? 0} className={bump?.active ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bump?.active ? String(bump.prev) : undefined}>
+      <span className="review-sec-num">{count}</span>
+    </b>
+  </>;
+
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = open[key] && count > 0;
-    const bump = key === "working" ? workingBump : undefined;
-    const bumped = !!bump?.active;
     const showStopAll = key === "working" && shown && !!onStopWorking && display.workingTaskIds.length > 0;
     const toggle = <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
       onClick={letGo(() => onOpen(key, !open[key]))}>
-      <span>{name}</span>
-      <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
-        <span className="review-sec-num">{count}</span>
-      </b>
+      {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
       {/* With nothing in it there is nothing to open, so it has no arrow. */}
       {count > 0 && <Icon name="chevron" size={10} />}</button>;
     return <>
@@ -522,16 +524,20 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       title="Group safe edits newest request first" onClick={letGo(() => chooseLowSort("request"))}>By request</button>
   </div>;
   const contents = <>
-    {conversations && <header className="conversation-heading"><h2>Edits</h2>
-      <button type="button" onClick={conversations.history}><Icon name="history" size={14} />History</button>
-    </header>}
-    <header className="review-rail-head" data-tauri-drag-region="deep">
+    {conversations ? <>
+      <header className="conversation-heading"><h2>Edits</h2>
+        <button type="button" onClick={conversations.history}><Icon name="history" size={14} />History</button>
+      </header>
+      <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep">
+        {sectionLabel("Needs review", need)}
+      </h2>
+    </> : <header className="review-rail-head" data-tauri-drag-region="deep">
       <h2>
         <span>Needs review</span>
         {need > 0 && <span className="review-rail-count" title={`${need} ${need === 1 ? "needs" : "need"} you`}>{need}</span>}
       </h2>
-      {!combined && sortToggle}
-    </header>
+      {sortToggle}
+    </header>}
     <div className="review-rail-scroll">
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}
