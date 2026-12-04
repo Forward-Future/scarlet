@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { buildSystemPrompt, type EarlierRequest } from "@scarlet/mcp/prompt";
-import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
+import { agentCapabilities, cutText, harnessResumes, wellFormed, isAsideTask, isHandOff, isLearnFromVideo, isLayerCheck, isLearningCheck, isListenCheck, isProjectEditTask, isSkillEdit, isStyleGuideEdit, PROJECT_EDIT_TASK_KINDS, requestText, taskRunKind, workspaceCapabilities, type Skill, type Task, type TaskEvent, type TaskPrompt } from "@scarlet/shared";
 import type { Change, Project } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { notFound } from "../errors.js";
 import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
+import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
 import { listenerFor, watcherFor } from "./listening.js";
@@ -190,6 +191,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     editStyleGuide,
     learnSession,
     learningCheck: isLearningCheck(task) ? learningCheckContext(ctx, task) : undefined,
+    layerCheck: isLayerCheck(task) ? layerCheckContext(ctx, task) : undefined,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,
     watchCheck: isListenCheck(task) ? task.context.watchCheck : undefined,

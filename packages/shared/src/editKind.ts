@@ -1,4 +1,4 @@
-import { clipEnd, clipRange, intervalCandidates, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
+import { clipEnd, clipRange, intervalCandidates, SOUND_EFFECTS, sameJson as equal, sourceAt, sourceToTimeline, timelineDuration, type Change, type Clip, type MediaAsset, type Timeline, type TimeRange, type Track } from "@scarlet/timeline";
 
 /**
  * What an applied edit did to the cut, so the timeline can draw it for what it is:
@@ -117,8 +117,6 @@ type Placed = {
 type MarkerFields = { time?: unknown; end?: unknown; text?: unknown; kind?: unknown; resolved?: unknown };
 
 const AUDIO_KEYS = new Set(["volume", "audioFadeIn", "audioFadeOut"]);
-/** Effects that change only sound. Any other effect changes the picture. */
-const AUDIO_EFFECTS = new Set(["denoise", "deesser", "declick", "pan", "reverb", "expander", "eq", "compressor", "limiter", "loudnorm", "voiceCleanup"]);
 type EffectFields = { type?: unknown; enabled?: unknown; params?: unknown };
 const cleansVoice = (effects: unknown) => Array.isArray(effects) && (effects as EffectFields[]).some(e => e?.type === "voiceCleanup" && e.enabled !== false);
 const FRAMING_KEYS = new Set(["transform", "keyframes", "mask"]);
@@ -391,7 +389,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
             const differs = [...now.filter(e => !had.some(h => JSON.stringify(h) === JSON.stringify(e))),
               ...had.filter(h => !now.some(e => JSON.stringify(e) === JSON.stringify(h)))];
             if (cleansVoice(now) && !cleansVoice(had)) return { facet: "voice" as const, range: at, ...(clipId && { clipId }) };
-            const sound = differs.length > 0 && differs.every(e => typeof e?.type === "string" && AUDIO_EFFECTS.has(e.type));
+            const sound = differs.length > 0 && differs.every(e => typeof e?.type === "string" && SOUND_EFFECTS.has(e.type));
             return { facet: sound || found?.track.kind === "audio" ? "audio" as const : "overlay" as const, range: at, ...(clipId && { clipId }) };
           }
           return { facet: "other" as const, range: at, ...(clipId && { clipId }) };
@@ -403,7 +401,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         if (patch.includes("effects")) {
           const eff = Array.isArray(patchObj.effects) ? patchObj.effects as EffectFields[] : [];
           const tk = trackKind(op.trackId);
-          const sound = eff.length > 0 && eff.every(e => typeof e?.type === "string" && AUDIO_EFFECTS.has(e.type));
+          const sound = eff.length > 0 && eff.every(e => typeof e?.type === "string" && SOUND_EFFECTS.has(e.type));
           if (cleansVoice(eff)) return [{ facet: "voice" }];
           return [{ facet: sound || tk === "audio" ? "audio" : "overlay" }];
         }
@@ -627,7 +625,7 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
           } else {
             const differs = [...now.filter(e => !had.some(h => sameJson(h, e))),
               ...had.filter(h => !now.some(e => sameJson(e, h)))];
-            const sound = differs.length > 0 && differs.every(e => typeof e?.type === "string" && AUDIO_EFFECTS.has(e.type));
+            const sound = differs.length > 0 && differs.every(e => typeof e?.type === "string" && SOUND_EFFECTS.has(e.type));
             placed.push({ facet: sound ? "audio" : "overlay", range: span, clipId: clip.id });
           }
         }

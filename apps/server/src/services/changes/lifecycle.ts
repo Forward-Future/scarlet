@@ -5,6 +5,7 @@ import {
   diffTimelines,
   historyLineage,
   makeTimeMap,
+  mergeSave,
   planApply,
   replayHistoryEdit,
   timelineDuration,
@@ -155,6 +156,9 @@ function resolvePlanApplyTarget(
     try { plan = { kind: "rebased", timeline: replayHistoryEdit(from, to, headTl, change, project.settings.fps) }; }
     catch (e) { plan = { kind: "conflict", reason: errorMessage(e) }; }
   }
+  // Both stand when they changed different things, such as captions and music over the same seconds.
+  const merged = plan.kind === "conflict" && allSpots ? mergeSave(from, to, headTl, project.settings.fps) : null;
+  if (merged) plan = { kind: "rebased", timeline: merged };
   if (plan.kind === "conflict") {
     if (plan.spotsUnsupported || (spots && head === change.fromVersion)) throw badRequest("spots_unsupported", `Can't approve spots one by one: ${plan.reason}.`);
     if (automatic) {
@@ -166,8 +170,9 @@ function resolvePlanApplyTarget(
   if (plan.kind === "fast-forward") return { target: change.toVersion, outcome: "applied" };
   const partial = plan.kind === "partial";
   let timeline = plan.timeline;
-  let appliedJoinFades: JoinFades | undefined;
-  if (change.joinFades?.fades.length) {
+  // A merged cut brought its joins' crossfades with it, at the times it made them.
+  let appliedJoinFades: JoinFades | undefined = merged ? change.joinFades : undefined;
+  if (!merged && change.joinFades?.fades.length) {
     // The removals landed on a cut that moved: each join they made gets the crossfade there, as far as it can.
     const map = makeTimeMap(to, timeline, project.settings.fps);
     const record = change.joinFades;

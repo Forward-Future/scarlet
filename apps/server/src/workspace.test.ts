@@ -1542,7 +1542,7 @@ it("publishes proposals only after commit and discards their events on rollback"
     events.length = 0;
     const rejected = await api("POST", projectsPath() + "/changes", {
       description: "Replace an older cut", fromVersion: base.version, autoApprove: true,
-      timeline: { ...base, tracks: base.tracks.map(track => track.kind === "video"
+      timeline: { ...base, markers: [{ id: "marker", time: 0, text: "Opening" }], tracks: base.tracks.map(track => track.kind === "video"
         ? { ...track, clips: [{ id: "opening", kind: "color", color: "#ffffff", timelineIn: 0, timelineOut: 2 }] }
         : track) },
     });
@@ -7907,6 +7907,47 @@ it("puts two edits' revisions made at once onto the video, and tells the one tha
   expect(redone).toMatchObject({ change: { state: "approved" } });
   expect((await api("POST", `/tasks/${again.id}/complete`, { state: "done" })).status).toBe(200);
   expect(ctx.repos.changes.get(third.change.id)).toMatchObject({ state: "rejected", replacedBy: redone.change.id });
+});
+
+it("keeps captions, music and a cut that requests made at once, and takes out just the music", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderRange").mockImplementation(async (_project, _timeline, _range, file) => { writeFileSync(file, "preview"); });
+  const { host } = await (await api("POST", "/hosts/register", { name: "Editor", platform: "test", agents: [{ id: "codex", installed: true }] })).json();
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration: 60, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "song", name: "song", path: "song.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  const made = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", description: "Assemble", autoApprove: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "take", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }] }).change;
+  const base = ctx.repos.projects.get(project.id)!.head!;
+  const request = async (editIndex: number, instruction: string) => {
+    const task = (await (await api("POST", projectsPath() + "/tasks", { agent: "codex", instruction,
+      context: { threadId: `tsk_thread_${editIndex}`, changeId: made.id, editIndex } })).json()).task as Task;
+    expect((await (await api("POST", `/hosts/${host.id}/claim`, { taskId: task.id })).json()).task.id).toBe(task.id);
+    return task;
+  };
+  // All three read the video as it was, and save whole-video work on it.
+  const music = await request(0, "Add music"), cut = await request(1, "Cut this"), captions = await request(2, "Add captions");
+  const save = async (task: Task, description: string, ops: unknown[]) =>
+    await (await api("POST", projectsPath() + "/changes?summary=true", { intent: "requested", taskId: task.id, fromVersion: base, description, ops })).json() as { change: Change; notApplied?: unknown };
+  const scored = await save(music, "Music", [{ op: "addTrack", track: { id: "music", kind: "audio", name: "Music", clips: [
+    { id: "song", kind: "media", mediaId: "song", timelineIn: 0, sourceIn: 0, sourceOut: 60, volume: 0.2 }] } }]);
+  const saves = [scored, await save(cut, "Cut", [{ op: "rippleDelete", start: 20, end: 22 }]),
+    await save(captions, "Captions", [{ op: "addTrack", track: { id: "captions", kind: "caption", name: "Captions", clips: [
+      { id: "one", kind: "caption", timelineIn: 5, timelineOut: 9, text: "One" }, { id: "two", kind: "caption", timelineIn: 40, timelineOut: 44, text: "Two" }] } }])];
+  for (const saved of saves) {
+    expect(saved.notApplied).toBeUndefined();
+    expect(saved.change.state).toBe("approved");
+  }
+  const now = () => ctx.repos.versions.get(project.id, ctx.repos.projects.get(project.id)!.head!)!.timeline!;
+  const starts = (id: string) => now().tracks.find(t => t.id === id)?.clips.map(c => Math.round(c.timelineIn * 100) / 100);
+  expect(starts("captions")).toEqual([5, 38]);
+  expect(starts("music")).toEqual([0, 20]);
+
+  // Undoing the music keeps what the other two requests made, with no model.
+  const undone = await api("POST", `${projectsPath()}/versions/${scored.change.appliedVersion ?? scored.change.toVersion}/revert`, { expectedHead: now().version, branch: "main" });
+  expect([undone.status, undone.status === 200 ? "" : await undone.text()]).toEqual([200, ""]);
+  expect(starts("music") ?? []).toEqual([]);
+  expect(starts("captions")).toEqual([5, 38]);
+  expect(starts("v1")).toEqual([0, 20]);
 });
 
 it("revises an edit a running request applied while that request goes on, and tells it the editor's revision stands", async () => {
