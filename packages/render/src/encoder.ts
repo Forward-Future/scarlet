@@ -128,11 +128,12 @@ export async function resolveVideoEncoder(hwaccel?: HwAccel, ffmpegPath?: string
 export function hardwareEncoderFailure(error: unknown, encoder: string): boolean {
   if (!(error instanceof FfmpegError) || !error.started || encoder === "libx264") return false;
   if (!error.args.some((arg, i) => arg === "-c:v" && error.args[i + 1] === encoder)) return false;
-  // A Windows access violation can terminate FFmpeg before it writes a diagnostic.
-  if (error.code !== null && (error.code >>> 0) === 0xc0000005) return true;
+  // Windows access violations, heap corruption and fast-fail exits can leave no diagnostic.
+  // Node can report the same exception as a signed or unsigned 32-bit exit code.
+  if (error.code !== null && [0xc0000005, 0xc0000374, 0xc0000409].includes(error.code >>> 0)) return true;
   return error.stderr.includes("[" + encoder + " @") ||
     error.stderr.split("\n").some(line => line.includes("/" + encoder + " @") &&
-      /error while opening encoder|could not open encoder|error submitting a frame to the encoder|error encoding a frame/i.test(line)) ||
+      /error while opening encoder|could not open encoder|error submitting (?:a|video) frame to the encoder|error encoding a frame/i.test(line)) ||
     /No capable devices found|OpenEncodeSessionEx failed/i.test(error.stderr);
 }
 
