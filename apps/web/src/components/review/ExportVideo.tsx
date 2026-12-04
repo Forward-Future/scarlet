@@ -293,7 +293,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
   );
 
   return (
-    <Modal open title="Export" width={520} onClose={onClose} headerBottom={tabs} footer={modalFooter}>
+    <Modal open focusSelf title="Export" width={520} onClose={onClose} headerBottom={tabs} footer={modalFooter}>
       {showVersionBanner && (
         <div className="export-mix-bar">
           <AspectGlyph aspect={project.settings.aspect} size={13} />

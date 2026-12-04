@@ -103,3 +103,10 @@ it("shows rounded remaining render time beside the percentage and drops it when 
   await act(async () => useExports.setState({ jobs: { [PRJ]: { ...baseJob, progress: 0.97, remainingSeconds: 10 } } }));
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Finishing…");
 });
+
+it("opens with focus on the dialog itself, so no tab wears a focus ring until the keyboard moves", async () => {
+  await act(async () => root.render(<ExportSheet hasCut onClose={() => {}} />));
+  const dialog = container.querySelector("dialog")!;
+  expect(document.activeElement).toBe(dialog);
+  expect(document.activeElement?.getAttribute("role")).not.toBe("tab");
+});
