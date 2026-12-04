@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Linux" ]; then
-            sudo apt-get -o Acquire::Retries=5 update -qq && sudo apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core >/dev/null
+            .github/scripts/apt-install.sh ffmpeg fonts-dejavu-core
             exit 0
           fi
           node apps/desktop/scripts/fetch-ffmpeg.mjs
