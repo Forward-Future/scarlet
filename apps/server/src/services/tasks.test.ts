@@ -709,53 +709,6 @@ it("starts requests about different cuts or edits together, and every other requ
   expect(await claim()).toBe(music.id);
 });
 
-it("steers a waiting request into the run it waits behind: the run hears it on its next tool call, or it takes its turn", async () => {
-  const send = async (instruction: string, context?: Record<string, unknown>) =>
-    (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { kind: "edit", agent: "claude", instruction, ...(context && { context }) })).body.task;
-  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
-  const claim = async () => {
-    for (;;) {
-      const { task } = (await api<{ task: Task | null }>("POST", `/hosts/${host.id}/claim`, {})).body;
-      if (task?.kind !== "learning_check") return task?.id ?? null;
-    }
-  };
-  const take = async (task: Task) => {
-    const headers = { Authorization: `Bearer ${accessToken(app.ctx)}`, "Content-Type": "application/json", [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: task.startedAt ?? "" };
-    const res = await app.app.request(`/api/projects/${task.projectId}/tasks/${task.id}/steers`, { method: "POST", headers, body: "{}" });
-    return { status: res.status, body: await res.json() as { steers: { text: string }[] } };
-  };
-  const whole = await send("Tighten the whole video");
-  const later = await send("Actually, keep it under two minutes and leave the jokes in");
-  // Nothing is under way yet, so there is no run to steer into.
-  expect((await api<{ error: { code: string } }>("POST", `/tasks/${later.id}/steer`)).status).toBe(409);
-  expect(await claim()).toBe(whole.id);
-  const steered = (await api<{ task: Task }>("POST", `/tasks/${later.id}/steer`)).body.task;
-  expect(steered).toMatchObject({ state: "queued", steeringInto: whole.id });
-  expect(await claim()).toBeNull();
-  // The run takes the words once, as the editor's latest word; the request they came in leaves the queue.
-  const run = app.ctx.repos.tasks.get(whole.id)!;
-  expect((await take(run)).body.steers.map(s => s.text)).toEqual([later.context.message ?? later.instruction]);
-  expect((await take(run)).body.steers).toEqual([]);
-  expect(app.ctx.repos.tasks.get(later.id)).toMatchObject({ state: "cancelled", steeringInto: whole.id });
-  expect(app.ctx.repos.tasks.get(later.id)!.startedAt).toBeUndefined();
-  expect(app.ctx.repos.tasks.get(whole.id)!.steers?.map(s => s.taskId)).toEqual([later.id]);
-  // The words still stand, so the check reading them for a rule carries on.
-  const checks = app.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [later.id]);
-  expect(checks.some(c => c.state !== "cancelled")).toBe(true);
-  // Words steered in after the run's last tool call aren't lost: once it ends, their request takes its turn.
-  const music = await send("Add a music bed");
-  await api("POST", `/tasks/${music.id}/steer`);
-  expect(await claim()).toBeNull();
-  await api("POST", `/tasks/${whole.id}/complete`, { state: "done" });
-  expect(await claim()).toBe(music.id);
-  // A finished run hears nothing more.
-  expect((await take(app.ctx.repos.tasks.get(whole.id)!)).status).toBe(409);
-  // A request Scarlet made itself isn't the editor's to steer.
-  const own = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Recheck the wrap",
-    context: { message: "Recheck the wrap" }, createdBy: { type: "scarlet", name: "Scarlet" } });
-  expect((await api("POST", `/tasks/${own.id}/steer`)).status).toBe(409);
-});
-
 it("keeps a legacy queued request's original place after it asks a question", async () => {
   const send = async (instruction: string) =>
     (await api<{ task: Task }>("POST", `/projects/${project.id}/tasks`, { kind: "edit", agent: "codex", instruction })).body.task;
@@ -957,7 +910,7 @@ it("tells a run its host relaunched without its harness's shell that it has none
   expect(((await asked.json()) as TaskPrompt).systemPrompt).not.toContain(shell);
 });
 
-it("validates referenced project mediaIds on create, answer, and steer, and includes them in the prompt", async () => {
+it("validates referenced project mediaIds on create and answer, and includes them in the prompt", async () => {
   const { body: { project: own } } = await api<{ project: Project }>("POST", "/projects", { name: "Media refs" });
   const { body: { project: other } } = await api<{ project: Project }>("POST", "/projects", { name: "Other project" });
   app.ctx.repos.projects.putMedia(own.id, { id: "med_a", kind: "video", name: "a-cam.mov", path: "media/a-cam.mov", hash: "h1", duration: 12.5 }, "ready");
@@ -990,23 +943,6 @@ it("validates referenced project mediaIds on create, answer, and steer, and incl
   const resumedPrompt = (await api<TaskPrompt>("GET", `/tasks/${active.id}/prompt`)).body;
   expect(resumedPrompt.resumeSession).toBe("sess_1");
   expect(resumedPrompt.instruction).toContain('Project media referenced with this answer: "logo.png" (image, mediaId med_logo).');
-
-  // Re-claim and steer a queued message carrying another media reference into the active run.
-  app.ctx.repos.projects.putMedia(own.id, { id: "med_music", kind: "audio", name: "bed.wav", path: "media/bed.wav", hash: "h4", duration: 30 }, "ready");
-  const { body: { task: runningAgain } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: active.id });
-  const queued = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, {
-    kind: "edit", agent: "claude", instruction: "Use this music under it", context: { mediaIds: ["med_music"] },
-  });
-  expect(queued.status).toBe(201);
-  expect((await api("POST", `/tasks/${queued.body.task.id}/steer`)).status).toBe(200);
-  const steersRes = await app.app.request(`/api/projects/${own.id}/tasks/${runningAgain.id}/steers`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${accessToken(app.ctx)}`, [TASK_HEADER]: runningAgain.id, [ATTEMPT_HEADER]: runningAgain.startedAt! },
-  });
-  expect(steersRes.status).toBe(200);
-  const { steers } = await steersRes.json() as { steers: Array<{ text: string }> };
-  expect(steers[0]!.text).toContain('Use this music under it');
-  expect(steers[0]!.text).toContain('"bed.wav" (audio, mediaId med_music)');
 });
 
 it("claims non-conflicting highlighted spot edits beside a whole-video run, and holds conflicting ones", async () => {

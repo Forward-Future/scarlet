@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, steerTargets, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
+import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
 import { recordEditReview, recordEditReviews } from "../../lib/editReviews";
@@ -2903,7 +2903,6 @@ export function Workspace() {
   const holdForRewording = useProjectStore(s => s.holdForRewording);
   const rewordTask = useProjectStore(s => s.rewordTask);
   const startBeforeCalls = useProjectStore(s => s.startBeforeCalls);
-  const steerTask = useProjectStore(s => s.steerTask);
   // What a queued bubble's button couldn't do is said in the banner, as Stop's is: most often, Scarlet began the request first.
   const queueAction = (action: Promise<void>) => { setMenuError(""); return action.catch(e => { setMenuError(errorMessage(e)); throw e; }); };
   // The line is about a request as it stood. Once any request moves on it has nothing left to say, and the queue may
@@ -3527,16 +3526,11 @@ export function Workspace() {
       setNoteSaved(was => was?.kind !== "sent" && was?.note.id === note.id ? { note, text, error: errorMessage(error) } : was);
     }
   };
-  // Steer: a request that waits behind the one Scarlet is on can send its words into that run now. Until the run hears
-  // them, its line says so.
-  const steerInto = editingPaused || !queued.length ? undefined : steerTargets(tasks, changes, id => changes.find(change => change.id === id), queueMapSpot);
-  const steerItems = queuedItems.map(item => {
+  const queueItems = queuedItems.map(item => {
     const task = queued.find(t => t.id === item.id);
-    const run = task && steerInto?.(task);
     const status = task && queueStatus(task);
-    return { ...item, ...(status && { status: status.short, why: status.line }), ...(run && { steer: task.steeringInto === run.id ? "steering" as const : "ready" as const }) };
+    return { ...item, ...(status && { status: status.short, why: status.line }) };
   });
-  const steer = (id: string) => void queueAction(steerTask(id)).catch(() => {});
   const stopWorking = (taskIds: readonly string[], queuedOnly = false) => {
     for (const id of taskIds) void queueAction(cancelTask(id, queuedOnly)).catch(() => {});
   };
@@ -3546,9 +3540,9 @@ export function Workspace() {
     ? queued.filter(t => !isAddRequest(t) && !isRejectRequest(t))
     : queued, [cardActionsInRail, queued]);
   const chatQueuedIds = useMemo(() => new Set(chatQueued.map(t => t.id)), [chatQueued]);
-  const chatSteerItems = useMemo(() => cardActionsInRail
-    ? steerItems.filter(item => chatQueuedIds.has(item.id))
-    : steerItems, [cardActionsInRail, steerItems, chatQueuedIds]);
+  const chatQueueItems = useMemo(() => cardActionsInRail
+    ? queueItems.filter(item => chatQueuedIds.has(item.id))
+    : queueItems, [cardActionsInRail, queueItems, chatQueuedIds]);
   const chatQueueHint = !editingPaused && chatQueued[0] ? waitHint(chatQueued[0]) : undefined;
   const chatQueueWaitsOn = !editingPaused && chatQueued[0] ? waitsOnEditor(chatQueued[0]) : undefined;
   const chatQueueAskedTask = useMemo(() => {
@@ -3560,7 +3554,7 @@ export function Workspace() {
     return threads.find(t => t.tasks.some(x => x.id === chatQueueAskedTask.id));
   }, [chatQueueAskedTask, threads]);
   // Requests waiting their turn are the editor's messages too: bubbles in the chat, right at the end of the conversation.
-  const queueRows = (chatSteerItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={chatSteerItems} onSteer={steer} hint={chatQueueHint} waits={chatQueueWaitsOn} rewording={rewordingItem?.id}
+  const queueRows = (chatQueueItems.length > 0 || editingPaused) ? <QueueInChat projectId={current.id} items={chatQueueItems} hint={chatQueueHint} waits={chatQueueWaitsOn} rewording={rewordingItem?.id}
       onWaits={chatQueueAsked ? () => replyToThread(chatQueueAsked, chatQueueAskedTask) : undefined}
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}

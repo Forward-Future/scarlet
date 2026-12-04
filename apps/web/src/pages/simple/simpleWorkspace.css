@@ -206,7 +206,6 @@
 [data-workspace] .queue-remove,
 [data-workspace] .queue-reword,
 [data-workspace] .queue-start { width: 20px; height: 20px; }
-[data-workspace] .queue-steer { height: 20px; padding: 0 6px; }
 [data-workspace] .queue-row.is-rewording .queue-bubble { box-shadow: inset 0 0 0 1px var(--color-muted); }
 [data-workspace] .queue-reword[aria-pressed="true"] { background: var(--color-line); color: var(--color-fg); }
 /* The same request in a row about several spots: one bubble, its tag a press away from each. */

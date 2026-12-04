@@ -492,7 +492,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "tasks_list",
-    "List editing tasks, queue wait reasons, hand-offs, and transcriptions. Also shows waiting questions, canSteer, canStartNow, and failed/interrupted runs. Pass taskId to read one task's details and recent conversation events.",
+    "List editing tasks, queue wait reasons, hand-offs, and transcriptions. Also shows waiting questions, canStartNow, and failed/interrupted runs. Pass taskId to read one task's details and recent conversation events.",
     {
       branch: z.string().trim().min(1).max(80).optional().describe("Mix name, or \"all\" (default) for every mix"),
       state: z.enum(["queued", "claimed", "running", "waiting_for_user", "done", "failed", "cancelled"]).optional().describe("Filter by task state"),
@@ -525,20 +525,19 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "task_manage",
-    "Control Scarlet's tasks, queue, and editing pause state when asked. Actions: cancel (refuses cancelling this running task itself), retry, reword, start_now, steer, continue_when_ready, pause_editing (pauses project and stops other active runs), resume_editing, or create (refused in hand-off or spawned tasks).",
+    "Control Scarlet's tasks, queue, and editing pause state when asked. Actions: cancel (refuses cancelling this running task itself), retry, reword, start_now, continue_when_ready, pause_editing (pauses project and stops other active runs), resume_editing, or create (refused in hand-off or spawned tasks).",
     {
       action: z.enum([
         "cancel",
         "retry",
         "reword",
         "start_now",
-        "steer",
         "continue_when_ready",
         "pause_editing",
         "resume_editing",
         "create",
       ]),
-      taskId: z.string().min(1).optional().describe("Target task id (required for cancel, retry, reword, start_now, steer, continue_when_ready)"),
+      taskId: z.string().min(1).optional().describe("Target task id (required for cancel, retry, reword, start_now, continue_when_ready)"),
       queuedOnly: z.boolean().optional().describe("For cancel: refuse if the task has already started"),
       text: z.string().trim().min(1).max(16000).optional().describe("For reword: new request text; for create: instruction text"),
       on: z.boolean().optional().describe("For continue_when_ready: true to resume when transcripts finish, false to cancel waiting (default true)"),
@@ -573,11 +572,6 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           if (!args.taskId) return errorText("Provide `taskId` for start_now.");
           const { task: updated } = await client.startBeforeCalls(args.taskId);
           return json({ action: "start_now", taskId: updated.id, state: updated.state, startsBeforeCalls: updated.startsBeforeCalls });
-        }
-        case "steer": {
-          if (!args.taskId) return errorText("Provide `taskId` for steer.");
-          const { task: updated } = await client.steerTask(args.taskId);
-          return json({ action: "steer", taskId: updated.id, state: updated.state, steeringInto: updated.steeringInto });
         }
         case "continue_when_ready": {
           if (!args.taskId) return errorText("Provide `taskId` for continue_when_ready.");

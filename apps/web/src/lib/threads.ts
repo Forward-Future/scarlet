@@ -262,8 +262,8 @@ export function threadConversation(thread: Thread, notes: Note[], events: Record
       if (ev.type === "question") out.push({ kind: "question", at: ev.at ?? t.createdAt ?? "", text: ev.text, task: t, answered: ev !== pending });
       if (ev.type === "answer") out.push({ kind: "answer", at: ev.at ?? t.createdAt ?? "", text: ev.text });
     }
-    // What the editor steered into the run while it worked reads as their message under the request it changed.
-    for (const steer of t.steers ?? []) out.push({ kind: "answer", at: steer.at, text: steer.text });
+    // What the editor said to the run while it worked (Steer, removed 2026-12-03) still reads as their message under the request it changed.
+    for (const said of t.steers ?? []) out.push({ kind: "answer", at: said.at, text: said.text });
     if (t.state === "waiting_for_user" && t.question && !pending) {
       out.push({ kind: "question", at: t.startedAt ?? t.createdAt ?? "", text: t.question, task: t, answered: false });
     }

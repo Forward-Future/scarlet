@@ -93,7 +93,6 @@ export const WorkspaceTaskItem = z.object({
     "held_for_rewording",
   ]).optional(),
   waitDetail: z.string().optional(),
-  canSteer: z.boolean().optional(),
   canStartNow: z.boolean().optional(),
   needsTranscripts: z.array(Id).optional(),
   continueWhenReady: z.boolean().optional(),

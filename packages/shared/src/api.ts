@@ -81,7 +81,6 @@
  *   GET    /tasks/:taskId/prompt?workDir=&fresh=         → TaskPrompt (what the agent is told; hosts call this before each run)
  *   POST   /tasks/:taskId/cancel?queuedOnly=1&withdrawn=1 → { task: Task } (both optional; withdrawn: the editor took the words back, so no rule is learned from them)
  *   POST   /tasks/:taskId/retry  RunChoice?              → { task: Task } (resume an interrupted request or retry a failure, on the model given)
- *   POST   /tasks/:taskId/steer                          → { task: Task } (send a queued request's words into the run it waits behind; 409 nothing_to_steer)
  *   POST   /tasks/:taskId/answer    { text, attachments?, pictureMarks? } → { task: Task } (human answers an agent question; files sent with it are kept with the request)
  *   GET    /projects/:id/usage?by=thread|task|agent|model|day → UsageResponse  (agent token usage, newest group first)
  *   GET    /usage?by=project|thread|task|agent|model|day    → UsageResponse  (all projects, including trashed ones not yet removed)
@@ -92,7 +91,6 @@
  *   POST   /hosts/:hostId/heartbeat { agents, running? } → { cancelled: string[] }
  *   POST   /hosts/:hostId/claim?wait=<s> { taskId?, agents? } → { task: Task | null } (claim next queued task for this host's user; long-polls up to wait seconds; agents = idle runtimes)
  *   POST   /tasks/:taskId/events    TaskEvent            → {}
- *   POST   /projects/:id/tasks/:taskId/steers            → { steers: { text, at }[] } (a run takes the words steered into it since it last asked)
  *   POST   /tasks/:taskId/question  { startedAt?, text, sessionId? } → { waiting: boolean } (once per claim; hosts add the CLI session that asked)
  *   POST   /tasks/:taskId/complete  CompleteTaskRequest  → { task: Task }
  *   POST   /tasks/:taskId/usage     RecordTaskUsageRequest → {}           (tokens one claim reported so far; startedAt names the claim)

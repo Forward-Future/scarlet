@@ -35,8 +35,8 @@ export function projectSpotMapper(ctx: Ctx, projectId: string, fps?: number) {
   };
 }
 
-/** The same compact snapshot serves host admission and the editor's Steer action. */
-export function projectQueueSnapshot(ctx: Ctx, projectId: string) {
+/** What the queue reads to decide which requests a host can start. */
+function projectQueueSnapshot(ctx: Ctx, projectId: string) {
   // Only the columns the queue reads: an open pass's cut reasons are counted in SQL, never parsed, and an edit's
   // lineage and ranges are read lazily when needed to check concurrent edit/spot overlap.
   const lineage = ctx.db.prepare("SELECT json_extract(json, '$.timelineEdits') AS edits, json_extract(json, '$.toVersion') AS version, json_extract(json, '$.ranges') AS ranges, json_array_length(json_extract(json, '$.cutReasons')) AS cuts FROM changes WHERE id = ?");
@@ -98,10 +98,8 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
   const checkedAt = now();
   const rows = ctx.db.prepare(`SELECT q.id, q.project_id, q.kind, q.json, q.created_at, p.editing_paused,
     coalesce(json_extract(q.json, '$.rewordingUntil') > ?, 0) AS rewording,
-    coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting,
-    coalesce(steer.state IN ('claimed', 'running'), 0) AS steering FROM tasks q JOIN projects p ON p.id = q.project_id
+    coalesce(json_extract(q.json, '$.retryAfter') > ?, 0) AS reconnecting FROM tasks q JOIN projects p ON p.id = q.project_id
     LEFT JOIN tasks root ON root.id = json_extract(q.json, '$.resumeRootId')
-    LEFT JOIN tasks steer ON steer.id = json_extract(q.json, '$.steeringInto')
     LEFT JOIN tasks asker ON q.kind IN ('area_check', 'listen_check', 'hand_off') AND asker.id = json_extract(q.json, '$.context.checksTaskId')
     WHERE p.deleted_at IS NULL AND q.state = 'queued' AND ${filter}
     AND (p.editing_paused = 0 OR q.kind NOT IN ${HELD_WHILE_PAUSED})
@@ -109,7 +107,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     ORDER BY coalesce(asker.state IN ('claimed', 'running'), 0) DESC,
       coalesce(root.created_at, q.created_at), coalesce(root.rowid, q.rowid), q.rowid`)
     .iterate(checkedAt, checkedAt, ...filterArgs) as Iterable<{
-      id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; reconnecting: number; steering: number;
+      id: string; project_id: string; kind: TaskKind; json: string; created_at: string; editing_paused: number; rewording: number; reconnecting: number;
     }>;
   function readQueue(projectId: string, editingPaused: boolean) {
     const { tasks: snapshot, changes, lookup, mapSpot } = projectQueueSnapshot(ctx, projectId);
@@ -137,11 +135,6 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
     // Its connection dropped: it waits a little before it tries again.
     if (row.reconnecting) {
       logBlocked(row, "reconnecting");
-      continue;
-    }
-    // Steered into the run Scarlet is on: that run hears the words on its next tool call. Once it stops, this takes its turn.
-    if (row.steering) {
-      logBlocked(row, "steering");
       continue;
     }
     // Learning checks read rules and decisions across projects, so run one at a time: each check then sees what earlier ones offered.

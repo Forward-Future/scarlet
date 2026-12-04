@@ -9,7 +9,7 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
-import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls, steerTask, takeSteers } from "../services/tasks.js";
+import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls } from "../services/tasks.js";
 import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
@@ -224,20 +224,6 @@ export function taskRoutes(ctx: Ctx) {
   // The editor starts a request the calls of a dialogue pass hold back, without making those calls first.
   r.post("/tasks/:taskId/start-now", (c) => {
     return c.json(ctx.db.transaction(() => ({ task: startBeforeCalls(ctx, c.var.user, requireTask(c.req.param("taskId"))) }), "immediate")());
-  });
-
-  // Steer: the editor sends a waiting request's words into the request Scarlet is on, instead of waiting for it to end.
-  r.post("/tasks/:taskId/steer", (c) => {
-    return c.json(ctx.db.transaction(() => ({ task: steerTask(ctx, c.var.user, requireTask(c.req.param("taskId"))) }), "immediate")());
-  });
-
-  // A run takes the words the editor steered into it since it last asked: its tools add them to the result they return.
-  r.post("/projects/:projectId/tasks/:taskId/steers", (c) => {
-    return c.json(ctx.db.transaction(() => {
-      const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
-      const run = requireActiveAttempt(ctx, requestAttempt(c.req.raw), task.projectId, task.id) ?? task;
-      return { steers: takeSteers(ctx, run).map(({ text, agentText, at }) => ({ text: agentText ?? text, at })) };
-    }, "immediate")());
   });
 
   r.post("/tasks/:taskId/reword", async (c) => {
