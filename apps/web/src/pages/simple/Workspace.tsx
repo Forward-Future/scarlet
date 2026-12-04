@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ConversationHistory, ConversationPanel, indexThreadsByRun, useConversations } from "./Conversations";
 import { scrubFrameUrl } from "../../components/review/thumbs";
+import { UpdatesDialog } from "../../components/shell/UpdateButton";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
@@ -4023,6 +4024,7 @@ export function Workspace() {
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
       hasCut={hasCut} cutDuration={cutDuration ?? 0} onBackToEdit={() => { backToVideo(); setPanel(null); }}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
+    {panel === "updates" && <UpdatesDialog onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
   </>;
   return <ReviewRailContext.Provider value={rail}><ChatSlotContext.Provider value={chatSlots}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>

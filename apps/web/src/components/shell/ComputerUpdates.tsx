@@ -54,7 +54,7 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
   return ready ? `${versionLabel(ready, release)} ready` : "No update ready";
 }
 
-export function ComputerUpdates({ local, others, check }: UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck> }) {
+export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck>; showHeading?: boolean }) {
   const count = readyCount({ local, others });
   const busy = local.restarting || others.asking;
   const hereStatus = local.restarting ? "Restarting Scarlet…"
@@ -70,7 +70,7 @@ export function ComputerUpdates({ local, others, check }: UpdateTargets & { chec
   }
 
   return <section className="computer-updates" aria-label="Scarlet updates">
-    <h2>Scarlet updates</h2>
+    {showHeading && <h2>Scarlet updates</h2>}
     <ComputerRow device={cachedComputer()} here status={hereStatus} working={local.restarting || !!local.updating}
       installed={local.release ? `v${__SCARLET_VERSION__}` : versionLabel(__SCARLET_REVISION__ || __SCARLET_VERSION__, false, __SCARLET_VERSION__)}>
       {local.canInstall ? update("Update this computer", () => local.install())

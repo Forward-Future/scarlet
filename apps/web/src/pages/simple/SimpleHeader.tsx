@@ -3,6 +3,7 @@ import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon } from "../../components/ui/ComputerIcon";
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
+import { useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { AgentChip } from "../../components/agent/AgentChip";
@@ -33,9 +34,7 @@ interface SimpleHeaderProps {
 }
 
 /**
- * The chat's header: the way back to every project, the model selector, a compact Media icon button, and the ⋯ menu
- * (which holds the project name, Export, Learnings, Transcript, Transitions and settings). Keeping Media to a single icon gives the
- * model name room even at the chat's narrowest width beside macOS's overlay window buttons.
+ * The chat header keeps the model picker, Media and ⋯ together. A ready update also has a shortcut beside ⋯.
  */
 export function SimpleHeader(props: SimpleHeaderProps) {
   // The window moves by its headings: on macOS there is no title bar of its own (lib/titleBar.ts).
@@ -62,15 +61,21 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
 
   const skillConflict = useSkillConflict();
 
-  const warnings = [menuSays, exportWarning, skillConflict].filter(Boolean) as string[];
+  const updates = useUpdateMenu();
+  const warnings = [menuSays, exportWarning, skillConflict, updates.warning].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
-  const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
+  const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined, updates.activity].filter(Boolean) as string[];
   const summary = [...warnings, ...activity].join(". ") || undefined;
   const showLine = exportStatus.running;
   const computer = activeDevice && cachedComputer(activeDevice);
   const lineProgress = exportStatus.progress;
 
-  return <Dropdown label="More" align="right" width={240} description={summary}
+  function openUpdates() {
+    void updates.refresh?.();
+    setPanel("updates");
+  }
+
+  const menu = <Dropdown label="More" align="right" width={240} description={summary}
     button={<span className={`btn-icon simple-more${needsYou ? " needs-you" : ""}`} title={summary || "More"}>
       <Icon name="more" />
       {showLine && <ProgressLine progress={lineProgress} />}
@@ -93,6 +98,18 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
       <MenuItem to={skillConflict ? "/settings/skills" : "/settings"} onClick={close} title={skillConflict}>
         <Icon name="settings" />App settings{skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}</MenuItem>
+      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.warning || updates.activity}>
+        <Icon name="refresh" />Updates{updates.count > 0 && ` (${updates.count})`}
+        {updates.warning && <span className="menu-dot" role="img" aria-label={updates.warning} />}
+      </MenuItem>
     </>}
   </Dropdown>;
+
+  return <>
+    {updates.available && <button type="button" className="btn-icon shrink-0 text-ok" aria-haspopup="dialog"
+      aria-label="Scarlet update available" title="Scarlet update available" onClick={openUpdates}>
+      <Icon name="refresh" size={15} />
+    </button>}
+    {menu}
+  </>;
 }

@@ -7,7 +7,6 @@ import { startUiLog } from "./lib/uiLog";
 import { BootSplash } from "./components/shell/BootSplash";
 import { StartupRecovery } from "./components/shell/StartupRecovery";
 import { ReportProblemHost } from "./components/shell/ReportProblem";
-import { ReleaseUpdateNotice } from "./components/shell/ReleaseUpdateNotice";
 import { canRestartForUpdate } from "./lib/appUpdate";
 import { enableUpdateStatus } from "./lib/updateStatus";
 import { startTitleBar } from "./lib/titleBar";
@@ -48,9 +47,8 @@ async function launch() {
       Object.assign(window, { scarletCanRestartForUpdate: canRestartForUpdate });
     }
     restoreLastProject();
-    const [{ App }, { UpdateButton }, { restoreAgentSelection, useUiStore }, { startRequestLog }, { restoreShortcuts }, hosts] = await Promise.all([
+    const [{ App }, { restoreAgentSelection, useUiStore }, { startRequestLog }, { restoreShortcuts }, hosts] = await Promise.all([
       import("./App"),
-      import("./components/shell/UpdateButton"),
       import("./stores/ui"),
       import("./lib/requestLog"),
       import("./stores/shortcuts"),
@@ -65,7 +63,6 @@ async function launch() {
     restoreShortcuts(shortcuts);
     startRequestLog(useUiStore);
     view.render(<StrictMode>
-      <UpdateButton fallback={!updates && __SCARLET_RELEASE_CHANNEL__ && <ReleaseUpdateNotice channel={__SCARLET_RELEASE_CHANNEL__} />} />
       <App platform={platform} />
     </StrictMode>);
     // Time from the window opening to the editor's first render: a slow start shows here before any page line.

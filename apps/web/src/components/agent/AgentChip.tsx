@@ -398,7 +398,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
         {...(inMenu && { role: "menuitem" })}
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon aria-expanded:bg-raised aria-expanded:text-fg"
-          : inHeader ? `btn-quiet simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || updateNote ? " needs-you" : ""}`
+          : inHeader ? `${selected && !updateNote ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || updateNote ? " needs-you" : ""}`
           : `inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : inMenu ? <>
@@ -406,8 +406,12 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
           {emptyCatalog ? label : <>Model<span className="menu-value truncate">{label}</span></>}
           {none && <span className="menu-dot" aria-hidden />}
         </> : inHeader ? <>
-          <span className="truncate">{label}</span>
-          {selected ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : <span className="menu-dot" role="img" aria-label={unavailableReason} />}
+          {selected ? (
+            dialEffort ? <EffortDial level={effortLevel(efforts, dialEffort.id)} size={16} /> : <GaugeIcon size={16} />
+          ) : <>
+            <span className="truncate">{label}</span>
+            <span className="menu-dot" role="img" aria-label={unavailableReason} />
+          </>}
           {selected && updateNote && <span className="menu-dot" role="img" aria-label={updateNote} />}
         </> : <>
           {none && <span className="size-1.5 rounded-full bg-warn" aria-hidden />}
