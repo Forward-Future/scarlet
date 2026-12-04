@@ -132,6 +132,10 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       expect(panel().hidden).toBe(true);
       expect(container.querySelector(review)?.textContent).toBe(question + "New answer");
+      const heading = edits().querySelector("h2.review-sec")!;
+      expect(heading.textContent).toBe("Needs review1");
+      expect(heading.classList.contains("is-none")).toBe(false);
+      expect(heading.querySelector("button, svg")).toBeNull();
       await type("An unfinished new request");
       await click(review);
       expect(panel().hidden).toBe(false);
@@ -151,6 +155,8 @@ describe("the workspace and its column of edits", () => {
       await click('[title="Move this conversation to Done"]');
       expect(edits().hidden).toBe(false);
       expect(container.querySelector(review)).toBeNull();
+      expect(heading.classList.contains("is-none")).toBe(true);
+      expect([...edits().querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "1"]);
       await toggle(false);
       expect(panel()).toBeNull();
       expect(container.querySelector("#simple-chat .simple-chat")?.textContent).toContain(first.summary);
