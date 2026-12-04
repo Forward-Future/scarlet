@@ -10,10 +10,8 @@
 [data-workspace] .composer-aim-row { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-row:empty { display: none; }
 [data-workspace] .composer-aim-rowcopy { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
-[data-workspace] .composer-aim-rowcopy > .edit-row-time,
-[data-conversations] .review-rail .is-on .review-poster-time { min-width: 0; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .07); font-size: 11px; line-height: 15px; color: var(--color-muted); }
-[data-workspace] .composer-aim-rowcopy > .edit-row-time.is-need,
-[data-conversations] .review-rail .is-on .review-poster-time.is-need { background: color-mix(in srgb, var(--color-warn) 16%, transparent); color: var(--color-warn); font-weight: 600; }
+[data-workspace] .composer-aim-rowcopy > .edit-row-time { min-width: 0; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .07); font-size: 11px; line-height: 15px; color: var(--color-muted); }
+[data-workspace] .composer-aim-rowcopy > .edit-row-time.is-need { background: color-mix(in srgb, var(--color-warn) 16%, transparent); color: var(--color-warn); font-weight: 600; }
 [data-workspace] .composer-aim-rowcopy > .edit-version { flex: none; padding: 0 5px; border-radius: 999px; background: rgba(255, 255, 255, .08); font-size: 10.5px; font-weight: 500; line-height: 16px; color: var(--color-muted); opacity: 1; }
 /* Keep the amber timestamp pill unclipped inside .composer-aim-name's overflow: hidden box (list rows use negative margins to align digits). */
 [data-workspace] .composer-aim-row .simple-pass-time { flex: none; white-space: nowrap; }
@@ -405,19 +403,8 @@
 
 [data-workspace] .review-rail-foot { flex: 0 1 auto; display: flex; flex-direction: column; max-height: max(55%, 82px); min-height: 0; overflow: hidden; padding: 0 0 8px; border-top: 1px solid var(--color-seam); }
 [data-workspace] .review-rail-foot:has(> .review-sec-body:last-child:not([hidden])) { padding-bottom: 0; }
-[data-workspace] .review-sec-head { flex: none; display: flex; align-items: center; min-width: 0; }
-[data-workspace] .review-sec-body + .review-sec-head { border-top: 1px solid var(--color-seam); }
-[data-workspace] .review-sec-body + .review-sec-head > .review-sec { height: 37px; }
-[data-workspace] .review-sec-head[data-flash] { background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }
-[data-workspace] .review-sec-head.has-action { justify-content: space-between; padding-right: 12px; }
 [data-workspace] .review-sec { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 18px; border: 0; background: none; color: var(--color-muted);
   font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
-[data-workspace] .review-sec-head.has-action > .review-sec { width: auto; flex: 0 1 auto; padding-right: 10px; }
-[data-workspace] .review-sec-head.has-action > .review-sec b { margin-left: 0; margin-right: 0; background: rgb(255 255 255 / 7%); font-size: 11px; color: var(--color-muted); }
-[data-workspace] .review-sec-stop { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--color-muted);
-  font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease, color .12s ease; }
-[data-workspace] .review-sec-stop:is(:hover, :focus-visible) { background: rgb(255 255 255 / 9%); color: var(--color-fg); }
-[data-workspace] .review-sec-stop:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 1px; }
 [data-workspace] .review-sec:focus-visible { outline-offset: -2px; }
 [data-workspace] .review-sec-body + .review-sec { height: 37px; border-top: 1px solid var(--color-seam); }
 [data-workspace] .review-sec:is(:hover, :focus-visible),
@@ -512,7 +499,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   [data-workspace] .review-sec svg,
-  [data-workspace] .review-sec-stop,
   [data-workspace] .simple-row-stop,
   [data-workspace] .simple-stop { transition: none; }
   [data-workspace] .review-work-spin { animation: media-link-breathe 2.4s ease-in-out infinite !important; }

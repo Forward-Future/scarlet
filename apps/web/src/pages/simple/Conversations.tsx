@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isAddRequest, isProjectEditTask, isRejectRequest, type Task, type Thread } from "@scarlet/shared";
+import { useWorkingProgress } from "../../components/review/RunBundle";
+import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
 import { aimOf, threadRuns } from "../../lib/requestRuns";
@@ -100,6 +102,15 @@ export interface ConversationList {
   history(): void;
   thumbnail(time: number): string | undefined;
   threadForRun(run: string): Thread | undefined;
+  callTime?(changeId: string, cutIndex: number): number | undefined;
+}
+
+export function WorkingStep({ task, thread, callTime }: {
+  task: Task; thread: Thread; callTime: ConversationList["callTime"];
+}) {
+  const events = useProjectStore(s => s.current?.taskEvents[task.id]);
+  const { words } = useWorkingProgress({ task, events: events ?? [], attempts: thread.tasks, changes: thread.changes, callTime });
+  return <>{words}</>;
 }
 
 export function ConversationButton({ thread, status, selected, open }: {

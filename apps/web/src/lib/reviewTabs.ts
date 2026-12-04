@@ -145,6 +145,7 @@ export class ReviewLinger {
     optionalShown: boolean,
     doneShown = false,
     preserve?: (key: string) => boolean,
+    immediateWorking = false,
   ) {
     const next = new Map<string, RowPlace | "unseen">();
     const together: HeldTogether = this.starting = { rows: new Set() };
@@ -158,7 +159,7 @@ export class ReviewLinger {
       const carried = earlier !== undefined && earlier !== key ? this.held.get(earlier) : undefined;
       if (carried && !this.held.has(key)) { this.held.delete(earlier!); carried.key = key; this.held.set(key, carried); }
       const current = this.held.get(key);
-      if (place === "you" || place === "optional" || current?.from === place) {
+      if (place === "you" || place === "optional" || current?.from === place || (immediateWorking && place === "working")) {
         this.drop(key);
       } else if (from === "done" && place === "working") {
         // Moving from Done (or a just-kept row still lingering in Needs review) to Working: stay in place,

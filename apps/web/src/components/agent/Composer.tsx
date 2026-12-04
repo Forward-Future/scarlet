@@ -117,6 +117,8 @@ interface ComposerProps {
   askedTask?: Task | null;
   /** A typed answer keeps its draft until the engine acknowledges the send. */
   onSendingAnswer?(taskId?: string): void;
+  /** Move a submitted edit while the request is in flight. Clear it on success or failure. */
+  onSendingRevision?(target?: AgentContext): void;
   /** A project with nothing asked yet: the box glows softly until the editor starts typing or speaking. */
   welcome?: boolean;
   /** Whether the composer registers its own file-drop zone. Workspace sets false when the whole chat rail owns drops. */
@@ -127,7 +129,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, welcome, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -399,6 +401,8 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     setRefused(false);
     setBusy(true);
     if (question) onSendingAnswer?.(question.id);
+    const revision = !question && !noteMode && !fromNote && replying && !conversation && displayAnchor?.changeId;
+    if (revision) onSendingRevision?.(displayAnchor);
     try {
       if (noteMode) {
         // Notes are plain text. Commands and anything staged on the box belong to the next edit.
@@ -417,6 +421,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       setError(errorMessage(e));
     } finally {
       if (question) onSendingAnswer?.();
+      if (revision) onSendingRevision?.();
       setBusy(false);
     }
   };

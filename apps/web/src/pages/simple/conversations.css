@@ -21,12 +21,34 @@
 [data-conversations] h2.review-sec { margin: 0; height: 37px; border-top: 1px solid var(--color-seam); cursor: default; }
 [data-conversations] h2.review-sec:not(.is-none) { color: var(--color-fg); }
 [data-conversations] .review-rail .review-rail-list { padding-top: 2px; }
-[data-conversations] .review-tier-sep .review-sort-seg { margin-left: 6px; }
-[data-conversations] .review-tier-sep .review-head-keep { margin-left: auto; }
-@container (max-width: 440px) {
-  [data-conversations] .review-rail .review-tier-sep { display: grid; grid-template-columns: 1fr auto; }
-  [data-conversations] .review-tier-sep .review-sort-seg { grid-area: 2 / 1 / 3 / -1; justify-self: start; margin: 4px 0 0; }
+[data-conversations] .review-rail .review-safe-group > .review-tier-sep {
+  position: sticky; top: 0; z-index: 3; display: block; background: var(--color-panel);
+  margin: 0; padding: 0; border: 0;
 }
+[data-conversations] .review-rail .review-safe-toggle {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 10px;
+  color: var(--color-fg); font-size: 13.5px; font-weight: 500; line-height: 18px; border-radius: 8px;
+}
+[data-conversations] .review-rail .review-safe-toggle:is(:hover, :focus-visible) { background: #262626; color: var(--color-fg); }
+[data-conversations] .review-safe-label { flex: 1; }
+[data-conversations] .review-safe-label small, [data-conversations] .review-safe-action {
+  display: block; color: var(--color-muted); font-size: 12px; font-weight: 400;
+}
+[data-conversations] .review-safe-stack { position: relative; flex: none; width: 60px; height: 34px; }
+[data-conversations] .review-safe-stack .review-poster {
+  position: absolute; left: 0; bottom: 0; width: 52px; height: 29px;
+  box-shadow: 0 0 0 1px var(--color-panel); background: #333;
+}
+[data-conversations] .review-safe-stack .review-poster:nth-last-child(2) { left: 4px; bottom: 2.5px; }
+[data-conversations] .review-safe-stack .review-poster:nth-last-child(3) { left: 8px; bottom: 5px; }
+[data-conversations] .review-safe-stack .review-poster:only-child { width: 60px; height: 34px; }
+[data-conversations] .review-rail .review-safe-toggle[aria-expanded="true"] > svg { transform: rotate(-90deg); }
+[data-conversations] .review-rail .review-safe-toggle .review-poster svg { transform: none; }
+[data-conversations] .review-safe-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 3px 6px 8px; }
+[data-conversations] .review-safe-group .review-low-body button.simple-edit { scroll-margin-top: 88px; }
+[data-conversations] .review-safe-group .review-low-body:not([hidden]) { border-bottom: 1px solid var(--color-seam); padding-bottom: 6px; margin-bottom: 6px; }
+[data-conversations] .review-rail-foot:has(.review-safe-group .review-low-body:not([hidden])) { max-height: 70%; }
+[data-conversations] .review-rail:has(.review-safe-group .review-low-body:not([hidden])) .review-rail-end { display: none; }
 [data-conversations] .conversation-row,
 [data-conversations] .review-rail .simple-pass-list.simple-edits > li > button.with-poster {
   display: flex; align-items: center; width: 100%; gap: 12px; min-width: 0; min-height: 48px;
@@ -42,20 +64,72 @@
   color: #ccc; background: #2b2b2b; border-radius: 4px; overflow: hidden; box-shadow: inset 0 0 0 1px #383838;
 }
 [data-conversations] .review-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Confirm a keep inside the picture. Nothing is inserted into the title or time. */
+[data-conversations] .review-poster-kept {
+  position: absolute; inset: 0; display: grid; place-items: center; background: rgb(0 0 0 / 55%);
+}
+[data-conversations] .review-poster-kept svg {
+  padding: 3px; border-radius: 50%; background: #f5f5f5; color: #151515; stroke-width: 2;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-conversations] .review-poster-kept { animation: review-keep-shade 160ms ease-out both; }
+  [data-conversations] .review-poster-kept svg { animation: review-keep-pop 400ms cubic-bezier(.2,.8,.3,1) both; }
+  [data-conversations] .review-poster-kept path {
+    stroke-dasharray: 17; animation: review-keep-draw 230ms 95ms ease-out both;
+  }
+  [data-conversations] .review-poster-kept::before {
+    content: ""; position: absolute; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid white; animation: review-keep-ring 450ms 80ms ease-out both;
+  }
+}
+@keyframes review-keep-shade { from { opacity: 0; } }
+@keyframes review-keep-pop {
+  0% { transform: scale(.55); opacity: 0; }
+  55% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes review-keep-draw { from { stroke-dashoffset: 17; } to { stroke-dashoffset: 0; } }
+@keyframes review-keep-ring { from { transform: scale(.85); opacity: .55; } to { transform: scale(1.8); opacity: 0; } }
 [data-conversations] .conversation-label, [data-conversations] .with-poster .simple-pass-label { flex: 1; min-width: 0; }
 [data-conversations] .conversation-label > span,
 [data-conversations] .review-rail .with-poster .simple-edit-words {
   display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 18px;
 }
-[data-conversations] .conversation-label small, [data-conversations] .review-poster-time {
+[data-conversations] .conversation-label small, [data-conversations] .review-poster-meta {
   display: block; color: var(--color-muted); font-weight: 400; font-size: 12px; line-height: 18px;
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
 }
 [data-conversations] .conversation-label small { color: var(--color-warn); }
-[data-conversations] .is-on .review-poster-time {
-  width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin-top: 1px;
-}
+[data-conversations] .review-poster-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[data-conversations] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
+[data-conversations] .is-on .review-poster-time.is-need { color: var(--color-warn); }
 [data-conversations] :is(.conversation-row, .with-poster) > svg { flex: none; color: var(--color-dim); }
+[data-conversations] .review-work-line {
+  display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
+}
+[data-conversations] .review-work-line .review-poster-time { flex: none; margin: 0 3px 0 0; }
+[data-conversations] .review-work-step { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Reserve a separate column for the fading action so the title and arrow stay put. */
+[data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits {
+  grid-template-columns: max-content minmax(0, 1fr) auto; column-gap: 12px;
+}
+[data-conversations] .review-rail .review-sec-body > .simple-pass-list.simple-edits {
+  grid-template-columns: max-content minmax(0, 1fr) auto max-content;
+}
+[data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits > li > button.with-poster {
+  display: grid; grid-template-columns: subgrid;
+}
+[data-conversations] .with-poster > svg { grid-column: -2 / -1; justify-self: end; }
+[data-conversations] .review-rail .simple-pass-list > li > button.with-poster.is-decided .simple-pass-label { color: var(--color-fg); }
+[data-conversations] .review-rail .review-sec-body > .simple-edits > li.has-unkeep > .simple-row-unkeep,
+[data-conversations] .review-rail .review-sec-body > .simple-edits > li.has-stop > .simple-row-stop {
+  position: static; grid-column: -3 / -2; grid-row: 1; justify-self: end; align-self: center; margin-right: 0;
+}
+[data-conversations] .review-rail .simple-edits > li.has-unkeep > button.with-poster { grid-row: 1; }
+[data-conversations] .review-rail .simple-edits > li.has-unkeep:is(:hover, :focus-within) > button.with-poster > .simple-pass-label { padding-right: 0; }
+@media (prefers-reduced-motion: reduce) {
+  [data-conversations] .review-work-line .review-work-spin { animation: none !important; }
+}
 /* Give the message box its own surface below Working and Done, even when either list is open. */
 [data-conversations] .simple-thread:not([data-notes-mode]) > .composer-dock {
   border-top: 1px solid #383838; background: #111;

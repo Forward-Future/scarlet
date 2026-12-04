@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { callNumbers, taskNeedsTranscripts, type SpeakerProgress, type Task, type TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { useProjectStore } from "../../stores/project";
@@ -69,8 +70,8 @@ export function Said({ text, lead, trail, className, fixed, full, children }: { 
 interface RunBundleProps {
   task: Task;
   events: readonly TaskEvent[];
-  /** The history of the attempt Scarlet opened the request in, once the request was picked up again under this one. */
-  opening?: readonly TaskEvent[];
+  /** Earlier attempts can supply the opening sentence when a request resumes. */
+  attempts?: readonly Task[];
   changes: readonly Change[];
   /** Where a call of the waiting pass is in the video, as the window says it. */
   callTime?(changeId: string, cutIndex: number): number | undefined;
@@ -130,14 +131,29 @@ function useRunUsage(taskId: string, shown = true) {
   return useProjectStore(s => show ? s.current?.taskUsage?.[taskId] : undefined);
 }
 
-function WorkingRun({ task, events: all, opening, changes, callTime, say, result, onStop, actions, under }: RunBundleProps) {
+/** Keep the list and the open conversation on exactly the same step. */
+export function useWorkingProgress({ task, events: all, attempts, changes, callTime }:
+  Pick<RunBundleProps, "task" | "events" | "attempts" | "changes" | "callTime">) {
   // A pass sent back to check the finished cut for repeats runs again as the same request, in a new session. Its line
   // and its first sentence are that session's: what it said an hour ago on the first run isn't what it is doing now.
   const events = useMemo(() => sinceRerun(task, all), [task, all]);
   // That check is named for what it is, above the line that says what it's on this moment.
   const rerun = !!task.repeatAudit?.returns;
   // The sentence is written once: a request picked up after a pause or a restart keeps the one it opened with.
-  const aim = useMemo(() => rerun ? { text: FINAL_CHECK, note: "" } : (opening && runAim(opening)) ?? runAim(events), [events, rerun, opening]);
+  const earlier = useProjectStore(useShallow(s => {
+    if (!task.resumeRootId || !attempts) return;
+    const before = attempts.filter(t => t.id !== task.id && (t.resumeRootId ?? t.id) === task.resumeRootId);
+    // Only the full history tells us whether an earlier attempt had an opening sentence.
+    if (before.some(t => s.current?.taskEventScopes?.[t.id] !== "all")) return;
+    return before.map(t => s.current?.taskEvents[t.id]);
+  }));
+  const opening = useMemo(() => {
+    for (const history of earlier ?? []) {
+      const aim = history && runAim(history);
+      if (aim) return aim;
+    }
+  }, [earlier]);
+  const aim = useMemo(() => rerun ? { text: FINAL_CHECK, note: "" } : opening ?? runAim(events), [events, rerun, opening]);
   const progress = useMemo(() => runProgress(events), [events]);
   const voices = useProjectStore(s => s.current?.speakerProgress);
   const voice = progress.read && !progress.read.seconds ? progress.recordings?.map(id => voices?.[id]).find(Boolean) : undefined;
@@ -172,6 +188,12 @@ function WorkingRun({ task, events: all, opening, changes, callTime, say, result
   const words = transcripts ? `Transcribing the recordings · ${transcripts}`
     : pickingUp ? PICKING_UP
     : doing ?? (voice ? voicePhase[voice.phase] : task.state === "claimed" ? STARTING : WORKING);
+  return { aim, words };
+}
+
+function WorkingRun(props: RunBundleProps) {
+  const { say, result, onStop, actions, under } = props;
+  const { aim, words } = useWorkingProgress(props);
   return <div className="req" data-state="working" aria-label="Scarlet’s work" aria-busy>
     {aim && !under && <div className="req-said req-lead"><Said className="req-say" text={aim.text} /></div>}
     <div className="req-row req-now">

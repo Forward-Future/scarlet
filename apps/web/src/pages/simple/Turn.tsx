@@ -17,7 +17,7 @@ import { editKey } from "../../lib/keptEdits";
 import { markedFrameUrl } from "../../lib/markedFramePictures";
 import { isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
-import { runAim, runIsActive, spentLabel } from "../../lib/taskRun";
+import { runIsActive, spentLabel } from "../../lib/taskRun";
 import { firstCutDeliveries, isRecheck, isRedo, RECHECK_WORDS, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
 import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
@@ -135,8 +135,6 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const own = s.current?.taskEvents[t.id];
     return own ? [[t.id, own] as const] : [];
   }))));
-  // The attempts whose whole history is here, not only what was said in them.
-  const wholeHistory = useProjectStore(useShallow(s => thread.tasks.flatMap(t => s.current?.taskEventScopes?.[t.id] === "all" ? [t.id] : [])));
   const loadTaskEvents = useProjectStore(s => s.loadTaskEvents);
   const cancelTask = useProjectStore(s => s.cancelTask);
   const editingPaused = useProjectStore(s => s.current?.id === projectId && s.current.project.editingPaused);
@@ -706,15 +704,11 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const quietMetrics = inside || !!revTarget || !isWorking(task.state);
     const metrics = <RequestMetrics attempts={run.attempts} events={events} quiet={quietMetrics} />;
     const headingEnd = <>{metrics}{requestControl}</>;
-    // The sentence Scarlet opened the request with is written once and stays: picked up after a pause or a restart,
-    // the request keeps it, from the first attempt that said one. Only an attempt's whole history says whether it did.
-    const before = task.resumeRootId && isWorking(task.state) ? run.attempts.filter(t => t !== task && (t.resumeRootId ?? t.id) === task.resumeRootId) : [];
-    const opened = before.every(t => wholeHistory.includes(t.id)) ? before.find(t => runAim(events[t.id] ?? [])) : undefined;
     // A recheck Scarlet began itself is headed too, by its reason after the Auto tag: where it stands and its controls
     // are at that heading's right, as a request's are, and not said again on a row under it.
     const headed = !!request || autoHeading;
     const hasClosingReply = entries.some(e => closingReply(e) && ids.has(e.replyTo!));
-    const bundle = <RunBundle task={task} events={events[task.id] ?? []} opening={opened && events[opened.id]} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
+    const bundle = <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
         say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
         // Under its call's row, or on a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,

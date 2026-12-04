@@ -275,6 +275,7 @@ export function Workspace() {
   useEffect(() => () => rail.dispose(), [rail]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
   const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
+  const [sendingRevision, setSendingRevision] = useState<string>();
   const [spotlight, setSpotlight] = useState<{ replyId: string; rows: ReadonlySet<string> }>();
   const spotlightRef = useRef(spotlight);
   spotlightRef.current = spotlight;
@@ -321,9 +322,10 @@ export function Workspace() {
   }, [selectedPendingSpot, pendingRequests]);
   rail.setLowOpen(railOpen.low);
   rail.setDoneOpen(railOpen.done);
+  rail.setRevisionDisplay(unified, sendingRevision);
   const railView = rail.view();
   const railWorkingCount = railView.display.working;
-  const railDoneCount = railView.display.done + conversations.doneCount;
+  const railDoneCount = railView.display.done + conversations.doneCount + (unified ? railView.display.sections.low.length : 0);
   const railLowCount = railView.optional + railView.display.sections.low.length;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
   const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches) && !unified;
@@ -339,19 +341,24 @@ export function Workspace() {
     }
   }, [cardActionsInRail, railHasCardActionWorking, railOpen.working, unified, railWorkingCount]);
   useEffect(() => {
+    // Keep the source section open if the send fails and its last row returns.
+    if (sendingRevision) return;
     const workingEmpty = railWorkingCount === 0 && pendingRequests.length === 0;
     setRailOpen(was => (was.working && workingEmpty) || (was.done && railDoneCount === 0) || (was.low && railLowCount === 0)
       ? { ...was, ...(workingEmpty && { working: false }), ...(railDoneCount === 0 && { done: false }), ...(railLowCount === 0 && { low: false }) }
       : was);
-  }, [railWorkingCount, pendingRequests.length, railDoneCount, railLowCount]);
-  // Navigation can reveal Safe edits and Working. Only the Done heading opens Done.
+  }, [railWorkingCount, pendingRequests.length, railDoneCount, railLowCount, sendingRevision]);
+  // Navigation respects a folded Done, including the safe edits inside it.
   function revealRailSections(sections: RailSection[]) {
     const low = sections.includes("low");
     const working = sections.includes("working");
     if (!low && !working) return;
-    setRailOpen(was => (low && !was.low) || (working && !was.working)
-      ? { ...was, low: was.low || low, working: was.working || working }
-      : was);
+    setRailOpen(was => {
+      const revealLow = low && (!unified || was.done);
+      return (revealLow && !was.low) || (working && !was.working)
+        ? { ...was, low: was.low || revealLow, working: was.working || working }
+        : was;
+    });
   }
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
@@ -3679,6 +3686,18 @@ export function Workspace() {
   const composerProps = {
     onOpenMarked: returnToMarked,
     onSendingAnswer: setSendingAnswer,
+    onSendingRevision: unified ? (target?: AgentContext) => {
+      const row = target?.changeId && replyThread
+        ? target.editIndex !== undefined
+          ? rail.view().findForEdit(replyThread.id, { changeId: target.changeId, spot: target.editIndex })
+          : target.cutIndex !== undefined ? rail.view().findForCall(replyThread.id, target.cutIndex) : undefined
+        : undefined;
+      setSendingRevision(row?.key);
+      if (row) {
+        workingFoldedByUser.current = false;
+        setRailOpen(was => was.working ? was : { ...was, working: true });
+      }
+    } : undefined,
     welcome: !ordered.length && media.length > 0,
     // In Notes mode the box takes notes, even with a request's reply open in the chat: that waits for the way back.
     newEdit: !replyTo || notesMode, playerVersion, mediaId: source?.id, thread: notesMode ? undefined : replyThread, dropTarget: false,
@@ -3883,6 +3902,7 @@ export function Workspace() {
       },
       thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
       threadForRun: run => threadsByRun?.get(run),
+      callTime: actions.callTime,
     } : undefined}
     open={railOpen} onOpen={(section, open) => {
       if (section === "working") workingFoldedByUser.current = !open;

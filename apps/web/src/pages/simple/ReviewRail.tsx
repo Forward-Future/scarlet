@@ -1,4 +1,4 @@
-import { ConversationButton, useConversationListRef, type ConversationList } from "./Conversations";
+import { ConversationButton, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -9,6 +9,7 @@ import { clock as clockLabel } from "../../lib/format";
 import { keyboardFocused } from "../../lib/focusRing";
 import { editKey, unkeepEdits } from "../../lib/keptEdits";
 import { recordUndo } from "../../lib/undo";
+import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
 import type { RailSection, RailStore, SafeEditsSort, UnifiedRailRow } from "./railStore";
@@ -57,7 +58,7 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   const text = (row.dataset.rowTip ?? words?.textContent ?? "").trim();
   if (!text) return null;
   const meta = row.dataset.rowMeta?.trim() || undefined;
-  const detail = row.dataset.rowDetail?.trim() || undefined;
+  const detail = row.querySelector(".review-work-step")?.textContent?.trim() || row.dataset.rowDetail?.trim() || undefined;
   const rowRect = row.getBoundingClientRect();
   const anchorRect = (words ?? row).getBoundingClientRect();
   const left = Math.max(8, Math.round(anchorRect.left));
@@ -89,7 +90,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   quietWorking?: boolean;
   /** Keep all confident edits at once. */
   onDoneLow?(): void;
-  /** Stop active edits or remove queued edits directly from Working (for one row or Stop all). */
+  /** Stop active edits or remove queued edits for one row in Working. */
   onStopWorking?(taskIds: readonly string[], queuedOnly?: boolean): void;
   /** Light the timeline's marker while hovering a row. */
   onHover?(time?: number, target?: HoveredReviewRow): void;
@@ -104,7 +105,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   useEffect(() => { if (!quietWorking) setPressedInWorking(undefined); }, [quietWorking]);
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   store.setLowOpen(!!open.low);
-  store.setDoneOpen(open.done);
+  const doneOpen = open.done;
+  store.setDoneOpen(doneOpen);
   if (lowSort !== undefined) store.setLowSort(lowSort, false);
   const activeLowSort = lowSort ?? store.getLowSort();
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
@@ -144,7 +146,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     previousTop.current = { offset, count: reviewQuestions.length };
   }, [combined, reviewQuestions.length, sections.you.length, hidden]);
   const need = view.need + reviewQuestions.length;
-  const done = display.done + doneQuestions.length;
+  // Safe edits are already applied. Count them once in Done, including while a keep is moving there.
+  const done = display.done + doneQuestions.length + (combined ? sections.low.length : 0);
   const hasYouRows = sections.you.length > 0 || reviewQuestions.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
   // Sorting belongs to Safe edits. Its visibility and the fold are independent of the chosen order.
@@ -291,6 +294,16 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     setTip(cur => (cur && (nothing || !cur.row.isConnected) ? null : cur));
   }, [nothing, need, optional, working, done, open.working, open.done, open.low]);
 
+  // A long step may be clipped in the list. Keep its full text current while the pointer stays put.
+  const tipRow = tip?.row;
+  useEffect(() => {
+    const step = tipRow?.querySelector(".review-work-step");
+    if (!tipRow || !step) return;
+    const watch = new MutationObserver(() => setTip(cur => cur?.row === tipRow ? tooltipFor(tipRow) : cur));
+    watch.observe(step, { childList: true, characterData: true, subtree: true });
+    return () => watch.disconnect();
+  }, [tipRow]);
+
   // Tie aria-describedby to the hovered/focused row while the tooltip is open, and clamp its horizontal edge in view.
   useLayoutEffect(() => {
     if (!tip) { setTipLeft(null); return; }
@@ -343,6 +356,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       return latest.display.findByKey(rowKey) ?? latest.findByKey(rowKey);
     };
     const showRequestDividers = key === "low" && showSortToggle && activeLowSort === "request";
+    const expanded = key === "you" || (key === "low" ? lowShown : key === "done" ? doneOpen : open.working);
     return <ol className={listClass} aria-label={SECTION_LABELS[key]}>
       {rows.map((row, idx) => {
         const showRequestSep = showRequestDividers
@@ -372,15 +386,22 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
-        const request = conversations && key === "working" && !row.open && row.workingRunId
-          ? conversations.threadForRun(row.workingRunId) : undefined;
+        const inlineWork = !!conversations && key === "working";
+        const thread = inlineWork && row.workingRunId ? conversations.threadForRun(row.workingRunId) : undefined;
+        const request = !row.open ? thread : undefined;
+        const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations?.selected ? request?.id === conversations.selected : row.on;
-        const picture = conversations && (key === "you" || key === "working") && !row.placeLabel
+        const kept = row.decided && !row.skipped && !row.rejected && !row.needs;
+        const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected"
+          : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
+        // Folded lists can contain hundreds of edits. Only the open edit still needs a picture in the composer.
+        const picture = conversations && (expanded || row.on) && !row.placeLabel
           ? conversations.thumbnail(row.displayAt) : undefined;
-        const poster = conversations && (key === "you" || key === "working") &&
+        const poster = conversations &&
           <span className="review-poster" aria-hidden="true">
             <Icon name={request && request.tasks.length > 1 ? "chat" : "film"} size={19} />
             {picture && <img key={picture} src={picture} loading="lazy" alt="" onError={e => { e.currentTarget.hidden = true; }} />}
+            {kept && lingerKind === "done" && <span className="review-poster-kept"><Icon name="check" size={22} /></span>}
           </span>;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
@@ -401,7 +422,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             data-row-tip={tipText}
             data-row-meta={tipMeta}
             data-row-detail={tipDetail}
-            aria-label={ariaLabel}
+            aria-label={inlineWork ? undefined : ariaLabel}
             onClick={letGo(() => {
               const fresh = freshRow(row.key);
               if (request) return conversations?.open(request.id);
@@ -414,25 +435,34 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             onPointerLeave={() => onHover?.()}>
             {poster || lead}
             <span className="simple-pass-label">
-              {(row.rejected || row.skipped) && <RejectedMark />}
-              {row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
+              {!poster && (row.rejected || row.skipped) && <RejectedMark />}
+              {!poster && kept && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
               {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
               <span className="simple-pass-words simple-edit-words">{request?.title ?? row.label}
-                {poster && !request && <small className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</small>}
+                {inlineWork ? <small className="review-work-line">
+                  {!request && <span className="review-poster-time">{rowTime}</span>}
+                  {row.busy && <WorkSpin className="review-work-spin" />}
+                  <span className="review-work-step">{activeTask && thread
+                    ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
+                    : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</span>
+                </small> : poster && <small className="review-poster-meta">
+                  <span className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</span>
+                  {detail && detail !== "Edit" && <> · {detail}</>}
+                </small>}
               </span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
               {moment && <span className="simple-pass-more" aria-expanded={moment.unfolded} title={moment.unfolded ? "Hide its edits" : "Show its edits"}
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
-            {!statusWord && value && (!poster || row.decided) && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+            {!poster && !statusWord && value && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
             </span>}
-            {!statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
+            {!poster && !statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
               <WorkSpin className="review-work-spin" />
             </span>}
-            {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+            {!poster && statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
             </span>}
@@ -497,32 +527,77 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     </b>
   </>;
 
-  const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
-    const shown = open[key] && count > 0;
-    const showStopAll = key === "working" && shown && !!onStopWorking && display.workingTaskIds.length > 0;
-    const toggle = <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-      onClick={letGo(() => onOpen(key, !open[key]))}>
-      {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
-      {/* With nothing in it there is nothing to open, so it has no arrow. */}
-      {count > 0 && <Icon name="chevron" size={10} />}</button>;
-    return <>
-      {showStopAll ? <div className="review-sec-head has-action">
-        {toggle}
-        <button type="button" className="review-sec-stop" data-log-control="stop-all-working"
-          aria-label={`Stop all ${count} working ${count === 1 ? "edit" : "edits"}`}
-          title="Stop all edits in progress and waiting"
-          onClick={letGo(() => onStopWorking!(display.workingTaskIds, false))}>Stop all</button>
-      </div> : toggle}
-      <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{key === "done" && doneQuestions}{renderSectionList(key)}</div>
-    </>;
-  };
-
   const sortToggle = showSortToggle && <div className="review-sort-seg" role="group" aria-label="Sort safe edits" data-tauri-drag-region="false">
     <button type="button" className={activeLowSort === "time" ? "is-active" : undefined} aria-pressed={activeLowSort === "time"}
       title="Order safe edits by video time" onClick={letGo(() => chooseLowSort("time"))}>By time</button>
     <button type="button" className={activeLowSort === "request" ? "is-active" : undefined} aria-pressed={activeLowSort === "request"}
       title="Group safe edits newest request first" onClick={letGo(() => chooseLowSort("request"))}>By request</button>
   </div>;
+  const safeLabel = optional ? `${optional} safe ${optional === 1 ? "edit" : "edits"}` : "Safe edits";
+  const reviewSafe = () => {
+    onOpen("low", true);
+    const reviewable = store.view().sections.low.filter(r => r.open && !r.rejected && !r.skipped);
+    const first = reviewable.find(r => r.on) ?? reviewable[0];
+    if (first) {
+      conversations?.close();
+      first.open?.();
+    }
+  };
+  const keepSafe = onDoneLow && optional > 0 && <button type="button" className="review-head-keep"
+    title={doneLabel(optional)} aria-label={doneLabel(optional)} onClick={letGo(onDoneLow)}>
+    <Icon name="check" size={12} /><span>Keep {safeLabel}</span>
+  </button>;
+  const safeRows = <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>
+    {renderSectionList("low")}
+  </div>;
+  const safeList = conversations ? showConfident && <div className="review-safe-group">
+    <div className={sepLeaving ? "review-tier-sep is-leaving" : "review-tier-sep"}>
+      <button type="button" className="review-safe-toggle review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
+        onClick={letGo(() => {
+          if (!lowShown) return reviewSafe();
+          onOpen("low", false);
+        })}>
+        <span className="review-safe-stack" aria-hidden="true">
+          {sections.low.slice(0, 3).reverse().map(row => {
+            const src = doneOpen && conversations.thumbnail(row.displayAt);
+            return <span key={row.key} className="review-poster">
+              <Icon name="film" size={19} />
+              {src && <img src={src} alt="" onError={e => { e.currentTarget.hidden = true; }} />}
+            </span>;
+          })}
+        </span>
+        <span className="review-safe-label">{safeLabel}<small>Already applied</small></span>
+        <span className="review-safe-action">{lowShown ? "Hide" : "Review"}</span><Icon name="chevron" size={12} />
+      </button>
+      {lowShown && <div className="review-safe-tools">{sortToggle}{keepSafe}</div>}
+    </div>
+    {safeRows}
+  </div> : <>
+    {showConfident && <div className={["review-tier-sep", need === 0 && !hasYouRows && "is-first", sepLeaving && "is-leaving"].filter(Boolean).join(" ")}>
+      <button type="button" className="review-tier-label review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
+        onClick={letGo(() => onOpen("low", !open.low))}><span>{optional > 0 ? `Safe edits (${optional})` : "Safe edits"}</span><Icon name="chevron" size={10} /></button>
+      {keepSafe}
+    </div>}
+    {safeRows}
+  </>;
+  const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
+    const shown = (key === "done" ? doneOpen : open.working) && count > 0;
+    return <>
+      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+        onClick={letGo(() => {
+          if (combined && key === "done" && shown && lowShown) onOpen("low", false);
+          onOpen(key, !shown);
+        })}>
+        {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
+        {count > 0 && <Icon name="chevron" size={10} />}
+      </button>
+      <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
+        {key === "done" && combined && safeList}
+        {key === "done" && doneQuestions}
+        {renderSectionList(key)}
+      </div>
+    </>;
+  };
   const contents = <>
     {conversations ? <>
       <header className="conversation-heading"><h2>Edits</h2>
@@ -542,21 +617,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}
         {renderSectionList("you")}
-        {showConfident && <div className={[
-          "review-tier-sep",
-          need === 0 && !hasYouRows && "is-first",
-          sepLeaving && "is-leaving",
-        ].filter(Boolean).join(" ")}>
-          <button type="button" className="review-tier-label review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
-            onClick={letGo(() => onOpen("low", !open.low))}><span>{optional > 0 ? `Safe edits (${optional})` : "Safe edits"}</span><Icon name="chevron" size={10} /></button>
-          {combined && sortToggle}
-          {onDoneLow && optional > 0 && <button type="button" className="review-head-keep" title={doneLabel(optional)} aria-label={doneLabel(optional)}
-            onClick={letGo(onDoneLow)}><Icon name="check" size={12} /><span>Keep {optional} safe {optional === 1 ? "edit" : "edits"}</span></button>}
-        </div>}
-        <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>{renderSectionList("low")}</div>
-        {!hasYouRows && !showConfident && <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>}
-        {/* A quiet end to the list, so the room under it reads as meant. */}
-        {(hasYouRows || showConfident) && <p className="review-rail-end" aria-hidden="true">That’s everything for now</p>}
+        {!combined && safeList}
+        {!hasYouRows && (combined || !showConfident) && <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>}
+        {(hasYouRows || (!combined && showConfident)) && <p className="review-rail-end" aria-hidden="true">That’s everything for now</p>}
       </div>
     </div>
     <div className="review-rail-foot">
