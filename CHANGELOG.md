@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- The spinning ring on a row in Working keeps turning after you fold and reopen Working or come back from Notes mode. Before, it could sit still while Scarlet was still revising.
 - Web pages Scarlet captures for B-roll are now 8K (7680 × 4320): laid out like a regular 1080p desktop but four times as sharp, so words stay crisp when the edit zooms or crops into them. A whole long page is drawn as sharp as one picture allows.
 - A message waiting its turn says what it starts after on one short line; rest the pointer on it to see why.
 - When the connection drops during an edit, Scarlet tries again by itself, and shows a Retry button if it still can’t get through. Before, the edit looked finished with nothing done.
