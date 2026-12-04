@@ -3861,7 +3861,7 @@ export function Workspace() {
         const node = item.kind === "thread"
           ? <Turn key={item.thread.id} projectId={current.id} thread={item.thread} threadOrder={item.index} actions={chatActions}
             pinned={compact ? pinned : undefined} pinHost={compact ? pinHost : null} list={listOf(item.thread.id)}
-            askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail}
+            askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail} showStages={conversation?.id === item.thread.id}
             reportReviewMarkers={showOtherFlags && item.thread.id !== focusThread?.id && item.thread.id !== passThread?.id
               ? reportReviewMarkers : undefined} />
           : <div key={`rev:${item.runId}`} className="simple-revision-slot" ref={chatSlots.ref(item.runId)} />;

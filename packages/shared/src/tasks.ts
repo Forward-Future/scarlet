@@ -555,6 +555,13 @@ export function questionChoicesOf(data: Record<string, unknown> | undefined): st
   return parsed.success ? parsed.data : undefined;
 }
 
+/** The editor-facing part of a progress update. The title stays the same as work on it continues. */
+export const ProgressStage = z.object({
+  stage: z.string().trim().min(1).max(40).regex(/^\S+(?: +\S+){0,4}$/, "Name this part of the request in one to five words."),
+  stageResult: z.string().trim().min(1).max(120).regex(/^[^\r\n]+$/, "Give the result in one short line.").optional(),
+});
+export type ProgressStage = z.infer<typeof ProgressStage>;
+
 export const TaskEvent = z.object({
   id: Id.optional(),
   taskId: Id.optional(),

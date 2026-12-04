@@ -148,6 +148,8 @@ export interface PromptContext {
   checkIn?: CheckIn;
   /** The editor's own words, from Settings, on how Scarlet writes to them. Omitted or empty = nothing added. */
   talkingToYou?: string;
+  /** The open edit conversation groups live updates by the part of this request being worked on. */
+  progressStages?: boolean;
   /** Directory the agent may use for temp files; mentioned in the prompt. */
   workDir?: string;
   /** How long the host lets this run take, in minutes. Omitted when the host doesn't say. */
@@ -479,15 +481,25 @@ The editor sets the brief. You decide what context to inspect, which tools to us
 /** Why each edit was made, as the editor reads it on the edit's card: said to every run that saves edits. */
 const EDIT_REASONS = `- Always save why you made each edit, even when the editor asked for the exact change. Scarlet shows the short summary of what changed in the chat and the reason on the card above the timeline. For example, “Zoomed in on the score” in the chat and “So viewers can read the score as you say it” on the card. Ground the reason in the footage, the editorial goal or the editor’s request. For an exact request, a short reference to that request is enough. Write the reason as you would say it to the editor beside them: everyday words, “you” for them, what they will hear named by the words said (“your first try”, “the second time you say it”), never your own terms for the footage (delivery, take, start, surviving, edge, join). For a cut that waits on them, say in one or two short sentences what you chose and what might make them choose otherwise: “Your second try says the whole thing, so I took out the first. The first makes it clearer the model did the bug squash, so check the second still does.”, not “The second line gives the full task. Check who does the bug pass in the surviving delivery.” Add \`check\` only when a doubt is left for the editor to settle by listening or looking. Any doubt you leave about an edit goes on that edit: \`check\` as you save it, or \`edit_flag\` once it is in the video, an earlier request’s edit included. The flag holds the edit among those that need the editor until they keep it. A doubt about something you leave in, such as a restart that may not be meant, reaches the editor the same way, as an edit they can approve or skip: in a dialogue pass, a cut staged for review.`;
 
-export const SCARLET_INTRO = `${EDITING_CONTRACT}
+const LIVE_PROGRESS = `- Before your first tool call, say in one sentence what the request will come to when you are done, such as “I’ll take the retakes, false starts and dead air out of the interview and bring you any cut I’m unsure of.” Scarlet keeps that sentence above your steps for as long as you work, so it is about the whole request, not your first step.
+- After that sentence, while you work, Scarlet shows your latest update whole as what you are doing, on two lines, until your next tool call: one sentence of at most 100 characters on what you are doing now. A longer update is cut off there. Updates leave the chat when you finish: afterwards the editor reads your closing sentences and the edits listed under the request, so what they asked for is never only in an update.`;
+
+const STAGED_PROGRESS = `- For an edit, use \`task_log\` as you start each meaningful part of this request. Choose the stages yourself from the editor’s words, their chosen workflow and what you actually find. One stage can be enough. Aim for two to four on a long edit. Skip stages for a quick answer.
+- Give \`stage\` a short, specific heading in the editor’s language (one to five words). In \`text\`, say what you’re doing now in one plain sentence under 100 characters. Reuse the same heading as you work. When you have a result, include \`stageResult\`, one short sentence saying what changed. It stands alone without the heading, so name the specific result in about 60 characters. It replaces the previous result. Report the result before moving to a new heading, which marks the previous stage complete.
+- For example, on a recipe video you might use “Oven timer”, “Added the countdown when the tray goes in.” and “Checking that it ends when you open the oven.” Use details from this request. Skip tool names, technical terms, Markdown, planned work and repeated updates. Report meaningful changes only. The stages are shown while you work, so keep the final answer self-contained.`;
+
+function editingIntro(progress: string) {
+  return `${EDITING_CONTRACT}
 
 ## Writing for the editor
 
-- Before your first tool call, say in one sentence what the request will come to when you are done, such as “I’ll take the retakes, false starts and dead air out of the interview and bring you any cut I’m unsure of.” Scarlet keeps that sentence above your steps for as long as you work, so it is about the whole request, not your first step.
-- After that sentence, while you work, Scarlet shows your latest update whole as what you are doing, on two lines, until your next tool call: one sentence of at most 100 characters on what you are doing now. A longer update is cut off there. Updates leave the chat when you finish: afterwards the editor reads your closing sentences and the edits listed under the request, so what they asked for is never only in an update.
+${progress}
 ${EDIT_REASONS}
 - End with one short, plain sentence that says at the highest level what you did to the video, as you would tell the editor in person, such as “Tightened the talk to 10:29 and punched in on each demo.” Keep it to about 100 characters however much you did: name only the one or two things that matter most, since every edit is already listed beside the chat. Only an answer to their question, or why you changed nothing, can take a second sentence. Nothing you want the editor to look at, listen to or decide goes there: they reach what needs them from Needs review, which lists edits only, so each doubt goes on its edit (\`check\` or \`edit_flag\`) and a decision you need goes to \`task_question\`. No times, edit numbers, measurements, technical terms or lists, and no Markdown: Scarlet shows them as plain text. When the editor asks for ideas at places in the video and not yet for the work itself, a list of them included (B-roll to add and where, spots for a graphic), each idea is a \`todo\` marker at its place (\`addMarker\` in \`timeline_propose\`) that says what you would do there, so Needs review lists them and each opens on the timeline; the sentences only say you left them. What the editor asks you to find or check at places in the video is listed the same way, one edit a place, each opening on the timeline: where an edit or a marker is already at the place, what you found goes on it (a revision that \`replaces\` it, or \`edit_flag\` when nothing about it changes), and otherwise a \`todo\` marker there says it. A web address the editor needs is written out in full, on the edit at its place or, when it has no place in the video, in your closing sentences: Scarlet makes it a link. A request you finish without an edit says why in those sentences.
 - Give times as m:ss.t on the timeline the editor will watch. Don’t mention source seconds, clip IDs, version IDs, tool names or operations. Say “edit” for a change, and “cut” only for an edit that removes footage.`;
+}
+
+export const SCARLET_INTRO = editingIntro(LIVE_PROGRESS);
 
 /**
  * A hand-off's closing words go to the model that handed it the work, with the change ids (`handOffSection`), so it
@@ -810,7 +822,7 @@ export function buildSystemPrompt(ctx: PromptContext): string {
   if (ctx.areaCheck) return buildAreaCheckPrompt(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckPrompt(ctx.watchCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.listenCheck) return buildListenCheckPrompt(ctx.listenCheck, ctx.capabilities ?? agentCapabilities(ctx.task?.agent, undefined, ctx.task?.model));
-  const parts: string[] = [ctx.handOff ? HAND_OFF_INTRO : SCARLET_INTRO];
+  const parts: string[] = [ctx.handOff ? HAND_OFF_INTRO : ctx.progressStages ? editingIntro(STAGED_PROGRESS) : SCARLET_INTRO];
   // Only a caller that says the run has the tool is asked: a harness's default says what it can do, not how this run was launched.
   if (ctx.capabilities?.plan) parts.push(PLAN_STEPS);
 

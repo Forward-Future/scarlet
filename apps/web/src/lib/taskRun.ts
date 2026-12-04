@@ -173,7 +173,7 @@ export function runAim(events: readonly TaskEvent[]): { text: string; note: stri
     if (event.type === "change" || (event.type === "tool" && toolName(event) !== "task_log")) return undefined;
     if (event.type !== "log") continue;
     const kind = event.data?.kind;
-    if (kind === "editor_progress" && (event.data?.scanPage || typeof event.data?.reviewCounter === "string")) return undefined;
+    if (kind === "editor_progress" && (event.data?.stage || event.data?.scanPage || typeof event.data?.reviewCounter === "string")) return undefined;
     if (kind && kind !== "editor_progress") continue;
     const note = eventNote(event);
     if (note) return { text: note.split(sentenceBreak)[0]!, note };

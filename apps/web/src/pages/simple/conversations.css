@@ -151,3 +151,19 @@
   [data-conversations] .simple-workspace > .simple-rail { width: 100% !important; flex: 1; min-height: 0; }
   [data-conversations] .simple-rail > .chat-divider { display: none; }
 }
+
+/* The conversation keeps each reported result and a single live line under the current heading. */
+.request-stages { padding: 9px 0 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.request-stages > button { margin-bottom: 12px; }
+.request-stages ol { list-style: none; margin: 0; padding: 0; }
+.request-stages li { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 11px; position: relative; }
+.request-stages li:not(:last-child) { padding-bottom: 14px; }
+.request-stages li:not(:last-child)::before {
+  content: ""; position: absolute; top: 22px; bottom: 2px; left: 8.5px; width: 1px; background: #363636;
+}
+.request-stages .stage-mark { display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; }
+.request-stages li:not(:last-child) .stage-mark { border-radius: 50%; background: #2d2d2d; color: #c4c4c4; }
+.request-stages .stage-heading { display: flex; gap: 8px; align-items: center; min-height: 20px; }
+.request-stages strong { font-weight: 600; color: #e7e7e7; }
+.request-stages .completed-result { color: #c8c8c8; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.request-stages .req-now-text { width: fit-content; max-width: 100%; margin-top: 6px; }

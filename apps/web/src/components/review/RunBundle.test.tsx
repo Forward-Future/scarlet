@@ -57,6 +57,41 @@ it("labels token counts at a glance and breaks them down without cost", () => {
     `${(1200).toLocaleString()} input · ${(3000).toLocaleString()} output · ${(44_000).toLocaleString()} cache read · 5 cache write · 2 runs`);
 });
 
+it("shows one current stage, keeps Stop working, and folds earlier results only in an open conversation", () => {
+  const onStop = vi.fn();
+  const headings = ["Cold open", "Voice level", "Guest names", "Theme music", "End credits"];
+  const events: TaskEvent[] = headings.map(stage => ({
+    type: "log", text: "Checking the guest spelling.", data: { kind: "editor_progress", stage, stageResult: `Finished the ${stage.toLowerCase()}.` },
+  }));
+  const props = { task: { ...task, state: "running" as const }, events, changes: [], onStop };
+  const view = render(<RunBundle {...props} showStages />);
+  const results = headings.slice(0, -1).map(stage => `Finished the ${stage.toLowerCase()}.`);
+  const stages = () => [...view.host.querySelectorAll(".completed-result")].map(n => n.textContent);
+  expect(stages()).toEqual(results.slice(1));
+  expect(view.host.querySelectorAll(".stage-heading")).toHaveLength(1);
+  expect(view.host.querySelector(".stage-heading strong")?.textContent).toBe("End credits");
+  expect(view.host.querySelector(".completed-result")?.getAttribute("title")).toBe(results[1]);
+  expect(view.host.textContent).not.toContain("Finished the end credits.");
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Checking the guest spelling.");
+  expect(view.host.querySelectorAll(".req-mark[data-state=working]")).toHaveLength(1);
+  const more = view.host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(more.textContent).toBe("1 earlier stage");
+  act(() => more.click());
+  expect(stages()).toEqual(results);
+  expect(view.host.querySelectorAll(".stage-heading")).toHaveLength(1);
+  act(() => more.click());
+  expect(stages()).toEqual(results.slice(1));
+  expect(view.host.querySelectorAll(".run-stop")).toHaveLength(1);
+  act(() => view.host.querySelector<HTMLButtonElement>(".run-stop")!.click());
+  expect(onStop).toHaveBeenCalledOnce();
+  view.rerender(<RunBundle {...props} />);
+  expect(stages()).toEqual([]);
+  expect(view.host.querySelector(".req-now")).toBeTruthy();
+  view.rerender(<RunBundle {...props} showStages task={task} />);
+  expect(view.host.querySelector(".request-stages, .run-stop")).toBeNull();
+  view.unmount();
+});
+
 it("shows tokens in the chat until the editor turns them off", () => {
   act(() => useUiStore.getState().setShowRunTokens(false));
   openProject({ [task.id]: totals() });
@@ -273,6 +308,27 @@ it("says what Scarlet is doing this moment on one line under its opening sentenc
   bare.rerender(<RunBundle task={{ ...task, summary: "Cut the dialogue." }} events={spoken} changes={[]} banded />);
   expect(bare.host.querySelector(".req-lead, .req-now")).toBeNull();
   bare.unmount();
+});
+
+it("restores the request's stages on resume and starts clean for a separate closing check", () => {
+  const again: Task = { ...task, id: "tsk_again", state: "running", summary: null, finishedAt: undefined, resumeRootId: task.id };
+  const original = { type: "log", text: "Checking the sound.", data: { kind: "editor_progress", stage: "Camera and screen", stageResult: "Synced both pairs." } };
+  useProjectStore.setState({ current: { tasks: [task, again], taskEvents: { [task.id]: [original] },
+    taskEventScopes: { [task.id]: "all" } } as unknown as ProjectData });
+  const props = { task: again, attempts: [task, again], changes: [], showStages: true };
+  const view = render(<RunBundle {...props} events={[]} />);
+  expect(view.host.querySelector(".stage-heading strong")?.textContent).toBe("Camera and screen");
+  expect(view.host.querySelector(".completed-result")).toBeNull();
+  expect(view.host.textContent).toContain("Picking up where it left off");
+  const next: TaskEvent = { type: "log", text: "Checking where you picked up.", data: { kind: "editor_progress", stage: "At the cutoff" } };
+  view.rerender(<RunBundle {...props} events={[next]} />);
+  expect(view.host.querySelectorAll(".request-stages li")).toHaveLength(2);
+  expect(view.host.querySelector(".completed-result")?.textContent).toBe("Synced both pairs.");
+  expect(view.host.querySelector("[role=status]")?.textContent).toBe(next.text);
+  view.rerender(<RunBundle {...props} task={{ ...again, repeatAudit: { version: "v2", returns: 1 } }} events={[]} />);
+  expect(view.host.querySelector(".request-stages")).toBeNull();
+  expect(view.host.textContent).toContain("Closing check for repeats");
+  view.unmount();
 });
 
 it("keeps saying a request is picking up where it left off until its first call, on a model that thinks first", () => {

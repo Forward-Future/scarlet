@@ -256,6 +256,22 @@ it("pairs questions with the answers that followed", () => {
   ])).toEqual([{ question: "q1", answer: "a1" }]);
 });
 
+it("asks for stages in Edits and conversations and keeps their results when a request reopens", async () => {
+  const task = await claimed("codex", "Show the score after each goal.");
+  expect(taskPrompt(app.ctx, task).systemPrompt).not.toContain("stageResult");
+  expect((await api("PATCH", "/settings", { alphaFeatures: { unifiedReview: true } })).status).toBe(200);
+  const { systemPrompt, instruction } = taskPrompt(app.ctx, task);
+  expect(instruction).toBe(task.instruction);
+  expect(systemPrompt).toContain("Choose the stages yourself");
+  expect(systemPrompt).toContain("stageResult");
+  expect(systemPrompt).not.toContain("shows your latest update whole");
+  const data = { kind: "editor_progress", stage: "Opening goal", stageResult: "Added the score as the ball crossed the line." };
+  const event = { type: "log", text: "Checking the replay.", data };
+  expect((await api("POST", `/tasks/${task.id}/events`, { ...event, startedAt: task.startedAt })).status).toBe(200);
+  const saved = await api<{ events: TaskEvent[] }>("GET", `/tasks/${task.id}?events=conversation`);
+  expect(saved.body.events.at(-1)).toMatchObject(event);
+});
+
 it("records the agent's plan each time its harness changes it, and nothing else", async () => {
   const task = await claimed("codex");
   const steps = (...states: string[]) => states.map((state, i) => ({ text: `Step ${i + 1}`, state }));
