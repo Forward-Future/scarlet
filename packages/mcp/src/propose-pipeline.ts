@@ -83,6 +83,13 @@ const ONE_EDIT_NEXT = "This save only puts pictures in time with their own sound
 const SWEEP_ONE_EDIT_NEXT = "This save is a uniform whole-video sweep across multiple clips, so the editor's list has it as one edit, named by `description`, " +
   "spanning from the first affected clip to the last: timelineEdits above is that single row, in place of the ones you listed.";
 
+/**
+ * Told when the engine saved edits that change the same stretch as one row (`mergeSameMomentEdits` in
+ * `apps/server/src/services/changes/sameMoment.ts`), so a later edit_flag or replaces names the rows as saved.
+ */
+const SAME_MOMENT_NEXT = "Edits you listed over the same stretch of the video are saved as one edit each, so the editor reviews that moment once: " +
+  "each spans all its parts, titled for each of them, with their summaries and reasons. timelineEdits above are the rows as saved; name edits by those.";
+
 
 /**
  * Seconds a save waits for the cuts of a recording it shows that aren't read yet. A recording is read once and kept:
@@ -389,7 +396,11 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const asSweepOneEdit = !asSyncOneEdit && author.type === "agent" && before && made
       && (body.timelineEdits?.length ?? 0) > 1 && change.timelineEdits?.length === 1
       && !!bulkSweepOnly(before, made);
-    const oneEditNext = asSyncOneEdit ? ONE_EDIT_NEXT : asSweepOneEdit ? SWEEP_ONE_EDIT_NEXT : undefined;
+    // A save whose overlapping edits the engine joined, one moment one edit, is told so too (not one only of to-dos).
+    const onlyTodos = !!body.ops?.length && body.ops.every(op => op.op === "addMarker" && op.marker.kind === "todo");
+    const asSameMoment = !asSyncOneEdit && !asSweepOneEdit && author.type === "agent" && !onlyTodos
+      && (change.timelineEdits?.length ?? 0) > 0 && (change.timelineEdits?.length ?? 0) < (body.timelineEdits?.length ?? 0);
+    const oneEditNext = asSyncOneEdit ? ONE_EDIT_NEXT : asSweepOneEdit ? SWEEP_ONE_EDIT_NEXT : asSameMoment ? SAME_MOMENT_NEXT : undefined;
     // The checks after the save don't wait on each other, and the editor hears of the change meanwhile. Each keeps what
     // it went without apart, and `together` adds those to the result's line in this order, as when they ran in turn.
     const checked = made && !notApplied ? made : undefined;

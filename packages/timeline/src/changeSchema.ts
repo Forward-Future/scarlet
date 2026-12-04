@@ -128,7 +128,7 @@ export const Change = z.object({
   noteIds: z.array(Id).default([]),
   /** The editor rejected the edits this change's own `replaces`: it put back what they changed, and nothing else. */
   rejects: z.literal(true).optional(),
-  /** Named, individually playable edits on toVersion. Overlapping edits keep distinct identities. */
+  /** Named, individually playable edits on toVersion. A save's edits over the same moment are saved as one (`mergeSameMomentEdits` in apps/server). */
   timelineEdits: z.array(z.object({ label: z.string().trim().min(1).max(180), range: TimeRange,
     /** Editorial reason shown on the edit's card. Optional for earlier edits. */
     reason: EditReason.optional(),
