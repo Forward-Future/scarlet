@@ -67,7 +67,11 @@ const CTRL_WHEEL_BREAKOUT_PX = 10;
 export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: number, total: number,
   playhead: Playhead | undefined, dragging: RefObject<unknown>, carried?: TimeWindow) {
   const end = start + total;
-  const position = useCallback(() => timelinePosition(usePlayerStore.getState().time, start, end, playhead), [start, end, playhead]);
+  // Wheel listeners outlive individual frames. Read the latest playhead without resetting a manual
+  // zoom every time playback advances or a review projection is rebuilt.
+  const currentPlayhead = useRef(playhead);
+  currentPlayhead.current = playhead;
+  const position = useCallback(() => timelinePosition(usePlayerStore.getState().time, start, end, currentPlayhead.current), [start, end]);
   const minSpan = Math.min(1, total);
   const [frame, setFrame] = useState<ZoomFrame>(() => {
     if (carried) {
