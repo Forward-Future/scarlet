@@ -39,6 +39,24 @@ const QUALITY: Record<ExportQuality, { label: string; hint: string }> = {
 
 const QUALITY_OPTIONS = (Object.keys(QUALITY) as ExportQuality[]).map(value => ({ value, label: QUALITY[value].label }));
 
+/** The quality the editor last picked, kept on this computer so every export (in any project) opens on it. */
+const QUALITY_KEY = "scarlet.exportQuality";
+
+function savedQuality(): ExportQuality {
+  try {
+    const saved = localStorage.getItem(QUALITY_KEY);
+    if (saved && saved in QUALITY) return saved as ExportQuality;
+  } catch { /* Fall back to the default. */ }
+  return "delivery";
+}
+
+function saveQuality(quality: ExportQuality) {
+  try {
+    if (quality === "delivery") localStorage.removeItem(QUALITY_KEY);
+    else localStorage.setItem(QUALITY_KEY, quality);
+  } catch { /* Keep it for this session. */ }
+}
+
 const CAPTION_FORMATS: Array<{ value: CaptionFormat; label: string }> = [
   { value: "srt", label: "SubRip (.srt)" },
   { value: "vtt", label: "WebVTT (.vtt)" },
@@ -134,7 +152,9 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
 
   const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
   const [saveOn,setSaveOn]=useState("here");
-  const [quality, setQuality] = useState<ExportQuality>(previous?.video.exportOptions?.bestQuality ? "best" : previous?.video.quality ?? "delivery");
+  // An export under way (or one that just failed) reopens on its own quality; otherwise the editor's last pick.
+  const [quality, setQualityState] = useState<ExportQuality>(() => previous?.video.exportOptions?.bestQuality ? "best" : previous?.video.quality ?? savedQuality());
+  const setQuality = (next: ExportQuality) => { setQualityState(next); saveQuality(next); };
   const [revealError, setRevealError] = useState("");
   const tabRefs = useRef<Partial<Record<ExportTab, HTMLButtonElement | null>>>({});
 
