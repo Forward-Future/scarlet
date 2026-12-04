@@ -804,6 +804,8 @@ export class RailStore {
   private linger = new ReviewLinger();
   private lowShown = false;
   private doneShown = false;
+  private immediateWorking = false;
+  private sendingRevision?: string;
   private lowSort: SafeEditsSort = "time";
   private prevHeldKeys = new Set<string>();
   /** The rows that have just arrived, each with the rows that arrived with it: those share one timer, so their flag clears in one change. */
@@ -834,6 +836,18 @@ export class RailStore {
   setDoneOpen(open: boolean) {
     if (this.doneShown === open) return;
     this.doneShown = open;
+    this.cachedView = undefined;
+  }
+
+  /** In the combined list, a submitted revision belongs in Working even while queued. */
+  setRevisionDisplay(immediate: boolean, sending?: string) {
+    const key = immediate ? sending : undefined;
+    if (this.immediateWorking === immediate && this.sendingRevision === key) return;
+    this.sendingRevision = key;
+    if (this.immediateWorking !== immediate) {
+      this.immediateWorking = immediate;
+      this.syncLinger();
+    }
     this.cachedView = undefined;
   }
 
@@ -883,7 +897,7 @@ export class RailStore {
     const tracked = unifiedRows
       .filter(u => u.isCall || u.rows.some(r => this.infos.get(r.threadId)?.listLoaded !== false))
       .map(u => ({ key: u.key, place: u.place, was: u.was, busy: u.busy }));
-    this.linger.track(tracked, this.lowShown, this.doneShown, reloading);
+    this.linger.track(tracked, this.lowShown, this.doneShown, reloading, this.immediateWorking);
     const nextHeld = new Set<string>();
     for (const row of tracked) if (this.linger.of(row.key)) nextHeld.add(row.key);
     for (const key of this.prevHeldKeys) if (this.linger.of(key)) nextHeld.add(key);
@@ -1025,8 +1039,17 @@ export class RailStore {
   view(): RailView {
     if (this.cachedView) return this.cachedView;
     const structured = [...this.infos.values()].some(info => info.rows !== undefined);
+    const sending = this.sendingRevision;
+    const rows = structured ? this.unifiedRows() : undefined;
+    // Project the send into the list only. The real task takes over as soon as it arrives.
+    // If sending fails the original edit (including its review state) is still intact.
+    const displayed = sending ? rows?.map((row): UnifiedRailRow => row.key !== sending || row.place === "working" ? row : {
+      ...row, place: "working", section: "working", pending: true, busy: true, workingStatus: "Sending…",
+      decided: false, decision: undefined, needs: false, asks: false, workingTaskIds: undefined,
+    }) : rows;
     return (this.cachedView = buildUnifiedRail(this.infos, {
       of: key => {
+        if (key === sending) return undefined;
         const held = this.linger.of(key);
         if (!held) return undefined;
         if (held.from === "optional" && !this.lowShown) return undefined;
@@ -1034,7 +1057,7 @@ export class RailStore {
         return held;
       },
       arrived: this.arrived.size ? new Set(this.arrived.keys()) : undefined,
-    }, structured ? this.unifiedRows() : undefined, this.lowSort));
+    }, displayed, this.lowSort));
   }
 
   total(section: Exclude<RailSection, "low"> | "optional") {

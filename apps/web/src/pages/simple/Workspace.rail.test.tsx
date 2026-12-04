@@ -292,6 +292,61 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it.each(["review", "safe", "done"])("moves a submitted %s edit to Working before acknowledgment, rolls back failure, and stays there when queued", async source => {
+    const { db, data } = setupReview();
+    const oldHosts = useHostsStore.getState();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const edit = { changeId: change.id, spot: 0, label: "Opening", range: { start: 1, end: 3 }, previous: [],
+      ...(source === "review" && { check: "Check the cut." }) };
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: data.project.head!, edits: id === change.id ? [edit] : [],
+    }));
+    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    if (source === "done") {
+      const { keepEdits } = await import("../../lib/keptEdits");
+      keepEdits(PRJ, change.id, [edit], data.project.head!);
+    }
+    const queued = Task.parse({ id: "queued-revision", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Make it shorter",
+      createdBy: { type: "human", name: "Editor" }, state: "queued", createdAt: "2026-12-04T12:00:00.000Z",
+      context: { threadId: change.id, changeId: change.id, editIndex: 0 } });
+    let fail!: (error: Error) => void;
+    const createTask = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockImplementationOnce(async () => {
+        useProjectStore.setState(s => ({ current: { ...s.current!, tasks: [queued] } }));
+        return queued;
+      });
+    const click = (sel: string) => act(async () => container.querySelector<HTMLButtonElement>(sel)!.click());
+    const working = () => container.querySelector('.review-sec-body[aria-label="Working"] button.simple-edit');
+    const origin = source === "review" ? ".review-rail-list" : source === "safe" ? ".review-low-body" : '.review-sec-body[aria-label="Done"]';
+    try {
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] }, createTask });
+      useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      if (source === "safe") await click(".review-safe-shortcut");
+      else {
+        if (source === "done") await click(".review-rail-foot .review-sec:last-of-type");
+        await click(origin + " button.simple-edit");
+      }
+      await act(async () => useUiStore.getState().setAgentDraft(queued.instruction));
+      expect(working()).toBeNull();
+      await click(".composer-send");
+      expect(working()?.textContent).toContain("Sending…");
+      expect(container.querySelector(origin + " button.simple-edit")).toBeNull();
+      await act(async () => fail(new Error("Disconnected")));
+      expect(working()).toBeNull();
+      expect(container.querySelector(origin + " button.simple-edit")?.textContent).toContain("Opening");
+      expect(useUiStore.getState().agentDraft).toBe(queued.instruction);
+      await click(".composer-send");
+      expect(working()?.textContent).toContain("Opening");
+      expect(working()?.textContent).not.toContain("Sending…");
+      expect(working()?.closest("[data-working]")?.getAttribute("data-working")).toBe("pending");
+      expect(container.querySelector(origin + " button.simple-edit")).toBeNull();
+    } finally {
+      useHostsStore.setState(oldHosts, true);
+    }
+  });
+
   it("shows the current conversation step while the list stays open and keeps queued work still", async () => {
     const { data } = setupReview();
     const running = Task.parse({ ...data.tasks.at(-1)!, id: "active", state: "running", instruction: "Tighten the opening",

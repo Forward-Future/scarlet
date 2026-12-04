@@ -296,29 +296,70 @@ it("spotlights only the selected reply’s rows", async () => {
   }
 });
 
-it("keeps both sort choices beside Safe edits for one request without changing the fold", async () => {
+it("counts safe edits in Done, opens review directly and keeps both sort choices stable", async () => {
   const store = new RailStore();
   const onOpen = vi.fn();
   try {
-    report(store);
+    const first = vi.fn();
+    store.report("t1", { you: 0, optional: 2, working: 0, done: 1, threadOrder: 0, listLoaded: true, rows: [
+      graphic(0, 10, "Opening", { open: first }), graphic(1, 20, "Close-up"),
+      graphic(2, 30, "Credits", { place: "done", decided: true }),
+    ] });
     store.setLowSort("request");
     const render = (low: boolean) => act(async () => root.render(
-      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false, low }} onOpen={onOpen}
-        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: () => undefined, threadForRun: () => undefined }} />,
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: low, low }} onOpen={onOpen}
+        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: t => `/frame/${t}`, threadForRun: () => undefined }} />,
     ));
     const sort = () => container.querySelector<HTMLElement>(".review-tier-sep [aria-label='Sort safe edits']")!;
     const selected = () => sort().querySelector('[aria-pressed="true"]')?.textContent;
     await render(false);
+    expect(container.querySelector(".review-rail-list .review-low-body")).toBeNull();
+    expect(container.querySelector(".review-done-head .review-sec-num")?.textContent).toBe("3");
+    expect(container.querySelector(".review-low-body img")).toBeNull();
+    const shortcut = container.querySelector<HTMLButtonElement>(".review-safe-shortcut")!;
+    expect(shortcut.textContent).toBe("Review 2 safe edits");
+    await act(async () => shortcut.click());
+    expect(first).toHaveBeenCalledOnce();
+    expect(onOpen).toHaveBeenCalledWith("done", true);
+    expect(onOpen).toHaveBeenCalledWith("low", true);
+    onOpen.mockClear();
+    await render(true);
+    expect(container.querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!.hidden).toBe(false);
+    expect(container.querySelector(".review-low-body .review-poster img")?.getAttribute("src")).toBe("/frame/10");
+    expect(container.querySelector(".review-low-body .review-poster-meta")?.textContent).toBe("0:10 · Graphic");
     expect(selected()).toBe("By request");
     await act(async () => sort().querySelector("button")!.click());
     expect(selected()).toBe("By time");
-    expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(true);
-    await render(true);
+    expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(false);
     await act(async () => sort().querySelector<HTMLButtonElement>("button:last-child")!.click());
     expect(selected()).toBe("By request");
     expect(container.querySelector(".review-request-sep")).toBeTruthy();
     expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(false);
     expect(onOpen).not.toHaveBeenCalled();
+  } finally {
+    store.dispose();
+  }
+});
+
+it("confirms Keep over the picture only while leaving, then restores the thumbnail in Done", async () => {
+  const store = new RailStore();
+  const update = (kept: boolean) => store.report("t1", {
+    you: kept ? 0 : 1, optional: 0, working: 0, done: kept ? 1 : 0, threadOrder: 0, listLoaded: true,
+    rows: [graphic(0, 10, "Opening", { place: kept ? "done" : "you", needs: !kept, countsAsNeed: !kept, decided: kept })],
+  });
+  try {
+    update(false);
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
+      conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: () => "/frame", threadForRun: () => undefined }} />));
+    await act(async () => update(true));
+    const row = container.querySelector('.review-rail-list li[data-lingering="done"]')!;
+    expect(row.querySelector(".review-poster .review-poster-kept")).toBeTruthy();
+    expect(row.querySelector(".simple-pass-tick")).toBeNull();
+    expect(row.querySelector(".review-poster-time")?.textContent).toBe("0:10");
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(container.querySelector(".review-poster-kept")).toBeNull();
+    expect(container.querySelector(".review-rail-foot .review-poster img")).toBeTruthy();
+    expect(container.querySelector(".review-rail-foot .review-poster-meta")?.textContent).toBe("0:10 · Kept");
   } finally {
     store.dispose();
   }

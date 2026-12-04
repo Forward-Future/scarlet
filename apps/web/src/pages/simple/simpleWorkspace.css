@@ -10,10 +10,8 @@
 [data-workspace] .composer-aim-row { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-row:empty { display: none; }
 [data-workspace] .composer-aim-rowcopy { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
-[data-workspace] .composer-aim-rowcopy > .edit-row-time,
-[data-conversations] .review-rail .is-on .review-poster-time { min-width: 0; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .07); font-size: 11px; line-height: 15px; color: var(--color-muted); }
-[data-workspace] .composer-aim-rowcopy > .edit-row-time.is-need,
-[data-conversations] .review-rail .is-on .review-poster-time.is-need { background: color-mix(in srgb, var(--color-warn) 16%, transparent); color: var(--color-warn); font-weight: 600; }
+[data-workspace] .composer-aim-rowcopy > .edit-row-time { min-width: 0; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .07); font-size: 11px; line-height: 15px; color: var(--color-muted); }
+[data-workspace] .composer-aim-rowcopy > .edit-row-time.is-need { background: color-mix(in srgb, var(--color-warn) 16%, transparent); color: var(--color-warn); font-weight: 600; }
 [data-workspace] .composer-aim-rowcopy > .edit-version { flex: none; padding: 0 5px; border-radius: 999px; background: rgba(255, 255, 255, .08); font-size: 10.5px; font-weight: 500; line-height: 16px; color: var(--color-muted); opacity: 1; }
 /* Keep the amber timestamp pill unclipped inside .composer-aim-name's overflow: hidden box (list rows use negative margins to align digits). */
 [data-workspace] .composer-aim-row .simple-pass-time { flex: none; white-space: nowrap; }
