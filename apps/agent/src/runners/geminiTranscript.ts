@@ -9,14 +9,19 @@ import type { AgentUsage } from "@scarlet/shared";
 import { jsonLine } from "./spawn.js";
 import { addUsage, geminiTranscriptStepUsage } from "./usage.js";
 
+/** The user's own Gemini folder, which `agy` uses when a run gives it none. */
+export function userGeminiDir(env: Record<string, string | undefined>): string | undefined {
+  const home = env.HOME || env.USERPROFILE || homedir();
+  return home ? join(home, ".gemini") : undefined;
+}
+
 /**
  * Path to `agy`'s per-session `transcript.jsonl`, where completed planner steps are written mid-turn: in the run's own
  * Gemini folder (`--gemini-dir`), or the user's `~/.gemini` when the run has none.
  */
 function agyTranscriptPath(env: Record<string, string | undefined>, geminiDir: string | undefined, sessionId: string): string | undefined {
   if (!sessionId || /[/\\]|\.\./.test(sessionId)) return undefined;
-  const home = env.HOME || env.USERPROFILE || homedir();
-  const dir = geminiDir ?? (home ? join(home, ".gemini") : undefined);
+  const dir = geminiDir ?? userGeminiDir(env);
   if (!dir) return undefined;
   return join(dir, "antigravity-cli", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl");
 }

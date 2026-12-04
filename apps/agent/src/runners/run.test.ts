@@ -296,6 +296,8 @@ async function run(runner: RunAgentFn, fake: Fake, opts: Partial<RunAgentOptions
     ...opts,
     env: {
       PATH: process.env.PATH,
+      // Away from the real home, whose saved Google sign-in a Gemini run would copy.
+      HOME: dir,
       CODEX_HOME: codexHome,
       FAKE_DIR: dir,
       FAKE_SERVER_SCRIPT: fakeServer,
@@ -1014,6 +1016,24 @@ describe("runGemini", { timeout: 20_000 }, () => {
       progress.trim(),
       finalReply,
     ]);
+  });
+
+  it("gives a run its own copy of a Google sign-in kept in a file", async () => {
+    const home = await mkdtemp(join(tmpdir(), "scarlet-agy-home-"));
+    try {
+      const file = join("antigravity-cli", "antigravity-oauth-token");
+      await mkdir(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+      await writeFile(join(home, ".gemini", file), "saved sign-in");
+      const { result, cwd } = await run(runGemini, { acp: true }, { agent: "gemini", env: { ...process.env, HOME: home, USERPROFILE: home } });
+      expect(result.ok).toBe(true);
+      expect(await readFile(join(`${cwd}.gemini`, file), "utf8")).toBe("saved sign-in");
+      // agy blanks the file it read once the keychain has the sign-in: a link would blank the user's own.
+      await writeFile(join(`${cwd}.gemini`, file), "");
+      expect(await readFile(join(home, ".gemini", file), "utf8")).toBe("saved sign-in");
+      if (process.platform !== "win32") expect((await stat(join(`${cwd}.gemini`, file))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it("reports a run at its time cap as timed out, not stalled", async () => {

@@ -68,11 +68,11 @@ it("summarizes which Hearing and Vision helpers cover what the chosen main edito
   // Main model that lacks both: same model covers both.
   expect(helperModelsLine({ agent: "claude", model: "opus" }, agents)).toBe("Hearing & vision · Gemini 4 Neon");
   // Separate Hearing and Vision models.
-  expect(helperModelsLine({ agent: "claude", model: "opus" }, agents, { listening: "codex:gpt-6-astra-audio", watching: "gemini:gemini-4-neon" }))
-    .toBe("Hearing · GPT-6 Astra Audio · Vision · Gemini 4 Neon");
+  expect(helperModelsLine({ agent: "claude", model: "opus" }, agents, { listening: "gemini:gemini-3.8-flash", watching: "gemini:gemini-4-neon" }))
+    .toBe("Hearing · Gemini 3.8 Flash · Vision · Gemini 4 Neon");
   // Main model that already hears on its own only needs Vision.
-  expect(helperModelsLine({ agent: "codex", model: "gpt-6-astra-audio" }, agents)).toBe("Vision · Gemini 4 Neon");
-  expect(helperModelsLine({ agent: "codex", model: "gpt-6-astra-audio" }, agents, { watching: "off" })).toBe("Vision off");
+  expect(helperModelsLine({ agent: "gemini", model: "gemini-3.8-flash" }, agents)).toBe("Vision · Gemini 4 Neon");
+  expect(helperModelsLine({ agent: "gemini", model: "gemini-3.8-flash" }, agents, { watching: "off" })).toBe("Vision off");
   // One off, one on; or both off; or none signed in.
   expect(helperModelsLine({ agent: "claude", model: "opus" }, agents, { listening: "off", watching: "auto" })).toBe("Hearing off · Vision · Gemini 4 Neon");
   expect(helperModelsLine({ agent: "claude", model: "opus" }, agents, { listening: "off", watching: "off" })).toBe("Hearing & vision off");

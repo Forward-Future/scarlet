@@ -43,12 +43,13 @@ it("picks a model that can hear for a request whose model can't, Gemini first, a
   const claude = request("claude");
   expect(listenerFor(ctx, claude)).toBeUndefined();
   hostWith([{ id: "claude", installed: true }, { id: "codex", installed: true, models: ["gpt-6.2-sol", "gpt-6-astra-audio"] }]);
-  expect(listenerFor(ctx, claude)).toEqual({ agent: "codex", model: "gpt-6-astra-audio" });
+  // OpenAI refuses sound from Scarlet, so no Codex model listens.
+  expect(listenerFor(ctx, claude)).toBeUndefined();
   hostWith([{ id: "gemini", installed: true }]);
   expect(listenerFor(ctx, claude)).toEqual({ agent: "gemini" });
   // A request on a model that hears plays the recording itself.
   expect(listenerFor(ctx, request("gemini"))).toBeUndefined();
-  expect(listenerFor(ctx, request("codex", "gpt-6-astra-audio"))).toBeUndefined();
+  expect(listenerFor(ctx, request("codex", "gpt-6-astra-audio"))).toEqual({ agent: "gemini" });
 });
 
 it("leaves out a model that isn't signed in or a host that has gone quiet", () => {
@@ -125,7 +126,7 @@ it("follows the editor's listening setting: one model they picked, or none when 
   expect(listenerFor(ctx, request("gemini", "claude-opus-5-5"))).toEqual({ agent: "gemini" });
   expect(listenerFor(ctx, request("gemini", "gemini-4-neon"))).toBeUndefined();
   ctx.repos.settings.update({ listening: "codex:gpt-6-astra-audio" });
-  expect(listenerFor(ctx, claude)).toEqual({ agent: "codex", model: "gpt-6-astra-audio" });
+  expect(listenerFor(ctx, claude)).toBeUndefined();
   ctx.repos.settings.update({ listening: "gemini:gemini-4-neon" });
   expect(listenerFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-neon" });
   // A model that can't hear (including a third-party model on agy), or one not signed in, is never used.
@@ -158,9 +159,9 @@ describe("watching", () => {
     expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-neon" });
     expect(watcherFor(ctx, videoRequest("gemini", "claude-opus-5-5"))).toEqual({ agent: "gemini", model: "gemini-4-neon" });
     expect(watcherFor(ctx, videoRequest("gemini", "gemini-4-neon"))).toBeUndefined();
-    // Hearing and Vision are separate: Codex can hear while Gemini watches, and turning Hearing off leaves Vision on.
-    ctx.repos.settings.update({ listening: "codex:gpt-6-astra-audio", watching: "gemini:gemini-4-carbon" });
-    expect(listenerFor(ctx, claude)).toEqual({ agent: "codex", model: "gpt-6-astra-audio" });
+    // Hearing and Vision are separate: one Gemini model can hear while another watches, and turning Hearing off leaves Vision on.
+    ctx.repos.settings.update({ listening: "gemini:gemini-3.8-flash", watching: "gemini:gemini-4-carbon" });
+    expect(listenerFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-3.8-flash" });
     expect(watcherFor(ctx, claude)).toEqual({ agent: "gemini", model: "gemini-4-carbon" });
     ctx.repos.settings.update({ listening: "off", watching: "auto" });
     expect(listenerFor(ctx, claude)).toBeUndefined();

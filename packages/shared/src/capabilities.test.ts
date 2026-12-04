@@ -95,7 +95,8 @@ describe("video and what each model can take in", () => {
     expect(modelAbilities("gemini", "claude-opus-5-5")).toEqual({ images: true, audio: false, video: false });
     expect(modelAbilities("claude", "opus")).toEqual({ images: true, audio: false, video: false });
     expect(modelAbilities("codex", "gpt-6.1-sol")).toEqual({ images: true, audio: false, video: false });
-    expect(modelAbilities("codex", "gpt-6-astra-audio")).toEqual({ images: true, audio: true, video: false });
+    // OpenAI refuses sound from Scarlet, whatever the model hears elsewhere.
+    expect(modelAbilities("codex", "gpt-6-astra-audio")).toEqual({ images: true, audio: false, video: false });
     expect(modelAbilities("openrouter", "anthropic/claude-sonnet-4")).toEqual({ images: true, audio: false, video: false });
     expect(modelAbilities("openrouter", "qwen/qwen3-coder:free")).toEqual({ images: false, audio: false, video: false });
     expect(modelAbilities("ollama", "qwen3:8b")).toEqual({ images: false, audio: false, video: false });
@@ -110,13 +111,13 @@ describe("listening model selection", () => {
     expect(chooseListener(mixed, "gemini:claude-opus-5-5")).toBeUndefined();
     expect(chooseListener(mixed, "gemini:gemini-4-neon")).toEqual({ agent: "gemini", model: "gemini-4-neon" });
 
-    // If agy lists only non-Gemini models, it cannot listen and falls through to another hearing agent.
+    // If agy lists only non-Gemini models, it cannot listen, and neither can Codex's models.
     const noGeminiModels = [
       { id: "gemini", installed: true, models: ["claude-opus-5-5", "gpt-oss-120b-medium"] },
       { id: "codex", installed: true, models: ["gpt-6.2-sol", "gpt-6-astra-audio"] },
     ];
-    expect(hearingModels(noGeminiModels)).toEqual([{ agent: "codex", model: "gpt-6-astra-audio" }]);
-    expect(listenerAmong(noGeminiModels)).toEqual({ agent: "codex", model: "gpt-6-astra-audio" });
+    expect(hearingModels(noGeminiModels)).toEqual([]);
+    expect(listenerAmong(noGeminiModels)).toBeUndefined();
   });
 
   it("picks vision models independently of hearing, lists only models that watch video, and never swaps in another when one picked is signed out", () => {

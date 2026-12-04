@@ -487,7 +487,7 @@ export function buildGeminiCommand(bin: string, geminiDir?: string): GeminiComma
  * the folder the agent may write to, and the same for every attempt at the task, so a resumed session is still there.
  * It keeps the editor's personal `~/.gemini/GEMINI.md` and plugin rules, written for their own chats with Gemini, out
  * of Scarlet's runs, as they are kept out of Claude Code's (`--restricted`) and Codex's (its own `CODEX_HOME`). The
- * sign-in stays: agy keeps it in the system keychain.
+ * sign-in stays: agy keeps it in the system keychain, or in a file each run gets a copy of (`copySignIn`).
  */
 export function geminiDir(cwd: string): string {
   return `${cwd.replace(/[\\/]+$/, "")}.gemini`;

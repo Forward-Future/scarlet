@@ -225,6 +225,41 @@ fn builds_acp_command_prompt_meta_and_mcp_server_entry() {
     );
 }
 
+#[test]
+fn a_run_gets_its_own_copy_of_a_sign_in_kept_in_a_file() {
+    let home = tempfile::tempdir().unwrap();
+    let run = tempfile::tempdir().unwrap();
+    let env = HashMap::from([("HOME".to_string(), home.path().to_string_lossy().into_owned())]);
+    let file = "antigravity-cli/antigravity-oauth-token";
+    let (users, own) = (home.path().join(".gemini").join(file), run.path().join(file));
+
+    // Kept in the keychain: there is nothing to copy.
+    copy_sign_in(&env, run.path()).unwrap();
+    assert!(!own.exists());
+
+    std::fs::create_dir_all(users.parent().unwrap()).unwrap();
+    std::fs::write(&users, "first").unwrap();
+    copy_sign_in(&env, run.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "first");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    // agy blanks the file it read once the keychain has the sign-in: the user's own must stay as it was.
+    std::fs::write(&own, "").unwrap();
+    assert_eq!(std::fs::read_to_string(&users).unwrap(), "first");
+
+    // The next attempt takes a newer sign-in, and none once the user signed out.
+    std::fs::write(&users, "second").unwrap();
+    copy_sign_in(&env, run.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "second");
+    std::fs::remove_file(&users).unwrap();
+    copy_sign_in(&env, run.path()).unwrap();
+    assert!(!own.exists());
+}
+
 /// A fake `agy acp` that logs what it is sent. Its first turn asks to run a shell command, which Scarlet refuses,
 /// and ends there, as agy does. Unless `refuses_always`, the turn after says what it did.
 #[cfg(unix)]
