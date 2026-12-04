@@ -5,6 +5,7 @@ import { EditVersion, RejectedMark } from "../../components/review/ThreadEdits";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { Icon } from "../../components/ui/primitives";
 import { clock as clockLabel } from "../../lib/format";
+import { keyboardFocused } from "../../lib/focusRing";
 import { editKey, unkeepEdits } from "../../lib/keptEdits";
 import { recordUndo } from "../../lib/undo";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
@@ -232,7 +233,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       const row = target?.closest<HTMLButtonElement>(ROW_SELECTOR) ?? null;
-      if (row && el.contains(row) && row.matches(":focus-visible")) showRow(row, true);
+      if (row && el.contains(row) && keyboardFocused(row)) showRow(row, true);
     };
     const onFocusOut = () => hide(false);
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") hide(false); };

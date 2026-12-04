@@ -1,5 +1,6 @@
 import { useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { keyboardFocused } from "../../lib/focusRing";
 import { useFloatingPosition } from "../../lib/uiHooks";
 
 /**
@@ -15,7 +16,7 @@ export function TipButton({ tip, children, className, ...props }: { tip: string;
   return <>
     <button ref={ref} type="button" aria-label={tip} className={className} {...props}
       onPointerEnter={e => { if (e.pointerType !== "touch") setOpen(true); props.onPointerEnter?.(e); }}
-      onPointerLeave={e => { if (!ref.current?.matches(":focus-visible")) setOpen(false); props.onPointerLeave?.(e); }}
+      onPointerLeave={e => { if (!(ref.current && keyboardFocused(ref.current))) setOpen(false); props.onPointerLeave?.(e); }}
       onFocus={e => { setOpen(true); props.onFocus?.(e); }}
       onBlur={e => { setOpen(false); props.onBlur?.(e); }}>
       {children}

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { keyboardFocused } from "../../lib/focusRing";
 
 /** `el` carries the name (its `title`); `host` is the control the pointer or the keyboard is on, which the note hangs from. */
 interface Shown { el: HTMLElement; host: HTMLElement; tip: string }
@@ -87,7 +88,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
       if (e.target instanceof Node && current.host.contains(e.target)) hide();
     };
     const focusIn = (e: FocusEvent) => {
-      if (!(e.target instanceof HTMLElement) || !e.target.matches(":focus-visible")) return;
+      if (!(e.target instanceof HTMLElement) || !keyboardFocused(e.target)) return;
       if (current?.host === e.target) { byKeyboard = true; return; }
       const face = e.target.childElementCount === 1 ? e.target.firstElementChild : null;
       const el = e.target.matches(named) ? e.target : face instanceof HTMLElement && face.matches(named) ? face : null;

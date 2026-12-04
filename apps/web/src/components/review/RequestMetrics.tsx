@@ -4,6 +4,7 @@ import { modelDisplayName, type AgentHost, type Task, type TaskEvent, type Usage
 import { useShallow } from "zustand/react/shallow";
 import { tokenBreakdown, tokenLabel } from "../../lib/format";
 import { isWorkingTask, workTime, workTimeLabel } from "../../lib/taskRun";
+import { keyboardFocused } from "../../lib/focusRing";
 import { useFloatingPosition } from "../../lib/uiHooks";
 import { useHostsStore } from "../../stores/hosts";
 import { useProjectStore } from "../../stores/project";
@@ -102,7 +103,7 @@ export function Tokens({ usage, className, time, details = [], quiet = false }: 
     aria-label={usage ? `${time ? `${time} active time, ` : ""}${label}: ${breakdown}. ${accessibleDetails}` : `${time} active time`} data-breakdown={breakdown}
     aria-description={costDescription} aria-expanded={open} aria-controls={open ? id : undefined}
     onPointerEnter={e => { if (e.pointerType !== "touch") setMode(value => value ?? "preview"); }}
-    onPointerLeave={() => { if (!ref.current?.matches(":focus-visible")) setMode(value => value === "preview" ? null : value); }}
+    onPointerLeave={() => { if (!(ref.current && keyboardFocused(ref.current))) setMode(value => value === "preview" ? null : value); }}
     onFocus={() => setMode(value => value ?? "preview")} onBlur={() => setMode(null)}
     onClick={() => setMode(value => value === "pinned" ? null : "pinned")}>
     {time && <><span className="run-work-time">{time}</span>{usage && <> <span className="unit-metrics-dot" aria-hidden>·</span>{" "}</>}</>}

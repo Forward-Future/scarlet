@@ -12,6 +12,7 @@ import { ReleaseUpdateNotice } from "./components/shell/ReleaseUpdateNotice";
 import { enableUpdateStatus } from "./lib/updateStatus";
 import { startTitleBar } from "./lib/titleBar";
 import { startSelectionRelease } from "./lib/selection";
+import { startFocusRing } from "./lib/focusRing";
 import "./index.css";
 import "./workspace.css";
 
@@ -38,6 +39,7 @@ async function launch() {
     }
     startTitleBar(platform);
     startSelectionRelease();
+    startFocusRing();
     // Loading the router and stores starts the editor. Wait for the native
     // handshake first, including when using the interview fixture.
     if (updates) {
