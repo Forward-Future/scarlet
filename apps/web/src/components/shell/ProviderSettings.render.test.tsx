@@ -32,7 +32,10 @@ beforeEach(() => {
   root = createRoot(container);
   report = () => {};
   saved = {
-    ollama: { url: null, disabled: false }, lmstudio: { url: "http://gpu:1234", disabled: false }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
+    ollama: { url: null, disabled: false }, lmstudio: { url: "http://gpu:1234", disabled: false },
+    openrouter: { hasKey: false, keyFromEnv: false, disabled: false },
+    deepseek: { hasKey: false, keyFromEnv: false, disabled: false },
+    minimax: { hasKey: false, keyFromEnv: false, disabled: false },
     custom: { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false },
   };
   vi.spyOn(desktop, "onHostStatus").mockImplementation(async cb => { report = cb; return () => { report = () => {}; }; });
@@ -43,8 +46,9 @@ beforeEach(() => {
   ]));
   vi.spyOn(desktop, "providerSettings").mockImplementation(async () => saved);
   save = vi.fn(async (change: ProviderSettingsChange) => {
-    if (change.provider === "openrouter") {
-      saved = { ...saved, openrouter: { ...saved.openrouter, ...(change.apiKey !== undefined && { hasKey: !!change.apiKey }), ...(typeof change.disabled === "boolean" && { disabled: change.disabled }) } };
+    if (change.provider === "openrouter" || change.provider === "deepseek" || change.provider === "minimax") {
+      const id = change.provider;
+      saved = { ...saved, [id]: { ...saved[id], ...(change.apiKey !== undefined && { hasKey: !!change.apiKey }), ...(typeof change.disabled === "boolean" && { disabled: change.disabled }) } };
     } else if (change.provider === "custom") {
       saved = { ...saved, custom: {
         ...saved.custom, ...(change.url !== undefined && { url: change.url ?? null, urlFromEnv: false }),
@@ -94,13 +98,15 @@ it("shows nothing outside the desktop app", async () => {
   expect(desktop.providerSettings).not.toHaveBeenCalled();
 });
 
-it("lists Ollama, LM Studio, OpenRouter and a custom endpoint with where each stands on this computer", async () => {
+it("lists Ollama, LM Studio, OpenRouter, DeepSeek, MiniMax and a custom endpoint with where each stands on this computer", async () => {
   await show();
   expect(container.querySelector("#providers-heading")?.textContent).toBe("Other providers");
-  expect([...container.querySelectorAll("[data-provider]")].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter", "custom"]);
+  expect([...container.querySelectorAll("[data-provider]")].map(r => r.getAttribute("data-provider"))).toEqual(["ollama", "lmstudio", "openrouter", "deepseek", "minimax", "custom"]);
   expect(status("ollama")).toBe("1 model ready");
   expect(status("lmstudio")).toBe("Couldn’t reach LM Studio at http://gpu:1234.");
   expect(status("openrouter")).toBe("Add your OpenRouter key to use its models.");
+  expect(status("deepseek")).toBe("Add your DeepSeek key to use its models.");
+  expect(status("minimax")).toBe("Add your MiniMax key to use its models.");
   expect(status("custom")).toBe("Add the address of a server or proxy that speaks Anthropic’s API.");
   expect(button(row("custom"), "Set up")).toBeDefined();
   expect(button(row("ollama"), "Address")).toBeDefined();
@@ -159,7 +165,7 @@ it("adds an OpenRouter key, then offers to change or remove it", async () => {
   expect(add.getAttribute("aria-expanded")).toBe("true");
   const key = field("OpenRouter key");
   expect(key.type).toBe("password");
-  expect(key.placeholder).toBe("sk-or-…");
+  expect(key.placeholder).toBe("API key");
   // Save waits for a key, and there's nothing to remove yet.
   expect(button(row("openrouter"), "Save")!.disabled).toBe(true);
   expect(button(row("openrouter"), "Remove key")).toBeUndefined();

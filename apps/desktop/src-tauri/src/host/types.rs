@@ -10,7 +10,7 @@ use crate::util::{js_len, js_slice_prefix};
 pub const CLI_AGENTS: [&str; 3] = ["claude", "codex", "gemini"];
 /// Model servers whose runs go through Claude Code (`host::providers`). Not CLIs: nothing installs, signs in to or
 /// updates them, and they have no subscription quota.
-pub const EXTRA_PROVIDERS: [&str; 4] = ["ollama", "lmstudio", "openrouter", "custom"];
+pub const EXTRA_PROVIDERS: [&str; 6] = ["ollama", "lmstudio", "openrouter", "deepseek", "minimax", "custom"];
 
 // ---------------------------------------------------------------------------
 // Agents & hosts

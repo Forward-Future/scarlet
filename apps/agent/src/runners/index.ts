@@ -36,6 +36,8 @@ export const RUNNERS: Record<Exclude<AgentId, "api">, RunAgentFn> = {
   ollama: providerRunner("ollama"),
   lmstudio: providerRunner("lmstudio"),
   openrouter: providerRunner("openrouter"),
+  deepseek: providerRunner("deepseek"),
+  minimax: providerRunner("minimax"),
   custom: providerRunner("custom"),
 };
 

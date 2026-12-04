@@ -287,7 +287,7 @@ export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
   return { id: "gemini", installed: true, version, loggedIn: loggedIn ?? false, ...(auth ? { auth } : {}) };
 }
 
-/** Detect the three CLIs and the four extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter, custom. */
+/** Detect the three CLIs and the extra providers in parallel. Always one entry each: claude, codex, gemini, ollama, lmstudio, openrouter, deepseek, minimax, custom. */
 export async function detect(opts: DetectOptions = {}): Promise<AgentAvailability[]> {
   const env = opts.env ?? process.env;
   // Probe the CLIs without API-key vars so their status reflects the subscription sign-in.
@@ -328,7 +328,7 @@ function loginLabel(a: AgentAvailability): string {
 function providerLine(a: AgentAvailability): string {
   const name = a.id.padEnd(7);
   if (!a.installed) return `${name} not available`;
-  const state = a.loggedIn === false ? "key refused" : a.id === "openrouter" ? "key saved" : a.id === "custom" ? "reachable" : "running";
+  const state = a.loggedIn === false ? "key refused" : a.id === "openrouter" || a.id === "deepseek" || a.id === "minimax" ? "key saved" : a.id === "custom" ? "reachable" : "running";
   const models = a.models ?? [];
   const listed = !models.length ? "  (no models)" : models.length > 10 ? `  (${models.length} models)` : `  (models: ${models.join(", ")})`;
   return `${name} ${a.version ? `${a.version}  ` : ""}${state}${a.model ? `  model ${a.model}` : ""}${listed}`;

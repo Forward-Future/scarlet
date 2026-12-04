@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { detect, formatAvailability, type ExecFn } from "./detect.js";
 import { claimableAgents } from "./host.js";
 import {
-  detectCustom, detectLmStudio, detectOllama, detectOpenRouter, detectProviders, normalizeHost, parallelLimits, providerRunEnv, resolveProviders,
+  detectCustom, detectHosted, detectLmStudio, detectOllama, detectOpenRouter, detectProviders, normalizeHost, parallelLimits, providerRunEnv, resolveProviders,
   type FetchFn,
 } from "./providers.js";
 import { buildClaudeCommand, runAgent, RUNNERS, runnerFor } from "./runners/index.js";
@@ -55,6 +55,8 @@ describe("resolveProviders", () => {
       ollama: { url: OLLAMA, disabled: false },
       lmstudio: { url: LMSTUDIO, disabled: false },
       openrouter: { url: "https://openrouter.ai/api", disabled: false },
+      deepseek: { url: "https://api.deepseek.com/anthropic", disabled: false },
+      minimax: { url: "https://api.minimaxi.com/anthropic", disabled: false },
       custom: { disabled: false },
     });
     const env = { OLLAMA_HOST: "0.0.0.0", LMSTUDIO_HOST: "studio:4321", OPENROUTER_API_KEY: "sk-or-env" };
@@ -176,21 +178,38 @@ describe("detecting the providers", () => {
     expect(await detectCustom(CUSTOM, "k", fakeFetch({}))).toEqual({ id: "custom", installed: false });
   });
 
+  it("uses a hosted provider's own model list or the ones it serves", async () => {
+    const base = "https://api.deepseek.com/anthropic";
+    const listed = fakeFetch({ [`${base}/v1/models`]: { data: [{ id: "deepseek-flash", display_name: "DeepSeek Flash" }] } });
+    const found = await detectHosted("deepseek", base, "sk-ds", listed);
+    expect(found).toMatchObject({ id: "deepseek", installed: true, loggedIn: true, auth: "api_key", models: ["deepseek-flash"], modelLabels: { "deepseek-flash": "DeepSeek Flash" } });
+    // An endpoint that lists no models still serves the ones it is known for, so a saved key stays usable.
+    const unlisted = fakeFetch({ [`${base}/v1/models`]: 404 });
+    expect(await detectHosted("deepseek", base, "sk-ds", unlisted)).toMatchObject({ installed: true, models: ["deepseek-flash", "deepseek-v4-pro"] });
+    // A refusal is reachable but signed out.
+    const refusing = fakeFetch({ [`${base}/v1/models`]: 401 });
+    expect(await detectHosted("deepseek", base, "bad", refusing)).toMatchObject({ installed: true, loggedIn: false, auth: "api_key" });
+    // Unreachable is not installed.
+    const down = fakeFetch({ [`${base}/v1/models`]: 500 });
+    expect(await detectHosted("deepseek", base, "k", down)).toEqual({ id: "deepseek", installed: false });
+  });
+
   it("reports a provider switched off, without a key, or without Claude Code as not installed", async () => {
     const seen: Array<{ url: string }> = [];
     const fetchFn = fakeFetch({ [`${LMSTUDIO}/api/v0/models`]: { data: [{ id: "m", type: "llm" }] } }, seen);
     const providers = resolveProviders({ ollama: { disabled: true } }, {});
     const found = await detectProviders(providers, fetchFn, true);
-    expect(found.map((a) => [a.id, a.installed])).toEqual([["ollama", false], ["lmstudio", true], ["openrouter", false], ["custom", false]]);
+    expect(found.map((a) => [a.id, a.installed])).toEqual([["ollama", false], ["lmstudio", true], ["openrouter", false], ["deepseek", false], ["minimax", false], ["custom", false]]);
     expect(seen.map((s) => s.url)).toEqual([`${LMSTUDIO}/api/v0/models`]);
     expect(await detectProviders(providers, fetchFn, false)).toEqual([
-      { id: "ollama", installed: false }, { id: "lmstudio", installed: false }, { id: "openrouter", installed: false }, { id: "custom", installed: false },
+      { id: "ollama", installed: false }, { id: "lmstudio", installed: false }, { id: "openrouter", installed: false },
+      { id: "deepseek", installed: false }, { id: "minimax", installed: false }, { id: "custom", installed: false },
     ]);
     // A custom endpoint with an address is asked; switched off, it isn't.
     const gateway = fakeFetch({ [`${CUSTOM}/v1/models`]: { data: [{ id: "m" }] } }, seen);
     const custom = (disabled: boolean) => resolveProviders({ ollama: { disabled: true }, lmstudio: { disabled: true }, custom: { url: CUSTOM, disabled } }, {});
-    expect((await detectProviders(custom(false), gateway, true))[3]).toMatchObject({ id: "custom", installed: true, models: ["m"] });
-    expect((await detectProviders(custom(true), gateway, true))[3]).toEqual({ id: "custom", installed: false });
+    expect((await detectProviders(custom(false), gateway, true))[5]).toMatchObject({ id: "custom", installed: true, models: ["m"] });
+    expect((await detectProviders(custom(true), gateway, true))[5]).toEqual({ id: "custom", installed: false });
   });
 
   it("adds the providers after the three CLIs, without the CLI model probe", async () => {
@@ -210,7 +229,8 @@ describe("detecting the providers", () => {
       catalog: async (agent) => { asked.push(agent); return undefined; }, models: { ollama: "qwen3:8b" },
     });
     expect(agents.map((a) => [a.id, a.installed])).toEqual([
-      ["claude", true], ["codex", false], ["gemini", false], ["ollama", true], ["lmstudio", false], ["openrouter", false], ["custom", false],
+      ["claude", true], ["codex", false], ["gemini", false], ["ollama", true], ["lmstudio", false], ["openrouter", false],
+      ["deepseek", false], ["minimax", false], ["custom", false],
     ]);
     expect(asked).toEqual(["claude"]);
     expect(agents[3]).toMatchObject({ model: "qwen3:8b", models: ["qwen3:8b"] });
@@ -218,6 +238,8 @@ describe("detecting the providers", () => {
       "ollama  0.12.3  running  model qwen3:8b  (models: qwen3:8b)",
       "lmstudio not available",
       "openrouter not available",
+      "deepseek not available",
+      "minimax not available",
       "custom  not available",
     ]);
   });
@@ -301,16 +323,18 @@ describe("running through a provider", () => {
     expect("env" in keyless && keyless.env).toMatchObject({ ANTHROPIC_BASE_URL: CUSTOM, ANTHROPIC_AUTH_TOKEN: "custom" });
   });
 
-  it("says what is missing: a model, or OpenRouter's key", () => {
+  it("says what is missing: a model, or a hosted provider's key", () => {
     expect(providerRunEnv("ollama", undefined, {}, providers)).toEqual({ error: "Choose a model for Ollama first." });
     expect(providerRunEnv("lmstudio", undefined, {}, providers)).toEqual({ error: "Choose a model for LM Studio first." });
     expect(providerRunEnv("openrouter", "m", {}, resolveProviders(undefined, {}))).toEqual({ error: "Add an OpenRouter key to use OpenRouter." });
+    expect(providerRunEnv("deepseek", "m", {}, resolveProviders(undefined, {}))).toEqual({ error: "Add a DeepSeek key to use DeepSeek." });
+    expect(providerRunEnv("minimax", "m", {}, resolveProviders(undefined, {}))).toEqual({ error: "Add a MiniMax key to use MiniMax." });
     expect(providerRunEnv("custom", "m", {}, resolveProviders(undefined, {}))).toEqual({ error: "Add the custom endpoint's address to use it." });
     expect(providerRunEnv("custom", undefined, {}, resolveProviders({ custom: { url: CUSTOM } }, {}))).toEqual({ error: "Choose a model for Custom endpoint first." });
   });
 
   it("dispatches each provider to its own runner", async () => {
-    expect(Object.keys(RUNNERS)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "custom"]);
+    expect(Object.keys(RUNNERS)).toEqual(["claude", "codex", "gemini", "ollama", "lmstudio", "openrouter", "deepseek", "minimax", "custom"]);
     const opts: RunAgentOptions = { agent: "openrouter", model: "anthropic/claude-sonnet-4", systemPrompt: "SYS", instruction: "x", cwd: tmpdir(), mcp: { command: "node", args: [], env: {} }, onEvent: () => {}, env: {} };
     expect(await runAgent(opts)).toEqual({ ok: false, summary: "", error: "Add an OpenRouter key to use OpenRouter." });
     expect(await runnerFor("ollama")({ ...opts, agent: "ollama", model: undefined })).toEqual({ ok: false, summary: "", error: "Choose a model for Ollama first." });

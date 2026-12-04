@@ -182,7 +182,7 @@ fn support_field(key: &str, value: &str) -> Option<String> {
             "unsupported" | "send" | "discard" | "cap" | "too-short" | "before-start" | "unmount" | "failed"),
         // A key by its name and modifiers ("Escape", "mod+z", "alt+x"), never a typed character run.
         "key" => value.len() <= 24 && value.split('+').all(|part| WORD.is_match(part)),
-        "provider" => matches!(value, "claude" | "codex" | "gemini" | "ollama" | "lmstudio" | "openrouter" | "custom" | "api" | "whispercpp" | "openai"),
+        "provider" => matches!(value, "claude" | "codex" | "gemini" | "ollama" | "lmstudio" | "openrouter" | "deepseek" | "minimax" | "custom" | "api" | "whispercpp" | "openai"),
         "control" => matches!(value,
             "transcript-word" | "send-request" | "save-queued-request" | "approve-call" | "skip-call" | "revise-call" |
             "toggle-transcript" | "toggle-before" | "undo-edit" | "revise-edit" | "keep-edit" | "mark-done" | "apply-edit" |
@@ -351,7 +351,7 @@ fn known_sentence(detail: &str) -> Option<String> {
 /// shape is dropped so free text or private values can never cross the support boundary.
 fn sanitize_assistants_summary(summary: &str) -> Option<String> {
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
-        r"^(?:claude|codex|gemini|ollama|lmstudio|openrouter|custom)",
+        r"^(?:claude|codex|gemini|ollama|lmstudio|openrouter|deepseek|minimax|custom)",
         r"(?: not installed",
         r"|(?: [0-9][A-Za-z0-9._+-]{0,47})? \((?:signed in|signed out)(?:, (?:subscription|api_key))?, (?:\d{1,5} models|no model list)\)",
         r")$",

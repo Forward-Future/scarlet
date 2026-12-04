@@ -5,7 +5,7 @@
  * This file says where each provider is, whether it is up and which models it has, and the environment that points
  * Claude Code at it.
  */
-import { AGENT_LABEL, PROVIDER_DEFAULT_URL, sideCheckSlots, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
+import { AGENT_LABEL, PROVIDER_DEFAULT_URL, PROVIDER_PRESET_MODELS, sideCheckSlots, type AgentAvailability, type AgentId, type ExtraProvider } from "@scarlet/shared";
 import type { ProvidersConfig } from "./config.js";
 import { MODEL_ID } from "./modelCatalog.js";
 
@@ -26,6 +26,8 @@ export interface ResolvedProviders {
   ollama: { url: string; disabled: boolean };
   lmstudio: { url: string; disabled: boolean };
   openrouter: { url: string; apiKey?: string; disabled: boolean };
+  deepseek: { url: string; apiKey?: string; disabled: boolean };
+  minimax: { url: string; apiKey?: string; disabled: boolean };
   /** No address means it isn't set up. */
   custom: { url?: string; apiKey?: string; disabled: boolean };
 }
@@ -75,6 +77,8 @@ export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJ
     };
   };
   const apiKey = text(config?.openrouter?.apiKey) ?? text(env.OPENROUTER_API_KEY);
+  const deepseekKey = text(config?.deepseek?.apiKey) ?? text(env.DEEPSEEK_API_KEY);
+  const minimaxKey = text(config?.minimax?.apiKey) ?? text(env.MINIMAX_API_KEY);
   const envUrl = normalizeHost(env.SCARLET_CUSTOM_URL, 0);
   const customUrl = normalizeHost(config?.custom?.url, 0) ?? envUrl;
   // The environment's key came with the environment's address: agent.json's other server doesn't get it.
@@ -84,6 +88,8 @@ export function resolveProviders(config: ProvidersConfig | undefined, env: NodeJ
     ollama: local("ollama", "OLLAMA_HOST"),
     lmstudio: local("lmstudio", "LMSTUDIO_HOST"),
     openrouter: { url: PROVIDER_DEFAULT_URL.openrouter, ...(apiKey ? { apiKey } : {}), disabled: config?.openrouter?.disabled === true },
+    deepseek: { url: PROVIDER_DEFAULT_URL.deepseek, ...(deepseekKey ? { apiKey: deepseekKey } : {}), disabled: config?.deepseek?.disabled === true },
+    minimax: { url: PROVIDER_DEFAULT_URL.minimax, ...(minimaxKey ? { apiKey: minimaxKey } : {}), disabled: config?.minimax?.disabled === true },
     custom: { ...(customUrl ? { url: customUrl } : {}), ...(customKey ? { apiKey: customKey } : {}), disabled: config?.custom?.disabled === true },
   };
 }
@@ -97,9 +103,9 @@ interface Reply {
 }
 
 /** One request with its own deadline. Undefined when the server can't be reached or didn't answer in time. */
-async function request(fetchFn: FetchFn, url: string, init: RequestInit = {}): Promise<Reply | undefined> {
+async function request(fetchFn: FetchFn, url: string, init: RequestInit = {}, timeoutMs = PROBE_TIMEOUT_MS): Promise<Reply | undefined> {
   try {
-    const res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     const body = await res.json().catch(() => undefined);
     return { status: res.status, ok: res.ok, body };
   } catch {
@@ -210,17 +216,35 @@ export async function detectCustom(url: string, apiKey: string | undefined, fetc
 }
 
 /**
- * One entry per provider, in order ollama, lmstudio, openrouter, custom, probed together. A provider switched off,
- * out of reach, (OpenRouter) without a key or (a custom endpoint) without an address is not installed; so is each
- * when Claude Code, which runs them, is missing.
+ * A hosted provider's models, from `GET {url}/v1/models` with the key as a bearer token. Its Anthropic-compatible
+ * endpoint may not list them (DeepSeek's and MiniMax's may answer 404 or an empty list): then the models it serves are
+ * used, so a saved key stays usable. A refusal (401 or 403) is reachable but signed out.
+ */
+export async function detectHosted(id: "deepseek" | "minimax", url: string, apiKey: string, fetchFn: FetchFn): Promise<AgentAvailability> {
+  const presets = (PROVIDER_PRESET_MODELS[id] ?? []).map((model) => ({ id: model }));
+  const reply = await request(fetchFn, `${url}/v1/models`, { headers: { authorization: `Bearer ${apiKey}` } }, 10_000);
+  const auth = { auth: "api_key" as const };
+  if (reply?.status === 401 || reply?.status === 403) return ready(id, presets, { ...auth, loggedIn: false });
+  if (!reply || (reply.status !== 404 && reply.status !== 405 && !reply.ok)) return { id, installed: false };
+  if (!reply.ok) return ready(id, presets, auth);
+  const entries = modelEntries(reply.body);
+  return ready(id, entries.length ? entries : presets, auth);
+}
+
+/**
+ * One entry per provider, in order ollama, lmstudio, openrouter, deepseek, minimax, custom, probed together. A provider
+ * switched off, out of reach, (a hosted one) without a key or (a custom endpoint) without an address is not installed;
+ * so is each when Claude Code, which runs them, is missing.
  */
 export async function detectProviders(providers: ResolvedProviders, fetchFn: FetchFn, claudeInstalled: boolean | Promise<boolean>): Promise<AgentAvailability[]> {
   const off = (id: ExtraProvider): AgentAvailability => ({ id, installed: false });
-  const { ollama, lmstudio, openrouter, custom } = providers;
+  const { ollama, lmstudio, openrouter, deepseek, minimax, custom } = providers;
   const probes = await Promise.all([
     ollama.disabled ? off("ollama") : detectOllama(ollama.url, fetchFn).catch(() => off("ollama")),
     lmstudio.disabled ? off("lmstudio") : detectLmStudio(lmstudio.url, fetchFn).catch(() => off("lmstudio")),
     openrouter.disabled || !openrouter.apiKey ? off("openrouter") : detectOpenRouter(openrouter.apiKey, fetchFn).catch(() => off("openrouter")),
+    deepseek.disabled || !deepseek.apiKey ? off("deepseek") : detectHosted("deepseek", deepseek.url, deepseek.apiKey, fetchFn).catch(() => off("deepseek")),
+    minimax.disabled || !minimax.apiKey ? off("minimax") : detectHosted("minimax", minimax.url, minimax.apiKey, fetchFn).catch(() => off("minimax")),
     custom.disabled || !custom.url ? off("custom") : detectCustom(custom.url, custom.apiKey, fetchFn).catch(() => off("custom")),
   ]);
   return (await claudeInstalled) ? probes : probes.map((p) => off(p.id as ExtraProvider));
@@ -243,6 +267,8 @@ export function parallelLimits(agent: AgentId, maxParallel: number): { tasks: nu
 /** Variables that would send Claude Code to Anthropic's own sign-in or to a cloud instead of the provider, and the custom endpoint's key, which reaches Claude Code only as its token. */
 const ROUTING_VARS = [
   "SCARLET_CUSTOM_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "MINIMAX_API_KEY",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
@@ -278,8 +304,12 @@ export function providerRunEnv(
   base: NodeJS.ProcessEnv,
   providers: ResolvedProviders,
 ): { env: NodeJS.ProcessEnv; settingsEnv: Record<string, string> } | { error: string } {
-  const token = agent === "openrouter" ? providers.openrouter.apiKey : agent === "custom" ? providers.custom.apiKey ?? agent : agent;
-  if (!token) return { error: "Add an OpenRouter key to use OpenRouter." };
+  const token = agent === "openrouter" ? providers.openrouter.apiKey
+    : agent === "deepseek" ? providers.deepseek.apiKey
+    : agent === "minimax" ? providers.minimax.apiKey
+    : agent === "custom" ? providers.custom.apiKey ?? agent
+    : agent;
+  if (!token) return { error: `Add ${agent === "openrouter" ? "an" : "a"} ${AGENT_LABEL[agent]} key to use ${AGENT_LABEL[agent]}.` };
   const url = providers[agent].url;
   if (!url) return { error: "Add the custom endpoint's address to use it." };
   if (!model) return { error: `Choose a model for ${AGENT_LABEL[agent]} first.` };
