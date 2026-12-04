@@ -261,7 +261,8 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   expect(panel()).toBeNull();
   expect(document.activeElement).toBe(trigger);
 
-  // With default 1.5×, L toggles straight to 1.5× in one keypress and back to 1× on the next; repeats don't flutter.
+  // With default 1.5×, L goes straight to 1.5× in one keypress, each press after adds 0.5× up to 3×, and one more
+  // comes back to 1×; repeats don't flutter.
   await act(async () => slider.focus());
   await key(slider, { key: "L", shiftKey: true });
   check(0.5);
@@ -270,10 +271,18 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   await key(slider, { key: "l", repeat: true });
   check(1.5);
   await key(slider, { key: "l" });
+  check(2);
+  await key(slider, { key: "l" });
+  check(2.5);
+  await key(slider, { key: "l" });
+  check(3);
+  await key(slider, { key: "l" });
   check(1);
   await key(slider, { key: "l" });
   check(1.5);
-  await key(slider, { key: "l" });
+  // Shift+L slows a step at a time from there.
+  await key(slider, { key: "L", shiftKey: true });
+  await key(slider, { key: "L", shiftKey: true });
   check(1);
 
   // Selecting 2× in the popover's L-shortcut picker persists the choice, leaves the popover open, and reaches 2× in one press.
@@ -294,14 +303,18 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   await key(slider, { key: "l" });
   check(2);
   await key(slider, { key: "l" });
+  check(2.5);
+  await key(slider, { key: "l" });
+  check(3);
+  await key(slider, { key: "l" });
   check(1);
 
-  // Shift+L still steps slower and wraps from 0.5× to 2×.
+  // Shift+L still steps slower and wraps from 0.5× to 3×.
   await key(slider, { key: "L", shiftKey: true });
   await key(slider, { key: "L", shiftKey: true });
   check(0.5);
   await key(slider, { key: "L", shiftKey: true });
-  check(2);
+  check(3);
 
   // − and + zoom the timeline now: they leave the speed alone.
   await key(slider, { key: "-" });
@@ -311,7 +324,7 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   await key(input, { key: "l" });
   await key(slider, { key: "l", metaKey: true });
   await key(slider, { key: "l", ctrlKey: true });
-  check(2);
+  check(3);
   expect(panel()).toBeNull();
   await click(trigger);
   expect(panel()!.querySelector<HTMLButtonElement>('[aria-label="Increase playback speed"]')!.disabled).toBe(true);

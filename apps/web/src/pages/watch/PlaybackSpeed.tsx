@@ -7,7 +7,7 @@ import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { Icon, Kbd } from "../../components/ui/primitives";
 
 export const MIN_RATE = 0.5;
-export const MAX_RATE = 2;
+export const MAX_RATE = 3;
 export const RATE_STEP = 0.25;
 
 export const SPEED_UP_OPTIONS: { value: SpeedUpRate; label: string }[] = SPEED_UP_RATES.map(rate => ({
@@ -25,10 +25,14 @@ export function stepPlaybackRate(direction: -1 | 1, wrap = false) {
   if (next !== rate) player.setRate(next);
 }
 
-/** Plain L (or the user's speed-up shortcut) toggles between 1× and the editor's chosen fast speed (1.5× by default). */
+/** Each further L press adds this much speed once the fast speed is on. */
+export const SPEED_UP_STEP = 0.5;
+
+/** Plain L (or the user's speed-up shortcut) jumps from 1× to the editor's chosen fast speed (1.5× by default), and
+ *  each press after that adds 0.5×. Past the fastest speed it comes back to 1×. */
 export function toggleFastPlaybackRate() {
   const { rate, speedUpRate } = usePlayerStore.getState();
-  const next = rate === speedUpRate ? 1 : speedUpRate;
+  const next = rate < speedUpRate ? speedUpRate : rate >= MAX_RATE ? 1 : Math.min(MAX_RATE, rate + SPEED_UP_STEP);
   if (next !== rate) player.setRate(next);
 }
 
