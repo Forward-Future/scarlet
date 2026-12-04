@@ -1,5 +1,7 @@
 # Scarlet
 
+Keep replies to the maintainer concise, simple, and in plain language: explain what changed or what happened without referencing code, file paths, function names, or technical internals unless asked.
+
 Scarlet is a desktop-only video editor for macOS, Windows and Linux. Open projects, demonstrate features, take screenshots, and verify interface changes in the native Scarlet application window. Do not open or publish a browser version, including a localhost demo or an in-app browser preview.
 
 When the maintainer asks to land a PR, run the checks for the change and inspect GitHub’s current merge requirements for `main`. Merge the approved head as soon as those requirements are satisfied (`gh pr merge <pr> --merge --match-head-commit <sha>`). With no required checks, merge immediately after local verification. Optional checks and post-merge builds run independently. Resolve any conflict, check the updated head, and verify the PR reached `main`. If the request includes a deployment or a packaged build, verify that outcome too. A request to drain the maintainer’s queue covers only their own PRs that they explicitly queued for merge.
