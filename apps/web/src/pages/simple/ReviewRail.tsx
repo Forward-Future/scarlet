@@ -11,6 +11,7 @@ import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
 import type { RailSection, RailStore, SafeEditsSort, UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow } from "./types";
+import { WorkSpin } from "./WorkSpin";
 
 /**
  * The column of edits between the chat and the video, for the whole video (the editor chose it on 2026-11-24, as
@@ -371,7 +372,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
             <span className="simple-pass-label">
               {(row.rejected || row.skipped) && <RejectedMark />}
               {row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
-              {spinning && key !== "working" && <span className="simple-pass-spin" aria-hidden="true" />}
+              {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
               <span className="simple-pass-words simple-edit-words">{row.label}</span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
@@ -379,14 +380,14 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
             {!statusWord && value && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
-              {key === "working" && row.busy && <span className="review-work-spin" aria-hidden="true" />}
+              {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
             </span>}
             {!statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
-              <span className="review-work-spin" aria-hidden="true" />
+              <WorkSpin className="review-work-spin" />
             </span>}
             {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
-              {key === "working" && row.busy && <span className="review-work-spin" aria-hidden="true" />}
+              {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
             </span>}
           </button>
@@ -420,7 +421,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
                 onPointerEnter={() => onHover?.(m.mark, m.hover)} onPointerLeave={() => onHover?.()}>
                 <span className="simple-pass-label">
                   {m.decided && !m.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
-                  {m.busy && !m.asks && <span className="simple-pass-spin" aria-hidden="true" />}
+                  {m.busy && !m.asks && <WorkSpin className="simple-pass-spin" />}
                   <span className="simple-pass-words simple-edit-words">{m.label}</span>
                   {m.version > 0 && <EditVersion n={m.version} hover={m.spent} />}
                 </span>
