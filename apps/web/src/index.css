@@ -116,6 +116,11 @@ body {
       outline-width: 1px;
     }
   }
+
+  /* Focus the app moved by itself after a click wears no ring until a key moves around the page (lib/focusRing.ts). */
+  [data-quiet-focus]:focus-visible {
+    outline-color: transparent !important;
+  }
 }
 
 :where(input:not([type]), input[type="text"], input[type="password"], input[type="search"], input[type="number"], textarea, select) {

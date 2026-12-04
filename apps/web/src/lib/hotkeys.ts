@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { keyboardFocused } from "./focusRing";
 import { player } from "./player";
 import { usePlayerStore } from "../stores/player";
 import { matchesBinding, matchesShortcut, SHORTCUT_ACTIONS, useShortcutsStore } from "../stores/shortcuts";
@@ -61,10 +62,6 @@ export function mediaPlaying(): boolean {
 /** A row of the edits column, lit by keyboard focus with its white ring. */
 const RINGED_ROW = ".review-rail :is(button.simple-edit, .simple-pass-list > li > button)";
 
-function focusVisible(el: Element): boolean {
-  try { return el.matches(":focus-visible"); } catch { return el === document.activeElement; }
-}
-
 /**
  * Esc on a row of the edits column that wears the focus ring takes the ring off first, and does nothing else: the
  * open edit, the marked stretch and the rest of what Esc closes stay until the next Esc.
@@ -72,7 +69,7 @@ function focusVisible(el: Element): boolean {
 export function focusRingTakesEscape(e: KeyboardEvent): boolean {
   if (e.key !== "Escape" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
   const row = e.target;
-  if (!(row instanceof HTMLElement) || row !== document.activeElement || !row.matches(RINGED_ROW) || !focusVisible(row)) return false;
+  if (!(row instanceof HTMLElement) || row !== document.activeElement || !row.matches(RINGED_ROW) || !keyboardFocused(row)) return false;
   e.preventDefault();
   row.blur();
   return true;
