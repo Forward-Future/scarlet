@@ -23,11 +23,12 @@ import { badRequest, conflict, notFound } from "../errors.js";
 import { fileEntry, openZip, textEntry, type OpenZip, type ZipEntry } from "../zip.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
-import { importLut, listLuts, MAX_LUT_BYTES, setLinkedLut } from "./luts.js";
+import { keepSkillMirror, startKitImport, withImportFiles } from "./kitHistory.js";
+import { deleteLut, importLut, listLuts, MAX_LUT_BYTES, writeLuts } from "./luts.js";
 import { exampleSkill } from "./skillSeed.js";
 import { createSkill, outOfBoxSkill, updateSkill } from "./skills.js";
 import { findDuplicateStyleGuide, listStyleGuides, styleGuideAssetPaths, updateStyleGuide } from "./styleGuides.js";
-import { importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, setLinkedTransition } from "./transitions.js";
+import { deleteTransitionPack, importTransitionPack, listTransitionPacks, MAX_TRANSITION_PACK_BYTES, writeTransitionPacks } from "./transitions.js";
 
 const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -251,8 +252,8 @@ const styleText = (s: StyleGuideRecord) => [
   s.colorLook && `Color look: ${s.colorLook.name || "custom"}`,
 ].filter(Boolean).join("\n");
 
-async function planKit(ctx: Ctx, { manifest }: Kit): Promise<Planned[]> {
-  const packs = await packHashes(ctx);
+async function planKit(ctx: Ctx, { manifest }: Kit, existingPacks?: Map<string, string>): Promise<Planned[]> {
+  const packs = existingPacks ?? await packHashes(ctx);
   const theirPacks = new Map(manifest.transitions.map(p => [p.id, `${p.file.sha256} ${p.mode}`]));
   const links = new Map((ctx.db.prepare("SELECT * FROM kit_items").all() as Array<{ source_id: string; local_id: string; source_hash: string; local_hash: string }>).map(l => [l.source_id, l]));
   const planned: Planned[] = [];
@@ -331,6 +332,7 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
   return withKit(body.path, async kit => {
     const { manifest } = kit, settings = ctx.settings();
     if (kit.digest !== body.digest) throw conflict("kit_changed", "That kit changed since you opened it. Open it again.");
+    const history = startKitImport(ctx, manifest.name);
     const words = body.preferences.talkingToYou === "append" && settings.talkingToYou.trim()
       ? `${settings.talkingToYou.trim()}\n${manifest.settings.talkingToYou ?? ""}` : manifest.settings.talkingToYou;
     if ((words?.length ?? 0) > TALKING_TO_YOU_MAX) throw badRequest("too_long", `Talking to you can be up to ${TALKING_TO_YOU_MAX} characters. Keep yours or replace it.`);
@@ -338,7 +340,9 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
     if (bytes) await assertDiskSpace(ctx.paths.root, bytes + 32 * 1024 * 1024, "bring in this kit", ctx.options.env);
 
     // What each item will be called here, so what uses it can be told.
-    const plan = await planKit(ctx, kit);
+    const packs = await packHashes(ctx);
+    const plan = await planKit(ctx, kit, packs);
+    if (new Set(plan.map(item => item.id)).size !== plan.length) throw badRequest("invalid_kit", "The file contains duplicate items.");
     const taken: Record<KitKind, Set<string>> = {
       skill: new Set(ctx.repos.skills.select("1=1").map(s => s.name)), style: new Set(listStyleGuides(ctx).map(s => s.name.toLowerCase())),
       transition: new Set(listTransitionPacks(ctx).map(p => p.name.toLowerCase())), lut: new Set(listLuts(ctx).map(l => l.name.toLowerCase())),
@@ -365,25 +369,27 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
     /** Make way for the kit's: the editor's own stays, under another name, so nothing made with it changes. */
     const old = (item: { kind: KitKind; to: string }) => free(item.kind, item.to, "old");
 
-    for (const item of of("transition").filter(i => i.action !== "skip")) {
-      const pack = manifest.transitions.find(p => p.id === item.id)!;
-      if (pack.file.size > MAX_TRANSITION_PACK_BYTES) throw badRequest("kit_file_too_large", `“${pack.name}” is too large.`);
-      const added = await importTransitionPack(ctx, { filename: pack.fileName, stream: kitFile(kit, "transitions/", pack.file), name: item.to, mode: pack.mode }, signal);
-      if (item.action === "replace") await setLinkedTransition(ctx, { ...listTransitionPacks(ctx).find(p => p.id === item.local!.id)!, name: old(item) });
-      becomes.set(item.id, added.id);
-    }
-    for (const item of of("lut").filter(i => i.action !== "skip")) {
-      const lut = manifest.luts.find(l => l.id === item.id)!;
-      if (lut.file.size > MAX_LUT_BYTES) throw badRequest("kit_file_too_large", `“${lut.name}” is too large.`);
-      const chunks: Buffer[] = [];
-      for await (const chunk of kitFile(kit, "luts/", lut.file)) chunks.push(chunk);
-      const added = await importLut(ctx, { filename: lut.fileName, text: Buffer.concat(chunks).toString("utf8"), name: item.to });
-      if (item.action === "replace") await setLinkedLut(ctx, { ...listLuts(ctx).find(l => l.id === item.local!.id)!, name: old(item) });
-      becomes.set(item.id, added.id);
-    }
-
-    const made: string[] = [];
+    const stage = join(ctx.paths.tmp, randomUUID());
+    const cleanup: Array<() => Promise<void>> = [];
     try {
+      for (const item of of("transition").filter(i => i.action !== "skip")) {
+        const pack = manifest.transitions.find(p => p.id === item.id)!;
+        if (pack.file.size > MAX_TRANSITION_PACK_BYTES) throw badRequest("kit_file_too_large", `“${pack.name}” is too large.`);
+        const added = await importTransitionPack(ctx, { filename: pack.fileName, stream: kitFile(kit, "transitions/", pack.file), name: item.to, mode: pack.mode }, signal);
+        cleanup.push(() => deleteTransitionPack(ctx, added.id));
+        packs.set(added.id, `${pack.file.sha256} ${pack.mode}`);
+        becomes.set(item.id, added.id);
+      }
+      for (const item of of("lut").filter(i => i.action !== "skip")) {
+        const lut = manifest.luts.find(l => l.id === item.id)!;
+        if (lut.file.size > MAX_LUT_BYTES) throw badRequest("kit_file_too_large", `“${lut.name}” is too large.`);
+        const chunks: Buffer[] = [];
+        for await (const chunk of kitFile(kit, "luts/", lut.file)) chunks.push(chunk);
+        const added = await importLut(ctx, { filename: lut.fileName, text: Buffer.concat(chunks).toString("utf8"), name: item.to, separate: true });
+        cleanup.push(() => deleteLut(ctx, added.id));
+        becomes.set(item.id, added.id);
+      }
+
       const styles: Array<{ item: (typeof items)[number]; record: StyleGuideRecord; inPlace: boolean }> = [];
       for (const item of of("style").filter(i => i.action !== "skip")) {
         const { files, fonts: _, ...source } = manifest.styles.find(s => s.id === item.id)!;
@@ -391,12 +397,10 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
         const inPlace = item.status === "update" && item.action === "replace";
         const id = inPlace ? item.local!.id : newId("sg");
         const here = (text: string) => text.replaceAll(source.id, id).replaceAll(STYLES, ctx.paths.styleGuidesLibrary);
-        const folder = ctx.paths.styleGuideDir(id);
-        if (!inPlace) made.push(folder);
+        const folder = join(stage, id);
         for (const file of files) {
-          const target = join(folder, file.name);
+          const target = inside(folder, file.name);
           await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-          inside(folder, file.name);
           const part = join(folder, `.${randomUUID()}`);
           try {
             await pipeline(kitFile(kit, `styles/${source.id}/`, file), async function* (chunks: AsyncIterable<Buffer>) {
@@ -419,8 +423,26 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
         becomes.set(item.id, id);
       }
       signal.throwIfAborted();
-      ctx.db.transaction(() => {
+      return withImportFiles(ctx, files => {
+        // The import may have spent time reading large files. Never attribute an intervening change
+        // to this import, or replace something the editor changed while the file was being read.
+        history.check(items.filter(i => i.action === "replace").map(i => ({ kind: i.kind, id: i.local!.id })), Object.keys(body.preferences));
+        for (const item of items.filter(i => i.action === "replace" && becomes.get(i.id) !== i.local!.id)) {
+          const id = item.local!.id;
+          if (item.kind === "transition") {
+            const previous = listTransitionPacks(ctx);
+            writeTransitionPacks(ctx, entries => entries.map(p => p.id === id ? { ...p, name: old(item) } : p));
+            files.revert(() => writeTransitionPacks(ctx, () => previous));
+          }
+          if (item.kind === "lut") {
+            const previous = listLuts(ctx);
+            writeLuts(ctx, entries => entries.map(l => l.id === id ? { ...l, name: old(item) } : l));
+            files.revert(() => writeLuts(ctx, () => previous));
+          }
+        }
         for (const { item, record, inPlace } of styles) {
+          const source = manifest.styles.find(s => s.id === item.id)!;
+          history.install(files, join(stage, record.id), record.id, source.files.map(f => f.name));
           const current = item.local && ctx.repos.styleGuides.get(item.local.id);
           if (item.action === "replace" && !inPlace && current) updateStyleGuide(ctx, null, current, { name: old(item) });
           if (findDuplicateStyleGuide(ctx, record.name, record.id)) throw conflict("style_guide_exists", `A style named "@${record.name}" already exists. Open the kit again.`);
@@ -432,6 +454,7 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
         for (const item of of("skill").filter(i => i.action !== "skip")) {
           const { name, enabled, favorite, bundledName, ...source } = manifest.skills.find(s => s.id === item.id)!;
           const current = item.action === "replace" ? ctx.repos.skills.get(item.local!.id) : null;
+          keepSkillMirror(ctx, files, item.to, current);
           if (current && item.turns) {
             updateSkill(ctx, user, current, { enabled });
             continue;
@@ -443,34 +466,37 @@ export function importKit(ctx: Ctx, user: User, body: z.output<typeof ImportKitR
           if (bundledName && !saved.bundledName) ctx.repos.skills.put({ ...saved, bundledName });
           becomes.set(item.id, saved.id);
         }
-        logActivity(ctx, { projectId: null, actor: actorFor(user), type: "kit.imported", summary: `${user.name} brought in the kit ${quote(manifest.name)}` });
-      }, "immediate")();
+        const patch: KitSettings = Object.fromEntries(SETTINGS.filter(key => body.preferences[key] && manifest.settings[key] !== undefined).map(key => [key, manifest.settings[key]]));
+        if (patch.talkingToYou !== undefined) patch.talkingToYou = words;
+        if (Object.keys(patch).length) ctx.repos.settings.update(patch);
+        const style = body.preferences.defaultStyle && manifest.defaultStyle && ctx.repos.styleGuides.get(becomes.get(manifest.defaultStyle) ?? "");
+        if (style) updateStyleGuide(ctx, null, style, { isDefault: true });
+
+        // Record matches in the same transaction as the import. The files have just been verified
+        // against their manifest hashes, so there is no need to read them all again.
+        const link = ctx.db.prepare("INSERT OR REPLACE INTO kit_items (source_id, local_id, source_hash, local_hash) VALUES (?, ?, ?, ?)");
+        for (const item of items) {
+          const id = becomes.get(item.id);
+          if (!id || (item.action === "skip" && item.status !== "same")) continue;
+          const skill = item.kind === "skill" ? ctx.repos.skills.get(id) : undefined, guide = item.kind === "style" ? ctx.repos.styleGuides.get(id) : undefined;
+          if (id === item.id || (skill && outOfBoxSkill(skill))) continue;
+          const hash = item.status === "same" ? item.local!.hash : skill ? skillHash(skill) : guide
+            ? styleHash(ctx, guide, new Map(manifest.styles.find(s => s.id === item.id)!.files.map(f => [f.name, f.sha256])), packs)
+            : packs.get(id) ?? item.hash;
+          if (item.status !== "same" || hash === item.hash) link.run(item.id, id, item.hash, hash);
+        }
+        const result = history.record(items.filter(i => i.action !== "skip").map(i => ({
+          kind: i.kind, source: i.id, local: becomes.get(i.id)!, replaced: i.action === "replace" ? i.local?.id : undefined,
+        })));
+        logActivity(ctx, { projectId: null, actor: actorFor(user), type: "kit.imported", summary: `${user.name} imported ${quote(manifest.name)}` });
+        ctx.log(`[storage] imported: ${result.added} added, ${result.updated} updated`);
+        return result;
+      });
     } catch (error) {
-      for (const folder of made) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+      for (const remove of cleanup) await remove().catch(() => undefined);
       throw error;
+    } finally {
+      await rm(stage, { recursive: true, force: true }).catch(() => undefined);
     }
-
-    const patch: KitSettings = Object.fromEntries(SETTINGS.filter(key => body.preferences[key] && manifest.settings[key] !== undefined).map(key => [key, manifest.settings[key]]));
-    if (patch.talkingToYou !== undefined) patch.talkingToYou = words;
-    if (Object.keys(patch).length) ctx.repos.settings.update(patch);
-    const style = body.preferences.defaultStyle && manifest.defaultStyle && ctx.repos.styleGuides.get(becomes.get(manifest.defaultStyle) ?? "");
-    if (style) ctx.db.transaction(() => updateStyleGuide(ctx, null, style, { isDefault: true }), "immediate")();
-
-    // What each item is now, to know the next time whether the editor changed it.
-    const packs = await packHashes(ctx);
-    const link = ctx.db.prepare("INSERT OR REPLACE INTO kit_items (source_id, local_id, source_hash, local_hash) VALUES (?, ?, ?, ?)");
-    for (const item of items) {
-      const id = becomes.get(item.id);
-      if (!id || (item.action === "skip" && item.status !== "same")) continue;
-      const skill = item.kind === "skill" ? ctx.repos.skills.get(id) : undefined, guide = item.kind === "style" ? ctx.repos.styleGuides.get(id) : undefined;
-      // Scarlet's own follow its releases, and the maker's own library needs no note of what came from it.
-      if (id === item.id || (skill && outOfBoxSkill(skill))) continue;
-      const hash = skill ? skillHash(skill) : guide ? await localStyleHash(ctx, guide, packs) : packs.get(id) ?? item.hash;
-      // One the editor changed since it came in keeps what it was then, so their change still counts as one.
-      if (item.status !== "same" || hash === item.hash) link.run(item.id, id, item.hash, hash);
-    }
-    const count = (action: KitAction) => items.filter(item => item.action === action).length;
-    ctx.log(`[storage] kit brought in: ${count("add")} added, ${count("replace")} updated`);
-    return { added: count("add"), updated: count("replace") };
   });
 }

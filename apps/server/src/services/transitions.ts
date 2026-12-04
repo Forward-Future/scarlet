@@ -3,7 +3,7 @@
  * and black-and-white luma wipe masks. Stored once under `paths.transitions` so every project and skill can use them.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createWriteStream } from "node:fs";
 import { rename, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
@@ -14,6 +14,7 @@ import { TransitionPack } from "@scarlet/shared";
 import { newId, type TransitionPackMode } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { atomicWriteFileSync } from "../util.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 
 export const MAX_TRANSITION_PACK_BYTES = 200 * 1024 * 1024;
@@ -56,28 +57,11 @@ function readManifest(ctx: Pick<Ctx, "paths">): TransitionPack[] {
   }
 }
 
-function writeManifest(ctx: Pick<Ctx, "paths">, packs: TransitionPack[]) {
-  mkdirSync(ctx.paths.transitions, { recursive: true, mode: 0o700 });
+/** Keep reading and replacing the small index together, including inside an import undo transaction. */
+export function writeTransitionPacks(ctx: Pick<Ctx, "paths">, change: (items: TransitionPack[]) => TransitionPack[]) {
   const file = manifestPath(ctx);
   const tmp = `${file}.tmp.${randomUUID()}`;
-  writeFileSync(tmp, JSON.stringify(packs, null, 2), { mode: 0o600 });
-  return rename(tmp, file);
-}
-
-const manifestUpdates = new Map<string, Promise<void>>();
-
-/**
- * Change the saved list of packs. Changes to one list wait their turn, so each starts from the list the one before
- * left: two imports finishing together, or an import and a delete, each used to write a list without the other's change.
- */
-function updateManifest(ctx: Pick<Ctx, "paths">, change: (packs: TransitionPack[]) => TransitionPack[]): Promise<void> {
-  const file = manifestPath(ctx);
-  const run = (manifestUpdates.get(file) ?? Promise.resolve()).then(() => writeManifest(ctx, change(readManifest(ctx))));
-  const settled = run.catch(() => undefined).then(() => {
-    if (manifestUpdates.get(file) === settled) manifestUpdates.delete(file);
-  });
-  manifestUpdates.set(file, settled);
-  return run;
+  atomicWriteFileSync(file, JSON.stringify(change(readManifest(ctx)), null, 2), tmp, { flag: "wx", mode: 0o600 });
 }
 
 /** The file's extension, or a refusal when it isn't a video Scarlet takes as a transition. Asked before a file is opened for it. */
@@ -186,7 +170,7 @@ export async function importTransitionPack(
       size: info.size,
       createdAt: now(),
     };
-    await updateManifest(ctx, packs => [pack, ...packs.filter(p => p.id !== id)]);
+    writeTransitionPacks(ctx, packs => [pack, ...packs.filter(p => p.id !== id)]);
     ctx.log(`[transitions] imported pack ${pack.id} “${pack.name}” (${pack.mode}, ${pack.duration}s)`);
     return pack;
   } catch (err) {
@@ -202,11 +186,11 @@ export async function deleteTransitionPack(ctx: Pick<Ctx, "paths" | "log">, pack
   const file = existing && transitionPackFile(ctx, existing);
   if (!existing || !file) throw notFound("transition pack");
   await rm(file, { force: true });
-  await updateManifest(ctx, packs => packs.filter(p => p.id !== packId));
+  writeTransitionPacks(ctx, packs => packs.filter(p => p.id !== packId));
   ctx.log(`[transitions] deleted pack ${packId}`);
 }
 
-export function setLinkedTransition(ctx: Pick<Ctx, "paths">, pack: TransitionPack) {
+export async function setLinkedTransition(ctx: Pick<Ctx, "paths">, pack: TransitionPack) {
   if (!transitionPackFile(ctx, pack)) throw badRequest("invalid_transition", "Invalid transition pack file.");
-  return updateManifest(ctx, current => [pack, ...current.filter(item => item.id !== pack.id)]);
+  writeTransitionPacks(ctx, current => [pack, ...current.filter(item => item.id !== pack.id)]);
 }

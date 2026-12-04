@@ -116,6 +116,8 @@ export type ScarletApi = Pick<
   | "skillFromChange"
   | "editSkill"
   | "settleSkillConflict"
+  | "kitHistory"
+  | "undoKitImport"
   | "kitChoices"
   | "kitUrl"
   | "inspectKit"

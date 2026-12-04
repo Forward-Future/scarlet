@@ -16,6 +16,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - When no model is available, “Edit now instead” waits for an empty message box so you don’t lose what you’re typing or saying.
 - When a linked computer has an update, you can see what’s ready here and on your other computers, then update one or all of them together.
 - The video player has square corners, so the corners of your picture are no longer cut off.
+- Import and export skills, styles and preferences in Settings › General, where you can undo individual changes from new imports and keep anything you’ve edited since.
 - Google no longer gets signed out when Scarlet runs several Gemini tasks at once or opens while offline.
 - Scarlet does less work when opening large projects and long transcripts, and exports videos with fixed masks and freeze frames faster.
 - Settings › Media now has All media: every file you’ve added, listed project by project, on this computer and your other computers, with its length and size and a way to show it in Finder.

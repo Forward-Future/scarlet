@@ -200,6 +200,8 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   db.exec(`CREATE TABLE IF NOT EXISTS kit_items (
     source_id TEXT PRIMARY KEY, local_id TEXT NOT NULL, source_hash TEXT NOT NULL, local_hash TEXT NOT NULL
   ) WITHOUT ROWID;`);
+  // Each import keeps the changes the editor can still undo, independently of the original file.
+  db.exec("CREATE TABLE IF NOT EXISTS kit_imports (id TEXT PRIMARY KEY, json TEXT NOT NULL);");
   ensureProjectRowRevision(db);
   ensureBranchSettings(db);
   ensureColumn(db, "projects", "editing_paused", "ALTER TABLE projects ADD COLUMN editing_paused INTEGER NOT NULL DEFAULT 0;");

@@ -40,6 +40,7 @@ it.each([
   ["POST", "/projects/p1/learnings/l1/decline", "learning.decline"],
   ["DELETE", "/projects/p1/media/m1", "media.remove"],
   ["POST", "/kits/import", "kit.import"],
+  ["POST", "/kits/history/import1/undo", "kit.import_undo"],
   ["POST", "/style-guides", "style_guide.create"],
   ["POST", "/style-guides/from-graphic", "style_guide.from_graphic"],
   ["POST", "/style-guides/import-file", "style_guide.import_file"],
