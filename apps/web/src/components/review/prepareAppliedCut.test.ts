@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { applyOps, crossfadeJoins, makeMediaClip, pictureSyncOps, timelineFromKeepRanges, type Change, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { applyOps, crossfadeJoins, makeMediaClip, pictureSyncOps, putBackPassages, timelineFromKeepRanges, type Change, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import { appliedCutClock } from "../../lib/appliedCutPlayback";
 import { cutAudition } from "../../lib/cutAudition";
@@ -237,4 +237,26 @@ it("ignores a sub-millisecond seam sliver beside a cut when verifying After", ()
   expect(clock?.toMedia(9)).toBeCloseTo(9, 4);
   expect(clock?.toMedia(11)).toBeCloseTo(9.9995, 4);
   expect(clock?.toMedia(13)).toBeCloseTo(10.9995, 4);
+});
+
+it("plays After beside a cut whose footage a card was laid over, with another cut just before it", () => {
+  const card = (clips: ReturnType<typeof makeMediaClip>[]) => ({ ...before.tracks[0]!, id: "card", clips });
+  const now = timeline("card-after", [{ start: 0, end: 5 }, { start: 8, end: 9 }, { start: 10, end: 30 }]);
+  now.tracks = [...now.tracks, card([makeMediaClip("card", 0, 10, 4, { id: "card" })])];
+  // The video with both cuts' footage back: the card runs on through each, so its later seconds show twice.
+  const { timeline: shown, removed: [first, second] } = putBackPassages(now, [
+    { base: before, removed: { start: 5, end: 8 }, at: 5 }, { base: before, removed: { start: 9, end: 10 }, at: 6 }], 30);
+  const view = { ...shown, version: "card-before" };
+  const clock = appliedCutClock(view, now, undefined, 30, second!, cutAudition(second!, "after", 30, { others: [first!] }));
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(second!.start + 0.5)).toBeCloseTo(6, 4);
+});
+
+it("plays After where the footage after a cut starts a few milliseconds off what its earlier version played", () => {
+  const was = timeline("off-grid-before", [{ start: 0, end: 12 }, { start: 12.005, end: 30 }]);
+  const cut = { start: 10, end: 12 }, next = { start: 13.995, end: 15.995 };
+  const after = timeline("off-grid-after", [{ start: 0, end: 10 }, { start: 12, end: 14 }, { start: 16, end: 30 }]);
+  const clock = appliedCutClock(was, after, undefined, 30, cut, cutAudition(cut, "after", 29.995, { others: [next] }));
+  expect(clock).toBeDefined();
+  expect(clock?.toMedia(11)).toBeCloseTo(10, 2);
 });

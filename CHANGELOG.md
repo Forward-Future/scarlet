@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Opening a cut always shows the footage it took out, even after you change the video right beside it. Before, some cuts showed only a thin line and said the footage around them had changed.
 - While a cut is open, the timeline no longer jumps away and back, or loses your zoom, each time Scarlet saves another edit or you move the cut’s edge.
 - The timeline’s pictures no longer go blank by themselves a little after you open a project.
 - The spinning ring on a row in Working keeps turning after you fold and reopen Working or come back from Notes mode. Before, it could sit still while Scarlet was still revising.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeTimeMap } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTimeMap, putBackPassages } from "@scarlet/timeline";
 import { buildDisplayClock, displayClockParts, formatDisplayRange, formatDisplayTime } from "./timelineDisplayClock";
 
 function singleTrackTimeline(version: string, duration: number) {
@@ -214,5 +214,15 @@ describe("timelineDisplayClock", () => {
     expect(formatDisplayRange(60, 70, dc)).toBe("0:50 – 0:50 +0:10.000");
     // Sub-cut range [60..60.3] -> distinct start and offset
     expect(formatDisplayRange(60, 60.3, dc)).toBe("0:50.000 – 0:50 +0:00.300");
+  });
+
+  it("keeps cut footage at its join where a card laid over the join runs on through it", () => {
+    const before = singleTrackTimeline("v_before", 60);
+    const cut = applyOps(before, [{ op: "rippleDelete", start: 10, end: 14 }]);
+    const working = { ...cut, version: "v_head", tracks: [...cut.tracks, { ...cut.tracks[0]!, id: "card", clips: [makeMediaClip("card", 0, 20, 5, { id: "card" })] }] };
+    const view = { ...putBackPassages(working, [{ base: before, removed: { start: 10, end: 14 }, at: 10 }], 30).timeline, version: "v_view" };
+    const dc = buildDisplayClock(view, working, 30)!;
+    expect(dc.sample(12)).toEqual({ time: expect.closeTo(10, 5), cutOffset: expect.closeTo(2, 5) });
+    expect(dc.toDisplay(15)).toBeCloseTo(11, 5);
   });
 });

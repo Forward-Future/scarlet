@@ -77,8 +77,12 @@ export function appliedCutClock(before: Timeline, after: Timeline, saved: TimeRa
   const heard = listen.skips.filter(r => r.removed);
   // Locate the audition's stretch in `after` so a distant reorder jump elsewhere in the video cannot shadow
   // this cut's real local joins. Also ignore neighboring cuts that only graze listen.start/end within `edge`.
-  const probeStart = toAfter(listen.start, "right") ?? toAfter(listen.start, "left");
-  const probeEnd = toAfter(listen.end, "left") ?? toAfter(listen.end, "right");
+  // A listen that starts or ends inside footage another cut took out is at that cut's join: a graphic running on
+  // through it reads as playing somewhere else.
+  const joinAround = (t: number, beside: (r: TimeRange) => boolean) =>
+    byAll(t).find(j => j.removed.start < t - tolerance && j.removed.end > t + tolerance && beside(j.removed))?.at;
+  const probeStart = joinAround(listen.start, r => r.end <= cut.start + edge) ?? toAfter(listen.start, "right") ?? toAfter(listen.start, "left");
+  const probeEnd = joinAround(listen.end, r => r.start >= cut.end - edge) ?? toAfter(listen.end, "left") ?? toAfter(listen.end, "right");
   const cutJoin = cut.start <= tolerance ? 0
     : cut.end >= duration - tolerance ? mediaDuration
     : toAfter(cut.start, "left") ?? toAfter(cut.end, "right");
@@ -149,13 +153,12 @@ export function appliedCutClock(before: Timeline, after: Timeline, saved: TimeRa
       && j.removed.start <= listen.start + 1e-6 && j.removed.end > listen.start && j.removed.end <= listen.start + tolerance)?.removed.end;
     const endTrim = allOmissions.find(j => j.at >= mediaMin - edge && j.at <= mediaMax + edge
       && j.removed.end >= listen.end - 1e-6 && j.removed.start < listen.end && j.removed.start >= listen.end - tolerance)?.removed.start;
-    const sliver = Math.min(2e-3, tolerance / 4);
     const sorted = [...points].sort((a, b) => a - b);
     for (let i = 1; i < sorted.length; i++) {
       const a = sorted[i - 1]!, b = sorted[i]!;
-      // Floating-point drift or sub-millisecond track/crossfade seam slivers when mapping clip boundaries back
-      // onto `before` can place a duplicate edge right beside a cut seam; probing inside it hits the wrong side.
-      if (b - a <= sliver) continue;
+      // Floating-point drift, crossfade seams, and cuts saved a few milliseconds off the frame grid can place a duplicate
+      // edge right beside a cut seam; probing inside less than half a frame hits the wrong side.
+      if (b - a <= tolerance) continue;
       const inset = Math.min((b - a) / 4, tolerance / 4);
       for (const [t, side] of [[a + inset, "right"], [b - inset, "left"]] as const) {
         if (present.some(r => t >= r.start && t < r.end)) continue;
