@@ -718,6 +718,7 @@
   gap: 8px;
   max-width: 300px;
 }
+.about-updates:has(.computer-updates) { width: 380px; max-width: 100%; }
 .about-updates [role="status"] { flex-basis: 100%; color: var(--color-muted); text-align: end; overflow-wrap: anywhere; }
 .about-updates [role="status"]:empty { position: absolute; }
 .about-content {

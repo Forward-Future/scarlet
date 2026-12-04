@@ -6,6 +6,8 @@ import { ComputerUpdates, readyCount, type UpdateTargets } from "./ComputerUpdat
 import { useAppUpdate } from "../../lib/appUpdate";
 import { computerNames, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { desktop } from "../../lib/desktop";
+import { updateSource } from "../../lib/updateStatus";
+import { useReleaseChecks } from "./ReleaseUpdateNotice";
 
 const RING = 2 * Math.PI * 5;
 const build = (revision: string) => <span className="font-mono">{revision.slice(0, 7)}</span>;
@@ -74,23 +76,25 @@ function LinkedUpdates({ local, others }: UpdateTargets) {
   const id = useId();
   const hint = useId();
   usePopoverDismiss(open, container, trigger, () => setOpen(false));
+  useReleaseChecks(updateSource() ? null : __SCARLET_RELEASE_CHANNEL__);
   const check = useLocalUpdateCheck(local);
   const count = readyCount({ local, others });
   const here = local.canInstall;
   const revision = local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
   const label = local.restarting ? "Restarting…" : others.asking ? "Updating…"
     : local.error || others.error || others.computers.some(c => c.error) ? "Check updates"
-    : here ? `Updates (${count})` : local.updating ? `Updates · ${local.percent}%`
-    : others.computers.every(c => c.restarting) ? `Updating ${others.computers.length === 1 ? others.computers[0]!.name : "linked computers"}…`
-    : "Linked computer updates";
+    : local.updating ? `Updates · ${local.percent}%`
+    : count ? `Updates (${count})` : check.published ? `Get Scarlet ${check.published.version}`
+    : others.computers.some(c => c.restarting) ? "Updating…" : "Updates";
   const summary = here && others.ready.length ? `Updates are ready here and on ${computerNames(others.ready)}.`
     : here ? "An update is ready on this computer."
     : others.ready.length ? `Ready on ${computerNames(others.ready)}. No update is ready here.`
-    : "Check updates on your linked computers.";
+    : "See Scarlet versions and updates on your computers.";
   return <aside ref={container} className="update-control update-corner" aria-label="Scarlet update">
     <button ref={trigger} type="button" className="update-button" aria-expanded={open}
-      aria-controls={open ? id : undefined} aria-describedby={!open ? hint : undefined} onClick={() => setOpen(value => !value)}>
-      {count > 0 && <span className="update-button-dot" aria-hidden="true" />}
+      aria-controls={open ? id : undefined} aria-describedby={!open ? hint : undefined}
+      onClick={() => { if (!open) void others.refresh(); setOpen(!open); }}>
+      {(count > 0 || check.published) && <span className="update-button-dot" aria-hidden="true" />}
       {label}<Icon name="down" size={11} />
     </button>
     {open ? <div id={id} className="computer-updates-popup" data-escape-owner>

@@ -12,13 +12,15 @@ const ASK_TIMEOUT_MS = 5_000;
 const Version = z.string().min(1).max(64);
 export const AppUpdateReport = z.object({
   version: Version,
+  appVersion: Version.optional(),
   ready: Version.optional(),
   release: z.boolean(),
   blocked: z.string().max(300).optional(),
   error: z.string().max(500).optional(),
 });
 export const RestartAsk = z.object({ ready: Version });
-type Offer = Pick<ComputerUpdate, "id" | "ready" | "release">;
+type Offer = { id: string; ready: string; release: boolean };
+type Installed = Pick<AppUpdateState, "version" | "appVersion" | "release">;
 type RequestRecord = { ready: string; release: boolean; at: number; error?: string };
 
 /**
@@ -66,7 +68,7 @@ export class AppUpdates {
   /** Ask the other computers (these, or every one that can) to restart into what they have ready. */
   async restart(ids?: string[], offers: Offer[] = []) {
     const found = await this.others();
-    const targets = new Set(ids ?? found.filter(item => !item.blocked).map(item => item.id));
+    const targets = new Set(ids ?? found.filter(item => item.ready && !item.blocked && !item.restarting).map(item => item.id));
     const peers = this.links.peers();
     const failures: { id: string; name: string; error: string }[] = [];
     await Promise.all([...targets].map(async id => {
@@ -77,9 +79,9 @@ export class AppUpdates {
       const fail = (error: string) => {
         failures.push({ id, name, error });
         const previous = offer ?? item;
-        if (previous) this.remember(previous, error);
+        if (previous?.ready) this.remember({ id, ready: previous.ready, release: previous.release }, error);
       };
-      if (!item || item.blocked || (offer && offer.ready !== item.ready)) {
+      if (!item?.ready || item.blocked || (offer && offer.ready !== item.ready)) {
         fail(item?.blocked ?? "Couldn’t confirm the selected update on that computer.");
         return;
       }
@@ -93,7 +95,7 @@ export class AppUpdates {
           throw new Error(reply?.error?.message || `${item.name} couldn’t start the update.`);
         }
         // This computer may itself restart immediately after sending the requests.
-        this.remember(item);
+        this.remember({ id, ready: item.ready, release: item.release });
         this.links.ctx.log(`[devices] asked ${item.name} to restart into ${item.ready}`);
       } catch (err) {
         const error = err instanceof Error && err.name !== "TimeoutError" && err.name !== "AbortError" ? err.message : "Didn’t answer.";
@@ -114,31 +116,45 @@ export class AppUpdates {
     this.links.ctx.db.prepare("UPDATE device_peers SET update_request=? WHERE id=? AND removed=0").run(JSON.stringify(record), offer.id);
   }
 
-  /** Ready updates and the outcome of restarts requested here, including across a local restart. */
+  /** Keep the last known version through a restart or a lost link, never a cached offer to install. */
   async others(): Promise<ComputerUpdate[]> {
-    const found = await Promise.all(this.links.peers().map(async (peer): Promise<ComputerUpdate | null> => {
-      const identity = { id: peer.id, name: peer.name, ...(peer.kind && { kind: peer.kind }) };
+    return Promise.all(this.links.peers().map(async (peer): Promise<ComputerUpdate> => {
       const update = peer.online ? await this.peerUpdate(peer.id) : null;
-      const row = this.links.ctx.db.prepare("SELECT update_request FROM device_peers WHERE id=?").get(peer.id) as { update_request: string | null } | undefined;
+      const db = this.links.ctx.db;
+      const row = db.prepare("SELECT installed_version, update_request FROM device_peers WHERE id=?").get(peer.id) as
+        { installed_version: string | null; update_request: string | null } | undefined;
+      let installed: Installed | undefined;
+      if (update) {
+        installed = { version: update.version, appVersion: update.appVersion, release: update.release };
+        const value = JSON.stringify(installed);
+        if (row?.installed_version !== value) {
+          db.prepare("UPDATE device_peers SET installed_version=? WHERE id=? AND removed=0").run(value, peer.id);
+        }
+      } else if (row?.installed_version) {
+        installed = JSON.parse(row.installed_version) as Installed;
+      }
+      const identity: ComputerUpdate = {
+        id: peer.id, name: peer.name, kind: peer.kind, release: false, ...installed,
+        unavailable: update ? undefined : peer.online ? "unreported" : peer.status === "reconnecting" ? "reconnecting" : "offline",
+      };
       if (row?.update_request) {
         const asked = JSON.parse(row.update_request) as RequestRecord;
-        const previous = { ...identity, ready: asked.ready, release: asked.release };
+        const previous = { ...identity, ready: asked.ready, release: installed?.release ?? asked.release };
         if (update?.version === asked.ready) {
           this.links.ctx.db.prepare("UPDATE device_peers SET update_request=NULL WHERE id=? AND update_request=?").run(peer.id, row.update_request);
         } else if (!asked.error && !update?.error && Date.now() - asked.at < RESTART_MS) {
           return { ...previous, restarting: true };
         } else {
           const error = update?.error ?? asked.error ?? "Couldn’t confirm the restart. Check Scarlet on that computer.";
-          if (error !== asked.error) this.remember({ ...previous, id: peer.id }, error);
+          if (error !== asked.error) this.remember({ ...asked, id: peer.id }, error);
           if (!update?.ready) return { ...previous, blocked: error, error };
           return { ...identity, ready: update.ready, release: update.release, blocked: update.blocked, error };
         }
       }
-      if (!update?.ready) return null;
+      if (!update?.ready) return identity;
       return { ...identity, ready: update.ready, release: update.release,
         ...(update.blocked && { blocked: update.blocked }), ...(update.error && { error: update.error }) };
     }));
-    return found.filter((item): item is ComputerUpdate => item !== null);
   }
 
   private async peerUpdate(id: string): Promise<AppUpdateState | null> {

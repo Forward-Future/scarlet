@@ -846,6 +846,24 @@ it("stays awake while linked to another computer, unless the editor turns it off
   expect(await awake(studio)).toEqual({awake:false});
 },60000);
 
+it("remembers a linked computer’s last build offline without offering its cached update", async () => {
+  const { studio, laptop } = await paired();
+  const installed = { appVersion: "1.4.0", version: "a".repeat(40), release: false };
+  studio.links.updates.report({ ...installed, ready: "b".repeat(40) });
+  expect(await laptop.links.updates.others()).toMatchObject([{ ...installed, ready: "b".repeat(40) }]);
+  const peers = laptop.links.peers();
+  const offline = vi.spyOn(laptop.links, "peers").mockReturnValue(peers.map(peer => ({ ...peer, online: false, status: "offline" })));
+  try {
+    const coordinator = new AppUpdates(laptop.links);
+    const [remembered] = await coordinator.others();
+    expect(remembered).toMatchObject({ ...installed, unavailable: "offline" });
+    expect(remembered?.ready).toBeUndefined();
+    expect((await coordinator.restart()).failures).toEqual([]);
+  } finally { offline.mockRestore(); }
+  studio.links.updates.report({ version: "1.6.0", release: true });
+  expect(await laptop.links.updates.others()).toEqual([expect.objectContaining({ version: "1.6.0", release: true })]);
+}, 60000);
+
 it("updates the editor's other computers from this one: lists what each has ready and restarts them into it", async () => {
   const { studio, laptop } = await paired();
   const call = async (m: typeof studio, method: string, path: string, body?: unknown) => {
@@ -854,14 +872,18 @@ it("updates the editor's other computers from this one: lists what each has read
     return { status: res.status, body: await res.json() as any };
   };
   const report = (m: typeof studio, update: object) => call(m, "PUT", "/app-update", update);
-  // A computer whose app hasn't said, or is up to date, has nothing to offer.
-  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  // All linked computers are listed, even before the first report and with nothing to install.
+  const identity = { id: studio.links.id, name: "Mac Studio", kind: "mac-studio" };
+  const list = async () => (await call(laptop, "GET", "/updates")).body.computers;
+  expect(await list()).toEqual([{ ...identity, unavailable: "unreported", release: false }]);
   expect((await report(studio, { version: "1.4.0", release: true })).body).toEqual({ restart: null });
-  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  expect(await list()).toEqual([{ ...identity, version: "1.4.0", release: true }]);
+  expect((await call(laptop, "POST", "/updates/restart", {})).body.failures).toEqual([]);
+  expect((await call(laptop, "POST", "/updates/restart", { ids: [studio.links.id] })).body.failures).toHaveLength(1);
   // Once it has one ready, the other computer sees it.
   await report(studio, { version: "1.4.0", ready: "1.5.0", release: true });
   const listed = (await call(laptop, "GET", "/updates")).body.computers;
-  expect(listed).toEqual([{ id: studio.links.id, name: "Mac Studio", kind: "mac-studio", ready: "1.5.0", release: true }]);
+  expect(listed).toEqual([{ ...identity, version: "1.4.0", ready: "1.5.0", release: true }]);
   // The other computer can't speak for this one's app.
   const forged = await fetch(laptop.baseUrl + "/api/devices/to/" + studio.links.id + "/api/devices/app-update", { method: "PUT",
     headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" }, body: JSON.stringify({ version: "1.4.0", release: true }) });
@@ -873,10 +895,10 @@ it("updates the editor's other computers from this one: lists what each has read
   expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: null });
   // A fresh coordinator reads the request after this computer also restarts.
   expect(await new AppUpdates(laptop.links).others()).toMatchObject([{ id: studio.links.id, restarting: true }]);
-  // While it restarts it stays listed as restarting, and once it's back on the new version it's gone from the list.
-  expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ restarting: true })]);
+  // The target only becomes the installed version after the app confirms it.
+  expect(await list()).toMatchObject([{ version: "1.4.0", restarting: true }]);
   await report(studio, { version: "1.5.0", release: true });
-  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  expect(await list()).toEqual([{ ...identity, version: "1.5.0", release: true }]);
   // One that can't install by itself says why, and isn't asked.
   await report(studio, { version: "1.5.0", ready: "1.6.0", release: true, blocked: "Ubuntu asks for your password on Mac Studio." });
   expect((await call(laptop, "POST", "/updates/restart", { ids: [studio.links.id] })).body.computers)

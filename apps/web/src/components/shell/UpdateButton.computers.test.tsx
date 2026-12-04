@@ -25,8 +25,8 @@ vi.mock("../../lib/linkedDevices", () => ({
   },
 }));
 
-const studio: ComputerUpdate = { id: "11111111-1111-4111-8111-111111111111", name: "Mac Studio", kind: "mac-studio", ready: "1.5.0", release: true };
-const mini: ComputerUpdate = { id: "22222222-2222-4222-8222-222222222222", name: "Mac mini", kind: "mac-mini", ready: "1.4.9", release: true };
+const studio: ComputerUpdate = { id: "11111111-1111-4111-8111-111111111111", name: "Mac Studio", kind: "mac-studio", version: "1.4.0", ready: "1.5.0", release: true };
+const mini: ComputerUpdate = { id: "22222222-2222-4222-8222-222222222222", name: "Mac mini", kind: "mac-mini", version: "1.3.0", ready: "1.4.9", release: true };
 const blocked = { ...mini, blocked: "Restart Scarlet on that computer to update it." };
 const offer = ({ id, ready, release }: ComputerUpdate) => ({ id, ready, release });
 let root: Root, container: HTMLDivElement;
@@ -51,7 +51,7 @@ beforeEach(() => {
   requests.length = 0;
   disconnect = false;
   listed = [studio];
-  status.mockResolvedValue({ ready: null, building: null });
+  status.mockResolvedValue({ ready: null, building: null, source: "release" });
   vi.spyOn(desktop, "updateStatus").mockImplementation(status);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   vi.spyOn(desktop, "restartForUpdate").mockRejectedValue("Restart cancelled.");
@@ -70,10 +70,12 @@ afterEach(async () => {
 
 it("opens without installing, distinguishes this Mac, and updates only the Studio", async () => {
   await open();
-  expect(trigger().textContent).toBe("Linked computer updates");
+  expect(trigger().textContent).toBe("Updates (1)");
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("MacBook Pro · This computerNo update ready");
+  const info = () => [...container.querySelectorAll(".computer-update-info")].map(row => [...row.children].map(el => el.textContent));
+  expect(container.querySelector(".computer-update-name span")?.textContent).toBe("This computer");
+  expect(info()).toEqual([[`v${__SCARLET_VERSION__}`, "No update ready"], ["v1.4.0", "v1.5.0 ready"]]);
   expect(named("Update this computer")).toBeNull();
   expect(group()).toBeNull();
   const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
@@ -91,9 +93,33 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   expect(container.textContent).toContain("Restarting Scarlet…");
   expect(named("Update Mac Studio")).toBeNull();
+  expect(info()[1]).toEqual(["v1.4.0", "Restarting Scarlet…"]);
+  listed = [{ ...studio, version: "1.5.0", ready: undefined }];
+  await refresh();
+  expect(info()[1]).toEqual(["v1.5.0", "No update ready"]);
+  expect(trigger().textContent).toBe("Updates");
+  expect(named("Update Mac Studio")).toBeNull();
   listed = [];
   await refresh();
   expect(container.childElementCount).toBe(0);
+});
+
+it("shows idle, offline and unknown versions and only offers live updates", async () => {
+  listed = [
+    studio,
+    { ...mini, ready: undefined, unavailable: "offline" },
+    { id: "older", name: "Older Mac", release: false, unavailable: "unreported" },
+    { id: "dev", name: "Desktop", version: "123456789", appVersion: "1.2.0", release: false },
+  ];
+  await open(true);
+  expect(container.textContent).toContain("Last known v1.3.0Offline");
+  expect(container.textContent).toContain("Older MacVersion unavailable");
+  expect(container.textContent).toContain("Desktopv1.2.0 · Build 1234567No update ready");
+  expect(named("Update Mac mini")).toBeNull();
+  expect(named("Update Desktop")).toBeNull();
+  expect(group()).toBeNull();
+  await press(named("Update Mac Studio"));
+  expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
 });
 
 it("lets About update just this computer or one linked computer, leaving the others alone", async () => {

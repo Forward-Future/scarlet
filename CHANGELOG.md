@@ -7,6 +7,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 ## December 4, 2026
 
 - Done stays closed until you click its heading, even when you jump to a finished edit.
+- The Updates menu shows which version of Scarlet each computer is running, including the last known version for offline computers.
 - When you hand off a project with several audio tracks, Scarlet tells you which track you used or reminds you to check the mix after import.
 - The Move menu only offers computers you can move that project to directly.
 - All media keeps your other computers and their last known projects in view while Scarlet reconnects or waits for you to sign back in.
