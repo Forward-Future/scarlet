@@ -1,4 +1,4 @@
-import { ConversationButton, type ConversationList } from "./Conversations";
+import { ConversationButton, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -108,7 +108,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   if (lowSort !== undefined) store.setLowSort(lowSort, false);
   const activeLowSort = lowSort ?? store.getLowSort();
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
-  const host = useRef<HTMLElement>(null);
+  const host = useConversationListRef(conversations?.selected);
   useLeavingRows(host);
   useArrivingRows(host);
   const tipEl = useRef<HTMLDivElement>(null);
@@ -129,6 +129,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const combined = !!conversations;
   const previousTop = useRef<{ offset: number; count: number }>(undefined);
   useLayoutEffect(() => {
+    if (hidden) return;
     const scroll = host.current?.querySelector<HTMLElement>(".review-rail-scroll");
     const first = scroll?.querySelector<HTMLElement>(".review-rail-list > .simple-edits");
     const was = previousTop.current;

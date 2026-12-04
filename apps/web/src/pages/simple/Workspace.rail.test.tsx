@@ -118,6 +118,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => { button!.click(); });
     };
     const review = ".review-rail-list .conversation-row";
+    const edits = () => container.querySelector<HTMLElement>("#simple-review-rail")!;
     const panel = () => container.querySelector<HTMLElement>("#conversation-panel")!;
     const type = async (text: string) => { await act(async () => useUiStore.getState().setAgentDraft(text)); };
     const toggle = async (unifiedReview: boolean) => {
@@ -134,16 +135,21 @@ describe("the workspace and its column of edits", () => {
       await type("An unfinished new request");
       await click(review);
       expect(panel().hidden).toBe(false);
+      expect(panel().parentElement).toBe(edits().parentElement);
+      expect(edits().hidden).toBe(true);
       expect(panel().textContent).toContain(first.summary);
       expect(container.querySelector(review)?.textContent).toBe(question);
       expect(container.querySelectorAll(".composer-input textarea").length).toBe(1);
       await type(next.instruction);
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
       expect(panel().hidden).toBe(true);
+      expect(edits().hidden).toBe(false);
+      expect(document.activeElement).toBe(container.querySelector(review));
       expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
       await click(review);
       expect(useUiStore.getState().agentDraft).toBe(next.instruction);
       await click('[title="Move this conversation to Done"]');
+      expect(edits().hidden).toBe(false);
       expect(container.querySelector(review)).toBeNull();
       await toggle(false);
       expect(panel()).toBeNull();
@@ -152,6 +158,7 @@ describe("the workspace and its column of edits", () => {
       expect(container.querySelector(review)).toBeNull();
       await click(".review-rail-foot .review-sec:last-of-type");
       await click(".review-sec-body[aria-label=Done] .conversation-row");
+      expect(edits().hidden).toBe(true);
       await click("#conversation-panel .composer-send");
       expect(create).toHaveBeenCalledWith(PRJ, expect.objectContaining({
         instruction: next.instruction, context: expect.objectContaining({ threadId: first.id }),
@@ -159,7 +166,14 @@ describe("the workspace and its column of edits", () => {
       expect(panel().hidden).toBe(false);
       expect(container.querySelectorAll(".conversation-row")).toHaveLength(0);
       expect(container.querySelector(".review-sec-body[aria-label=Working]")?.textContent).toContain(question);
-      await click('[aria-label="Close conversation"]');
+      await click('[aria-label="Back to Edits"]');
+      expect(edits().hidden).toBe(false);
+      const working = '.review-sec-body[aria-label=Working] button.simple-edit';
+      await click(working);
+      expect(edits().hidden).toBe(true);
+      expect(panel().hidden).toBe(false);
+      await click('[aria-label="Back to Edits"]');
+      expect(document.activeElement).toBe(container.querySelector(working));
       tasks[1] = { ...next, state: "done", summary: "Predicting the next word.", finishedAt: "2026-11-24T10:03:00.000Z" };
       await act(async () => update());
       expect(container.querySelectorAll(".conversation-row")).toHaveLength(1);
@@ -195,7 +209,7 @@ describe("the workspace and its column of edits", () => {
     expect(edits.hidden).toBe(true);
     expect(list.hidden).toBe(true);
     expect(panel.hidden).toBe(false);
-    expect(panel.hasAttribute("data-over-list")).toBe(true);
+    expect(panel.parentElement).toBe(list.parentElement);
     expect(panel.textContent).toContain(task.summary);
     await act(async () => useUiStore.getState().setAgentDraft("Unsent follow-up"));
     await click('[aria-label="Back to History"]');
@@ -213,9 +227,11 @@ describe("the workspace and its column of edits", () => {
     expect(useUiStore.getState().agentDraft).toBe("Unsent edit");
     await click(".review-rail-list .conversation-row");
     expect(panel.hidden).toBe(false);
-    expect(edits.hidden).toBe(false);
-    expect(panel.hasAttribute("data-history")).toBe(false);
+    expect(edits.hidden).toBe(true);
     expect(useUiStore.getState().agentDraft).toBe("Unsent follow-up");
+    await click('[aria-label="Back to Edits"]');
+    expect(edits.hidden).toBe(false);
+    expect(panel.hidden).toBe(true);
   });
 
   it("keeps the open edit and its draft separate from the conversation and a new question", async () => {

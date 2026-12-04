@@ -1,5 +1,4 @@
 /* The regular chat and edit list keep their own widths when the alpha is off. */
-[data-conversations] .simple-workspace { position: relative; }
 [data-conversations] .simple-thread > .review-rail {
   width: 100%; flex: 1; border: 0; background: transparent;
 }
@@ -36,7 +35,6 @@
   line-height: 18px; font-weight: 500;
 }
 [data-conversations] .conversation-row:hover { background: #262626; }
-[data-conversations] .conversation-row[aria-expanded=true],
 [data-conversations] .review-rail button.simple-edit.with-poster.is-on {
   background: #303030; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 15%);
 }
@@ -67,8 +65,7 @@
 [data-conversations] .composer-aim-line:has(.composer-aim-badge) { background: var(--color-raised); }
 [data-conversations] .composer-aim-rowcopy .review-poster { margin-right: 5px; }
 [data-conversations] #conversation-panel:not([hidden]) {
-  display: flex; flex-direction: column; flex: 0 0 clamp(298px, 24vw, 416px); min-height: 0; min-width: 0;
-  background: #131313; border-right: 1px solid var(--color-seam); container-type: inline-size;
+  display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0;
 }
 [data-conversations] #conversation-panel .conversation-heading { border-bottom: 1px solid var(--color-seam); }
 [data-conversations] #conversation-panel h2 { font-size: 14px; }
@@ -76,14 +73,6 @@
 [data-conversations] #conversation-panel .simple-chat { padding-top: 22px; }
 [data-conversations] #conversation-panel .composer-dock { margin: 0; padding: 12px; }
 [data-conversations] #conversation-panel .simple-chat::before { content: none; }
-@media (prefers-reduced-motion: no-preference) {
-  [data-conversations] #conversation-panel:not([hidden], [data-history]) { animation: open-conversation .18s ease-out; }
-  @keyframes open-conversation { from { opacity: 0; transform: translateX(-14px); } }
-}
-[data-conversations] #conversation-panel[data-over-list]:not([hidden]) {
-  position: absolute; left: 0; top: 54px; bottom: 0; width: var(--conversation-width); z-index: 12;
-}
-[data-conversations] #conversation-panel[data-history] { background: var(--color-panel); }
 [data-conversations] .simple-thread > .review-rail:not([hidden]) { display: flex; }
 @media (max-width: 767px) {
   [data-conversations] .simple-workspace > .simple-rail { width: 100% !important; flex: 1; min-height: 0; }

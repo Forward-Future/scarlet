@@ -108,16 +108,28 @@ function Back({ to, onClick }: { to: "Edits" | "History"; onClick(): void }) {
   </button>;
 }
 
-export function ConversationHistory({ threads, selected, open, back }: {
-  threads: readonly Thread[]; selected?: string; open(id: string): void; back(): void;
-}) {
-  // Keep the list mounted so Back returns to the same place in a long history.
+// Both lists stay mounted. Return keyboard focus to the original row without
+// moving the list, unless the answer has since moved to another section.
+export function useConversationListRef(selected?: string) {
   const list = useRef<HTMLElement>(null);
   const last = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
-    if (selected) last.current = list.current?.querySelector('button[aria-expanded="true"]') ?? null;
-    else last.current?.focus({ preventScroll: true });
+    if (selected) {
+      last.current = list.current?.querySelector<HTMLButtonElement>(
+        '.conversation-row[aria-expanded="true"], [data-run] > button[aria-current="true"]',
+      ) ?? null;
+    } else {
+      if (!list.current?.hidden) last.current?.focus({ preventScroll: true });
+      last.current = null;
+    }
   }, [selected]);
+  return list;
+}
+
+export function ConversationHistory({ threads, selected, open, back }: {
+  threads: readonly Thread[]; selected?: string; open(id: string): void; back(): void;
+}) {
+  const list = useConversationListRef(selected);
   return <section ref={list} className="conversation-history" aria-label="History" hidden={!!selected}>
     <header className="conversation-heading"><Back to="Edits" onClick={back} /><h2>History</h2>
     </header>
@@ -130,32 +142,9 @@ export function ConversationHistory({ threads, selected, open, back }: {
 
 // Keep the real turns mounted even when the panel is closed. They supply the edit
 // list, pending decisions, timeline markers and the same message history as classic chat.
-export function ConversationPanel({ thread, history, transcriptOpen, close, finish, children }: {
-  thread?: Thread; history: boolean; transcriptOpen: boolean; close(): void; finish?: () => void; children: ReactNode;
+export function ConversationPanel({ thread, history, close, finish, children }: {
+  thread?: Thread; history: boolean; close(): void; finish?: () => void; children: ReactNode;
 }) {
-  const panel = useRef<HTMLElement>(null);
-  // History stays in the left column. A conversation opened directly from the
-  // edits list can sit beside it when there is still room for the player.
-  useLayoutEffect(() => {
-    const el = panel.current;
-    const list = document.getElementById("simple-chat");
-    if (!thread || !el || !list) return;
-    const workspace = el.parentElement!;
-    const transcript = workspace.querySelector<HTMLElement>(".simple-transcript-rail");
-    const measure = () => {
-      const width = Math.max(298, Math.min(416, workspace.clientWidth * .24));
-      const room = workspace.clientWidth - list.offsetWidth - (transcript?.offsetWidth ?? 0);
-      el.toggleAttribute("data-over-list", history || room < width + 380);
-      el.style.setProperty("--conversation-width", list.offsetWidth + "px");
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(workspace);
-    observer.observe(list);
-    if (transcript) observer.observe(transcript);
-    return () => observer.disconnect();
-  }, [thread?.id, history, transcriptOpen]);
   useEffect(() => {
     if (!thread && !history) return;
     const escape = (e: KeyboardEvent) => {
@@ -168,16 +157,15 @@ export function ConversationPanel({ thread, history, transcriptOpen, close, fini
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
   }, [thread, history, close]);
-  return <aside ref={panel} id="conversation-panel" aria-label="Conversation" hidden={!thread}
-    data-history={history ? "" : undefined} data-escape-owner={thread || history ? "" : undefined}>
+  return <section id="conversation-panel" aria-label="Conversation" hidden={!thread}
+    data-escape-owner={thread || history ? "" : undefined}>
     {thread && <header className="conversation-heading" data-tauri-drag-region="deep">
-      {history && <Back to="History" onClick={close} />}
+      <Back to={history ? "History" : "Edits"} onClick={close} />
       <h2 title={thread.title}>{thread.title}</h2>
       {finish && <button type="button" title="Move this conversation to Done" onClick={() => { finish(); close(); }}>
         <Icon name="check" size={14} />Done
       </button>}
-      {!history && <button type="button" title="Close conversation (Esc)" aria-label="Close conversation" onClick={close}><Icon name="x" size={15} /></button>}
     </header>}
     {children}
-  </aside>;
+  </section>;
 }

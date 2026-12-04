@@ -3873,7 +3873,7 @@ export function Workspace() {
         can overlap or slice chat text. */}
     {!compact && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || browsingHistory}
+  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || browsingHistory || !!conversation}
     conversations={unified ? {
       rows: conversations.rows, selected: conversation?.id, open: openConversation, close: closeConversation,
       history: () => {
@@ -3921,7 +3921,13 @@ export function Workspace() {
             {unified && reviewList}
             {browsingHistory && <ConversationHistory threads={ordered}
               selected={conversation?.id} open={openConversation} back={backToEdits} />}
-            {!unified && chatContent}
+            {unified ? <ConversationPanel thread={conversation} history={browsingHistory}
+              close={conversation ? closeConversation : backToEdits} finish={conversations.finish}>
+              {chatContent}
+              {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
+                onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
+                askedTask={conversation.question ?? null} rewording={composerProps.rewording} />}
+            </ConversationPanel> : chatContent}
             {compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
             {compact && !notesMode && queueRows}
             {/* The tag in the box shows where a message goes. This line says it for screen readers only. */}
@@ -3940,13 +3946,6 @@ export function Workspace() {
         </ChatRail>
         {/* Notes mode edits nothing, so the edits column steps aside while it's on and the player takes its room. */}
         {!unified && reviewList}
-        {unified && <ConversationPanel thread={conversation} history={browsingHistory} transcriptOpen={transcript}
-          close={conversation ? closeConversation : backToEdits} finish={conversations.finish}>
-          {chatContent}
-          {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
-            onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
-            askedTask={conversation.question ?? null} rewording={composerProps.rewording} />}
-        </ConversationPanel>}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
