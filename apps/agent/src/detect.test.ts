@@ -5,6 +5,7 @@ import { delimiter, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { apiKeyVars, cmdShellArgs, defaultExec, detect, detectClaude, detectCodex, detectGemini, findOnPath, formatAvailability, needsCmdShell, runnerEnv, stripVars, type ExecFn } from "./detect.js";
+import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 
 /** Run the rest of the test as if on another OS. Paths and the file system stay this machine's. */
 function onPlatform(platform: NodeJS.Platform) {
@@ -198,6 +199,58 @@ describe("sign-in detection without a status command to trust", () => {
       ...signedOut,
       exec: async (_f, args) => args[0] === "--version" ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: "gemini-2.5-pro\n", stderr: "" },
     })).toEqual({ id: "gemini", installed: true, version: undefined, loggedIn: true, auth: "subscription" });
+  });
+
+  it("gemini: keeps signed in when offline during detection and serializes with the auth gate", async () => {
+    const home = await tempDir();
+    const logDir = join(home, ".gemini", "antigravity-cli", "log");
+    const baseCtx = (exec: ExecFn) => ({ find: async (name: string) => `/bin/${name}`, exec, env: {}, home });
+
+    // 1. Fresh offline token-validation failure in agy's log keeps Gemini marked signed in.
+    const offlineLogExec: ExecFn = async (_f, args) => {
+      if (args[0] === "--version") return { code: 0, stdout: "1.5.24\n", stderr: "" };
+      await mkdir(logDir, { recursive: true });
+      await writeFile(
+        join(logDir, "acp-server-fresh.log"),
+        'W1202 keyring.go:74] keyringAuth: token validation failed due to network error (token may still be valid): Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host\n',
+      );
+      return { code: 1, stdout: "", stderr: "Authentication required. Run agy login.\n" };
+    };
+    expect(await detectGemini(baseCtx(offlineLogExec))).toMatchObject({ loggedIn: true, auth: "subscription" });
+
+    // 2. A stale pre-existing network log does NOT mask a genuine sign-out when no new network error is logged.
+    const signedOutExec: ExecFn = async (_f, args) =>
+      args[0] === "--version"
+        ? { code: 0, stdout: "1.5.24\n", stderr: "" }
+        : { code: 1, stdout: "", stderr: "Authentication required. Run agy login.\n" };
+    expect(await detectGemini(baseCtx(signedOutExec))).toMatchObject({ loggedIn: false });
+
+    // 3. A direct network error on stderr keeps Gemini marked signed in.
+    const stderrOfflineExec: ExecFn = async (_f, args) =>
+      args[0] === "--version"
+        ? { code: 0, stdout: "1.5.24\n", stderr: "" }
+        : { code: 1, stdout: "", stderr: "dial tcp: lookup oauth2.googleapis.com: no such host\n" };
+    expect(await detectGemini(baseCtx(stderrOfflineExec))).toMatchObject({ loggedIn: true, auth: "subscription" });
+
+    // 4. `agy models` waits for the shared Gemini auth gate before running.
+    let modelsStarted = false;
+    const release = await acquireGeminiAuthGate();
+    expect(typeof release).toBe("function");
+    try {
+      const pending = detectGemini(baseCtx(async (_f, args) => {
+        if (args[0] === "--version") return { code: 0, stdout: "1.5.24\n", stderr: "" };
+        modelsStarted = true;
+        return { code: 0, stdout: "gemini-3-pro\n", stderr: "" };
+      }));
+      await delay(50);
+      expect(modelsStarted).toBe(false);
+      (release as () => void)();
+      const res = await pending;
+      expect(modelsStarted).toBe(true);
+      expect(res).toMatchObject({ loggedIn: true, auth: "subscription" });
+    } finally {
+      if (typeof release === "function") release();
+    }
   });
 });
 

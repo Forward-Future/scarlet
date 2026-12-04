@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::runner_gemini::{agy_log_shows_network_error, gemini_auth_gate, is_network_error, LogSnapshot};
 use super::spawn::{exec_capture, resolve_cli, ExecResult};
 use super::types::AgentAvailability;
 use crate::util::env_get;
@@ -234,17 +235,36 @@ pub async fn detect_gemini<I: DetectIo>(io: &I, o: &DetectOptions<'_>) -> AgentA
     let mut logged_in: Option<bool> = None;
     let mut auth: Option<String> = None;
     // `agy models` runs without API-key vars, so a successful list reflects a signed-in Google account / ADC session.
-    let (version, st) = tokio::join!(cli_version(io, &path), io.exec(&path, &["models"]));
+    // Serialize against other `agy` auth calls so concurrent runs don't race on macOS Keychain writes, and inspect
+    // fresh `~/.gemini/antigravity-cli/log/` output so an offline network error isn't mistaken for a sign-out.
+    let gemini_home = env_get(o.env, "HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| env_get(o.env, "USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| o.home.clone())
+        .join(".gemini");
+    let models_probe = async {
+        let _gate = gemini_auth_gate().lock_owned().await;
+        let logs_before = LogSnapshot::capture(Some(&gemini_home));
+        let st = io.exec(&path, &["models"]).await;
+        let log_offline = agy_log_shows_network_error(Some(&gemini_home), &logs_before);
+        (st, log_offline)
+    };
+    let (version, (st, log_offline)) = tokio::join!(cli_version(io, &path), models_probe);
     let out = format!("{}\n{}", st.stdout, st.stderr).to_lowercase();
     let auth_prompt = ["not logged in", "authentication required", "unauthenticated", "not authenticated", "sign in", "please login", "run agy"]
         .iter()
         .any(|needle| out.contains(needle));
-    if auth_prompt {
-        logged_in = Some(false);
-    } else if st.code == Some(0) && !st.stdout.trim().is_empty() {
+    if st.code == Some(0) && !st.stdout.trim().is_empty() && !auth_prompt {
         logged_in = Some(true);
         auth = Some(SUBSCRIPTION.into());
-    } else if st.code.is_some() && st.code != Some(0) {
+    } else if is_network_error(&out) || log_offline {
+        // Offline while a saved token exists: `agy` logs a network error (and prints "Authentication required"),
+        // whereas a signed-out install has no token to validate. Keep Gemini marked signed in so the catalog
+        // retry loop refreshes its models once connectivity returns.
+        logged_in = Some(true);
+        auth = Some(SUBSCRIPTION.into());
+    } else if auth_prompt || (st.code.is_some() && st.code != Some(0)) {
         logged_in = Some(false);
     }
     if logged_in != Some(true) && has_api_key("gemini", o.env) {
@@ -561,6 +581,98 @@ mod tests {
         // The model chosen in settings is carried on the entry, for every assistant that has one.
         let all = detect_with(&FilesIo { status: (0, ""), files: vec![] }, &o).await;
         assert_eq!(all.iter().map(|a| a.model.as_deref()).collect::<Vec<_>>(), [None, None, Some("gemini-2.5-pro")]);
+    }
+
+    #[tokio::test]
+    async fn keeps_gemini_signed_in_when_offline_during_detection_and_serializes_with_auth_gate() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct OfflineGeminiIo {
+            log_dir: PathBuf,
+            write_network_log: bool,
+            stderr: &'static str,
+            started_models: Arc<AtomicBool>,
+        }
+        impl DetectIo for OfflineGeminiIo {
+            async fn exec(&self, _file: &str, args: &[&str]) -> ExecResult {
+                if args == ["--version"] {
+                    return ExecResult { code: Some(0), stdout: "1.5.24\n".into(), stderr: String::new() };
+                }
+                self.started_models.store(true, Ordering::SeqCst);
+                if self.write_network_log {
+                    std::fs::create_dir_all(&self.log_dir).unwrap();
+                    std::fs::write(
+                        self.log_dir.join("acp-server-fresh.log"),
+                        "W1202 keyring.go:74] keyringAuth: token validation failed due to network error (token may still be valid): Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host\n",
+                    )
+                    .unwrap();
+                }
+                ExecResult { code: Some(1), stdout: String::new(), stderr: self.stderr.into() }
+            }
+            async fn find(&self, name: &str) -> Option<String> {
+                Some(name.to_string())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let log_dir = home.join(".gemini").join("antigravity-cli").join("log");
+        let models = HashMap::new();
+        let env = HashMap::new();
+        let o = DetectOptions { env: &env, home: home.clone(), models: &models };
+
+        // 1. Fresh offline token-validation failure in agy's log keeps Gemini marked signed in.
+        let io = OfflineGeminiIo {
+            log_dir: log_dir.clone(),
+            write_network_log: true,
+            stderr: "Authentication required. Run agy login.\n",
+            started_models: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(true), Some(SUBSCRIPTION)));
+
+        // 2. A stale pre-existing network log does NOT mask a genuine sign-out when no new network error is logged.
+        let io = OfflineGeminiIo {
+            log_dir: log_dir.clone(),
+            write_network_log: false,
+            stderr: "Authentication required. Run agy login.\n",
+            started_models: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(false), None));
+
+        // 3. A direct network error on stderr keeps Gemini marked signed in.
+        let io = OfflineGeminiIo {
+            log_dir: log_dir.clone(),
+            write_network_log: false,
+            stderr: "dial tcp: lookup oauth2.googleapis.com: no such host\n",
+            started_models: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(sign_in(&detect_gemini(&io, &o).await), (Some(true), Some(SUBSCRIPTION)));
+
+        // 4. `agy models` waits for the shared Gemini auth gate before running.
+        let started = Arc::new(AtomicBool::new(false));
+        let gate = gemini_auth_gate().lock_owned().await;
+        let home_clone = home.clone();
+        let started_clone = started.clone();
+        let log_dir_clone = log_dir.clone();
+        let handle = tokio::spawn(async move {
+            let env = HashMap::new();
+            let models = HashMap::new();
+            let o = DetectOptions { env: &env, home: home_clone, models: &models };
+            let io = OfflineGeminiIo {
+                log_dir: log_dir_clone,
+                write_network_log: false,
+                stderr: "dial tcp: lookup oauth2.googleapis.com: no such host\n",
+                started_models: started_clone,
+            };
+            detect_gemini(&io, &o).await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!started.load(Ordering::SeqCst), "detect_gemini should wait for gemini_auth_gate");
+        drop(gate);
+        let res = handle.await.unwrap();
+        assert!(started.load(Ordering::SeqCst));
+        assert_eq!(sign_in(&res), (Some(true), Some(SUBSCRIPTION)));
     }
 
     #[test]

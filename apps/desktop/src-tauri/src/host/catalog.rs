@@ -78,7 +78,13 @@ impl McpLauncher {
             let mut args = self.prefix_args.clone();
             args.extend(["model-catalog".into(), a.id.clone(), file]);
             let probe_env = detect::runner_env(&a.id, std::slice::from_ref(a), env);
+            let _gate = if a.id == "gemini" {
+                Some(super::runner_gemini::gemini_auth_gate().lock_owned().await)
+            } else {
+                None
+            };
             let result = spawn::exec_capture(&self.program, &args, &probe_env, Duration::from_secs(12)).await;
+            drop(_gate);
             if result.code != Some(0) {
                 let prefix = format!("[models] {}: ", a.id);
                 let detail_prefix = format!("[models] {} detail: ", a.id);
@@ -135,7 +141,13 @@ impl McpLauncher {
         let mut args = self.prefix_args.clone();
         args.extend(["subscription-quota".into(), agent.id.clone(), file]);
         let probe_env = detect::runner_env(&agent.id, std::slice::from_ref(agent), env);
+        let _gate = if agent.id == "gemini" {
+            Some(super::runner_gemini::gemini_auth_gate().lock_owned().await)
+        } else {
+            None
+        };
         let result = spawn::exec_capture(&self.program, &args, &probe_env, Duration::from_secs(18)).await;
+        drop(_gate);
         if result.code != Some(0) {
             let detail = result.stderr.trim();
             if detail.is_empty() {

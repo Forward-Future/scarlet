@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- Google no longer gets signed out when Scarlet runs several Gemini tasks at once or opens while offline.
 - Settings › Media now has All media: every file you’ve added, listed project by project, on this computer and your other computers, with its length and size and a way to show it in Finder.
 
 ## December 3, 2026

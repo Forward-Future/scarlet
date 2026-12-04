@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -8,7 +8,7 @@ import type { AgentUsage } from "@scarlet/shared";
 import { windowsAclShell } from "../private-files.js";
 import { runClaude } from "./claude.js";
 import { codexHomeDir, runCodex } from "./codex.js";
-import { reportSteps, runGemini, runGeminiWithRetry } from "./gemini.js";
+import { containsOAuthToken, preserveSignIn, reportSteps, runGemini, runGeminiWithRetry } from "./gemini.js";
 import { agyLogShowsNetworkError, captureLogSnapshot, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR } from "./geminiOffline.js";
 import { cacheMiss, stepsReport } from "./geminiTranscript.js";
 import { runAgent, runnerFor } from "./index.js";
@@ -1265,6 +1265,270 @@ describe("runGemini", { timeout: 20_000 }, () => {
     expect(cancelled.result.aborted).toBe(true);
     expect(cancelled.result.error).toBe("cancelled");
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("rescues a fallback OAuth token from the run folder without blanking or clobbering a newer sign-in", async () => {
+    expect(containsOAuthToken('{"access_token":"ya29.a","refresh_token":"1//r"}')).toBe(true);
+    expect(containsOAuthToken('{"token":{"access_token":"ya29.a","refresh_token":"1//r"},"user_tier":"ultra"}')).toBe(true);
+    expect(containsOAuthToken('{"refresh_token":"1//only-refresh"}')).toBe(true);
+    for (const empty of ["", "{}", '{"token":null}', '{"access_token":"","refresh_token":"  "}', '{"token":{"access_token":""}}', '{"user_tier":"ultra"}', "saved sign-in"]) {
+      expect(containsOAuthToken(empty)).toBe(false);
+    }
+
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-agy-rescue-"));
+    try {
+      const home = join(dir, "home");
+      const ownDir = join(dir, "task.gemini");
+      const userCliDir = join(home, ".gemini", "antigravity-cli");
+      const ownCliDir = join(ownDir, "antigravity-cli");
+      await mkdir(userCliDir, { recursive: true });
+      await mkdir(ownCliDir, { recursive: true });
+      if (process.platform !== "win32") await chmod(userCliDir, 0o755);
+      const env = { HOME: home, USERPROFILE: home };
+      const ownToken = join(ownCliDir, "antigravity-oauth-token");
+      const userToken = join(userCliDir, "antigravity-oauth-token");
+
+      // 1. Fresh fallback token is rescued to ~/.gemini with 0600, leaving existing dir mode intact.
+      const v1 = '{"access_token":"ya29.v1","refresh_token":"1//r1"}';
+      await writeFile(ownToken, v1);
+      expect(await preserveSignIn(env, ownDir, undefined)).toBe(v1);
+      expect(await readFile(userToken, "utf8")).toBe(v1);
+      if (process.platform !== "win32") {
+        expect((await stat(userToken)).mode & 0o777).toBe(0o600);
+        expect((await stat(userCliDir)).mode & 0o777).toBe(0o755);
+      }
+
+      // 2. Unchanged or blanked/purged token never wipes the user's token.
+      expect(await preserveSignIn(env, ownDir, v1)).toBeUndefined();
+      for (const blank of ["", "{}", '{"token":null}']) {
+        await writeFile(ownToken, blank);
+        expect(await preserveSignIn(env, ownDir, v1)).toBeUndefined();
+        expect(await readFile(userToken, "utf8")).toBe(v1);
+      }
+
+      // 3. A newer valid token already in ~/.gemini is never clobbered by an older run copy.
+      const v2 = '{"access_token":"ya29.v2","refresh_token":"1//r2"}';
+      const stale = '{"access_token":"ya29.stale","refresh_token":"1//stale"}';
+      await writeFile(ownToken, stale);
+      const older = new Date(Date.now() - 60_000);
+      await utimes(ownToken, older, older);
+      await writeFile(userToken, v2);
+      expect(await preserveSignIn(env, ownDir, v1)).toBeUndefined();
+      expect(await readFile(userToken, "utf8")).toBe(v2);
+
+      // 4. A fresher refreshed token written later in --gemini-dir updates ~/.gemini.
+      const v3 = '{"token":{"access_token":"ya29.v3","refresh_token":"1//r3"}}';
+      await writeFile(ownToken, v3);
+      const newer = new Date(Date.now() + 10_000);
+      await utimes(ownToken, newer, newer);
+      expect(await preserveSignIn(env, ownDir, v1)).toBe(v3);
+      expect(await readFile(userToken, "utf8")).toBe(v3);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform !== "win32")("serializes Gemini startup across concurrent runs while allowing parallel prompts and rescuing fallback tokens", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-agy-concurrent-"));
+    try {
+      const home = join(dir, "home");
+      const task1 = join(dir, "task1");
+      const task2 = join(dir, "task2");
+      await mkdir(home, { recursive: true });
+      await mkdir(task1, { recursive: true });
+      await mkdir(task2, { recursive: true });
+
+      const startupLog = join(dir, "startup.log");
+      const seenToken = join(dir, "run2-seen-token");
+      const ready1 = join(dir, "prompt1.ready");
+      const ready2 = join(dir, "prompt2.ready");
+      const rescuedJson = '{"access_token":"ya29.rescued","refresh_token":"1//rescued"}';
+      const script = join(dir, "fake-agy-concurrent");
+      await writeFile(script, `#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf 'start:%s\\n' "$TEST_RUN_ID" >> '${startupLog}'
+      if [ "$TEST_RUN_ID" = "1" ]; then
+        sleep 0.15
+        mkdir -p "$gemini_dir/antigravity-cli"
+        printf '%s' '${rescuedJson}' > "$gemini_dir/antigravity-cli/antigravity-oauth-token"
+      else
+        if [ -f "$gemini_dir/antigravity-cli/antigravity-oauth-token" ]; then
+          cp "$gemini_dir/antigravity-cli/antigravity-oauth-token" '${seenToken}'
+        fi
+        sleep 0.15
+      fi
+      printf 'end:%s\\n' "$TEST_RUN_ID" >> '${startupLog}'
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"result\\":{\\"sessionId\\":\\"s-$TEST_RUN_ID\\",\\"configOptions\\":[]}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      if [ "$TEST_RUN_ID" = "1" ]; then
+        : > '${ready1}'
+        peer='${ready2}'
+      else
+        : > '${ready2}'
+        peer='${ready1}'
+      fi
+      waited=0
+      while [ ! -f "$peer" ] && [ "$waited" -lt 60 ]; do
+        sleep 0.05
+        waited=$((waited + 1))
+      done
+      if [ ! -f "$peer" ]; then
+        echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"error\\":{\\"code\\":-32000,\\"message\\":\\"prompts did not overlap\\"}}"
+      else
+        echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
+      fi
+      ;;
+  esac
+done
+`);
+      await chmod(script, 0o755);
+
+      const mkOpts = (cwd: string, runId: string): RunAgentOptions => ({
+        agent: "gemini",
+        systemPrompt: "SYS",
+        instruction: "edit",
+        cwd,
+        mcp,
+        bin: script,
+        env: { ...process.env, HOME: home, USERPROFILE: home, TEST_RUN_ID: runId },
+        onEvent: () => {},
+      });
+      const p1 = runGemini(mkOpts(task1, "1"));
+      await new Promise((r) => setTimeout(r, 30));
+      const p2 = runGemini(mkOpts(task2, "2"));
+      const [res1, res2] = await Promise.all([p1, p2]);
+      expect(res1.ok, res1.error).toBe(true);
+      expect(res2.ok, res2.error).toBe(true);
+
+      const lines = (await readFile(startupLog, "utf8")).trim().split("\n");
+      expect(lines).toEqual(["start:1", "end:1", "start:2", "end:2"]);
+      expect(await readFile(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8")).toBe(rescuedJson);
+      expect(await readFile(seenToken, "utf8")).toBe(rescuedJson);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform !== "win32")("cancels promptly while waiting for the Gemini startup gate and rescues mid-run fallback tokens", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-agy-gate-cancel-"));
+    try {
+      const home = join(dir, "home");
+      const task1 = join(dir, "task1");
+      const task2 = join(dir, "task2");
+      await mkdir(home, { recursive: true });
+      await mkdir(task1, { recursive: true });
+      await mkdir(task2, { recursive: true });
+
+      const inStartup = join(dir, "run1.in_startup");
+      const release = join(dir, "run1.release");
+      const run2Spawned = join(dir, "run2.spawned");
+      const midRunJson = '{"access_token":"ya29.midrun","refresh_token":"1//midrun"}';
+      const script = join(dir, "fake-agy-gate-cancel");
+      await writeFile(script, `#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+if [ "$TEST_RUN_ID" = "2" ]; then
+  : > '${run2Spawned}'
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      if [ "$TEST_RUN_ID" = "1" ]; then
+        : > '${inStartup}'
+        waited=0
+        while [ ! -f '${release}' ] && [ "$waited" -lt 100 ]; do
+          sleep 0.05
+          waited=$((waited + 1))
+        done
+      fi
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"result\\":{\\"sessionId\\":\\"s-$TEST_RUN_ID\\",\\"configOptions\\":[]}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      mkdir -p "$gemini_dir/antigravity-cli"
+      printf '%s' '${midRunJson}' > "$gemini_dir/antigravity-cli/antigravity-oauth-token"
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":$id,\\"result\\":{\\"stopReason\\":\\"end_turn\\"}}"
+      ;;
+  esac
+done
+`);
+      await chmod(script, 0o755);
+
+      const p1 = runGemini({
+        agent: "gemini",
+        systemPrompt: "SYS",
+        instruction: "edit",
+        cwd: task1,
+        mcp,
+        bin: script,
+        env: { ...process.env, HOME: home, USERPROFILE: home, TEST_RUN_ID: "1" },
+        onEvent: () => {},
+      });
+
+      const waitUntil = Date.now() + 3_000;
+      while (Date.now() < waitUntil) {
+        const exists = await stat(inStartup).then(() => true, () => false);
+        if (exists) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(await stat(inStartup).then(() => true, () => false)).toBe(true);
+
+      const ac = new AbortController();
+      const p2 = runGemini({
+        agent: "gemini",
+        systemPrompt: "SYS",
+        instruction: "edit",
+        cwd: task2,
+        mcp,
+        bin: script,
+        signal: ac.signal,
+        env: { ...process.env, HOME: home, USERPROFILE: home, TEST_RUN_ID: "2" },
+        onEvent: () => {},
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await stat(run2Spawned).then(() => true, () => false)).toBe(false);
+
+      const cancelStarted = Date.now();
+      ac.abort("user-cancelled");
+      const res2 = await p2;
+      expect(res2.aborted).toBe(true);
+      expect(res2.error).toBe("cancelled");
+      expect(Date.now() - cancelStarted).toBeLessThan(1_000);
+      expect(await stat(run2Spawned).then(() => true, () => false)).toBe(false);
+
+      await writeFile(release, "");
+      const res1 = await p1;
+      expect(res1.ok, res1.error).toBe(true);
+      expect(await readFile(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8")).toBe(midRunJson);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
