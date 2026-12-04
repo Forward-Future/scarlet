@@ -189,11 +189,11 @@
 [data-workspace] .queue-bubble-text { margin: 0; }
 [data-workspace] .queue-target { flex: none; margin-right: 7px; padding: 0 6px; border: 1px solid var(--color-line); border-radius: 4px; font-size: 11.5px; line-height: inherit; color: var(--color-muted); }
 [data-workspace] .queue-text { flex: none; overflow: visible; text-overflow: clip; white-space: inherit; }
-[data-workspace] .queue-foot { display: flex; align-items: center; gap: 2px; min-height: 20px; }
+[data-workspace] .queue-foot { display: flex; max-width: 100%; align-items: center; gap: 2px; min-height: 20px; }
 /* The foot keeps a steady height for the queue controls and status label. */
 [data-workspace] .queue-next { width: auto; margin-left: 4px; color: var(--color-dim); white-space: nowrap; }
-/* What a request starts after, and why, can run longer than its foot: it wraps under itself, right-aligned. */
-[data-workspace] .queue-next.is-held { flex: 0 1 auto; min-width: 0; white-space: normal; text-align: right; line-height: 1.35; }
+/* What a request starts after keeps to its one line beside the buttons; why is on hover. */
+[data-workspace] .queue-next.is-held { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 [data-workspace] .queue-next.is-waiting,
 [data-workspace] .queue-paused { color: var(--color-warn); }
 [data-workspace] .queue-waits-go { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }

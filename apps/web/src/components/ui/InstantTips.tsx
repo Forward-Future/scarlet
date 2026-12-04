@@ -13,7 +13,7 @@ const CONTROL = 'button, [role="button"], a';
  * up, so the system's own never shows over it (a blank title also keeps an outer title from showing in its place),
  * and comes back as the note goes.
  *
- * A control is a button, a link, a version mark, or the one titled face of a button that has no title of its own (a
+ * A control is a button, a link, a version mark, a queued request's line, or the one titled face of a button that has no title of its own (a
  * menu's ⋯). The innermost title under the pointer is the one that shows, as the system does it: a part of a button
  * with a hover of its own (a row's amount) keeps the system's, and the button's note steps aside for it. Anything
  * matching `except` is left to the system too, as is everything inside a dialog, which is drawn over the note.
@@ -25,7 +25,7 @@ export function InstantTips({ within, except }: { within: string; except?: strin
   const hideRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    const named = `${within} :is(${CONTROL}, .edit-version)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
+    const named = `${within} :is(${CONTROL}, .edit-version, .queue-next)[title], ${within} :is(button, [role="button"]):not([title]) > [title]:only-child`;
     const left = (el: Element) => (except ? el.matches(except) : false) || el.closest("dialog") !== null;
     let current: Shown | undefined;
     let byKeyboard = false;
