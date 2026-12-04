@@ -81,7 +81,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: "shuttleForward", group: "playback", what: "Play forward (shuttle)", detail: "Tap for 1×, 2×, 4×", where: "Preview", scope: "workspace" },
   { id: "stepBack", group: "playback", what: "Back 1 second", detail: "1 frame with Shift", where: "Preview", scope: "workspace" },
   { id: "stepForward", group: "playback", what: "Forward 1 second", detail: "1 frame with Shift", where: "Preview", scope: "workspace" },
-  { id: "speedUp", group: "playback", what: "Faster playback", detail: "Fast speed, then +0.5× each press up to 3×", where: "Preview", scope: "workspace" },
+  { id: "speedUp", group: "playback", what: "Faster playback", detail: "From pause, plays at 1×; then fast speed, +0.5× each press up to 3×", where: "Preview", scope: "workspace" },
   { id: "speedDown", group: "playback", what: "Slower playback", detail: "3× down to 0.5×", where: "Preview", scope: "workspace" },
 
   // While typing in chat

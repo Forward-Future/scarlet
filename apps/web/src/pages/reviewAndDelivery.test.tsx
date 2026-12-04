@@ -1130,6 +1130,8 @@ it("keeps plain L and Shift+L for playback speed with a to-do card open: the car
     <ReviewActions lead={<button type="button" data-key="A" onClick={add}>Add</button>} revise={revise} />
   </MemoryRouter>);
 
+  // From pause L plays at 1×; while playing it speeds up.
+  vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
   await pressKey("l");
   const faster = usePlayerStore.getState().rate;
   expect(faster).toBeGreaterThan(1);

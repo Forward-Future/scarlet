@@ -36,6 +36,13 @@ export function toggleFastPlaybackRate() {
   if (next !== rate) player.setRate(next);
 }
 
+/** L from pause plays at 1×, whatever speed was left set. While playing, it speeds up as `toggleFastPlaybackRate`. */
+export function playOrSpeedUp() {
+  if (player.isPlaying()) return toggleFastPlaybackRate();
+  if (usePlayerStore.getState().rate !== 1) player.setRate(1);
+  player.play();
+}
+
 export function PlaybackSpeed({ playable }: { playable: boolean }) {
   const rate = usePlayerStore(s => s.rate);
   const shuttleRate = usePlayerStore(s => s.shuttleRate);

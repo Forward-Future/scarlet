@@ -225,6 +225,8 @@ it("loads full steps only for live requests and upgrades a queued request when w
 
 it("opens the speed popover, lets the editor pick a custom L shortcut speed (default 1.5×), and reaches it in one keypress", async () => {
   await show();
+  // L speeds up playing video. From pause it plays at 1× instead, which the next test covers.
+  vi.spyOn(container.querySelector<HTMLVideoElement>(".watch-monitor video")!, "paused", "get").mockReturnValue(false);
   const trigger = container.querySelector<HTMLButtonElement>('.monitor-controls button[title="Playback speed"]')!;
   const panel = () => container.querySelector<HTMLElement>('[role="group"][aria-label="Playback speed"]');
   const shortcutPicker = () => panel()!.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Speed-up shortcut speed"]')!;
@@ -383,18 +385,31 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   // Pausing via N while playing at 2× also resets to 1× and leaves L shortcut at 2×.
   await key(slider, { key: "n" });
   expect([paused, usePlayerStore.getState().rate, usePlayerStore.getState().speedUpRate]).toEqual([true, 1, 2]);
+  // From pause, L plays at 1×; the next L jumps to the chosen 2×.
   await act(async () => slider.focus());
   await key(slider, { key: "l" });
-  expect(usePlayerStore.getState().rate).toBe(2);
+  expect([paused, usePlayerStore.getState().rate, video.playbackRate]).toEqual([false, 1, 1]);
+  await key(slider, { key: "l" });
+  expect([paused, usePlayerStore.getState().rate, video.playbackRate]).toEqual([false, 2, 2]);
 
-  // Pausing from a slower speed (0.5×) resets to 1× and L still jumps to the chosen 2×.
+  // Pausing from a slower speed (0.5×) resets to 1× and L plays at 1×, then jumps to the chosen 2×.
+  await key(slider, { key: " " });
   await act(async () => player.setRate(0.5));
   await key(slider, { key: " " });
   expect([paused, usePlayerStore.getState().rate]).toEqual([false, 0.5]);
   await key(slider, { key: " " });
   expect([paused, usePlayerStore.getState().rate]).toEqual([true, 1]);
   await key(slider, { key: "l" });
+  expect([paused, usePlayerStore.getState().rate]).toEqual([false, 1]);
+  await key(slider, { key: "l" });
   expect(usePlayerStore.getState().rate).toBe(2);
+
+  // A speed picked while paused (one no pause reset) still gives way to 1× when L starts playback.
+  await key(slider, { key: " " });
+  await act(async () => player.setRate(2.5));
+  expect(paused).toBe(true);
+  await key(slider, { key: "l" });
+  expect([paused, usePlayerStore.getState().rate, video.playbackRate, trigger.textContent]).toEqual([false, 1, 1, "1×"]);
 });
 
 it("turns the play button while the picture loads, in place of its icon, with nothing drawn under it", async () => {
