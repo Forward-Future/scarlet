@@ -218,7 +218,7 @@ function WorkingStages({ stages, words, controls }: { stages: readonly ProgressS
   const [expanded, setExpanded] = useState(false);
   const earlier = stages.length - VISIBLE_STAGES;
   const current = stages.at(-1)!;
-  const live = stageActivity(current, words);
+  const live = stageActivity(current, words) ?? current.stageResult;
   return <div className="request-stages">
     {earlier > 0 && <button className="simple-link" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? "Hide earlier stages" : `${earlier} earlier stage${earlier === 1 ? "" : "s"}`}
@@ -228,11 +228,10 @@ function WorkingStages({ stages, words, controls }: { stages: readonly ProgressS
         const active = item === current;
         return <li key={item.stage} aria-current={active ? "step" : undefined}>
           <span className="stage-mark">{active ? <StepMark state="working" /> : <><Icon name="check" size={14} /><span className="sr-only">Completed</span></>}</span>
-          <div>
-            <div className="stage-heading"><strong>{item.stage}</strong>{active && controls}</div>
-            {item.stageResult && <p>{item.stageResult}</p>}
-            {active && live && <div role="status" title={live} className="req-now-text working-text">{live}</div>}
-          </div>
+          {active ? <div>
+            <div className="stage-heading"><strong>{item.stage}</strong>{controls}</div>
+            {live && <div role="status" title={live} className="req-now-text working-text">{live}</div>}
+          </div> : <span className="completed-result" title={item.stageResult}>{item.stageResult}</span>}
         </li>;
       })}
     </ol>
