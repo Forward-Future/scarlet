@@ -11,6 +11,7 @@ import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
+import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks } from "./links.js";
 import { chassisKind } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
@@ -703,8 +704,10 @@ it("updates the editor's other computers from this one: lists what each has read
   // Restarting it from the laptop: the studio's app hears of it on its next report, once.
   const asked = (await call(laptop, "POST", "/updates/restart", {})).body.computers;
   expect(asked).toEqual([expect.objectContaining({ id: studio.links.id, ready: "1.5.0", restarting: true })]);
-  expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: "1.5.0" });
+  expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: "1.5.0", expiresAt: expect.any(Number) });
   expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: null });
+  // A fresh coordinator reads the request after this computer also restarts.
+  expect(await new AppUpdates(laptop.links).others()).toMatchObject([{ id: studio.links.id, restarting: true }]);
   // While it restarts it stays listed as restarting, and once it's back on the new version it's gone from the list.
   expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ restarting: true })]);
   await report(studio, { version: "1.5.0", release: true });
@@ -718,6 +721,28 @@ it("updates the editor's other computers from this one: lists what each has read
   await report(studio, { version: "1.5.0", ready: "1.6.0", release: true, error: "The installer couldn’t replace Scarlet." });
   expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ error: "The installer couldn’t replace Scarlet." })]);
   expect(() => studio.links.updates.ask("1.7.0")).toThrow(/no longer ready/);
+
+  studio.links.updates.ask("1.6.0");
+  const later = Date.now() + 3_600_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+  try {
+    expect(studio.links.updates.report({ version: "1.5.0", ready: "1.6.0", release: true })).toEqual({ restart: null });
+  } finally { clock.mockRestore(); }
+
+  // The target drops offline during the request and is missing from subsequent scans.
+  const request = laptop.links.request.bind(laptop.links);
+  let lost = false;
+  const transport = vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...rest) => {
+    if (path === "/app-update/restart") lost = true;
+    if (lost) throw new Error("Connection lost.");
+    return request(id, path, ...rest);
+  });
+  try {
+    const offer = { id: studio.links.id, ready: "1.6.0", release: true };
+    const result = await call(laptop, "POST", "/updates/restart", { ids: [offer.id], offers: [offer] });
+    expect(result.body.failures).toEqual([{ id: offer.id, name: "Mac Studio", error: "Connection lost." }]);
+    expect(await new AppUpdates(laptop.links).others()).toMatchObject([{ id: offer.id, error: "Connection lost." }]);
+  } finally { transport.mockRestore(); }
 }, 60000);
 
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {

@@ -169,6 +169,7 @@ export class DeviceLinks {
     const linkColumns = db.prepare("PRAGMA table_info(device_link)").all() as Array<{ name: string }>;
     if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
+    ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
     this.deviceId = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
     this.name = options.name ?? computerName();
@@ -494,7 +495,7 @@ export class DeviceLinks {
     return this.view();
   }
   private forget(node: string) {
-    this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
+    this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL WHERE node=?").run(node);
     this.health.delete(node);
     this.unreachable.delete(node);
     this.dropPeerConnections(node);
@@ -950,7 +951,7 @@ export class DeviceLinks {
     if (!row || row.removed) throw forbidden();
     const peerId = row.id;
     if (url.pathname === "/unlink" && req.method === "POST") {
-      this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
+      this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL WHERE node=?").run(node);
       this.health.delete(node);
       this.unreachable.delete(node);
       this.notifyChanged(true);

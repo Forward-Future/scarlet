@@ -18,9 +18,8 @@ export const AppUpdateReport = z.object({
   error: z.string().max(500).optional(),
 });
 export const RestartAsk = z.object({ ready: Version });
-
-/** A computer as found, with the version it runs, so a restart asked of it can tell when it came back on another. */
-type Found = { item: ComputerUpdate; version?: string };
+type Offer = Pick<ComputerUpdate, "id" | "ready" | "release">;
+type RequestRecord = { ready: string; release: boolean; at: number; error?: string };
 
 /**
  * Updating the editor's other computers from this one, as T3 Code does. Each computer's desktop app keeps its own
@@ -32,18 +31,20 @@ type Found = { item: ComputerUpdate; version?: string };
 export class AppUpdates {
   private state?: { update: AppUpdateState; at: number };
   /** A restart another computer asked for, until the desktop app hears of it. */
-  private pending?: string;
-  /** Restarts this computer asked of the others, by computer: what to, from which version, and when. */
-  private asked = new Map<string, { item: ComputerUpdate; from: string; at: number }>();
+  private pending?: { ready: string; expiresAt: number };
 
   constructor(private readonly links: DeviceLinks) {}
 
   /** The desktop app's report. The answer is a restart another computer asked for, given once. */
   report(update: AppUpdateState) {
     this.state = { update, at: Date.now() };
-    const restart = this.pending !== undefined && this.pending === update.ready ? this.pending : null;
+    const pending = this.pending;
     this.pending = undefined;
-    return { restart };
+    if (pending && pending.ready === update.ready && !update.blocked && Date.now() < pending.expiresAt) {
+      delete update.error;
+      return { restart: pending.ready, expiresAt: pending.expiresAt };
+    }
+    return { restart: null };
   }
 
   /** How this computer's update stands, while its desktop app keeps saying so. */
@@ -56,23 +57,32 @@ export class AppUpdates {
     const update = this.current();
     if (!update?.ready || update.ready !== ready) throw conflict("update_gone", "That update is no longer ready there.");
     if (update.blocked) throw conflict("update_blocked", update.blocked);
-    this.pending = ready;
+    this.pending = { ready, expiresAt: Date.now() + FRESH_MS };
+    // The previous attempt's failure no longer describes this attempt.
+    delete update.error;
     return { accepted: true };
   }
 
-  /**
-   * The editor's other computers that have an update ready, or are restarting into one asked from here. An older
-   * Scarlet that can't say, an offline computer and one that is up to date aren't listed.
-   */
-  async others(): Promise<ComputerUpdate[]> {
-    return (await this.scan()).map(found => found.item);
-  }
-
   /** Ask the other computers (these, or every one that can) to restart into what they have ready. */
-  async restart(ids?: string[]): Promise<ComputerUpdate[]> {
-    const asking = (await this.scan()).filter(({ item }) => !item.restarting && !item.blocked && (!ids || ids.includes(item.id)));
-    const failed = new Map<string, string>();
-    await Promise.all(asking.map(async ({ item, version }) => {
+  async restart(ids?: string[], offers: Offer[] = []) {
+    const found = await this.others();
+    const targets = new Set(ids ?? found.filter(item => !item.blocked).map(item => item.id));
+    const peers = this.links.peers();
+    const failures: { id: string; name: string; error: string }[] = [];
+    await Promise.all([...targets].map(async id => {
+      const item = found.find(item => item.id === id);
+      const name = peers.find(peer => peer.id === id)?.name ?? "A selected computer";
+      const offer = offers.find(offer => offer.id === id);
+      if (item?.restarting) return;
+      const fail = (error: string) => {
+        failures.push({ id, name, error });
+        const previous = offer ?? item;
+        if (previous) this.remember(previous, error);
+      };
+      if (!item || item.blocked || (offer && offer.ready !== item.ready)) {
+        fail(item?.blocked ?? "Couldn’t confirm the selected update on that computer.");
+        return;
+      }
       try {
         const response = await this.links.request(item.id, "/app-update/restart", {
           method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ready: item.ready }),
@@ -82,37 +92,53 @@ export class AppUpdates {
           const reply = await response.json().catch(() => null) as { error?: { message?: string } } | null;
           throw new Error(reply?.error?.message || `${item.name} couldn’t start the update.`);
         }
-        const { error: _, ...asked } = item;
-        this.asked.set(item.id, { item: asked, from: version ?? "", at: Date.now() });
+        // This computer may itself restart immediately after sending the requests.
+        this.remember(item);
         this.links.ctx.log(`[devices] asked ${item.name} to restart into ${item.ready}`);
       } catch (err) {
-        failed.set(item.id, err instanceof Error && err.name !== "TimeoutError" && err.name !== "AbortError" ? err.message : `${item.name} didn’t answer.`);
+        const error = err instanceof Error && err.name !== "TimeoutError" && err.name !== "AbortError" ? err.message : "Didn’t answer.";
+        fail(error);
       }
     }));
-    return (await this.others()).map(item => failed.has(item.id) ? { ...item, error: failed.get(item.id) } : item);
+    const computers = await this.others();
+    for (const item of computers) {
+      if (targets.has(item.id) && item.error && !failures.some(failure => failure.id === item.id)) {
+        failures.push({ id: item.id, name: item.name, error: item.error });
+      }
+    }
+    return { computers, failures };
   }
 
-  private async scan(): Promise<Found[]> {
-    const found = await Promise.all(this.links.peers().map(async (peer): Promise<Found | null> => {
+  private remember(offer: Offer, error?: string) {
+    const record: RequestRecord = { ready: offer.ready, release: offer.release, at: Date.now(), error };
+    this.links.ctx.db.prepare("UPDATE device_peers SET update_request=? WHERE id=? AND removed=0").run(JSON.stringify(record), offer.id);
+  }
+
+  /** Ready updates and the outcome of restarts requested here, including across a local restart. */
+  async others(): Promise<ComputerUpdate[]> {
+    const found = await Promise.all(this.links.peers().map(async (peer): Promise<ComputerUpdate | null> => {
       const identity = { id: peer.id, name: peer.name, ...(peer.kind && { kind: peer.kind }) };
       const update = peer.online ? await this.peerUpdate(peer.id) : null;
-      const asked = this.asked.get(peer.id);
-      if (asked) {
-        // Back on another version, no longer holding that update, or saying why it didn't install: the restart asked
-        // from here is over. (A build from source keeps its version number from build to build.)
-        if ((update && (update.version !== asked.from || update.ready !== asked.item.ready)) || update?.error) this.asked.delete(peer.id);
-        else if (Date.now() - asked.at < RESTART_MS) return { item: { ...identity, ready: asked.item.ready, release: asked.item.release, restarting: true } };
-        else {
-          this.asked.delete(peer.id);
-          if (update?.ready) return { version: update.version, item: { ...identity, ready: update.ready, release: update.release,
-            error: `${peer.name} didn’t restart. Open Scarlet there to update it.` } };
+      const row = this.links.ctx.db.prepare("SELECT update_request FROM device_peers WHERE id=?").get(peer.id) as { update_request: string | null } | undefined;
+      if (row?.update_request) {
+        const asked = JSON.parse(row.update_request) as RequestRecord;
+        const previous = { ...identity, ready: asked.ready, release: asked.release };
+        if (update?.version === asked.ready) {
+          this.links.ctx.db.prepare("UPDATE device_peers SET update_request=NULL WHERE id=? AND update_request=?").run(peer.id, row.update_request);
+        } else if (!asked.error && !update?.error && Date.now() - asked.at < RESTART_MS) {
+          return { ...previous, restarting: true };
+        } else {
+          const error = update?.error ?? asked.error ?? "Couldn’t confirm the restart. Check Scarlet on that computer.";
+          if (error !== asked.error) this.remember({ ...previous, id: peer.id }, error);
+          if (!update?.ready) return { ...previous, blocked: error, error };
+          return { ...identity, ready: update.ready, release: update.release, blocked: update.blocked, error };
         }
       }
       if (!update?.ready) return null;
-      return { version: update.version, item: { ...identity, ready: update.ready, release: update.release,
-        ...(update.blocked && { blocked: update.blocked }), ...(update.error && { error: update.error }) } };
+      return { ...identity, ready: update.ready, release: update.release,
+        ...(update.blocked && { blocked: update.blocked }), ...(update.error && { error: update.error }) };
     }));
-    return found.filter((item): item is Found => item !== null);
+    return found.filter((item): item is ComputerUpdate => item !== null);
   }
 
   private async peerUpdate(id: string): Promise<AppUpdateState | null> {

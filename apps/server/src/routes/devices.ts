@@ -26,8 +26,11 @@ export function deviceRoutes(ctx:Ctx) {
   // The editor's other computers with an update ready, and restarting them into it from here (the update button).
   r.get("/updates", async c => c.json({ computers: await devices(ctx).updates.others() }));
   r.post("/updates/restart", async c => {
-    const { ids } = await jsonBody(c, z.object({ ids: z.array(DeviceId).max(64).optional() }));
-    return c.json({ computers: await devices(ctx).updates.restart(ids) });
+    const { ids, offers } = await jsonBody(c, z.object({
+      ids: z.array(DeviceId).max(64).optional(),
+      offers: z.array(z.object({ id: DeviceId, ready: z.string().min(1).max(64), release: z.boolean() })).max(64).optional(),
+    }));
+    return c.json(await devices(ctx).updates.restart(ids ?? offers?.map(offer => offer.id), offers));
   });
   r.delete("/peers/:id", async c => c.json(await devices(ctx).remove(DeviceId.parse(c.req.param("id")))));
   // Reconnect on an offline computer (or one of its projects): try it now. With no id, every computer this one knows.

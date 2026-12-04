@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { ComputerUpdate } from "@scarlet/shared";
 import { useAppUpdate } from "../../lib/appUpdate";
-import { computerNames, updateOtherComputers, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
+import { computerNames, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { desktop } from "../../lib/desktop";
 import { changesSince, parseChangelog, plainChange } from "../../lib/changelog";
 
@@ -76,34 +76,20 @@ function OtherComputersNotes({ computers }: { computers: ComputerUpdate[] }) {
  * ready joins the restart here ("Update both computers"), or has the button to itself ("Update Mac Studio") when this
  * one has nothing to install. Each installs its own update and opens again by itself.
  */
-export function UpdateButton() {
+export function UpdateButton({ fallback = null }: { fallback?: ReactNode } = {}) {
   const { ready, restarting, error, release, updating, percent, install, clearRefusal } = useAppUpdate();
   const others = useOtherComputersUpdate();
-  const [asking, setAsking] = useState(false);
-  const [refused, setRefused] = useState("");
+  const { asking, error: refused } = others;
   const hint = useId();
   const notes = [...others.blocked, ...others.ready.filter(computer => computer.error)];
-
-  async function updateOthers() {
-    setAsking(true);
-    setRefused("");
-    try {
-      const failed = await updateOtherComputers(others.ready.map(computer => computer.id));
-      if (failed.length) setRefused(failed.map(computer => `${computer.name}: ${computer.error}`).join(" "));
-    } catch (err) {
-      setRefused(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAsking(false);
-    }
-  }
-  const leave = () => { clearRefusal(); setRefused(""); };
+  const leave = () => { clearRefusal(); others.clearError(); };
 
   if (restarting || (ready && !updating)) {
     const along = others.ready;
     const shown = error || refused;
     return <aside className="update-control update-corner" aria-label="Scarlet update" onPointerLeave={leave} onBlur={leave}>
       <button type="button" className="update-button" disabled={restarting || asking}
-        onClick={async () => { if (along.length) await updateOthers(); await install(); }}
+        onClick={() => install(along.length ? others.request : undefined)}
         aria-describedby={ready && !shown ? hint : undefined}>
         <span className="update-button-dot" aria-hidden="true" />
         {restarting || asking ? "Restarting…" : along.length === 1 ? "Update both computers" : along.length ? "Update all computers" : "Restart to update"}
@@ -119,7 +105,7 @@ export function UpdateButton() {
   if (others.ready.length) {
     const [first] = others.ready;
     return <aside className="update-control update-corner" aria-label="Scarlet update" onPointerLeave={leave} onBlur={leave}>
-      <button type="button" className="update-button" disabled={asking} onClick={updateOthers} aria-describedby={refused ? undefined : hint}>
+      <button type="button" className="update-button" disabled={asking} onClick={others.request} aria-describedby={refused ? undefined : hint}>
         <span className="update-button-dot" aria-hidden="true" />
         {asking ? "Updating…" : others.ready.length === 1 ? `Update ${first!.name}` : `Update ${others.ready.length} computers`}
       </button>
@@ -144,7 +130,16 @@ export function UpdateButton() {
       <span>{computerNames(others.restarting)} {others.restarting.length === 1 ? "is" : "are"} installing the update and will open again by {others.restarting.length === 1 ? "itself" : "themselves"}.</span>
     </span></span>
   </aside>;
-  if (!updating) return null;
+  if (!updating && (others.blocked.length || refused)) return <aside className="update-control update-corner" aria-label="Scarlet update">
+    {refused ? <button type="button" className="update-button" onClick={others.clearError} aria-describedby={hint}>Dismiss update message</button>
+      : <span role="status" tabIndex={0} className="update-button" aria-describedby={hint}>
+          {others.blocked.some(computer => computer.error) ? "Check update on" : "Update available on"} {computerNames(others.blocked)}
+        </span>}
+    <span id={hint} role={refused ? "alert" : "tooltip"} className={refused ? "update-button-error" : "update-hint"}><span>
+      {refused || <OtherComputersNotes computers={others.blocked} />}
+    </span></span>
+  </aside>;
+  if (!updating) return fallback;
   return <aside className="update-control update-corner" aria-label="Scarlet update">
     <span role="status" className="update-button" aria-label={`Updating Scarlet, ${percent}% ${release ? "downloaded" : "built"}`} aria-describedby={hint}>
       <svg className="update-button-ring" viewBox="0 0 14 14" aria-hidden="true">

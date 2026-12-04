@@ -6,28 +6,28 @@ import { deviceCall, devicesAvailable } from "./linkedDevices";
 const POLL_MS = 60_000;
 const RESTARTING_POLL_MS = 4_000;
 
-let computers: ComputerUpdate[] = [];
+let state = { computers: [] as ComputerUpdate[], asking: false, error: "" };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let round = 0;
 const listeners = new Set<() => void>();
 
-function publish(next: ComputerUpdate[]) {
-  if (JSON.stringify(next) === JSON.stringify(computers)) return;
-  computers = next;
+function publish(patch: Partial<typeof state>) {
+  state = { ...state, ...patch };
   listeners.forEach(listener => listener());
 }
 
 function schedule() {
   clearTimeout(timer);
   if (!listeners.size) return;
-  timer = setTimeout(poll, computers.some(computer => computer.restarting) ? RESTARTING_POLL_MS : POLL_MS);
+  timer = setTimeout(poll, state.computers.some(computer => computer.restarting) ? RESTARTING_POLL_MS : POLL_MS);
 }
 
 async function poll() {
+  if (state.asking) return;
   const mine = ++round;
-  const next = await deviceCall<{ computers: ComputerUpdate[] }>("/updates").then(reply => reply.computers, () => computers);
+  const next = await deviceCall<{ computers: ComputerUpdate[] }>("/updates").then(reply => reply.computers, () => state.computers);
   if (mine !== round) return;
-  publish(next);
+  if (JSON.stringify(next) !== JSON.stringify(state.computers)) publish({ computers: next });
   schedule();
 }
 
@@ -51,10 +51,15 @@ function subscribe(listener: () => void) {
  * downloaded and verified there, which it installs when asked from here, closing and opening again by itself.
  */
 export function useOtherComputersUpdate() {
-  const all = useSyncExternalStore(subscribe, () => computers);
+  const { computers: all, asking, error } = useSyncExternalStore(subscribe, () => state);
+  const ready = all.filter(computer => !computer.restarting && !computer.blocked);
   return {
     /** Ready, and can restart into it when asked from here. */
-    ready: all.filter(computer => !computer.restarting && !computer.blocked),
+    ready,
+    asking,
+    error,
+    clearError: () => { if (state.error) publish({ error: "" }); },
+    request: () => updateOtherComputers(ready),
     /** Asked from here, and not back on the new version yet. */
     restarting: all.filter(computer => computer.restarting),
     /** Ready, but only someone at that computer can install it. */
@@ -62,13 +67,31 @@ export function useOtherComputersUpdate() {
   };
 }
 
-/** Ask these computers (or every one that can) to restart into their update. Says which couldn't. */
-export async function updateOtherComputers(ids?: string[]): Promise<ComputerUpdate[]> {
+/** A failed or missing target keeps the initiating app open so the editor can see what happened. */
+async function updateOtherComputers(selected: ComputerUpdate[]): Promise<boolean> {
+  if (state.asking) return false;
   round++;
-  const next = await deviceCall<{ computers: ComputerUpdate[] }>("/updates/restart", "POST", ids ? { ids } : {}).then(reply => reply.computers);
-  publish(next);
-  schedule();
-  return next.filter(computer => computer.error && !computer.restarting);
+  clearTimeout(timer);
+  publish({ asking: true, error: "" });
+  try {
+    const offers = selected.map(({ id, ready, release }) => ({ id, ready, release }));
+    const result = await deviceCall<{ computers: ComputerUpdate[]; failures?: { name: string; error: string }[] }>(
+      "/updates/restart", "POST", { ids: offers.map(offer => offer.id), offers },
+    );
+    // Older engines only return the list. A selected computer disappearing from it is unconfirmed.
+    const failures = result.failures ?? selected.flatMap(computer => {
+      const updated = result.computers.find(item => item.id === computer.id);
+      return updated?.restarting ? [] : [{ name: computer.name, error: updated?.error ?? updated?.blocked ?? "Couldn’t confirm the restart." }];
+    });
+    publish({ computers: result.computers, error: failures.map(item => `${item.name}: ${item.error}`).join(" ") });
+    return failures.length === 0;
+  } catch (error) {
+    publish({ error: error instanceof Error ? error.message : String(error) });
+    return false;
+  } finally {
+    publish({ asking: false });
+    schedule();
+  }
 }
 
 /** "Mac Studio", "Mac Studio and MacBook Pro", "Mac Studio, iMac and MacBook Pro". */
