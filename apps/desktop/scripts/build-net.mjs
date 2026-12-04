@@ -106,10 +106,11 @@ async function main() {
   const out = join(bin, `scarlet-net-${triple}${ext}`);
   const receiptFile = join(bin, `.scarlet-net-${triple}.receipt`);
   const noticeFile = join(bin, "scarlet-net-notices.txt");
-  const receipt = sha(JSON.stringify([GO, readFileSync(fileURLToPath(import.meta.url), "utf8"),
+  const recipe = sha(JSON.stringify([triple, GO, readFileSync(fileURLToPath(import.meta.url), "utf8"),
     ...sources(source).map(file => [file.slice(source.length), sha(readFileSync(file))])]));
+  const receipt = () => [recipe, sha(readFileSync(out)), sha(readFileSync(noticeFile))].join(" ");
   if (existsSync(out) && statSync(out).size > 0 && existsSync(noticeFile) && existsSync(receiptFile) &&
-      readFileSync(receiptFile, "utf8").trim() === receipt) {
+      readFileSync(receiptFile, "utf8").trim() === receipt()) {
     console.log(`[net] scarlet-net for ${triple} is up to date`);
     return;
   }
@@ -125,7 +126,7 @@ async function main() {
   chmodSync(partial, 0o755);
   renameSync(partial, out);
   writeFileSync(noticeFile, notices(go, env));
-  writeFileSync(receiptFile, receipt + "\n");
+  writeFileSync(receiptFile, receipt() + "\n");
   console.log(`[net] wrote ${out} (${(statSync(out).size / 1e6).toFixed(1)} MB)`);
 }
 

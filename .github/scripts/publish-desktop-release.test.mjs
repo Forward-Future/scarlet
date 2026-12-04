@@ -37,7 +37,10 @@ async function fixture(t) {
       return state.ref ? reply({ object: state.ref }) : new Response(null, { status: 404 });
     }
     if (method === "GET" && route === "/git/tags/" + otherSha) return reply({ object: { sha, type: "commit" } });
-    if (method === "GET" && route === "/releases") return reply(state.release ? [state.release] : []);
+    if (method === "GET" && route === "/releases") {
+      const start = (Number(endpoint.searchParams.get("page")) - 1) * 100;
+      return reply([...(state.release ? [state.release] : []), ...(state.others ?? [])].slice(start, start + 100));
+    }
     if (method === "POST" && route === "/git/refs") {
       assert.deepEqual(JSON.parse(body), { ref: "refs/tags/" + tag, sha });
       if (state.rejectTag) return new Response("temporarily unavailable", { status: 503 });
@@ -73,7 +76,7 @@ async function fixture(t) {
       return new Response(null, { status: 204 });
     }
     if (method === "PATCH" && route === "/releases/17") {
-      assert.deepEqual(JSON.parse(body), { draft: false, make_latest: "legacy" });
+      state.publication = JSON.parse(body);
       assert.deepEqual(state.assets.map(file => file.name).sort(), expected.slice().sort());
       state.release.draft = false;
       return reply(state.release);
@@ -88,6 +91,7 @@ test("publishes one verified stable release and leaves a subsequent rerun read-o
   const remote = await fixture(t);
   assert.equal(await remote.publish(), remote.draft.html_url);
   assert.equal(remote.release.draft, false);
+  assert.deepEqual(remote.publication, { draft: false, make_latest: "true" });
   assert.equal(remote.writes.filter(write => write === "POST /releases/17/assets").length, 8);
   assert.doesNotMatch(remote.release.body, /are unsigned|ad hoc signed/);
   assert.match(remote.release.body, /DEB for Ubuntu 24\.04/);
@@ -95,6 +99,22 @@ test("publishes one verified stable release and leaves a subsequent rerun read-o
   remote.writes.length = 0;
   await remote.publish();
   assert.deepEqual(remote.writes, []);
+});
+
+test("an older build finishing second publishes its downloads without rolling back Latest", async t => {
+  const remote = await fixture(t);
+  remote.others = [...Array.from({ length: 100 }, (_, i) => ({ tag_name: "archive-" + i })), { tag_name: "v0.1.100" }];
+  await remote.publish();
+  assert.deepEqual(remote.publication, { draft: false, make_latest: "false" });
+  assert.equal(remote.assets.length, stableAssets.length);
+});
+
+test("drafts, previews and numerically older releases do not block a new stable update", async t => {
+  const remote = await fixture(t);
+  remote.others = [{ tag_name: "v0.1.9" }, { tag_name: "v0.2.0", draft: true },
+    { tag_name: "v1.0.0", prerelease: true }, { tag_name: "v1.0.0-early-access.1" }];
+  await remote.publish();
+  assert.deepEqual(remote.publication, { draft: false, make_latest: "true" });
 });
 
 test("the updater-signed release discloses OS signing and includes the same verified update feed", async t => {

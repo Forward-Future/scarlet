@@ -91,8 +91,18 @@ jobs:
         run: pnpm -r build
 
       - name: Test
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: pnpm -r test
+
+      # Each package starts its own pool of test workers. Running the renderer alongside the engine
+      # and video renders can starve Swift's first WebKit compile and time out workspace interactions.
+      - name: Test the Mac interface
+        if: runner.os == 'macOS'
+        run: pnpm --filter @scarlet/web test
+
+      - name: Test the remaining Mac packages
+        if: runner.os == 'macOS'
+        run: pnpm -r --filter '!@scarlet/web' test
 
       - name: Test the evals' scoring
         if: runner.os == 'Linux'

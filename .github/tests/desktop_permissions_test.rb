@@ -9,7 +9,9 @@ class DesktopPermissionsTest < Minitest::Test
     workflows = File.expand_path("../workflows", __dir__)
     @entry = YAML.safe_load(File.read(File.join(workflows, "desktop.yml")))
     @jobs = @entry.fetch("jobs")
-    @build = YAML.safe_load(File.read(File.join(workflows, "desktop-build.yml"))).fetch("jobs").fetch("build")
+    installers = YAML.safe_load(File.read(File.join(workflows, "desktop-build.yml")), aliases: true).fetch("jobs")
+    @build = installers.fetch("build")
+    @shell_tests = installers.fetch("shell-tests")
     @linux_workflow = YAML.safe_load(File.read(File.join(workflows, "linux-desktop.yml")))
     @linux = @linux_workflow.fetch("jobs").fetch("ubuntu")
   end
@@ -32,7 +34,36 @@ class DesktopPermissionsTest < Minitest::Test
     feed = @linux.fetch("steps").index { |step| step["name"] == "Select the public app's update feed" }
     package = @linux.fetch("steps").index { |step| step["name"] == "Build the Debian package" }
     assert_operator feed, :<, package
-    assert_includes @linux.fetch("steps")[feed].fetch("run"), "tauri.stable.conf.json"
+  end
+
+  def test_installer_jobs_reuse_the_helper_and_build_the_interface_for_the_right_channel
+    assert_equal "${{ inputs.early_access && 'early-access' || 'stable' }}", @build.dig("env", "INSTALLER_CHANNEL")
+    [[@build, "${{ matrix.triple }}"], [@linux, "${{ env.TARGET }}"]].each do |job, target|
+      steps = job.fetch("steps")
+      helper = steps.find { |step| step["uses"] == "./.github/actions/build-net" }
+      assert_equal target, helper.dig("with", "target")
+      renderer = steps.find { |step| step["run"].to_s.include?("pnpm -r build") }
+      prepare = steps.find { |step| step["run"].to_s.include?("node .github/scripts/prepare-desktop-build.mjs") }
+      assert_operator steps.index(renderer), :<, steps.index(prepare)
+      assert_operator steps.index(helper), :<, steps.index(prepare)
+      next if job == @linux
+      [renderer, prepare].each do |step|
+        assert_equal "${{ env.INSTALLER_CHANNEL }}", step.dig("env", "SCARLET_RELEASE_CHANNEL")
+      end
+    end
+  end
+
+  def test_every_installer_target_tests_its_stamped_shell_in_parallel_before_publish
+    assert_equal @build.fetch("strategy"), @shell_tests.fetch("strategy")
+    refute @shell_tests.key?("needs")
+    refute @build.key?("needs")
+    refute_includes @shell_tests.to_s, "secrets."
+    assert_includes @jobs.dig("publish", "needs"), "build"
+    stamp = @build.fetch("steps").find { |step| step["name"] == "Stamp the shared release version before building" }
+    assert_includes @shell_tests.fetch("steps"), stamp
+    assert_equal @build.dig("env", "RELEASE_VERSION"), @shell_tests.dig("env", "RELEASE_VERSION")
+    assert_equal "cargo test --locked --target ${{ matrix.triple }}", @shell_tests.fetch("steps").last.fetch("run")
+    refute_includes @build.to_s, "cargo test --target"
   end
 
   def test_prs_report_a_fast_check_independent_of_full_platform_tests
@@ -72,6 +103,9 @@ class DesktopPermissionsTest < Minitest::Test
     tests = job.fetch("steps").find { |step| step["name"] == "Rust tests" }
     assert_equal "env.RUST_TESTS == 'true'", tests.fetch("if")
     assert_includes tests.fetch("run"), "cargo test --locked"
+    mac = job.fetch("steps").select { |step| step["if"] == "runner.os == 'macOS'" }.map { |step| step["run"] }
+    assert_includes mac, "pnpm --filter @scarlet/web test"
+    assert_includes mac, "pnpm -r --filter '!@scarlet/web' test"
   end
 
   def test_release_watchdog_uses_minimal_permissions_and_targets_main_desktop
@@ -97,13 +131,15 @@ class DesktopPermissionsTest < Minitest::Test
     end
   end
 
-  def test_only_automatic_test_builds_cancel_in_progress_main_runs
-    # Pushes that publish share one queue with cancel-in-progress: false, so a newer push never cancels an in-progress
-    # release (its Linux package included), while queued intermediate commits collapse to the latest main.
+  def test_stable_builds_alternate_slots_but_share_one_publish_queue
     cancel_condition = "github.event_name == 'push' && github.run_attempt == '1' && vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed'"
-    assert_equal "${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}",
-      @entry.fetch("concurrency").fetch("group")
+    group = @entry.dig("concurrency", "group")
+    assert_includes group, "(github.event_name != 'push' || github.run_attempt != '1') && github.run_id"
+    assert_includes group, "(vars.SCARLET_STABLE_RELEASES != 'true' && vars.SCARLET_STABLE_RELEASES != 'updater-signed') && github.ref"
+    assert_equal %w[0 2 4 6 8], group.scan(/endsWith\(github.run_number, '(\d)'\)/).flatten
+    assert_includes group, "&& 'even' || 'odd'"
     assert_equal "${{ #{cancel_condition} }}", @entry.fetch("concurrency").fetch("cancel-in-progress")
+    assert_equal({"group" => "publish-desktop-stable", "queue" => "max"}, @jobs.dig("publish", "concurrency"))
     # The Linux package runs inside Desktop's group. A group of its own named after the calling workflow would wait on
     # the run that called it.
     refute @linux_workflow.key?("concurrency")

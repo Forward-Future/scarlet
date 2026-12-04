@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -10,10 +10,12 @@ import { ScarletClient } from "@scarlet/shared";
 import { emptyTimeline, makeMediaClip, type CutReview } from "@scarlet/timeline";
 import { createScarletMcpServer } from "./server.js";
 import { makeState, startMockServer, type MockServer } from "./mock-server.js";
+import { ReviewInspections } from "./review-prep.js";
 
 let mock: MockServer;
 let editor: Client;
 const sessions: Client[] = [];
+const preparations = vi.spyOn(ReviewInspections.prototype, "prepare");
 
 const original = emptyTimeline("prj_test");
 original.version = "v1";
@@ -66,8 +68,18 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  for (const session of sessions) await session.close();
+  preparations.mockRestore();
   await mock.close();
+});
+
+afterEach(async () => {
+  // Closing stops new lookahead, but inspections already started still use the mock server,
+  // the shared sheet log and the test's audio folder. Let all of them finish before cleanup.
+  for (const session of sessions.splice(0)) await session.close();
+  await Promise.allSettled(preparations.mock.results.map(result => result.value));
+  const unfinishedOrFailed = preparations.mock.settledResults.filter(result => result.type !== "fulfilled");
+  preparations.mockClear();
+  expect(unfinishedOrFailed).toEqual([]);
 });
 
 /** Each test reviews the pass in its own agent session. */
@@ -170,37 +182,34 @@ it("pages multi-cut dialogue_review_inspect under caps.resultChars and keeps def
   expect(sheets.slice(sheetsBefore).filter(s => s.from >= deferredStart - 3 && s.to <= removed[deferredIdx]!.end + 3)).toEqual([]);
 });
 
-it("writes original and rendered-join WAV files by default for audioFiles models, and honors includeAudio: false", async () => {
+it("writes original and rendered-join WAV files by default for audioFiles models, and honors includeAudio: false", async ({ onTestFinished }) => {
   const workDir = mkdtempSync(join(tmpdir(), "scarlet-review-audio-"));
-  try {
-    const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
-      projectId: "prj_test", taskId: "review-task", taskStartedAt: "2026-04-01T12:00:00.000Z", agent: "gemini",
-      capabilities: { images: true, audio: false, audioFiles: true, files: true, plan: false },
-      workDir,
-      author: { type: "agent", id: "gemini", name: "gemini" },
-    });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
-    const gemini = new Client({ name: "test-gemini-audio", version: "0" });
-    await gemini.connect(b);
-    sessions.push(gemini);
+  onTestFinished(() => rmSync(workDir, { recursive: true, force: true }));
+  const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
+    projectId: "prj_test", taskId: "review-task", taskStartedAt: "2026-04-01T12:00:00.000Z", agent: "gemini",
+    capabilities: { images: true, audio: false, audioFiles: true, files: true, plan: false },
+    workDir,
+    author: { type: "agent", id: "gemini", name: "gemini" },
+  });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  const gemini = new Client({ name: "test-gemini-audio", version: "0" });
+  await gemini.connect(b);
+  sessions.push(gemini);
 
-    // Omitting includeAudio still writes original and rendered-join WAV files for audioFiles harnesses.
-    const res = await gemini.callTool({ name: "dialogue_review_inspect", arguments: { changeId: "pass", index: 3 } }) as CallToolResult;
-    expect(res.isError).toBeFalsy();
-    const items = texts(res);
-    const wavs = items.filter(t => typeof t.listen === "string") as Array<{ listen: string; kind?: string; label?: string; how?: string }>;
-    expect(wavs.some(w => w.kind === "original")).toBe(true);
-    expect(wavs.some(w => w.label === "After" && /rendered join/i.test(w.how ?? ""))).toBe(true);
-    for (const w of wavs) expect(existsSync(w.listen)).toBe(true);
-    expect(res.content.some(c => c.type === "audio")).toBe(false);
-    expect(items.at(-1)).toMatchObject({ complete: true });
+  // Omitting includeAudio still writes original and rendered-join WAV files for audioFiles harnesses.
+  const res = await gemini.callTool({ name: "dialogue_review_inspect", arguments: { changeId: "pass", index: 3 } }) as CallToolResult;
+  expect(res.isError).toBeFalsy();
+  const items = texts(res);
+  const wavs = items.filter(t => typeof t.listen === "string") as Array<{ listen: string; kind?: string; label?: string; how?: string }>;
+  expect(wavs.some(w => w.kind === "original")).toBe(true);
+  expect(wavs.some(w => w.label === "After" && /rendered join/i.test(w.how ?? ""))).toBe(true);
+  for (const w of wavs) expect(existsSync(w.listen)).toBe(true);
+  expect(res.content.some(c => c.type === "audio")).toBe(false);
+  expect(items.at(-1)).toMatchObject({ complete: true });
 
-    // Opting out with includeAudio: false skips WAV delivery.
-    const silent = await gemini.callTool({ name: "dialogue_review_inspect", arguments: { changeId: "pass", index: 2, includeAudio: false } }) as CallToolResult;
-    expect(silent.isError).toBeFalsy();
-    expect(texts(silent).some(t => typeof t.listen === "string")).toBe(false);
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
+  // Opting out with includeAudio: false skips WAV delivery.
+  const silent = await gemini.callTool({ name: "dialogue_review_inspect", arguments: { changeId: "pass", index: 2, includeAudio: false } }) as CallToolResult;
+  expect(silent.isError).toBeFalsy();
+  expect(texts(silent).some(t => typeof t.listen === "string")).toBe(false);
 });
