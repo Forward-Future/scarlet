@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
-import { runCapture, resolveFfmpeg } from "./exec.js";
+import { runCapture, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { loudnessReady, renderProgramAudio, resolveLoudness } from "./programAudio.js";
 import { sectionSoundKey } from "./masterSound.js";
 import { renderRange } from "./render.js";
@@ -37,6 +37,17 @@ describe("the whole mix's sound effects in the player and in the export", () => 
   async function samples(file: string): Promise<Float32Array> {
     const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-map", "0:a:0", "-f", "f32le", "-ac", "1", "-ar", String(SR), "-"]);
     return new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + stdout.byteLength));
+  }
+  async function excerptSamples(file: string, count: number) {
+    // Some decoders return the padding in the final 1024-sample AAC packet. The stream clock
+    // must still end at the exact requested sample, and every requested sample must decode.
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "a:0",
+      "-show_entries", "stream=time_base,start_pts,duration_ts", "-of", "json", file]);
+    expect(JSON.parse(stdout.toString()).streams[0]).toMatchObject({ time_base: `1/${SR}`, start_pts: 0, duration_ts: count });
+    const decoded = await samples(file);
+    expect(decoded.length).toBeGreaterThanOrEqual(count);
+    expect(decoded.length).toBeLessThan(count + 1024);
+    return decoded.subarray(0, count);
   }
   const level = (s: Float32Array, from: number, to: number) => {
     let sum = 0;
@@ -102,8 +113,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     timeline.tracks[0]!.clips = Array.from({ length: 16 }, (_, i) =>
       makeMediaClip("tone", 0, 0.1, 10 + i, { volume: 0.000001 }));
     const full = await samples(await renderProgramAudio(project, timeline, cache, { mediaRoot: dir }));
-    const part = await samples(await renderProgramAudio(project, timeline, cache, options));
-    expect(part.length).toBe(2 * SR);
+    const part = await excerptSamples(await renderProgramAudio(project, timeline, cache, options), 2 * SR);
     for (const offset of [0, SR / 2, SR, 2 * SR - SR / 50]) {
       const at = 10 * SR + offset;
       const expected = level(reference, at, at + SR / 50);
@@ -122,8 +132,7 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const full = await samples(await renderProgramAudio(project, timeline, cache, { mediaRoot: dir }));
     const file = path.join(dir, "direct.mp4");
     await renderRange(project, timeline, { start: 3, end: 5 }, file, { mediaRoot: dir, hwaccel: "none" });
-    const part = await samples(file);
-    expect(part.length).toBe(2 * SR);
+    const part = await excerptSamples(file, 2 * SR);
     expect(level(part, SR / 10, SR / 5)).toBeCloseTo(level(full, 3.1 * SR, 3.2 * SR), 0);
   });
 
