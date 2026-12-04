@@ -377,7 +377,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   // otherwise the stretch shown ("12 s", "2:30").
   const zoomPercent = span ? Math.round(total / span * 100) : 100;
   const fitted = !total || !span || span >= total - 1e-6;
-  const zoomShown = fitted ? "Fit" : lengthLabel(span);
+  const zoomShown = fitted ? __t("Fit") : lengthLabel(span);
   const zoomSays = fitted
     ? "Showing the whole video"
     : zoomFitLabel

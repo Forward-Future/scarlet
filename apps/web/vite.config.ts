@@ -1,6 +1,7 @@
 import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import i18nPlugin from "./i18n-babel.cjs";
 
 import { spawnSync } from "node:child_process";
 import desktopConfig from "../desktop/src-tauri/tauri.conf.json";
@@ -19,7 +20,7 @@ export default defineConfig(({ command, mode }) => ({
     __SCARLET_RELEASE_CHANNEL__: JSON.stringify(releaseChannel || null),
     __SCARLET_REVISION__: JSON.stringify(revision.status === 0 ? revision.stdout.trim() : ""),
   },
-  plugins: [react(), tailwindcss()],
+  plugins: [react({ babel: { plugins: [i18nPlugin] } }), tailwindcss()],
   server: {
     port: 5173,
     host: "127.0.0.1",

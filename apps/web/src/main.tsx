@@ -1,3 +1,4 @@
+import "./lib/i18n";
 import { restoreLastProject, restoreUpdatePlace } from "./lib/updatePlace";
 import { StrictMode } from "react";
 import { desktop, isDesktop } from "./lib/desktop";

@@ -26,6 +26,7 @@ import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
 import { TaskModelsSettings } from "../components/shell/TaskModelsSettings";
 import { DesktopAgents, DesktopDiagnostics, ExportLogs } from "../components/shell/DesktopSettings";
 import { FfmpegSetupCard, useFfmpegMissing } from "../components/shell/FfmpegSetup";
+import { LanguageSettings } from "../components/shell/LanguageSettings";
 import { YouTubeSettings } from "../components/shell/YouTubeSettings";
 import { EditingToolsSettings } from "../components/shell/EditingToolsSettings";
 import { useUiStore } from "../stores/ui";
@@ -305,23 +306,23 @@ type SettingsTab = { id: string; label: string; to: string };
  */
 const tabGroups: SettingsTab[][] = [
   [
-    { id: "general", label: "General", to: "/settings" },
-    { id: "accounts", label: "Accounts", to: "/settings#accounts" },
-    { id: "connections", label: "Connections", to: "/settings#connections" },
-    { id: "models", label: "Models", to: "/settings#models" },
-    { id: "media", label: "Media", to: "/settings#media" },
+    { id: "general", label: __t("General"), to: "/settings" },
+    { id: "accounts", label: __t("Accounts"), to: "/settings#accounts" },
+    { id: "connections", label: __t("Connections"), to: "/settings#connections" },
+    { id: "models", label: __t("Models"), to: "/settings#models" },
+    { id: "media", label: __t("Media"), to: "/settings#media" },
   ],
   [
-    { id: "tools", label: "Skills", to: "/settings/skills" },
-    { id: "style-guides", label: "Styles", to: "/settings/styles" },
-    { id: "learn", label: "Learn", to: "/settings/learn" },
-    { id: "kits", label: "Kits", to: "/settings/kits" },
-    { id: "shortcuts", label: "Shortcuts", to: "/settings#shortcuts" },
+    { id: "tools", label: __t("Skills"), to: "/settings/skills" },
+    { id: "style-guides", label: __t("Styles"), to: "/settings/styles" },
+    { id: "learn", label: __t("Learn"), to: "/settings/learn" },
+    { id: "kits", label: __t("Kits"), to: "/settings/kits" },
+    { id: "shortcuts", label: __t("Shortcuts"), to: "/settings#shortcuts" },
   ],
   [
-    { id: "usage", label: "Usage", to: "/settings#usage" },
-    { id: "advanced", label: "Advanced", to: "/settings#advanced" },
-    { id: "about", label: "About", to: "/settings#about" },
+    { id: "usage", label: __t("Usage"), to: "/settings#usage" },
+    { id: "advanced", label: __t("Advanced"), to: "/settings#advanced" },
+    { id: "about", label: __t("About"), to: "/settings#about" },
   ],
 ];
 const tabs = tabGroups.flat();
@@ -341,7 +342,7 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const kits = useMatch("/settings/kits");
   // A section with something for the editor to do carries the amber dot, as the menus do.
-  const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined };
+  const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? __t("FFmpeg isn’t installed") : undefined };
   // Where this computer can't be linked to others, Connections would be an empty page, so it isn't listed.
   const { view: devices } = useDeviceList();
   const canLink = devicesAvailable && devices?.state !== "unavailable";
@@ -357,7 +358,7 @@ export function SettingsPage() {
   const asked = skills ? "tools" : styleGuides ? "style-guides" : learn ? "learn" : kits ? "kits" : tabs.find(t => t.to === `/settings${hash}`)?.id ?? cardTabs[hash];
   const current = tabs.find(t => t.id === asked && listed(t)) ?? tabs[0]!;
   const tab = current.id;
-  const backLabel = returnTo ? "Back to project" : "Projects";
+  const backLabel = returnTo ? __t("Back to project") : __t("Projects");
   return (
     <div className="settings-layout">
       <aside className="settings-sidebar">
@@ -395,6 +396,7 @@ export function SettingsPage() {
             </header>
             {tab === "general" && (
               <>
+                <LanguageSettings />
                 <TalkingToYouSettings />
                 <CheckInSettings />
                 <LearningSettings />

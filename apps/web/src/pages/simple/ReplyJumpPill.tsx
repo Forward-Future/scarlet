@@ -15,11 +15,11 @@ export function ReplyJumpPill({ count, time, active, onClick }: {
   if (count <= 0) return null;
   const single = count === 1 && time !== undefined;
   const timeText = single ? clockLabel(time) : undefined;
-  const label = single ? timeText! : `${count} edits`;
-  const ariaLabel = single ? `See edit at ${timeText}` : `See ${count} edits`;
+  const label = single ? timeText! : `${count} ${__t("edits")}`;
+  const ariaLabel = single ? `See edit at ${timeText}` : `See ${count} ${__t("edits")}`;
   const title = single
     ? (active ? "Replay on the timeline" : "Show on the timeline")
-    : (active ? "Next edit from this reply" : `Show ${count} edits on the timeline`);
+    : (active ? "Next edit from this reply" : `Show ${count} ${__t("edits")} on the timeline`);
   return <button
     type="button"
     className={active ? "reply-jump-pill is-active" : "reply-jump-pill"}
