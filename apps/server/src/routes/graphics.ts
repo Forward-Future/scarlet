@@ -2,7 +2,7 @@ import { parseMultipartRequest } from "@remix-run/multipart-parser/future";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
-import { capturePage, findChrome } from "@scarlet/render";
+import { capturePage, findChrome, MAX_PAGE_CAPTURE_HEIGHT, MAX_PAGE_CAPTURE_PIXELS } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { GraphicRenderRequest, SaveStyleGuideRequest } from "@scarlet/shared";
@@ -23,7 +23,12 @@ const WebCaptureRequest = z.object({
   width: z.number().int().min(320).max(3840).optional(),
   height: z.number().int().min(240).max(4000).optional(),
   fullPage: z.boolean().optional(),
+  // Pixels per CSS pixel: 4 over a 1920 × 1080 window is an 8K picture.
+  scale: z.number().min(1).max(4).optional(),
 });
+
+/** A page's picture unless the caller asks otherwise: 8K, a 1920 × 1080 window drawn at 4× (7680 × 4320). */
+const DEFAULT_CAPTURE = { width: 1920, height: 1080, scale: 4 } as const;
 
 const WebVideoRequest = z.object({
   url: z.string().trim().max(4096),
@@ -139,16 +144,25 @@ export function graphicRoutes(ctx: Ctx) {
   r.post("/projects/:id/web-captures", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const body = await jsonBody(c, WebCaptureRequest);
+    // 8K by default (the editor's choice, 2026-12-03): a 1080p desktop's layout drawn at 4×, so B-roll of a page stays
+    // sharp however far the edit zooms into it. A whole page too long for that is drawn a little less sharp to fit.
+    const width = body.width ?? DEFAULT_CAPTURE.width, height = body.height ?? DEFAULT_CAPTURE.height;
+    // A larger window asked without a scale is drawn as sharp as one picture of it allows.
+    const scale = body.scale ?? Math.max(1, Math.floor(4 * Math.min(DEFAULT_CAPTURE.scale,
+      Math.sqrt(MAX_PAGE_CAPTURE_PIXELS / (width * height)), MAX_PAGE_CAPTURE_HEIGHT / height)) / 4);
+    if (width * height * scale * scale > MAX_PAGE_CAPTURE_PIXELS || height * scale > MAX_PAGE_CAPTURE_HEIGHT) {
+      throw badRequest("capture_too_large", `A ${width} × ${height} window at scale ${scale} is too large for one picture: use a smaller window or scale.`);
+    }
     const url = await publicWebAddress(body.url);
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
-    const shot = await ctx.track(capturePage({ url, width: body.width ?? 1280, height: body.height ?? 800, fullPage: body.fullPage,
+    const shot = await ctx.track(capturePage({ url, width, height, scale, fitScale: body.scale === undefined, fullPage: body.fullPage,
       publicOnly: true, chromePath: findChrome(undefined, ctx.options.env ?? process.env), signal }), project.id).catch((error: Error) => {
       if (error.name === "AbortError") throw error;
       throw new HttpError(502, "capture_failed", error.message);
     });
     // A redirect to the machine's own network leaves nothing behind.
     await publicWebAddress(shot.url);
-    return c.json({ png: shot.png.toString("base64"), title: shot.title, url: shot.url, text: shot.text, width: shot.width, height: shot.height, headings: shot.headings });
+    return c.json({ png: shot.png.toString("base64"), title: shot.title, url: shot.url, text: shot.text, width: shot.width, height: shot.height, scale: shot.scale, headings: shot.headings });
   });
 
   // -- videos from the web ----------------------------------------------------

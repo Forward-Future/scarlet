@@ -50,8 +50,8 @@ const ImportRequest = z
   })
   .refine((b) => [b.path, b.url, b.attachmentId].filter(Boolean).length === 1, { message: "provide `path`, `url`, or `attachmentId`" });
 
-/** How large a captured page can be. A full-page capture of a long article is a few megabytes. */
-const CAPTURE_BYTES = 32 * 1024 * 1024;
+/** How large a captured page can be. A full-page capture of a long article is a few megabytes; drawn at 8K (`web_capture` scale 4) a long one can reach a hundred or more. */
+const CAPTURE_BYTES = 256 * 1024 * 1024;
 
 /** The kind of picture a capture is, from its first bytes: a PNG, JPEG or WebP, or none of them. */
 function pictureType(head: Buffer) {

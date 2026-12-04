@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Web pages Scarlet captures for B-roll are now 8K (7680 × 4320): laid out like a regular 1080p desktop but four times as sharp, so words stay crisp when the edit zooms or crops into them. A whole long page is drawn as sharp as one picture allows.
 - A message waiting its turn says what it starts after on one short line; rest the pointer on it to see why.
 - When the connection drops during an edit, Scarlet tries again by itself, and shows a Retry button if it still can’t get through. Before, the edit looked finished with nothing done.
 - A style's page is redesigned: its preview sits in a dark viewer that fills the height, as large as fits and softly lit in the style's own colours, saying what it shows; everything the style holds is listed beside it, each kind in one tidy panel with how many it has, every row leading with a same-size picture and its details on one quiet line.

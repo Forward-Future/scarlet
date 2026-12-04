@@ -228,6 +228,15 @@ describe("web_capture", () => {
     expect(body(sentTo("POST /projects/prj_1/web-captures")[0]!)).toEqual({ url: "https://example.com/post", fullPage: true });
   });
 
+  it("asks for an 8K picture with scale and says how sharp it was drawn", async () => {
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot("https://example.com/"), width: 7680, height: 4320, scale: 4 });
+    const c = await connect();
+    const out = firstJson(await call(c, "web_capture", { url: "https://example.com/", width: 1920, height: 1080, scale: 4 }));
+    expect(out).toMatchObject({ width: 7680, height: 4320, scale: 4 });
+    expect(body(sentTo("POST /projects/prj_1/web-captures")[0]!)).toEqual({ url: "https://example.com/", width: 1920, height: 1080, scale: 4 });
+    expect((await call(c, "web_capture", { url: "https://example.com/", scale: 8 })).isError).toBe(true);
+  });
+
   it("uses the path asked for, and a plain name when the address can't be read", async () => {
     routes["POST /projects/prj_1/web-captures"] = () => shot("not a url");
     const c = await connect();

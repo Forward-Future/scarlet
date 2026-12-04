@@ -119,6 +119,7 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     server = http.createServer((req, res) => {
       if (req.url === "/moved") { res.writeHead(302, { location: "/article" }); res.end(); return; }
       res.writeHead(200, { "content-type": "text/html" });
+      if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"></div></body></html>`); return; }
       res.end(`<!doctype html><html><head><title>Field notes</title></head><body style="margin:0;font:16px sans-serif">
         <h1 style="margin:0;height:100px">Opening</h1><p>Words a reader sees.</p>
         <div style="height:1500px"></div><h2 style="height:50px">Far down</h2><h3></h3></body></html>`);
@@ -137,6 +138,29 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     // The heading past the picture's foot and the empty one are left out.
     expect(capture.headings).toEqual([{ text: "Opening", box: { left: 0, top: 0, right: 1, bottom: 0.1 } }]);
   }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("draws an 8K picture of a 1080p window at scale 4, its words laid out as at 1080p", async () => {
+    const capture = await capturePage({ url: `${base}/article`, width: 1920, height: 1080, scale: 4 });
+    expect([capture.width, capture.height, capture.scale]).toEqual([7680, 4320, 4]);
+    expect([capture.png.readUInt32BE(16), capture.png.readUInt32BE(20)]).toEqual([7680, 4320]);
+    // Headings stay fractions of the picture, whatever its density.
+    expect(capture.headings[0]).toMatchObject({ text: "Opening", box: { left: 0, top: 0, right: 1 } });
+  }, process.platform === "win32" ? 180_000 : 60_000);
+
+  it("keeps a long page drawn sharp to what one picture holds, and refuses a window too large for one", async () => {
+    const capture = await capturePage({ url: `${base}/article`, width: 400, height: 300, scale: 2, fullPage: true, maxHeight: 1000 });
+    expect([capture.width, capture.height]).toEqual([800, 2000]);
+    await expect(capturePage({ url: `${base}/article`, width: 3840, height: 4000, scale: 4 })).rejects.toThrow(/too large for one picture/);
+    await expect(capturePage({ url: `${base}/article`, width: 400, height: 300, scale: 5 })).rejects.toThrow(/scale from 1 to 4/);
+  }, process.platform === "win32" ? 180_000 : 30_000);
+
+  it("draws a whole long page a little less sharp to fit it, when left to fit, and cuts it at full sharpness otherwise", async () => {
+    const fitted = await capturePage({ url: `${base}/long`, width: 1920, height: 1080, scale: 4, fitScale: true, fullPage: true });
+    // 9,000 CSS pixels at 1920 wide fit one picture at 3×, not 4×.
+    expect([fitted.scale, fitted.width, fitted.height]).toEqual([3, 5760, 27000]);
+    const cut = await capturePage({ url: `${base}/long`, width: 1920, height: 1080, scale: 4, fullPage: true });
+    expect([cut.scale, cut.width, cut.height]).toEqual([4, 7680, 5208 * 4]);
+  }, process.platform === "win32" ? 180_000 : 60_000);
 
   it("says the page, not the graphic, couldn't be opened", async () => {
     const closed = http.createServer();
