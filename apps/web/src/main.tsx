@@ -9,6 +9,7 @@ import { StartupRecovery } from "./components/shell/StartupRecovery";
 import { ReportProblemHost } from "./components/shell/ReportProblem";
 import { UpdateButton } from "./components/shell/UpdateButton";
 import { ReleaseUpdateNotice } from "./components/shell/ReleaseUpdateNotice";
+import { canRestartForUpdate } from "./lib/appUpdate";
 import { enableUpdateStatus } from "./lib/updateStatus";
 import { startTitleBar } from "./lib/titleBar";
 import { startSelectionRelease } from "./lib/selection";
@@ -45,6 +46,7 @@ async function launch() {
     if (updates) {
       restoreUpdatePlace();
       enableUpdateStatus(updates);
+      Object.assign(window, { scarletCanRestartForUpdate: canRestartForUpdate });
     }
     restoreLastProject();
     const [{ App }, { restoreAgentSelection, useUiStore }, { startRequestLog }, { restoreShortcuts }, hosts] = await Promise.all([
@@ -63,7 +65,7 @@ async function launch() {
     restoreShortcuts(shortcuts);
     startRequestLog(useUiStore);
     view.render(<StrictMode>
-      {updates ? <UpdateButton /> : __SCARLET_RELEASE_CHANNEL__ && <ReleaseUpdateNotice channel={__SCARLET_RELEASE_CHANNEL__} />}
+      <UpdateButton fallback={!updates && __SCARLET_RELEASE_CHANNEL__ && <ReleaseUpdateNotice channel={__SCARLET_RELEASE_CHANNEL__} />} />
       <App platform={platform} />
     </StrictMode>);
     // Time from the window opening to the editor's first render: a slow start shows here before any page line.

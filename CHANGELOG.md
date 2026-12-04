@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 3, 2026
 
+- Your other computers update from this one: when they have a Scarlet update ready, the update button offers to update them too, and each one restarts and opens again by itself.
 - Scarlet works on more of your requests at once: ones that change different things in the whole video, such as captions and music, now run together and keep each other’s edits.
 - Opening a cut always shows the footage it took out, even after you change the video right beside it. Before, some cuts showed only a thin line and said the footage around them had changed.
 - While a cut is open, the timeline no longer jumps away and back, or loses your zoom, each time Scarlet saves another edit or you move the cut’s edge.

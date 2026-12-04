@@ -11,6 +11,7 @@ import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
+import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks } from "./links.js";
 import { chassisKind } from "./computerKind.js";
 import { Hello, readReply } from "./transport.js";
@@ -679,6 +680,70 @@ it("stays awake while linked to another computer, unless the editor turns it off
   await studio.links.signOut();
   expect(await awake(studio)).toEqual({awake:false});
 },60000);
+
+it("updates the editor's other computers from this one: lists what each has ready and restarts them into it", async () => {
+  const { studio, laptop } = await paired();
+  const call = async (m: typeof studio, method: string, path: string, body?: unknown) => {
+    const res = await fetch(m.baseUrl + "/api/devices" + path, { method, headers: { authorization: "Bearer " + m.token, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: await res.json() as any };
+  };
+  const report = (m: typeof studio, update: object) => call(m, "PUT", "/app-update", update);
+  // A computer whose app hasn't said, or is up to date, has nothing to offer.
+  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  expect((await report(studio, { version: "1.4.0", release: true })).body).toEqual({ restart: null });
+  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  // Once it has one ready, the other computer sees it.
+  await report(studio, { version: "1.4.0", ready: "1.5.0", release: true });
+  const listed = (await call(laptop, "GET", "/updates")).body.computers;
+  expect(listed).toEqual([{ id: studio.links.id, name: "Mac Studio", kind: "mac-studio", ready: "1.5.0", release: true }]);
+  // The other computer can't speak for this one's app.
+  const forged = await fetch(laptop.baseUrl + "/api/devices/to/" + studio.links.id + "/api/devices/app-update", { method: "PUT",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" }, body: JSON.stringify({ version: "1.4.0", release: true }) });
+  expect(forged.ok).toBe(false);
+  // Restarting it from the laptop: the studio's app hears of it on its next report, once.
+  const asked = (await call(laptop, "POST", "/updates/restart", {})).body.computers;
+  expect(asked).toEqual([expect.objectContaining({ id: studio.links.id, ready: "1.5.0", restarting: true })]);
+  expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: "1.5.0", expiresAt: expect.any(Number) });
+  expect((await report(studio, { version: "1.4.0", ready: "1.5.0", release: true })).body).toEqual({ restart: null });
+  // A fresh coordinator reads the request after this computer also restarts.
+  expect(await new AppUpdates(laptop.links).others()).toMatchObject([{ id: studio.links.id, restarting: true }]);
+  // While it restarts it stays listed as restarting, and once it's back on the new version it's gone from the list.
+  expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ restarting: true })]);
+  await report(studio, { version: "1.5.0", release: true });
+  expect((await call(laptop, "GET", "/updates")).body).toEqual({ computers: [] });
+  // One that can't install by itself says why, and isn't asked.
+  await report(studio, { version: "1.5.0", ready: "1.6.0", release: true, blocked: "Ubuntu asks for your password on Mac Studio." });
+  expect((await call(laptop, "POST", "/updates/restart", { ids: [studio.links.id] })).body.computers)
+    .toEqual([expect.objectContaining({ ready: "1.6.0", blocked: "Ubuntu asks for your password on Mac Studio." })]);
+  expect((await report(studio, { version: "1.5.0", ready: "1.6.0", release: true })).body).toEqual({ restart: null });
+  // An install that failed there says so here, and a restart asked for an update that's gone is refused.
+  await report(studio, { version: "1.5.0", ready: "1.6.0", release: true, error: "The installer couldn’t replace Scarlet." });
+  expect((await call(laptop, "GET", "/updates")).body.computers).toEqual([expect.objectContaining({ error: "The installer couldn’t replace Scarlet." })]);
+  expect(() => studio.links.updates.ask("1.7.0")).toThrow(/no longer ready/);
+
+  studio.links.updates.ask("1.6.0");
+  const later = Date.now() + 3_600_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+  try {
+    expect(studio.links.updates.report({ version: "1.5.0", ready: "1.6.0", release: true })).toEqual({ restart: null });
+  } finally { clock.mockRestore(); }
+
+  // The target drops offline during the request and is missing from subsequent scans.
+  const request = laptop.links.request.bind(laptop.links);
+  let lost = false;
+  const transport = vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...rest) => {
+    if (path === "/app-update/restart") lost = true;
+    if (lost) throw new Error("Connection lost.");
+    return request(id, path, ...rest);
+  });
+  try {
+    const offer = { id: studio.links.id, ready: "1.6.0", release: true };
+    const result = await call(laptop, "POST", "/updates/restart", { ids: [offer.id], offers: [offer] });
+    expect(result.body.failures).toEqual([{ id: offer.id, name: "Mac Studio", error: "Connection lost." }]);
+    expect(await new AppUpdates(laptop.links).others()).toMatchObject([{ id: offer.id, error: "Connection lost." }]);
+  } finally { transport.mockRestore(); }
+}, 60000);
 
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
   const { studio, laptop, account } = await paired();

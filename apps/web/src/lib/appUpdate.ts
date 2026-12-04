@@ -14,14 +14,26 @@ function setRestart(next: Partial<typeof restart>) {
   watchers.forEach(watcher => watcher());
 }
 
-async function install(ready: string | null) {
+/** The native remote updater also asks the open editor before closing its window. */
+export function canRestartForUpdate() {
+  return window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+}
+
+async function install(ready: string | null, updatePeers?: () => Promise<boolean>) {
   if (!ready || restart.restarting) return;
-  if (!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))) {
+  if (!canRestartForUpdate()) {
     setRestart({ error: "Save your changes before restarting.", about: ready });
     return;
   }
   setRestart({ restarting: true, error: "" });
   try {
+    if (updatePeers) {
+      if (!await updatePeers()) {
+        setRestart({ restarting: false });
+        return;
+      }
+      if (!canRestartForUpdate()) throw new Error("Save your changes before restarting.");
+    }
     saveUpdatePlace();
     await desktop.restartForUpdate(ready);
   } catch (err) {
@@ -55,7 +67,7 @@ export function useAppUpdate() {
     release: source === "release",
     /** The build under way, when that is what to show, and how far along it is. */
     updating, percent: updating ? buildPercent(updating, now) : 0,
-    install: () => install(ready),
+    install: (updatePeers?: () => Promise<boolean>) => install(ready, updatePeers),
     /** Leaving the control puts away why the restart was refused. */
     clearRefusal: () => { if (error) setRestart({ error: "" }); },
   };

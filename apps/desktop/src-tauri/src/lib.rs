@@ -15,6 +15,7 @@ mod export;
 mod find_shortcut;
 mod updates;
 mod release_updates;
+mod remote_updates;
 mod storage;
 mod logs;
 mod quit;
@@ -281,6 +282,8 @@ pub fn run() {
             app.manage(AppState { paths: paths.clone(), config: config.clone(), engine: engine.clone(), host: host.clone(), login });
             // Stay awake for the editor's other computers while linked (Settings), as the engine says.
             app.manage(awake::StayAwake::start(engine.clone()));
+            // Restart into an update when another of the editor's computers asks (the update button there).
+            remote_updates::start(handle.clone(), engine.clone());
 
             // The native interview demo uses in-memory fixtures and has no engine jobs.
             if is_demo(&handle) {

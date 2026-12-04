@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { AppUpdateReport } from "../devices/appUpdates.js";
 import { devices, jsonRequest } from "../devices/links.js";
 import { fileUpload } from "../devices/sends.js";
 import { DeviceId } from "../devices/transport.js";
@@ -20,6 +21,17 @@ export function deviceRoutes(ctx:Ctx) {
   // Stay awake while linked (Settings): the editor's choice, and what the desktop app polls to hold off idle sleep.
   r.put("/stay-awake", async c => c.json(await devices(ctx).setStayAwake((await jsonBody(c, z.object({ on: z.boolean() }))).on)));
   r.get("/keep-awake", c => c.json({ awake: devices(ctx).keepAwake() }));
+  // This computer's desktop app says how its own update stands, and hears of a restart another computer asked for.
+  r.put("/app-update", async c => c.json(devices(ctx).updates.report(await jsonBody(c, AppUpdateReport))));
+  // The editor's other computers with an update ready, and restarting them into it from here (the update button).
+  r.get("/updates", async c => c.json({ computers: await devices(ctx).updates.others() }));
+  r.post("/updates/restart", async c => {
+    const { ids, offers } = await jsonBody(c, z.object({
+      ids: z.array(DeviceId).max(64).optional(),
+      offers: z.array(z.object({ id: DeviceId, ready: z.string().min(1).max(64), release: z.boolean() })).max(64).optional(),
+    }));
+    return c.json(await devices(ctx).updates.restart(ids ?? offers?.map(offer => offer.id), offers));
+  });
   r.delete("/peers/:id", async c => c.json(await devices(ctx).remove(DeviceId.parse(c.req.param("id")))));
   // Reconnect on an offline computer (or one of its projects): try it now. With no id, every computer this one knows.
   r.post("/reconnect", async c => {

@@ -19,6 +19,7 @@ import { FileSends } from "./sends.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
+import { AppUpdates, RestartAsk } from "./appUpdates.js";
 
 const STARTUP_GRACE_MS = 15_000;
 const KEEPALIVE_IDLE_MS = 15_000;
@@ -134,6 +135,8 @@ export class DeviceLinks {
   readonly sends: FileSends;
   readonly library: SharedLibrary;
   readonly handoffs: DeviceHandoffs;
+  /** Scarlet's own update here, and restarting the editor's other computers into theirs. */
+  readonly updates: AppUpdates;
   private readonly factory?: NetFactory;
   private readonly token = randomBytes(32).toString("hex");
   private net?: LinkNet;
@@ -166,6 +169,7 @@ export class DeviceLinks {
     const linkColumns = db.prepare("PRAGMA table_info(device_link)").all() as Array<{ name: string }>;
     if (!linkColumns.some(c => c.name === "stay_awake")) db.exec("ALTER TABLE device_link ADD COLUMN stay_awake INTEGER NOT NULL DEFAULT 1");
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
+    ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
     this.deviceId = (db.prepare("SELECT id FROM device_link").get() as { id: string }).id;
     this.name = options.name ?? computerName();
@@ -180,6 +184,7 @@ export class DeviceLinks {
     this.moves = new ProjectMoves(this);
     this.sends = new FileSends(this);
     this.library = new SharedLibrary(this);
+    this.updates = new AppUpdates(this);
     instances.set(ctx, this);
     if (this.signedIn()) void this.start().catch(e => ctx.log("[devices] " + (e as Error).message));
     ctx.shutdown.addEventListener("abort", () => this.stop(), { once: true });
@@ -490,7 +495,7 @@ export class DeviceLinks {
     return this.view();
   }
   private forget(node: string) {
-    this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
+    this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL WHERE node=?").run(node);
     this.health.delete(node);
     this.unreachable.delete(node);
     this.dropPeerConnections(node);
@@ -946,7 +951,7 @@ export class DeviceLinks {
     if (!row || row.removed) throw forbidden();
     const peerId = row.id;
     if (url.pathname === "/unlink" && req.method === "POST") {
-      this.ctx.db.prepare("UPDATE device_peers SET removed=1 WHERE node=?").run(node);
+      this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL WHERE node=?").run(node);
       this.health.delete(node);
       this.unreachable.delete(node);
       this.notifyChanged(true);
@@ -973,6 +978,11 @@ export class DeviceLinks {
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
+    // Updating this computer from another of the editor's: how its update stands, and restarting into it.
+    if (url.pathname === "/app-update" && req.method === "GET") return Response.json({ update: this.updates.current() });
+    if (url.pathname === "/app-update/restart" && req.method === "POST") {
+      return Response.json(this.updates.ask(RestartAsk.parse(await smallJson(req)).ready), { status: 202 });
+    }
     if (!workspaceRoute(url.pathname, req.method)) throw forbidden(`Do this on ${this.name}.`);
     if (/\/attachments$/.test(url.pathname) && req.method === "POST" && !req.headers.get("content-type")?.startsWith("multipart/form-data")) throw forbidden();
     url.searchParams.delete("token");

@@ -172,9 +172,9 @@ pub struct UpdateBuild {
 #[derive(serde::Serialize)]
 pub struct UpdateStatus {
     /// A verified build that installs on restart.
-    ready: Option<String>,
+    pub(crate) ready: Option<String>,
     building: Option<UpdateBuild>,
-    source: Option<Source>,
+    pub(crate) source: Option<Source>,
 }
 
 /// The updater writes this file while it builds and removes it when the build ends.
@@ -258,9 +258,16 @@ pub async fn update_changelog(app: AppHandle, revision: String) -> Result<String
 
 #[tauri::command]
 pub async fn restart_for_update(app: AppHandle, revision: String) -> Result<(), String> {
+    restart_into(app, revision, true).await
+}
+
+/// Install `revision` and restart into it. Pressed here (`ask`), work under way is named first and the editor can
+/// cancel; asked from another of the editor's computers, nobody is here to answer, and that work carries on once
+/// Scarlet reopens, as after any restart.
+pub async fn restart_into(app: AppHandle, revision: String, ask: bool) -> Result<(), String> {
     if app.try_state::<Source>().is_some_and(|source| *source == Source::Release) {
-        log::info!("restart requested via update restart ({revision})");
-        if !crate::quit::confirm_if_busy(&app, crate::quit::Leaving::Restart).await {
+        log::info!("restart requested via update restart ({revision}){}", if ask { "" } else { " from another computer" });
+        if ask && !crate::quit::confirm_if_busy(&app, crate::quit::Leaving::Restart).await {
             log::info!("restart for update {revision} postponed: the editor chose Cancel");
             return Err("Update postponed.".into());
         }
