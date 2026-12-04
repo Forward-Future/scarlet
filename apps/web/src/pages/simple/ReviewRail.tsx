@@ -450,13 +450,14 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
   };
 
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
+    const label = __t(name);
     const shown = open[key] && count > 0;
     const bump = key === "working" ? workingBump : undefined;
     const bumped = !!bump?.active;
     const showStopAll = key === "working" && shown && !!onStopWorking && display.workingTaskIds.length > 0;
     const toggle = <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
       onClick={letGo(() => onOpen(key, !open[key]))}>
-      <span>{name}</span>
+      <span>{label}</span>
       <b key={bump?.seq ?? 0} className={bumped ? "review-sec-count is-bumped" : "review-sec-count"} data-prev={bumped ? String(bump.prev) : undefined}>
         <span className="review-sec-num">{count}</span>
       </b>
@@ -470,7 +471,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
           title="Stop all edits in progress and waiting"
           onClick={letGo(() => onStopWorking!(display.workingTaskIds, false))}>Stop all</button>
       </div> : toggle}
-      <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{renderSectionList(key)}</div>
+      <div className="review-sec-body" role="group" aria-label={label} hidden={!shown}>{renderSectionList(key)}</div>
     </>;
   };
 
@@ -498,7 +499,7 @@ export function ReviewRail({ projectId, store, open, onOpen, lowSort, onLowSort,
           sepLeaving && "is-leaving",
         ].filter(Boolean).join(" ")}>
           <button type="button" className="review-tier-label review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
-            onClick={letGo(() => onOpen("low", !open.low))}><span>{optional > 0 ? `Safe edits (${optional})` : "Safe edits"}</span><Icon name="chevron" size={10} /></button>
+            onClick={letGo(() => onOpen("low", !open.low))}><span>{optional > 0 ? `${__t("Safe edits")} (${optional})` : __t("Safe edits")}</span><Icon name="chevron" size={10} /></button>
           {onDoneLow && optional > 0 && <button type="button" className="review-head-keep" title={doneLabel(optional)} aria-label={doneLabel(optional)}
             onClick={letGo(onDoneLow)}><Icon name="check" size={12} /><span>Keep {optional} safe {optional === 1 ? "edit" : "edits"}</span></button>}
         </div>}

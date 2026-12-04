@@ -259,7 +259,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   }
 
   if (!open && !iconOnly && none && !emptyCatalog && (inProject || inHeader)) {
-    const setUp = agents.length ? "Choose visible models" : "Set up a model";
+    const setUp = agents.length ? __t("Choose visible models") : __t("Set up a model");
     return inMenu
       ? <button type="button" role="menuitem" className={`${MENU_ITEM_CLASS} text-fg`} onClick={() => setSetupOpen(agents.length ? "models" : true)}>
         <EffortDial level={0} />{setUp}<span className="menu-dot" aria-hidden /></button>

@@ -30,11 +30,11 @@ export function CheckInSettings() {
         </div>
         <div className="min-w-0">
           <label className="label" htmlFor="check-in">Ask me to check</label>
-          <PreferenceSelect id="check-in" value={value} disabled={busy} options={steps} onChange={next => void choose(next)} />
+          <PreferenceSelect id="check-in" value={value} disabled={busy} options={steps.map(step => ({ ...step, label: __t(step.label) }))} onChange={next => void choose(next)} />
         </div>
       </div>
       {/* Two short sentences for every step: what Scarlet asks the editor to check, and where those cuts are meanwhile. */}
-      <p className="transcription-status text-muted">Scarlet asks you about {CHECK_IN_KINDS[value]}. The cuts are already in the video and wait in Needs review until you keep them.</p>
+      <p className="transcription-status text-muted">Scarlet asks you about {__t(CHECK_IN_KINDS[value])}. The cuts are already in the video and wait in Needs review until you keep them.</p>
       {error && <InlineError>{error}</InlineError>}
       {asItGoes.value !== null && (
         <div className="flex items-center justify-between gap-4 border-t border-line px-5 py-3.5">
