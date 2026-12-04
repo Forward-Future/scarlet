@@ -212,6 +212,34 @@ describe("graphic_render", () => {
   });
 });
 
+describe("a saved card with a slot for a picture", () => {
+  it("sends the screenshot along from the task's folder, and leaves words that look like a file name alone", async () => {
+    let form: FormData | undefined;
+    routes["POST /projects/prj_1/graphics"] = init => {
+      form = init?.body as FormData;
+      return renderResult();
+    };
+    writeFileSync(join(workDir, "source (1).png"), "PNG");
+    writeFileSync(join(workDir, "logo.png"), "LOGO");
+    const c = await connect();
+    const r = await call(c, "graphic_render", {
+      styleGuideId: "sg_ff", graphicId: "gfx_ff_rail_tweet",
+      fields: { screenshot: { path: join(workDir, "source (1).png") }, second: { path: join(workDir, "source (1).png") }, headline: "logo.png", highlight: ["0 0.1 1 0.2"] },
+    });
+    expect(r.isError).toBeFalsy();
+    expect(JSON.parse(String(form!.get("options"))).fields).toEqual({ screenshot: "picture-1/source-1-.png", second: "picture-1/source-1-.png", headline: "logo.png", highlight: ["0 0.1 1 0.2"] });
+    const files = form!.getAll("asset") as File[];
+    expect(files.map(f => f.name)).toEqual(["picture-1/source-1-.png"]);
+    expect(await files[0]!.text()).toBe("PNG");
+    form = undefined;
+    const missing = await call(c, "graphic_render", {
+      styleGuideId: "sg_ff", graphicId: "gfx_ff_rail_tweet", fields: { screenshot: { path: "absent.png" } },
+    });
+    expect(missing.isError).toBe(true);
+    expect(form).toBeUndefined();
+  });
+});
+
 describe("graphic_get", () => {
   it("returns the graphic as the engine describes it", async () => {
     routes["GET /projects/prj_1/graphics/med_gfx"] = () => ({ html: "<p>x</p>", source: "graphics/med_gfx/index.html", files: ["logo.svg"] });
@@ -245,6 +273,19 @@ describe("web_capture", () => {
     expect(out).toMatchObject({ width: 7680, height: 4320, scale: 4 });
     expect(body(sentTo("POST /projects/prj_1/web-captures")[0]!)).toEqual({ url: "https://example.com/", width: 1920, height: 1080, scale: 4 });
     expect((await call(c, "web_capture", { url: "https://example.com/", scale: 8 })).isError).toBe(true);
+  });
+
+  it("passes the chosen phrases and gives back precise line boxes without selecting a quote or a crop", async () => {
+    const locate = ["the original wording", "not here"];
+    const quotes = [{ text: locate[0], matches: [[{ left: 0.1, top: 0.12345, right: 0.6, bottom: 0.12555 }]] }, { text: locate[1], matches: [] }];
+    const url = "https://example.com/post";
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), quotes });
+    const c = await connect();
+    const out = firstJson(await call(c, "web_capture", { url, locate }));
+    expect(body(sentTo("POST /projects/prj_1/web-captures")[0]!)).toEqual({ url, locate });
+    expect(out.quotes).toEqual(quotes);
+    expect((await call(c, "web_capture", { url, locate: ["  "] })).isError).toBe(true);
+    expect((await call(c, "web_capture", { url, locate: Array(9).fill("word") })).isError).toBe(true);
   });
 
   it("uses the path asked for, and a plain name when the address can't be read", async () => {

@@ -48,7 +48,7 @@ import { clip, humanDuration, throttledPerCtx } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { actorFor, authorName, logActivity, quote } from "./activity.js";
 import { ingestMedia } from "./ingest.js";
-import { assistantSkills } from "./skills.js";
+import { taskSkills } from "./skills.js";
 import {
   adoptLinkedFiles,
   attachmentName,
@@ -1254,7 +1254,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     const task = ctx.repos.tasks.get(opts.taskId);
     if (task && (!opts.projectId || task.projectId === opts.projectId)) {
       const aside = (isAsideTask(task) && !isHandOff(task)) || task.kind === "skill_from_change";
-      const activeSkills = aside ? [] : assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), task.context.skillIds, true);
+      const activeSkills = aside ? [] : taskSkills(ctx, task);
       return resolvePromptStyleGuides(ctx, task, activeSkills);
     }
   }

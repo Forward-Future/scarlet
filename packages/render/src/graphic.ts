@@ -782,6 +782,8 @@ export async function renderGraphicStill(opts: GraphicPageOptions & { time: numb
 }
 
 export interface PageCaptureOptions {
+  /** Phrases to measure on the captured page, without changing the picture. */
+  locate?: string[];
   /** A page on the web (http or https). */
   url: string;
   /** The browser window, in CSS pixels. */
@@ -821,7 +823,82 @@ export interface PageCapture {
   scale: number;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
+  /** Each occurrence has one box per line, in fractions of the saved picture. */
+  quotes?: Array<{ text: string; matches: Array<Array<{ left: number; top: number; right: number; bottom: number }>> }>;
 }
+
+/** Work in layout coordinates. A quote can wrap or cross links and emphasis, so a paragraph's
+ * bounding box is too wide for a highlight. Reading ranges never scrolls or selects on the page. */
+const QUOTE_BOXES = String.raw`(phrases, width, height) => {
+  const range = document.createRange();
+  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const spans = [];
+  let text = "", visited = 0;
+  // Bound work even on a long, dynamically generated page.
+  for (let node; (node = walker.nextNode()) && ++visited <= 20000 && text.length < 100000;) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const display = getComputedStyle(node).display;
+      if (display !== "none" && (node.tagName === "BR" || !display.startsWith("inline"))) text += " ";
+      continue;
+    }
+    const parent = node.parentElement;
+    if (!parent || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    range.selectNodeContents(node);
+    if (!range.getClientRects().length) continue;
+    const start = text.length;
+    text += node.data.slice(0, 100000 - start);
+    spans.push({ node, start, end: text.length });
+  }
+  // A collapsed post can still lay out all its text, including the part below “Show more”.
+  const clips = new WeakMap();
+  function clipped(node, r) {
+    for (let el = node.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (!clips.has(el)) {
+        const style = getComputedStyle(el);
+        const x = style.overflowX !== "visible", y = style.overflowY !== "visible";
+        clips.set(el, x || y ? { x, y, box: el.getBoundingClientRect() } : null);
+      }
+      const c = clips.get(el);
+      if (c && ((c.x && (r.left < c.box.left - 1 || r.right > c.box.right + 1)) ||
+                (c.y && (r.top < c.box.top - 1 || r.bottom > c.box.bottom + 1)))) return true;
+    }
+    return false;
+  }
+  const fraction = n => Math.round(n * 100000) / 100000;
+  return phrases.map(phrase => {
+    const matches = [];
+    const literal = phrase.trim().split(/\s+/).map(word => word.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&")).join("\\s+");
+    if (!literal) return { text: phrase, matches };
+    let cursor = 0;
+    hits: for (const hit of text.matchAll(new RegExp(literal, "giu"))) {
+      const start = hit.index, end = start + hit[0].length;
+      while (cursor < spans.length && spans[cursor].end <= start) cursor++;
+      const lines = [];
+      for (let i = cursor; i < spans.length && spans[i].start < end; i++) {
+        const span = spans[i];
+        range.setStart(span.node, Math.max(0, start - span.start));
+        range.setEnd(span.node, Math.min(end, span.end) - span.start);
+        for (const r of range.getClientRects()) {
+          if (!r.width || !r.height) continue;
+          const left = r.left + scrollX, right = r.right + scrollX, top = r.top + scrollY, bottom = r.bottom + scrollY;
+          if (left < 0 || top < 0 || right > width || bottom > height || clipped(span.node, r)) continue hits;
+          const prev = lines.at(-1);
+          if (prev && top < prev.bottom && bottom > prev.top && left <= prev.right + 1 && right >= prev.left - 1) {
+            prev.left = Math.min(prev.left, left);
+            prev.right = Math.max(prev.right, right);
+            prev.top = Math.min(prev.top, top);
+            prev.bottom = Math.max(prev.bottom, bottom);
+          } else lines.push({ left, right, top, bottom });
+        }
+      }
+      if (!lines.length || lines.length > 24) continue;
+      matches.push(lines.map(r => ({ left: fraction(r.left / width), top: fraction(r.top / height),
+        right: fraction(r.right / width), bottom: fraction(r.bottom / height) })));
+      if (matches.length === 3) break;
+    }
+    return { text: phrase, matches };
+  });
+}`;
 
 /** What a loaded page says of itself: its title, words, height and headings, measured in its own pixels. */
 const PAGE_FACTS = String.raw`(() => {
@@ -879,6 +956,9 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The longest page that fits, in CSS pixels, at this width and scale.
       const longest = Math.floor(Math.min(MAX_PAGE_CAPTURE_PIXELS / (opts.width * used * used), MAX_PAGE_CAPTURE_HEIGHT / used));
       const height = opts.fullPage ? Math.max(opts.height, Math.min(wanted, longest)) : opts.height;
+      const quotes = opts.locate?.length
+        ? await evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`)
+        : undefined;
       const { data } = await browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!opts.fullPage,
         clip: { x: 0, y: 0, width: opts.width, height, scale: 1 } }, page.sessionId) as { data: string };
       const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
@@ -886,7 +966,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const png = Buffer.from(data, "base64");
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
-      return { png, title: facts.title, url: facts.url, text: facts.text,
+      return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
         width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used), scale: used, headings };
     });
   } finally {

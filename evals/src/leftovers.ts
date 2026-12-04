@@ -141,9 +141,9 @@ export function flagsOf(tracks: { kind?: string; clips: Clip[] }[], words: Map<s
     flags.push({ family, at: round(w.start), source: round(w.source), mediaId: w.mediaId, text, ...extra });
   const text = (from: number, to: number) => said.slice(Math.max(0, from), Math.max(0, to)).map(w => w.text.trim()).join(" ");
 
-  const tokens = said.map(w => normalizeTranscriptToken(w.text)), starts = said.map(w => w.start), ends = said.map(w => w.end);
-  const exact = new Set(findRestarts(tokens, starts, ends).map(r => r.next));
-  for (const r of findRestarts(tokens, starts, ends, { cutOffWords: true }))
+  const tokens = said.map(w => normalizeTranscriptToken(w.text)), starts = said.map(w => w.start), ends = said.map(w => w.end), raw = said.map(w => w.text);
+  const exact = new Set(findRestarts(tokens, starts, ends, { said: raw }).map(r => r.next));
+  for (const r of findRestarts(tokens, starts, ends, { cutOffWords: true, said: raw }))
     flag("restart", said[r.at]!, `${text(r.at - 4, r.at)} [${text(r.at, r.next)}] ${text(r.next, r.next + 6)}`, { cutOffOnly: !exact.has(r.next) });
 
   for (let i = 1; i < said.length; i++) {

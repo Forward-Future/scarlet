@@ -13,7 +13,7 @@ On a single-camera talking head, move between the wide framing and a tighter one
 - Where two pieces of the same shot meet at a cut, change the framing across the cut so it reads as a new angle instead of a jump. Inside a sentence, a mild step in is all the cut needs, and the framing doesn't pull back out on a later cut while the sentence carries on: come back out where the thought ends. Cuts that come close together can share the tight framing. Where the cut took out a long wait, the speaker often comes back in a different position and with less energy: give that incoming line the tighter framing, so the cut moves toward them, not away.
 - Push in on a line that deserves weight, such as a punchline, a key claim, a reveal or a strong reaction, and come back out when that thought ends.
 - Hold each framing for at least a few seconds. Punching in on every sentence turns into a rhythm the viewer notices.
-- A long stretch on the camera with no cut and no new framing plays as static. Where one runs on, change the framing now and then on a beat between sentences, even where nothing was cut, so the picture keeps some movement.
+- Where no cut falls, leave the framing alone unless a line earns the emphasis: good delivery holds a shot.
 
 ## The framing
 

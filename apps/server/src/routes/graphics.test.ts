@@ -55,10 +55,12 @@ describe("pages from the web", () => {
     }
   });
 
-  it("refuses a window too large for one picture at the scale asked, before opening Chrome", async () => {
+  it("checks window size, scale and phrases before opening Chrome", async () => {
     for (const [body, code] of [
       [{ url: "https://example.com", width: 3840, height: 4000, scale: 4 }, "capture_too_large"],
       [{ url: "https://example.com", width: 1920, height: 1080, scale: 5 }, "bad_request"],
+      [{ url: "https://example.com", locate: ["  "] }, "bad_request"],
+      [{ url: "https://example.com", locate: ["a".repeat(301)] }, "bad_request"],
     ] as const) {
       const res = await api("POST", `/projects/${project.id}/web-captures`, body);
       expect(res.status).toBe(400);

@@ -2,6 +2,9 @@
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
 
+/** Phrases the model wants to locate in a web capture. */
+export const CapturePhrases = z.array(z.string().trim().min(1).max(300)).min(1).max(8);
+
 export const GraphicFieldValue = z.union([
   z.string().max(10_000),
   z.array(z.string().max(2_000)).max(24),

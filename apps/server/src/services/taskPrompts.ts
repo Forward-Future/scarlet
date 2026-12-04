@@ -11,7 +11,7 @@ import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
 import { listenerFor, watcherFor } from "./listening.js";
-import { assistantSkills } from "./skills.js";
+import { taskSkills } from "./skills.js";
 import { listTransitionPacks } from "./transitions.js";
 import { listLuts } from "./luts.js";
 import { resolvePromptStyleGuides, styleGuideAssetPaths, styleGuideEdits, styleGuidePreviewBackdropPath } from "./styleGuides.js";
@@ -164,7 +164,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     && agentCapabilities(task.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).plan;
   const listens = isListenCheck(task) || isLearnFromVideo(task);
   const told = { ...task, instruction };
-  const activeSkills = aside ? [] : assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), c.skillIds, true);
+  const activeSkills = aside ? [] : taskSkills(ctx, task);
   const systemPrompt = buildSystemPrompt({
     project: { project, timeline: !aside && project.head ? resolveTimeline(ctx, project, "head") : null },
     task: now ? { ...told, context: { ...c, changeId: now.change.id, cutIndex: now.index } } : told,

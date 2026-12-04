@@ -5,7 +5,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
-import { assistantSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, skillHistory, updateSkill } from "../services/skills.js";
+import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, skillHistory, updateSkill } from "../services/skills.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
 import { approveLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
@@ -24,7 +24,7 @@ export function skillRoutes(ctx: Ctx) {
       const taskId = c.req.query("taskId");
       const task = taskId ? ctx.repos.tasks.get(taskId) : null;
       if (taskId && (!task || task.projectId !== projectId)) throw notFound("task in this project");
-      return c.json({ skills: assistantSkills(skills, task?.context.skillIds, view === "prompt") });
+      return c.json({ skills: task && view === "prompt" ? taskSkills(ctx, task) : assistantSkills(skills, task?.context.skillIds, view === "prompt") });
     }
     return c.json({ skills });
   });

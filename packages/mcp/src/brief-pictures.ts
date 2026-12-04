@@ -1,4 +1,4 @@
-import { applyOps, clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
+import { applyOps, clipDuration, clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { round3 } from "./analysis.js";
 import { pictureBox, type Box } from "./framing.js";
@@ -359,6 +359,9 @@ export interface MetCut { from: number; to: number; seconds: number; clips: stri
  * and the sound stays as it was. `stable` names the clips an op can reach on the engine (those already in the video and
  * those the edit names by id). A flash that can't be closed that way stays in briefPictures for the run.
  */
+/** The most a clip may be slowed to reach a cut beside it: over a few seconds, two or three frames don't show. */
+const MAX_STRETCH = 1.1;
+
 /** Try moving `moving` silent clip edges to `to`, returning the resulting timeline and ops if valid and non-overlapping. */
 function tryMoveClipEdges(
   tl: Timeline,
@@ -374,11 +377,17 @@ function tryMoveClipEdges(
     const delta = to - (side === "start" ? clip.timelineIn : clipEnd(clip));
     const sourceIn = side === "start" ? clip.sourceIn + delta * speed : clip.sourceIn;
     const sourceOut = side === "end" ? clip.sourceOut + delta * speed : clip.sourceOut;
-    // The recording has to have the footage the moved edge shows.
-    if (sourceIn < 0 || sourceOut <= sourceIn || (asset?.duration && sourceOut > asset.duration + 1e-6)) return undefined;
-    const patch = side === "start"
-      ? { timelineIn: to, sourceIn, ...(clip.keyframes?.length && { keyframes: clip.keyframes.map(k => ({ ...k, time: k.time - delta })) }) }
-      : { sourceOut };
+    if (sourceOut <= sourceIn) return undefined;
+    // The recording has to have the footage the moved edge shows. A rendered graphic is as long as it was drawn, so one
+    // placed a frame or two short of the camera's cut has nothing past its end: it plays that much slower to reach it.
+    // At 2:25 and 10:42 of one edit the camera showed for two frames between a graphic and the next take, and the editor
+    // saw two fast zooms (2026-12-03).
+    const short = sourceIn < 0 || (!!asset?.duration && sourceOut > asset.duration + 1e-6);
+    const length = clipDuration(clip), reached = length + (side === "end" ? delta : -delta);
+    if (short && (reached <= length || reached > length * MAX_STRETCH)) return undefined;
+    const keyframes = side === "start" && clip.keyframes?.length ? { keyframes: clip.keyframes.map(k => ({ ...k, time: k.time - delta })) } : {};
+    const patch = short ? { speed: speed * length / reached, ...(side === "start" && { timelineIn: to }), ...keyframes }
+      : side === "start" ? { timelineIn: to, sourceIn, ...keyframes } : { sourceOut };
     patches.push({ op: "updateClip", clipId: clip.id, patch } as TimelineOp);
   }
   if (!patches.length) return undefined;
@@ -393,10 +402,11 @@ function tryMoveClipEdges(
 export function flashesOntoCuts(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number },
   stable: (clipId: string) => boolean): { ops: TimelineOp[]; met: MetCut[] } {
   const assets = new Map(media.map(m => [m.id, m]));
-  const tracks = after.tracks.map((track, order) => ({ track, order })).filter(({ track }) => track.kind === "video" && !track.hidden);
   const ops: TimelineOp[] = [], met: MetCut[] = [];
   let tl = after;
   for (const flash of newBriefPictures(before, after, media, canvas).filter(f => !f.throughFade && f.seconds <= FLASH_SECONDS + 1e-3)) {
+    // Read as it stands: a clip with a flash at both ends has had its first end moved.
+    const tracks = tl.tracks.map((track, order) => ({ track, order })).filter(({ track }) => track.kind === "video" && !track.hidden);
     // The clip edges at each end of the flash, and whether one of them is the bottom picture's.
     const edgesAt = (t: number) => tracks.flatMap(({ track, order }) => track.clips.flatMap(clip => clip.kind !== "media" ? [] :
       ([["start", clip.timelineIn], ["end", clipEnd(clip)]] as const).filter(([, at]) => near(at, t, 0.002)).map(([side, at]) => ({ clip, side, order, at }))));

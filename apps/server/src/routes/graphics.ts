@@ -5,7 +5,7 @@ import { basename, isAbsolute } from "node:path";
 import { capturePage, findChrome, MAX_PAGE_CAPTURE_HEIGHT, MAX_PAGE_CAPTURE_PIXELS } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { GraphicRenderRequest, SaveStyleGuideRequest } from "@scarlet/shared";
+import { CapturePhrases, GraphicRenderRequest, SaveStyleGuideRequest } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
@@ -20,6 +20,7 @@ import { jsonBody, multipartError, requireProjectHeader } from "./util.js";
 
 const WebCaptureRequest = z.object({
   url: z.string().trim().max(4096),
+  locate: CapturePhrases.optional(),
   width: z.number().int().min(320).max(3840).optional(),
   height: z.number().int().min(240).max(4000).optional(),
   fullPage: z.boolean().optional(),
@@ -155,14 +156,14 @@ export function graphicRoutes(ctx: Ctx) {
     }
     const url = await publicWebAddress(body.url);
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
-    const shot = await ctx.track(capturePage({ url, width, height, scale, fitScale: body.scale === undefined, fullPage: body.fullPage,
+    const shot = await ctx.track(capturePage({ url, width, height, scale, locate: body.locate, fitScale: body.scale === undefined, fullPage: body.fullPage,
       publicOnly: true, chromePath: findChrome(undefined, ctx.options.env ?? process.env), signal }), project.id).catch((error: Error) => {
       if (error.name === "AbortError") throw error;
       throw new HttpError(502, "capture_failed", error.message);
     });
     // A redirect to the machine's own network leaves nothing behind.
     await publicWebAddress(shot.url);
-    return c.json({ png: shot.png.toString("base64"), title: shot.title, url: shot.url, text: shot.text, width: shot.width, height: shot.height, scale: shot.scale, headings: shot.headings });
+    return c.json({ ...shot, png: shot.png.toString("base64") });
   });
 
   // -- videos from the web ----------------------------------------------------

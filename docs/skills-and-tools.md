@@ -87,3 +87,7 @@ For contributors editing a guide, put its trigger in the frontmatter description
 | Harness capabilities | Available tools and results reflect the media types the harness can deliver. When images are unavailable, comparisons can still return text or supported audio. A picture review receipt records which views were delivered before a verdict can count as inspected. [Integration tests](../packages/mcp/src/tools.test.ts) · [Review and tools](../packages/mcp/src/server.ts) |
 
 At a dialogue join, `timeline_join_audit` exposes `pictureEntrance`. It matches the visible cut and audio splice by their source clocks and reports the signed time to the incoming word. Personal or project guidance can set a preferred pace. The tool also reports missing evidence, a partially trimmed word, or an onset inside a fade.
+
+A saved design can hold the real source picture. Pass `{"path":"capture.png"}` in the corresponding `graphic_render` field for a picture in the task folder. Plain text stays literal. The engine carries that file with the design. The model chooses the source, crop, emphasis and timing and checks the result over the footage.
+
+For a passage on a page, `web_capture` can take up to eight phrases in `locate`. Each entry in `quotes` lists up to three matches, each with one box per line as fractions of the screenshot. Scarlet measures page text, including words across links and line breaks. Text inside pictures needs visual inspection. The model picks the occurrence, checks the picture and times any highlight to the reading.
