@@ -111,7 +111,8 @@ export function AllMediaSettings() {
     return () => { live = false; };
   }, [revision]);
 
-  const linked = devicesAvailable && view?.state === "on" ? view.peers : [];
+  // The engine keeps known computers listed while this computer reconnects or needs a fresh sign-in.
+  const linked = devicesAvailable && view && view.state !== "off" && view.state !== "unavailable" ? view.peers : [];
   const onlineKey = linked.filter(p => peerStatus(p) === "online").map(p => p.id).sort().join(",");
   useEffect(() => {
     if (!onlineKey) return;

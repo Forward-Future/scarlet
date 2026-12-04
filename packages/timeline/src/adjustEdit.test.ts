@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adjustEdit, editAdjustBounds } from "./adjustEdit.js";
+import { adjustEdit, editAdjustBounds, editAdjustmentClipIds } from "./adjustEdit.js";
 import { clipEnd, timelineDuration } from "./time.js";
 import { splitJoinOps } from "./splitJoin.js";
 import { applyOps } from "./ops.js";
@@ -31,6 +31,16 @@ const baseTimeline = (tracks: Timeline["tracks"]): Timeline => ({
 });
 
 describe("editAdjustBounds and adjustEdit", () => {
+  it("identifies added and updated clips once for both preview and save, with no preference for other changes", () => {
+    expect(editAdjustmentClipIds({ ops: [
+      { op: "addClip", clip: { id: "caption" } }, { op: "updateClip", clipId: "background" },
+      { op: "updateClip", clipId: "caption" }, { op: "removeClip", clipId: "gone" },
+    ] })).toEqual(["caption", "background"]);
+    expect(editAdjustmentClipIds({ ops: [{ op: "addClip", clip: null }, { op: "updateClip", clipId: 7 }] })).toBeUndefined();
+    expect(editAdjustmentClipIds(undefined)).toBeUndefined();
+    expect(editAdjustmentClipIds(null)).toBeUndefined();
+  });
+
   it("adjusts a caption clip's start and end edges without crossing neighbors, and removes when pulled to zero", () => {
     const tl = baseTimeline([
       { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [mc("v_full", "m_main", 0, 20, 0)] },

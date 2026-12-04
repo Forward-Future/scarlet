@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import { Task, type Thread } from "@scarlet/shared";
-import { conversationRow } from "./Conversations";
+import { conversationRow, indexThreadsByRun } from "./Conversations";
 
 const task = Task.parse({
   id: "request", projectId: "project", kind: "edit", agent: "claude", state: "done",
@@ -13,6 +13,16 @@ function thread(...tasks: Task[]): Thread {
 }
 
 describe("conversation rows", () => {
+  it("routes resumed work to the first matching thread, including attempts still queued", () => {
+    const resumed = { ...task, id: "attempt", state: "queued" as const, resumeRootId: task.id };
+    const first = thread(resumed);
+    const second = { ...thread(task, { ...task, id: "another" }), id: "second" };
+    const byRun = indexThreadsByRun([first, second], t => t.resumeRootId ?? t.id);
+    expect(byRun.get(task.id)).toBe(first);
+    expect(byRun.get("another")).toBe(second);
+    expect(byRun.get("missing")).toBeUndefined();
+  });
+
   it("recognizes answers by the result, including a question about an edit, without duplicating edit summaries", () => {
     expect(conversationRow(thread(task))?.status).toBe("New answer");
     expect(conversationRow(thread({ ...task, context: { changeId: "cut", editIndex: 0 } }))?.status).toBe("New answer");

@@ -1,3 +1,4 @@
+import type { Change } from "./changeSchema.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
@@ -31,6 +32,19 @@ export interface AdjustEditOptions {
   kind?: string;
   /** Clip IDs touched by the change that made this edit, used to disambiguate matching clips on the timeline. */
   clipIds?: readonly string[];
+}
+
+/** Prefer the clips this change added or updated, both when showing drag bounds and when saving the move. */
+export function editAdjustmentClipIds(change: Pick<Change, "ops"> | null | undefined): string[] | undefined {
+  const ids = new Set<string>();
+  for (const op of change?.ops ?? []) {
+    if (op.op === "addClip" && op.clip && typeof op.clip === "object" && "id" in op.clip && typeof op.clip.id === "string") {
+      ids.add(op.clip.id);
+    } else if (op.op === "updateClip" && typeof op.clipId === "string") {
+      ids.add(op.clipId);
+    }
+  }
+  return ids.size ? [...ids] : undefined;
 }
 
 export interface AdjustEditResult {

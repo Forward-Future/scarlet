@@ -259,6 +259,38 @@ describe("OTIO for a hand-off", () => {
 });
 
 describe("what doesn't carry over", () => {
+  it("names the track heard in the edit in both the export summary and the saved Read me", () => {
+    const project = project30();
+    const cam = project.media[0]!;
+    cam.audioStreams = [{ index: 0 }, { index: 1 }];
+    cam.audioTrack = 1;
+    const tl = emptyTimeline(project.id);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 5, 0), makeMediaClip("cam", 6, 10, 5, { volume: 0, audioTrack: 0 })];
+    const sources = new Map([["cam", source({ audioStreams: 2 })]]);
+    const losses = handoffLosses(project, tl, sources);
+    expect(handoffLosses(project, tl)).toEqual(losses);
+    const text = handoffReadMe({ projectName: project.name, timelineFiles: { fcpxml: "Interview.fcpxml", otio: "Interview.otio" },
+      captionFiles: [], losses, warnings: [] });
+    expect(text).toContain("“cam.mov” has 2 audio tracks. Scarlet uses Track 2.");
+    // Only the probe knows the count on an older recording. The clip overrides the file's selection.
+    delete cam.audioStreams;
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 5, 0, { audioTrack: 0 })];
+    expect(handoffLosses(project, tl, sources)[0]?.what).toContain("Scarlet uses Track 1.");
+    expect(handoffLosses(project, tl)).toEqual([]);
+  });
+
+  it("asks the editor to check the tracks after import when a file is mixed or its clips use different tracks", () => {
+    const project = project30();
+    project.media[0]!.audioStreams = [{ index: 0 }, { index: 1 }];
+    const tl = emptyTimeline(project.id);
+    const reminder = [{ what: "“cam.mov” has 2 audio tracks. Check which tracks are on after import." }];
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 5, 0, { audioTrack: "all" })];
+    expect(handoffLosses(project, tl)).toEqual(reminder);
+    tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 5, 0), makeMediaClip("cam", 6, 10, 5, { audioTrack: 1 })];
+    expect(handoffLosses(project, tl)).toEqual(reminder);
+    expect(handoffLosses(project, tl, new Map([["cam", source({ audioStreams: 1 })]]))).toEqual([]);
+  });
+
   it("lists effects, rounded corners, eased moves and caption styling, in timeline order", () => {
     const project = project30();
     const tl = emptyTimeline(project.id);

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isAddRequest, isProjectEditTask, isRejectRequest, type Thread } from "@scarlet/shared";
+import { isAddRequest, isProjectEditTask, isRejectRequest, type Task, type Thread } from "@scarlet/shared";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
 import { aimOf, threadRuns } from "../../lib/requestRuns";
@@ -78,6 +78,18 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
     active, history, showHistory, select, rows, doneCount,
     finish: answer && current?.section === "you" ? () => record(current.thread.id, answer, true) : undefined,
   };
+}
+
+/** Working and the timeline both open the first thread that contains an attempt of this run. */
+export function indexThreadsByRun(threads: readonly Thread[], rootOf: (task: Task) => string) {
+  const byRun = new Map<string, Thread>();
+  for (const thread of threads) {
+    for (const task of thread.tasks) {
+      const id = rootOf(task);
+      if (!byRun.has(id)) byRun.set(id, thread);
+    }
+  }
+  return byRun;
 }
 
 export interface ConversationList {

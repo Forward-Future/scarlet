@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
-import { ConversationHistory, ConversationPanel, useConversations } from "./Conversations";
+import { ConversationHistory, ConversationPanel, indexThreadsByRun, useConversations } from "./Conversations";
 import { scrubFrameUrl } from "../../components/review/thumbs";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
@@ -243,6 +243,7 @@ export function Workspace() {
   // message answers it.
   const asking = questions[0];
   const askThread = asking && threads.find(t => t.tasks.some(x => x.id === asking.id));
+  const firstQuestionIn = (thread: Thread) => questions.find(q => thread.tasks.some(t => t.id === q.id)) ?? thread.question;
   // Opening an edit clears what the message box was aimed at, also when it is the edit already open. This asks for the
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
@@ -660,6 +661,7 @@ export function Workspace() {
   const replyThread = threads.find(t => t.id === replyTo);
   const conversation = notesMode ? undefined : conversations.active;
   const browsingHistory = unified && !notesMode && conversations.history;
+  const conversationQuestion = conversation && firstQuestionIn(conversation);
   useLayoutEffect(() => {
     if (notesMode) conversations.select(undefined);
   }, [notesMode, conversations.select]);
@@ -1111,9 +1113,7 @@ export function Workspace() {
     if (useUiStore.getState().speaking) return;
     backToEdits();
     if (dismissedAim.current?.startsWith("ask:")) dismissedAim.current = undefined;
-    const question = (questionTask && questions.find(q => q.id === questionTask.id))
-      ?? questions.find(q => thread.tasks.some(x => x.id === q.id))
-      ?? thread.question;
+    const question = (questionTask && questions.find(q => q.id === questionTask.id)) ?? firstQuestionIn(thread);
     if (pass && question?.cutConflict?.range) {
       const index = passIndex(question);
       const call = allCalls.find(a => a.index === index);
@@ -2806,7 +2806,7 @@ export function Workspace() {
       : answeringCut && passThread?.id === replyThread.id && rechecking?.state === "waiting_for_user" && rechecking.question ? rechecking
       : answeringEdit && focusThread?.id === replyThread.id && editRevisionTask ? editRevisionTask
       : pinnedQuestionTask && replyThread.id === questionSpot?.threadId ? pinnedQuestionTask
-      : questions.find(q => replyThread.tasks.some(x => x.id === q.id)) ?? replyThread.question)
+      : firstQuestionIn(replyThread))
     : undefined;
   // An answer says so too, so a message meant as a new edit isn't sent to Scarlet's question by mistake.
   const boxTag = aimedAt ? (aimed && cutName(aimed)) ?? tagOf(aimedAt) : replyThread ? activeAskedTask ? "Answer" : "Reply" : undefined;
@@ -2967,6 +2967,7 @@ export function Workspace() {
   const front = tasks.find(t => t.kind !== "transcribe" && (t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user"))
     ?? tasks.find(t => t.kind !== "transcribe" && t.state === "queued" && !!t.startedAt && !(editingPaused && isProjectEditTask(t)));
   const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
+  const threadsByRun = useMemo(() => unified ? indexThreadsByRun(threads, rootOf) : undefined, [unified, threads, rootOf]);
   // A request in the chat that Scarlet has, which has Stop. A new one waiting its turn is among the queued
   // bubbles instead.
   const editing = tasks.some(task => isProjectEditTask(task) && runIsActive(task) && !(waitingToStart(task) && rootOf(task) === task.id));
@@ -3280,8 +3281,9 @@ export function Workspace() {
   }
   // The question the message box is on now. It sits on top of the box, so its band needs no Answer; aimed elsewhere, it
   // has one.
-  const answering = activeAskedTask && (!agentContext || agentContext === "whole") ? activeAskedTask.id : undefined;
-  const firstQuestionId = (thread: Thread) => questions.find(q => thread.tasks.some(x => x.id === q.id))?.id ?? thread.question?.id;
+  const answering = conversation ? conversationQuestion?.id
+    : activeAskedTask && (!agentContext || agentContext === "whole") ? activeAskedTask.id : undefined;
+  const firstQuestionId = (thread: Thread) => firstQuestionIn(thread)?.id;
   const chatActionsNow: ChatActions = { ...actions, answering, firstQuestionId, waitsOn, queuedWord, ...(nextQueuedId && { nextQueuedId }),
     spotlightReplyId: spotlight?.replyId, openReplyEdits };
   // The turns are drawn again only when what they draw from the actions changes: a value, the pass, or what `waitsOn`
@@ -3584,7 +3586,9 @@ export function Workspace() {
       setReplyQuestion(was.replyQuestion);
       setTargetLabel(was.label);
       setQuestionSpot(was.questionSpot);
-      useUiStore.getState().setAgentContext(was.context);
+      // A conversation keeps its own saved draft. Its answer's target doesn't belong to the edit underneath.
+      if (conversation) conversations.select(conversation.id);
+      else useUiStore.getState().setAgentContext(was.context);
       useUiStore.getState().focusComposer();
     } };
   };
@@ -3603,25 +3607,25 @@ export function Workspace() {
     const item = queuedItems.find(i => i.id === id);
     // The words as they stand in the box, when it is this request's being reworded.
     const words = item?.fixed ? undefined : rewording?.id === id ? rewording.text : rewordingItem ? undefined : item?.text;
-    const boxIsEmpty = () => { const box = useUiStore.getState(); return !box.agentDraft.trim() && !box.speaking; };
-    const keep = !!words?.trim() && boxIsEmpty();
+    const { draftOwner, agentDraft, speaking, restoreQueuedDraft } = useUiStore.getState();
+    const keep = words?.trim() && !agentDraft.trim() && !speaking ? words : undefined;
     try { await queueAction(cancelTask(id, true)); } catch { return; }
-    if (!keep || !boxIsEmpty()) return;
-    const box = useUiStore.getState();
-    box.setAgentDraft(words!);
-    box.focusComposer();
+    if (keep && draftOwner) restoreQueuedDraft(draftOwner, keep);
   };
   const { effective } = useAgentAvailability();
   const resumeRunWith = resumeRunChoice(tasks, effective);
   // "Edit now instead" on a note just saved: the note comes off, and its words go to Scarlet as an edit about that moment
   // of the file. With no model to send to, they wait in the box as an edit instead.
+  const noteNeedsBox = !effective && (written || speaking || !!rewordingItem);
   const editInsteadOfNote = async ({ note, text }: { note: Note; text: string }) => {
     if (!effective) {
+      const box = useUiStore.getState();
+      if (box.agentDraft.trim() || box.speaking || rewordingItem) return;
       setNoteSaved(undefined);
       setNoteAsEdit(note);
-      useUiStore.getState().setAgentContext({ clipIds: note.clipIds, time: note.time, end: note.end, mediaId: note.mediaId, version: head ?? undefined });
-      useUiStore.getState().setAgentDraft(text);
-      useUiStore.getState().focusComposer();
+      box.setAgentContext({ clipIds: note.clipIds, time: note.time, end: note.end, mediaId: note.mediaId, version: head ?? undefined });
+      box.setAgentDraft(text);
+      box.focusComposer();
       return;
     }
     setNoteSaved({ note, text, sending: true });
@@ -3834,6 +3838,8 @@ export function Workspace() {
     <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>;
   const reviewNotice = current.reviewStatus === "loading" ? <Loading label="Loading edits…" />
     : current.reviewStatus === "error" ? reviewError(current.reviewError) : null;
+  // Resume belongs to the whole project. Keep it by the visible box when the conversation panel is closed.
+  const queueByComposer = compact || (unified && !conversation);
   const chatContent = <div ref={chat} className="simple-chat" hidden={notesMode} onScroll={e => {
     const pane = e.currentTarget;
     follow.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
@@ -3871,7 +3877,7 @@ export function Workspace() {
     {!unified && !current.reviewStatus && current.headError && reviewError(current.headError)}
     {/* With room for three columns, queued bubbles stay inside the one chat scroll flow so no pinned block
         can overlap or slice chat text. */}
-    {!compact && !notesMode && queueRows}
+    {!queueByComposer && !notesMode && queueRows}
   </div>;
   const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || browsingHistory || !!conversation}
     conversations={unified ? {
@@ -3882,7 +3888,7 @@ export function Workspace() {
         conversations.showHistory(true);
       },
       thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
-      threadForRun: run => threads.find(t => t.tasks.some(task => rootOf(task) === run)),
+      threadForRun: run => threadsByRun?.get(run),
     } : undefined}
     open={railOpen} onOpen={(section, open) => {
       if (section === "working") workingFoldedByUser.current = !open;
@@ -3901,7 +3907,7 @@ export function Workspace() {
           // Leave space for the transcript and, in the original layout, the separate edits column.
           reserve={(!notesMode && !unified ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
-            threadInput={conversation ? conversation.question ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
+            threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
@@ -3926,10 +3932,11 @@ export function Workspace() {
               {chatContent}
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
-                askedTask={conversation.question ?? null} rewording={composerProps.rewording} />}
+                targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
+                askedTask={conversationQuestion ?? null} rewording={composerProps.rewording} />}
             </ConversationPanel> : chatContent}
             {compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
-            {compact && !notesMode && queueRows}
+            {queueByComposer && !notesMode && queueRows}
             {/* The tag in the box shows where a message goes. This line says it for screen readers only. */}
             {!conversation && !rewordingItem && (replyThread || !aimMatches) && <div className="simple-target" role="status">
               <span>{aimLabel}</span>
@@ -3952,7 +3959,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, hasTopHeader: notesMode,
-            notice: notesMode ? <NoteSavedNotice saved={noteSaved} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
+            notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={noteNeedsBox} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
                 <span>{afterSource?.version === head
                   ? "Footage around this cut changed later — playing your current video"
@@ -3961,7 +3968,7 @@ export function Workspace() {
                 <button type="button" title="Play Before (\)" onClick={() => chooseCutSide("before")}>Show Before</button>
               </div> : undefined,
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={unified ? id => {
-              const thread = threads.find(t => t.tasks.some(task => rootOf(task) === id));
+              const thread = threadsByRun?.get(id);
               if (thread && thread.id !== conversation?.id) openConversation(thread.id);
             } : undefined} />{undoFoot}</>,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),

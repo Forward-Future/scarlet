@@ -1,5 +1,5 @@
 import type { User } from "@scarlet/shared";
-import { adjustCut, adjustEdit, bulkSweepOnly, clipEnd, cutAdjustBounds, diffTimelines, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, bulkSweepOnly, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentClipIds, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
@@ -435,19 +435,6 @@ export interface AdjustedEditTarget {
   kind?: string;
 }
 
-function changeClipIds(change: Change | null | undefined): string[] | undefined {
-  if (!change?.ops?.length) return undefined;
-  const ids = new Set<string>();
-  for (const op of change.ops) {
-    if (op.op === "addClip" && op.clip && typeof op.clip === "object" && typeof (op.clip as { id?: unknown }).id === "string") {
-      ids.add((op.clip as { id: string }).id);
-    } else if (op.op === "updateClip" && typeof op.clipId === "string") {
-      ids.add(op.clipId);
-    }
-  }
-  return ids.size ? [...ids] : undefined;
-}
-
 /**
  * Adjust any non-cut applied edit's start/end edges directly with no model: captions, B-roll, graphics, overlays,
  * added audio clips, split-clip zooms/reframes/voice edits, music dips, and J/L split edits.
@@ -465,7 +452,7 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
     const media = ctx.repos.projects.get(projectId)?.media;
     const prior = ctx.repos.changes.get(edit.changeId);
     const priorNamed = prior?.timelineEdits?.[edit.spot];
-    const clipIds = changeClipIds(prior);
+    const clipIds = editAdjustmentClipIds(prior);
     const result = adjustEdit(timeline, edit.range, target, rate, media, { kind: edit.kind, clipIds });
     if (!result) throw unclear();
 

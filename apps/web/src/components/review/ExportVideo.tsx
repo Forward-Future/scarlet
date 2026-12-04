@@ -206,15 +206,17 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
 
   const handoff = useMemo(() => {
     if (!current.timeline) return undefined;
-    const used = usedMedia(project, current.timeline);
+    // A track choice updates the media list without changing the timeline version.
+    const live = { ...project, media: current.media };
+    const used = usedMedia(live, current.timeline);
     const sizes = used.map(m => m.fingerprintStamp?.size);
     return {
       bytes: sizes.every(size => size !== undefined) ? sizes.reduce((a, b) => a + b!, 0) : undefined,
       files: used.length,
       captions: captionTracks(current.timeline).length > 0,
-      losses: handoffLosses(project, current.timeline),
+      losses: handoffLosses(live, current.timeline),
     };
-  }, [project, current.timeline]);
+  }, [project, current.media, current.timeline]);
 
   const invalid = noVideo || invalidRange || sampleOnly || timelineBehind || noCaptionTrack || noCaptionsInRange;
 

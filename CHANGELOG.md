@@ -6,6 +6,14 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- When you hand off a project with several audio tracks, Scarlet tells you which track you used or reminds you to check the mix after import.
+- The Move menu only offers computers you can move that project to directly.
+- All media keeps your other computers and their last known projects in view while Scarlet reconnects or waits for you to sign back in.
+- Notes on raw files now save words beginning with / or @ exactly as you typed them.
+- In Edits and conversations, opening “Needs your answer” shows the question and its choices.
+- In Edits and conversations, you can resume a paused project even with no conversation open.
+- If you switch projects or conversations while removing a queued request, its words return to the original empty message box.
+- When no model is available, “Edit now instead” waits for an empty message box so you don’t lose what you’re typing or saying.
 - When a linked computer has an update, you can see what’s ready here and on your other computers, then update one or all of them together.
 - Google no longer gets signed out when Scarlet runs several Gemini tasks at once or opens while offline.
 - Scarlet does less work when opening large projects and long transcripts, and exports videos with fixed masks and freeze frames faster.

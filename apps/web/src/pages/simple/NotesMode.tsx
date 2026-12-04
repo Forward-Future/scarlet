@@ -9,7 +9,9 @@ export function notesByFile(notes: readonly Note[]): Map<string, Note[]> {
   const byFile = new Map<string, Note[]>();
   for (const note of notes) {
     if (!note.mediaId || note.state !== "open") continue;
-    byFile.set(note.mediaId, [...byFile.get(note.mediaId) ?? [], note]);
+    const list = byFile.get(note.mediaId);
+    if (list) list.push(note);
+    else byFile.set(note.mediaId, [note]);
   }
   for (const list of byFile.values()) list.sort((a, b) => a.time - b.time);
   return byFile;
@@ -102,8 +104,9 @@ export type NoteNoticeState =
  * Over the picture once a note is saved (or turned into an edit): where it was saved, and a direct button to send it
  * as an edit or jump back to your edit to watch Scarlet work on it.
  */
-export function NoteSavedNotice({ saved, onEditInstead, onBackToEdit, onDone }: {
+export function NoteSavedNotice({ saved, boxBusy, onEditInstead, onBackToEdit, onDone }: {
   saved: NoteNoticeState | undefined;
+  boxBusy: boolean;
   onEditInstead(saved: { note: Note; text: string }): void;
   onBackToEdit?(): void;
   onDone(): void;
@@ -128,7 +131,8 @@ export function NoteSavedNotice({ saved, onEditInstead, onBackToEdit, onDone }: 
   return <div className="note-saved-notice" role="status" data-leaving={leaving || undefined}>
     <Icon name="check" size={12} />Saved as a note at {clock(saved.note.time)}
     <span aria-hidden="true">·</span>
-    <button type="button" disabled={saved.sending} onClick={() => onEditInstead(saved)}>Edit now instead</button>
+    <button type="button" disabled={saved.sending || boxBusy} title={boxBusy ? "Finish your current message first" : undefined}
+      onClick={() => onEditInstead(saved)}>Edit now instead</button>
     {saved.error && <span role="alert">{saved.error}</span>}
   </div>;
 }

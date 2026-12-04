@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
-import { clipEnd, cutAdjustBounds, cutAdjustLock, editAdjustBounds, timelineDuration, withHandles, type Change, type CutLock, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, cutAdjustBounds, cutAdjustLock, editAdjustBounds, editAdjustmentClipIds, timelineDuration, withHandles, type Change, type CutLock, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions, CutEdgeReadout, CutStop } from "../../components/review/TimelineCutTrim";
 import { useTranscriptWindow } from "../../components/transcript/useTranscriptWindow";
@@ -67,19 +67,6 @@ interface UseCutAdjustInputs {
   passRemovals?: readonly (TimeRange | undefined)[];
   /** Decides the open call. Pulling its cut to nothing puts the whole cut back: the footage stays, whatever the call proposes. */
   onDecideCall(choice: CutChoice): void;
-}
-
-function clipIdsOf(change: Change | undefined): string[] | undefined {
-  if (!change?.ops?.length) return undefined;
-  const ids = new Set<string>();
-  for (const op of change.ops) {
-    if (op.op === "addClip" && op.clip && typeof op.clip === "object" && typeof (op.clip as { id?: unknown }).id === "string") {
-      ids.add((op.clip as { id: string }).id);
-    } else if (op.op === "updateClip" && typeof op.clipId === "string") {
-      ids.add(op.clipId);
-    }
-  }
-  return ids.size ? [...ids] : undefined;
 }
 
 /**
@@ -318,7 +305,7 @@ export function useCutAdjust({
   // 2. Non-cut applied edit bounds (captions, B-roll, graphics, overlays, added audio, split zooms/reframes/voice, music dips, J/L split edits).
   const editBounds = useMemo(() => {
     if (activeMode !== "edit" || !timeline || !reviewingEdit) return;
-    const clipIds = clipIdsOf(shownChange);
+    const clipIds = editAdjustmentClipIds(shownChange);
     return editAdjustBounds(timeline, reviewingEdit.range, fps, media, { kind: reviewingEdit.kind, clipIds });
   }, [activeMode, timeline, reviewingEdit, shownChange, fps, media]);
 

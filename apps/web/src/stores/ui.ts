@@ -202,6 +202,8 @@ interface UiState {
   draftOwner: string | null;
   savedDrafts: Record<string, ComposerDraft>;
   openDraft(projectId: string | null, threadId?: string): void;
+  /** Return a canceled request to its original box only if still empty. Focus only a visible draft. */
+  restoreQueuedDraft(owner: string, words: string): void;
   clearSentDraft(owner: string | null, sent: ComposerDraft): void;
   /**
    * Puts words said into the mic at the end of the message being written in the box they were said into, aimed where
@@ -339,6 +341,18 @@ export const useUiStore = create<UiState>((set, get) => ({
     const restored = owner ? savedDrafts[owner] : undefined;
     if (owner) delete savedDrafts[owner];
     set({ draftOwner: owner, savedDrafts, agentDraft: restored?.agentDraft ?? "", agentContext: restored?.agentContext ?? null });
+  },
+  restoreQueuedDraft: (owner, words) => {
+    const state = get();
+    if (state.draftOwner === owner) {
+      if (state.agentDraft.trim() || state.speaking) return;
+      set({ agentDraft: words });
+      state.focusComposer();
+      return;
+    }
+    const saved = state.savedDrafts[owner];
+    if (saved?.agentDraft.trim()) return;
+    set({ savedDrafts: { ...state.savedDrafts, [owner]: { agentDraft: words, agentContext: saved?.agentContext ?? null } } });
   },
   clearSentDraft: (owner, sent) => {
     const state = get();
