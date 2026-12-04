@@ -3,7 +3,8 @@
  * times, the footage's own timecode, the captions as a SubRip file, and the list of what another editor's app won't
  * show as Scarlet does.
  */
-import type { MediaAsset } from "./mediaSchema.js";
+import { plays } from "./audible.js";
+import type { AudioTrackSelection, MediaAsset } from "./mediaSchema.js";
 import type { CaptionClip, Clip, MediaClip, Timeline, Track, Transition } from "./timelineSchema.js";
 import type { Project } from "./projectSchema.js";
 import { frames, q, seconds, type Q } from "./rational.js";
@@ -69,7 +70,7 @@ export interface HandoffSource {
   hasAudio: boolean;
   audioChannels?: number;
   audioRate?: number;
-  /** Separate audio streams in the file. Scarlet plays the first. */
+  /** Number of separate audio streams measured in the file at export. */
   audioStreams?: number;
   /** Seconds of footage. */
   duration: number;
@@ -172,9 +173,15 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
   const touches = (clips: readonly Clip[], clip: Clip) => clips.some(c => c !== clip && c.kind !== "caption" && c.enabled !== false &&
     frameOf(c.timelineIn) < frameOf(clipEnd(c)) && frameOf(clipEnd(c)) === frameOf(clip.timelineIn));
   let directions = false, premiere = false;
+  const heard = new Map<string, Set<AudioTrackSelection>>();
   const clips: Array<{ track: Track; clip: Clip }> = timeline.tracks.flatMap(track => track.clips.map(clip => ({ track, clip })));
   for (const { track, clip } of clips) {
     if (clip.kind !== "media" || clip.enabled === false) continue;
+    if (plays(track, clip)) {
+      const choices = heard.get(clip.mediaId) ?? new Set<AudioTrackSelection>();
+      choices.add(clip.audioTrack ?? media.get(clip.mediaId)?.audioTrack ?? 0);
+      heard.set(clip.mediaId, choices);
+    }
     const name = clipName(clip, media);
     // Standard transitions (dissolve, dip, push, slide, wipe) export natively in FCPXML and OTIO.
     // Stylized Scarlet transitions export as their nearest native fallback and are noted here.
@@ -236,8 +243,14 @@ export function handoffLosses(project: Project, timeline: Timeline, sources?: Ma
     losses.push({ what: `How the captions look${styled ? ", and their word highlighting" : ""}: the SubRip files carry plain text` });
   }
   for (const asset of usedMedia(project, timeline)) {
-    const streams = sources?.get(asset.id)?.audioStreams ?? 0;
-    if (streams > 1) losses.push({ what: `“${asset.name}” has ${streams} audio streams. Scarlet plays the first; check which are on` });
+    const streams = sources?.get(asset.id)?.audioStreams ?? asset.audioStreams?.length ?? 0;
+    if (streams < 2) continue;
+    const choices = heard.get(asset.id);
+    const selected = choices?.size === 1 ? choices.values().next().value : undefined;
+    const check = typeof selected === "number" && selected < streams
+      ? `Scarlet uses Track ${selected + 1}. Check the selection after import.`
+      : "Check which tracks are on after import.";
+    losses.push({ what: `“${asset.name}” has ${streams} audio tracks. ${check}` });
   }
   if (!/^#?0{6}(ff)?$|^black$/i.test(timeline.background)) losses.push({ what: `The ${timeline.background} background behind the picture` });
   return losses.sort((a, b) => (a.at ?? -1) - (b.at ?? -1));

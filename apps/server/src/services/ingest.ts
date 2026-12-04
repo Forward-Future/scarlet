@@ -80,9 +80,7 @@ export function recoverIngestInBackground(ctx: Ctx, projectId?: string): void {
  * behind them. One finishing during the sweep can't be transcribed twice, since a transcription is claimed only once.
  */
 export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
-  void ctx.track(recoverIngest(ctx, projectId).catch(error => {
-    if (!ctx.shutdown.aborted) ctx.log(`[ingest] preparing unfinished imports stopped part-way: ${errorMessage(error)}`);
-  }));
+  recoverIngestInBackground(ctx, projectId);
   void ctx.track(recoverImportTranscriptions(ctx, projectId).catch(error => {
     if (!ctx.shutdown.aborted) ctx.log(`[ingest] starting transcriptions left unbegun stopped part-way: ${errorMessage(error)}`);
   }));

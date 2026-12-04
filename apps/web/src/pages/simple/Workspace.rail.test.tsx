@@ -100,6 +100,98 @@ describe("the workspace and its column of edits", () => {
     return { db, data };
   }
 
+  it.each([false, true])("shows and answers a waiting question in the visible composer (combined layout: %s)", async unifiedReview => {
+    const { data } = setupReview();
+    const task = data.tasks.find(t => t.id === "task_ask")!;
+    const answerTask = vi.fn().mockResolvedValue(undefined);
+    useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [] }, answerTask });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    if (unifiedReview) {
+      const row = container.querySelector<HTMLButtonElement>(".conversation-row")!;
+      expect(row.textContent).toContain("Needs your answer");
+      await act(async () => row.click());
+    }
+    // A request started earlier in this thread can ask later. Leave the first question and its choices in place.
+    const later = { ...task, id: "another", context: { threadId: task.id }, createdAt: "2026-11-23T10:00:00.000Z",
+      question: "Which music?", questionChoices: ["Upbeat", "Calm"] };
+    await act(async () => useProjectStore.setState({ current: { ...data, tasks: [task, later], changes: [], notes: [] } }));
+    const composer = container.querySelector(unifiedReview ? "#conversation-panel .composer-input" : "#simple-chat .composer-input")!;
+    expect(composer.closest("[hidden]")).toBeNull();
+    expect(composer.querySelector(".composer-ask-text")?.textContent).toBe(task.question);
+    const choices = [...composer.querySelectorAll<HTMLButtonElement>(".composer-ask-choice")];
+    expect(choices.map(b => b.textContent)).toEqual(task.questionChoices);
+    await act(async () => choices[1]!.click());
+    expect(answerTask).toHaveBeenCalledExactlyOnceWith(task.id, "Jump straight in", undefined, undefined,
+      { expectedQuestion: expect.objectContaining({ question: task.question }) });
+  });
+
+  it("can leave a conversation's question for a new edit and return to the unsent answer", async () => {
+    const { data } = setupReview();
+    const task = data.tasks.find(t => t.id === "task_ask")!;
+    useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = container.querySelector<HTMLButtonElement>(".conversation-row")!;
+    await act(async () => row.click());
+    const clearQuestion = () => container.querySelector<HTMLButtonElement>("#conversation-panel .composer-ask-clear")!.click();
+    await act(async () => clearQuestion());
+    await act(async () => {
+      container.querySelector("#simple-chat textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
+    });
+    expect(container.querySelector<HTMLElement>("#conversation-panel")?.hidden).toBe(false);
+    await act(async () => useUiStore.getState().setAgentDraft("My unfinished answer"));
+    await act(async () => clearQuestion());
+    expect(container.querySelector<HTMLElement>("#conversation-panel")?.hidden).toBe(true);
+    expect(container.querySelector("#simple-chat .composer-ask")).toBeNull();
+    expect(useUiStore.getState().agentDraft).toBe("");
+    await act(async () => row.click());
+    expect(useUiStore.getState().agentDraft).toBe("My unfinished answer");
+    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
+  });
+
+  it.each([false, true])("keeps one visible Resume even with no conversations (combined layout: %s)", async unifiedReview => {
+    const { data } = setupReview();
+    const resumeEditing = vi.fn().mockResolvedValue(undefined);
+    const paused = { ...data, project: { ...data.project, editingPaused: true }, changes: [], notes: [] };
+    useProjectStore.setState({ current: { ...paused, tasks: [] }, resumeEditing });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const resume = () => {
+      const buttons = container.querySelectorAll<HTMLButtonElement>(".queue-editing-action");
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]!.closest("[hidden]")).toBeNull();
+      return buttons[0]!;
+    };
+    expect(resume().closest("#simple-chat")).toBeTruthy();
+    if (unifiedReview) {
+      const task = data.tasks.find(t => t.id === "task_ask")!;
+      await act(async () => useProjectStore.setState({ current: { ...paused, tasks: [task] } }));
+      await act(async () => container.querySelector<HTMLButtonElement>(".conversation-row")!.click());
+      expect(resume().closest("#conversation-panel")).toBeTruthy();
+      const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+      await click('#conversation-panel [aria-label="Back to Edits"]');
+      expect(resume().closest("#conversation-panel")).toBeNull();
+      await click(".review-rail .conversation-heading button");
+      expect(resume().closest("#conversation-panel")).toBeNull();
+      await click(".conversation-history .conversation-row");
+      expect(resume().closest("#conversation-panel")).toBeTruthy();
+      expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
+      await click("#conversation-panel .composer-ask-clear");
+      expect(container.querySelector<HTMLElement>(".conversation-history")?.hidden).toBe(false);
+      await act(async () => {
+        container.querySelector("#simple-chat textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
+      });
+      expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
+      await click('[aria-label="Back to History"]');
+      expect(document.activeElement).toBe(container.querySelector(".conversation-history .conversation-row"));
+      expect(resume().closest("#conversation-panel")).toBeNull();
+      await click('.conversation-history [aria-label="Back to Edits"]');
+    }
+    await act(async () => resume().click());
+    expect(resumeEditing).toHaveBeenCalledExactlyOnceWith(PRJ);
+  });
+
   it("keeps one conversation in review until Done, restores drafts, and reopens it for a new answer", async () => {
     const { db, data } = setupReview();
     const oldHosts = useHostsStore.getState();

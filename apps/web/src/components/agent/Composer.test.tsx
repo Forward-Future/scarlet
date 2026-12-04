@@ -2302,6 +2302,20 @@ it("saves a note on the raw file in Notes mode, at the moment picked or on scree
   expect(onEditInstead).toHaveBeenCalled();
 });
 
+it.each(["/remember stop here", "@someone take a look", "/", "@"])("saves %s as literal note text and leaves staged media alone", async text => {
+  const source = project.media.find(m => m.kind === "video")!;
+  useSkillsStore.setState({ status: "ready", skills: [] });
+  useAttachmentsStore.getState().addMedia(PRJ, source.id);
+  await show({ notes: { mediaId: source.id, name: source.name, onEditInstead: vi.fn() } });
+  await act(async () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.focus());
+  await type(text);
+  await submit();
+  expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ mediaId: source.id, text }));
+  expect(useAttachmentsStore.getState().mediaByProject[PRJ]).toEqual([source.id]);
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+  expect(useUiStore.getState().agentDraft).toBe("");
+});
+
 it("saves a note with no model signed in", async () => {
   useHostsStore.setState({ hosts: [] });
   const source = project.media.find(m => m.kind === "video")!;

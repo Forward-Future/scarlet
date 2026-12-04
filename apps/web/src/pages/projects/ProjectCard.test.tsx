@@ -33,6 +33,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it.each(["local", "remote"] as const)("offers moves involving this computer for a %s project", async source => {
+  const mini = { id: "33333333-3333-4333-8333-333333333333", name: "Mac mini" };
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: source === "remote" ? studio : undefined };
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} homes={[here, studio, mini]} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => el.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+  const moves = [...el.querySelectorAll('[role="menuitem"]')].map(row => row.textContent).filter(text => text?.startsWith("Move to "));
+  expect(moves).toEqual(source === "remote"
+    ? ["Move to MacBook Pro…", "Move to Trash"]
+    : ["Move to Mac Studio…", "Move to Mac mini…", "Move to Trash"]);
+});
+
 it("keeps a project on an offline computer listed, dimmed, with Reconnect instead of disappearing", async () => {
   const project = { ...buildDb().summaries[PRJ]!, poster: null, pendingChanges: 2, device: studio, offline: true };
   const refresh = vi.fn();

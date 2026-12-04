@@ -1390,6 +1390,17 @@ it("offers standard export resolutions from the short side for vertical, square 
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ exportOptions: { height: 1920 } }));
 });
 
+it("shows the current audio track in the timeline export summary when a recording's selection changes", async () => {
+  const cam = { ...data.media[0]!, name: "Interview.mov", audioStreams: [{ index: 0 }, { index: 1 }] };
+  const timeline = { ...data.timeline!, tracks: [{ ...data.timeline!.tracks[0]!, clips: [mc("talk", cam.id, 0, 10, 0)] }] };
+  useProjectStore.setState({ current: { ...data, media: [cam], timeline } });
+  await show(<ExportSheet hasCut onClose={() => {}} />);
+  await click(buttonByText("Timeline")!);
+  expect(container.textContent).toContain("“Interview.mov” has 2 audio tracks. Scarlet uses Track 1.");
+  await act(async () => dispatchWsEvent({ type: "media.updated", projectId: PRJ, media: { ...cam, audioTrack: 1 } }));
+  expect(container.textContent).toContain("Scarlet uses Track 2.");
+});
+
 it("offers a folder for another app under Timeline, saying what it holds and what doesn't carry over", async () => {
   const choose = vi.spyOn(desktop, "chooseVideoExport").mockResolvedValue({ ticket: 7, path: "/Users/me/Exports/Interview" });
   const handoff = vi.spyOn(api, "handoff").mockResolvedValue({ files: [{ path: "Interview.fcpxml", text: "<fcpxml/>" }], mediaBytes: 0 });

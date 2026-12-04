@@ -81,6 +81,22 @@ describe("AllMediaSettings", () => {
     expect(state.revealed).toEqual(["/lib/projects/prj_a/media/med_a.mov"]);
   });
 
+  it.each(["starting", "signingIn"] as const)("keeps remembered projects while this computer is %s", async connection => {
+    const reconnecting = connection === "starting";
+    state.view = { state: connection, device, peers: [{ ...mini, online: false, status: reconnecting ? "reconnecting" : "offline" }] };
+    await show();
+    expect(text()).toContain("Mac mini");
+    expect(text()).toContain("Old shoot");
+    expect(text()).toContain(reconnecting ? "Reconnecting…" : "Offline");
+    expect(!!el.querySelector('[aria-label="Reconnect to Mac mini"]')).toBe(!reconnecting);
+    expect(state.calls).toEqual([]);
+
+    state.view = { state: "off", device, peers: [{ ...mini, online: false }] };
+    await show();
+    expect(text()).not.toContain("Mac mini");
+    expect(text()).not.toContain("Old shoot");
+  });
+
   it("groups by computer, reads the connected ones and dims the offline ones", async () => {
     state.view = { state: "on", device, peers: [{ ...studio, online: true }, { ...mini, online: false, status: "offline" }] };
     await show();

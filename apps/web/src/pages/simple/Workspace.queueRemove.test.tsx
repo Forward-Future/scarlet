@@ -43,7 +43,7 @@ describe("the × on a queued request", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps Add and Reject edit out of chat queue in the three-column layout (removing them from Working without touching the draft) and still hands back a typed request", async () => {
+  it.each(["same box", "another project", "another conversation", "new words"])("leaves card actions out of chat and restores a removed request only to its own empty draft (%s)", async where => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
@@ -116,10 +116,25 @@ describe("the × on a queued request", () => {
 
     // A request the editor typed keeps its pencil in chat, and its words land in the empty box on remove.
     expect(queueRow("Lower the music.")!.querySelector(".queue-reword")).not.toBeNull();
+    let finish!: () => void;
+    cancelTask.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const { draftOwner, openDraft, setAgentDraft } = useUiStore.getState();
+    const focus = vi.spyOn(useUiStore.getState(), "focusComposer");
     await act(async () => queueRow("Lower the music.")!.querySelector<HTMLButtonElement>(".queue-remove")!.click());
-    await act(async () => {});
     expect(cancelTask).toHaveBeenLastCalledWith("task_typed", true);
-    expect(draft()).toBe("Lower the music.");
+    await act(async () => {
+      if (where === "another project") openDraft("prj_other");
+      if (where === "another conversation") openDraft(PRJ, "conversation/other");
+      if (where === "new words") setAgentDraft("Leave these words alone.");
+    });
+    await act(async () => finish());
+    if (where !== "same box") expect(focus).not.toHaveBeenCalled();
+    if (where === "another project" || where === "another conversation") {
+      expect(draft()).toBe("");
+      expect(useUiStore.getState().savedDrafts[draftOwner!]?.agentDraft).toBe("Lower the music.");
+    } else {
+      expect(draft()).toBe(where === "new words" ? "Leave these words alone." : "Lower the music.");
+    }
   });
 
   it("lists every request in Working: the whole-video one at work, the ones waiting behind it in order, and one that has saved and carries on", async () => {

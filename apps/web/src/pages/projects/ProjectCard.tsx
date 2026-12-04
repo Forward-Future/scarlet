@@ -87,6 +87,8 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // A linked computer can send a project only to the computer asking for it.
+  const canMoveTo = (d: DeviceIdentity) => project.device ? d.id === here?.id : d.id !== here?.id;
 
   async function save(patch: Partial<Pick<ProjectSummary, "name" | "archived" | "mediaPaused">>) {
     if (busy) return;
@@ -115,7 +117,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
               {project.mediaPaused ? "Resume media processing" : "Pause media processing"}
             </MenuItem>
           )}
-          {homes?.filter(d=>d.id!==(project.device?.id??here?.id)).map(d=><MenuItem key={d.id} onClick={()=>{
+          {homes?.filter(canMoveTo).map(d=><MenuItem key={d.id} onClick={()=>{
             close();setError("");void deviceCall("/moves","POST",{projectId:project.id,source:project.device?.id,destination:d.id})
               .then(()=>onMove?.()).catch(e=>setError(errorMessage(e)));
           }}><span>Move to <ComputerIcon device={d} />{d.name}…</span></MenuItem>)}

@@ -427,7 +427,7 @@ describe("Workspace incoming question queue", () => {
     );
   });
 
-  it("hides stale Answer tags in Notes mode when switching a note to a new edit", async () => {
+  async function openNotesWithQuestion() {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const raw = project.media.find(m => m.kind === "video") ?? project.media[0]!;
@@ -462,6 +462,35 @@ describe("Workspace incoming question queue", () => {
     });
     await act(async () => takeNotesBtn.click());
     await act(async () => {});
+    return { raw, answerTask, createTask, db };
+  }
+
+  it("keeps a new draft and dictation safe when an earlier note needs the box to become an edit", async () => {
+    const { raw, db, createTask } = await openNotesWithQuestion();
+    const note = { ...db.notes[0]!, mediaId: raw.id, time: 3, text: "First note" };
+    await act(async () => {
+      useHostsStore.setState({ hosts: [] });
+      useProjectStore.setState({ createNote: vi.fn().mockResolvedValue({ note }) });
+      useUiStore.getState().setAgentDraft(note.text);
+    });
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
+    const action = () => container.querySelector<HTMLButtonElement>(".note-saved-notice button")!;
+    expect(action().textContent).toBe("Edit now instead");
+    await act(async () => useUiStore.getState().setAgentDraft("My second note"));
+    await act(async () => action().click());
+    expect(useUiStore.getState().agentDraft).toBe("My second note");
+    expect(container.querySelector(".composer-input textarea")?.getAttribute("placeholder")).toBe("Add a note…");
+    await act(async () => useUiStore.setState({ agentDraft: "", speaking: true }));
+    expect(action().disabled).toBe(true);
+    await act(async () => useUiStore.getState().setSpeaking(false));
+    await act(async () => action().click());
+    expect(useUiStore.getState().agentDraft).toBe(note.text);
+    expect(useUiStore.getState().agentContext).toMatchObject({ mediaId: raw.id, time: note.time });
+    expect(createTask).not.toHaveBeenCalled();
+  });
+
+  it("hides stale Answer tags in Notes mode when switching a note to a new edit", async () => {
+    const { answerTask, createTask } = await openNotesWithQuestion();
     // Switch the note tag off ("Send as an edit instead") via its × button.
     const editInstead = container.querySelector<HTMLButtonElement>('button[aria-label="Send as an edit instead"]')!;
     expect(editInstead).toBeTruthy();

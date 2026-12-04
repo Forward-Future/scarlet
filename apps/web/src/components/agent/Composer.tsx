@@ -285,11 +285,6 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       ? { ...(attachments && { attachments }), ...(refs && { mediaIds: refs }), ...(drawn && { pictureMarks: drawn }) }
       : undefined;
     const guides = styleGuideIds?.length ? { styleGuideIds } : undefined;
-    if (noteMode) {
-      const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
-      notes.onSaved?.(note, text);
-      return false;
-    }
     if (question) {
       // An answer about an edit says which, by its time and name: "Edit at 0:08 · Sponsor transition — …".
       const answer = anchor?.editIndex !== undefined ? `${[`Edit at ${clock(anchor.time)}`, anchor.label].filter(Boolean).join(" · ")} — ${text}`
@@ -392,7 +387,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     const text = draft.trim();
     // Enter with nothing it can send does nothing on screen. The log says which, so a message that seemed to go
     // nowhere can be told from one that went.
-    const ignored = !text ? "empty" : text === "/" ? "slash-only" : text === "@" ? "at-only" : onlyTime ? "time-only" : busy ? "still-sending" : speech.busy ? "listening" : undefined;
+    const ignored = !text ? "empty" : !noteMode && text === "/" ? "slash-only" : !noteMode && text === "@" ? "at-only" : onlyTime ? "time-only" : busy ? "still-sending" : speech.busy ? "listening" : undefined;
     if (ignored) return requestLog("send-ignored", { reason: ignored, ...sendFields("typed", text.length) });
     // Nothing can take the message. Enter says why under the box, where it used to do nothing.
     if (unavailable) {
@@ -405,10 +400,15 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     setBusy(true);
     if (question) onSendingAnswer?.(question.id);
     try {
-      const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
-      // A note carries no files: anything waiting on the line stays for the next edit.
-      const { files, drawn, mediaIds, done } = noteMode ? { files: undefined, drawn: undefined, mediaIds: undefined, done: () => {} } : await filesFor();
-      done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
+      if (noteMode) {
+        // Notes are plain text. Commands and anything staged on the box belong to the next edit.
+        const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
+        notes.onSaved?.(note, text);
+      } else {
+        const [skillIds, styleGuideIds] = await Promise.all([commandSkillIds(draft), commandStyleGuideIds(draft)]);
+        const { files, drawn, mediaIds, done } = await filesFor();
+        done(await send(text, displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
+      }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
     } catch (e) {
@@ -765,7 +765,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
               aria-label={newEditInstead}
               title={recording || heard ? "Waits until what you’re saying is sent" : "New edit instead"} onClick={takeOffTarget}><Icon name="x" size={10} /></button>
           </span>}
-          <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills}
+          <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode}
             placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
           {/* The reason is only for a mic with no agent to talk to. While a message sends or is written down the spinner says why. */}
@@ -779,7 +779,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
           {(busy || speech.busy) && <Spinner className="size-3.5 shrink-0" />}
           {/* Shown once there's something to send (Enter sends too). Stopping an edit is on its card, where its progress is. */}
           {value.trim() && !onlyTime && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
-            disabled={busy || speech.busy || (!rewording && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void submitText()}>
+            disabled={busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void submitText()}>
             <Icon name={rewording || noteMode ? "check" : "arrow"} size={15} />
           </button>}
         </div>
