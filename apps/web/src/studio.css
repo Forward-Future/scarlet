@@ -293,7 +293,6 @@
 .watch-monitor {
   background: #080808;
   border: 1px solid var(--color-line);
-  border-radius: 8px;
   overflow: hidden;
 }
 /* Mute, speed and full screen, at the monitor's bottom right: the pair of the play button and time on its left. */
