@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Graphics and overlays Scarlet adds now hold at full presence right up to a cut instead of fading out or dropping off right before a jump cut.
 - Sending files to a project on another computer now shows where they are going, the transfer speed, whether the link is direct or relayed, what step the current file is on, and each file’s own progress in Media.
+- When you start a project on another computer and ask for an edit while its files are still being sent, the edit waits for them and the chat shows how far they are. Before, Scarlet started without them.
 - Your other computers update from this one: when they have a Scarlet update ready, the update button offers to update them too, and each one restarts and opens again by itself.
 - Scarlet works on more of your requests at once: ones that change different things in the whole video, such as captions and music, now run together and keep each other’s edits.
 - Opening a cut always shows the footage it took out, even after you change the video right beside it. Before, some cuts showed only a thin line and said the footage around them had changed.

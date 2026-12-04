@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
+import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
 import { recordEditReview, recordEditReviews } from "../../lib/editReviews";
@@ -33,7 +33,7 @@ import { useThreadTimeline } from "../../components/review/useThreadTimeline";
 import { Loading } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/client";
 import { appLog } from "../../lib/appLog";
-import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, plural, preciseRange, distinctClock } from "../../lib/format";
+import { clock as clockLabel, compactClockRange, lengthLabel, parseTimestamp, pct, plural, preciseRange, distinctClock } from "../../lib/format";
 import { buildDisplayClock, formatDisplayRange } from "../../lib/timelineDisplayClock";
 import { listMoments, momentRange } from "../../lib/editMoments";
 import { inListOrder, reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, sectionStops, stopsShown, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
@@ -86,7 +86,7 @@ import { useStableChatActions } from "./stableChatActions";
 import { useAppliedCut, type AppliedCutSide, type StagedCall, type ThreadEditOf } from "./useAppliedCut";
 import { useSteadyCut } from "./useSteadyCut";
 import { useCutAdjust } from "./useCutAdjust";
-import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useRemoteWorkspaceSnapshot, useEscapeCloses, useUndoShortcut } from "./workspaceHooks";
+import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggestionPreview, useEditCardShortcuts, useFilesOnTheWay, useLandingTracker, useOutsideClearMarkedRange, usePassCallNumbers, usePassChoices, useProjectBookmark, useRemoteWorkspaceSnapshot, useEscapeCloses, useUndoShortcut } from "./workspaceHooks";
 import "../../simple.css";
 import "./simpleWorkspace.css";
 
@@ -2994,6 +2994,10 @@ export function Workspace() {
   const holdOf = useMemo(() => queueHolds(tasks, changes, queueMapSpot), [tasks, changes, queueMapSpot]);
   const [queueNow, setQueueNow] = useState(() => Date.now());
   const startingUntil = (task: Task) => Date.parse(task.createdAt ?? "") + STARTING_MS;
+  // A request with nothing else ahead of it may wait for the files chosen before it, still on their way from another computer.
+  const filesOnTheWay = useFilesOnTheWay(current.id, !editingPaused
+    && queued.some(task => heldForFiles(task, [{ since: "" }]).length && !holdOf(task) && !waitFor(task)));
+  const filesAwaited = (task: Task) => holdOf(task) || waitFor(task) ? [] : heldForFiles(task, filesOnTheWay);
   const placeOf = (task: Task): { time?: string; name: string } => {
     const spot = pendingSpotTasks.find(p => p.task.id === task.id);
     const at = spot ? (spot.range ?? spot.original).start : locatedSpot(task)?.start;
@@ -3018,6 +3022,12 @@ export function Workspace() {
     if (waitFor(task) || (task.rewordingUntil && Date.parse(task.rewordingUntil) > queueNow)) return undefined;
     // Its connection dropped, and Scarlet tries it again by itself after a moment.
     if (task.retryAfter) return { word: "Reconnecting…", short: "Reconnecting…", line: "Connection lost. Trying again…" };
+    const files = filesAwaited(task);
+    if (files.length) {
+      const total = files.reduce((sum, f) => sum + f.total, 0), sent = files.reduce((sum, f) => sum + f.sent, 0);
+      return { word: "Waiting for files", short: total ? `Waiting for files · ${pct(Math.min(sent / total, 0.99))}` : "Waiting for files",
+        line: "Starts once the files you chose have arrived from your other computer" };
+    }
     return queueNow < startingUntil(task) ? { word: "Starting…", short: "Starting…", line: "Starting…" }
       : { word: "Waiting for an agent", short: "Waiting for an agent", line: "Waiting for an agent to be free" };
   };
@@ -3579,8 +3589,9 @@ export function Workspace() {
       onRemove={id => void removeQueued(id)}
       paused={editingPaused}
       onContinue={editingPaused ? () => queueAction(resumeRunWith ? resumeEditing(current.id, resumeRunWith) : resumeEditing(current.id)).catch(() => {}) : undefined}
-      // The editor's calls are theirs to put off: the request they hold back can start without them.
-      onStart={!editingPaused && chatQueued[0] && waitFor(chatQueued[0])?.kind === "review" ? id => void queueAction(startBeforeCalls(id)).catch(() => {}) : undefined}
+      // The editor's calls are theirs to put off: the request they hold back can start without them, or without files on their way.
+      startHint={chatQueued[0] && filesAwaited(chatQueued[0]).length ? "Start now, without waiting for the files" : undefined}
+      onStart={!editingPaused && chatQueued[0] && (waitFor(chatQueued[0])?.kind === "review" || filesAwaited(chatQueued[0]).length) ? id => void queueAction(startBeforeCalls(id)).catch(() => {}) : undefined}
       // The pencil of the request whose words are in the box puts them back as they were.
       onReword={id => {
         // A message being spoken is the box's until it is out: it would be saved over this request's words.

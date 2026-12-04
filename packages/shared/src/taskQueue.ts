@@ -469,6 +469,16 @@ export function queueHolds(tasks: readonly Task[], changes: readonly Change[], m
   };
 }
 
+/**
+ * The files a queued request waits for: those the editor chose before asking that are still on their way from another
+ * computer. A request about an existing edit or cut doesn't need them, one that had begun carries on, and the editor
+ * can start one without them.
+ */
+export function heldForFiles<F extends { since: string }>(task: Pick<QueueTask, "kind" | "state" | "createdAt" | "resumeRootId" | "startsBeforeCalls" | "context">, files: readonly F[]): F[] {
+  if (task.state !== "queued" || !editsVideo(task) || task.context.changeId || task.resumeRootId || task.startsBeforeCalls) return [];
+  return files.filter(f => !!task.createdAt && f.since <= task.createdAt);
+}
+
 /** Why a queued request hasn't started. To ask about several requests in one snapshot, use queueWaits. */
 export function queueWait(task: Task, tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): QueueWait | undefined {
   return queueWaits(tasks, changes, mapSpot)(task);

@@ -54,6 +54,7 @@ export {
 export {
   SPOT_CONFLICT_MARGIN_S,
   aboutChange,
+  heldForFiles,
   IN_PROGRESS_STATES,
   openDialogueReview,
   PENDING_STATES,

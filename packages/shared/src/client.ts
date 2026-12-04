@@ -2,6 +2,7 @@
  * Minimal typed HTTP client for the Scarlet API. Works in Node 22+ and
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
+import type { FilesOnTheWay } from "./devices.js";
 import type { EditReviewRequest } from "./telemetry.js";
 import type { Listener, ListenResult, WatchResult } from "./capabilities.js";
 import type { HandOffResult } from "./taskModels.js";
@@ -690,7 +691,11 @@ export class ScarletClient extends ClientTransport {
   holdForRewording(taskId: string, on: boolean) {
     return this.post<{ task: Task }>(`/tasks/${taskId}/hold`, { on });
   }
-  /** Start a queued request without waiting for the editor's calls on a dialogue pass. */
+  /** Files on their way into the project from another of the editor's computers, which new requests wait for. */
+  filesOnTheWay(projectId: string) {
+    return this.get<{ files: FilesOnTheWay[] }>(`/projects/${projectId}/files-on-the-way`);
+  }
+  /** Start a queued request without waiting for the editor's calls on a dialogue pass, or for files on their way. */
   startBeforeCalls(taskId: string) {
     return this.post<{ task: Task }>(`/tasks/${taskId}/start-now`, {});
   }

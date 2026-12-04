@@ -16,6 +16,7 @@ import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { editorFirst } from "./editorFirst.js";
+import { chosenAt } from "./filesOnTheWay.js";
 import { downloadImport } from "./importUrl.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
 import { quietProgress } from "./progressSave.js";
@@ -298,6 +299,7 @@ export async function ingestMedia(
     asset = {
       id: mediaId,
       importId: source.importId,
+      chosenAt: chosenAt(ctx, project.id, source.importId),
       kind,
       name,
       path: linked ? dest : relPath,

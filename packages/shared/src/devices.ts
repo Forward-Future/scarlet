@@ -127,6 +127,14 @@ export interface FileSend {
   error?: string;
 }
 
+/** Files on their way into a project from another computer, as the computer that holds the project knows them. */
+export interface FilesOnTheWay {
+  /** When the editor chose them, by the clock of the computer that holds the project. */
+  since: string;
+  sent: number;
+  total: number;
+}
+
 export interface ProjectMove {
   id: string;
   projectId: string;

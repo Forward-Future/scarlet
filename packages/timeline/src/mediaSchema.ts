@@ -97,7 +97,9 @@ export const MediaAsset = z.object({
   kind: MediaKind,
   /** Human-facing name, usually the original filename. */
   name: z.string(),
-  /** When the file was added to the project. Read from its row, never stored with it. */
+  /** When the editor chose a file that then took its time to arrive from another of their computers. */
+  chosenAt: z.string().datetime().optional(),
+  /** When the file was added to the project: `chosenAt`, else its row's. Never stored with it. */
   addedAt: z.string().datetime().optional(),
   /** Storage key relative to the project's media root, or an absolute path when `storage` is `"linked"`. */
   path: z.string(),

@@ -15,6 +15,7 @@ import { DeviceId, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJ
 import { PEER_HEADER } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
+import { FileArrivals } from "./arrivals.js";
 import { FileSends } from "./sends.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
@@ -133,6 +134,7 @@ export class DeviceLinks {
   private kind?: Promise<ComputerKind | undefined>;
   readonly moves: ProjectMoves;
   readonly sends: FileSends;
+  readonly arrivals: FileArrivals;
   readonly library: SharedLibrary;
   readonly handoffs: DeviceHandoffs;
   /** Scarlet's own update here, and restarting the editor's other computers into theirs. */
@@ -183,6 +185,7 @@ export class DeviceLinks {
     void this.handoffs.cleanup().catch(() => {});
     this.moves = new ProjectMoves(this);
     this.sends = new FileSends(this);
+    this.arrivals = new FileArrivals(this);
     this.library = new SharedLibrary(this);
     this.updates = new AppUpdates(this);
     instances.set(ctx, this);
@@ -983,6 +986,12 @@ export class DeviceLinks {
       return Response.json(this.moves.cancel(DeviceId.parse(url.pathname.split("/").pop()), peerId));
     }
     if (url.pathname.startsWith("/move/")) return this.moves.receive(peerId, url.pathname, req);
+    // Files this computer is sending there, and files that one is sending here.
+    if (url.pathname === "/files-on-the-way" && req.method === "GET") return Response.json({ sends: this.sends.goingTo(peerId) });
+    if (url.pathname === "/files-on-the-way" && req.method === "POST") {
+      this.arrivals.announced(peerId, await readBoundedJson(req, 1024 * 1024));
+      return Response.json({ ok: true });
+    }
     if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));
     if (url.pathname === "/api/exports" && req.method === "GET") return Response.json({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });

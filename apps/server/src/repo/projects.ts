@@ -269,7 +269,8 @@ export class ProjectsRepo {
 
   private rowToMedia(r: MediaRow): MediaWithStatus {
     // Files on disk are named by this id, so it is the row's own, never one written inside its JSON.
-    return { ...MediaAsset.parse(JSON.parse(r.json)), id: r.id, addedAt: r.created_at, status: r.status, error: r.error ?? undefined };
+    const asset = MediaAsset.parse(JSON.parse(r.json));
+    return { ...asset, id: r.id, addedAt: asset.chosenAt ?? r.created_at, status: r.status, error: r.error ?? undefined };
   }
 
   listMedia(projectId: string): MediaWithStatus[] {
@@ -320,7 +321,7 @@ export class ProjectsRepo {
       .run(parsed.id, projectId, status, error ?? null, JSON.stringify(parsed), now(), status === "ingesting" ? process.pid : null);
     if (added) this.touch(projectId);
     const row = this.db.prepare("SELECT created_at FROM media WHERE id = ?").get(parsed.id) as { created_at: string };
-    return { ...parsed, addedAt: row.created_at, status, error };
+    return { ...parsed, addedAt: parsed.chosenAt ?? row.created_at, status, error };
   }
 
   /** Take a file out of its project. Its scan pages and its cache request go with the row; its files are the caller's. */

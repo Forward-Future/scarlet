@@ -27,6 +27,7 @@ import { frameDecoder, frameGoesToGpu, framePriority, pictureLane } from "../ser
 import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
+import { filesOnTheWay } from "../services/filesOnTheWay.js";
 import { ingestMedia, relinkMedia, removeUnreadableMedia, writeHashedFile } from "../services/ingest.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
@@ -365,6 +366,8 @@ export function mediaRoutes(ctx: Ctx) {
       if (importId) imports.delete(key);
     }
   });
+
+  r.get("/projects/:id/files-on-the-way", c => c.json({ files: filesOnTheWay(ctx, requireProjectHeader(ctx, c.req.param("id")).id) }));
 
   r.get("/projects/:id/media", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));

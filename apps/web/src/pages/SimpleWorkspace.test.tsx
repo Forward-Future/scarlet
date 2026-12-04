@@ -3675,6 +3675,33 @@ it.each([
   expect(startBeforeCalls).toHaveBeenCalledOnce();
 });
 
+it("says a request waits for the files still on their way from another computer, and starts it without them", async () => {
+  idle();
+  const asked = new Date(Date.now() - 60_000).toISOString(), chosen = new Date(Date.now() - 120_000).toISOString();
+  const base = data.tasks.find(t => t.id === "task_done")!;
+  const first = { ...base, id: "task_first", kind: "edit" as const, instruction: "Make a first cut.", changeIds: [], summary: null, state: "queued" as const,
+    context: { threadId: "task_first", message: "Make a first cut." }, createdAt: asked, startedAt: undefined, finishedAt: undefined };
+  data = { ...data, changes: data.changes.filter(c => c.state === "approved"), tasks: [...data.tasks, first] };
+  const startBeforeCalls = vi.fn().mockResolvedValue(undefined);
+  const files = vi.spyOn(api, "filesOnTheWay").mockResolvedValue({ files: [{ since: chosen, sent: 40, total: 100 }] });
+  useProjectStore.setState({ current: data, startBeforeCalls });
+  await show();
+  await act(async () => {});
+  const bubble = () => container.querySelector<HTMLElement>('[data-queued="task_first"]')!;
+  await vi.waitFor(() => expect(bubble().querySelector(".queue-next")?.textContent).toBe("Waiting for files · 40%"));
+  const start = bubble().querySelector<HTMLButtonElement>(".queue-start")!;
+  expect(start.title).toBe("Start now, without waiting for the files");
+  await click(start);
+  expect(startBeforeCalls).toHaveBeenCalledExactlyOnceWith("task_first");
+  // Once they are in, it starts as any request does.
+  files.mockResolvedValue({ files: [] });
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(bubble().querySelector(".queue-next")?.textContent).toBe("Waiting for an agent");
+  }, { timeout: 5000 });
+  expect(bubble().querySelector(".queue-start")).toBeNull();
+});
+
 it("plays another request's suggestion over a waiting pass: Revise is the suggestion's, and “N need you” goes back to the calls", async () => {
   finishedPass();
   // An earlier request left a suggestion that was never applied. The pass ran after it and waits on its three calls.

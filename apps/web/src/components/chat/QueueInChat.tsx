@@ -47,11 +47,11 @@ export interface QueuedRequest {
  * first spots and how many more ("Edit at 8:53, 9:26 +11"); a press on the tag shows each, with Show as one under them,
  * and its × takes them all out of the queue (the editor asked for it on 2026-11-26).
  */
-export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording, onRemove, onReword, onStart, paused: isPaused, onContinue }: {
+export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording, onRemove, onReword, onStart, startHint = "Start now, before your calls", paused: isPaused, onContinue }: {
   projectId?: string; items: readonly QueuedRequest[]; hint?: string; waits?: string; rewording?: string; onRemove(id: string): void; onReword?(id: string): void;
   /** Go to what the first request waits for: the question Scarlet asked. Given only while that is what holds it. */
   onWaits?(): void;
-  onStart?(id: string): void; paused?: boolean; onContinue?(): Promise<void>;
+  onStart?(id: string): void; startHint?: string; paused?: boolean; onContinue?(): Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
   // The runs of the same request the editor has opened back into their own bubbles, by every request in them: a run
@@ -86,7 +86,7 @@ export function QueueInChat({ projectId, items, hint, waits, onWaits, rewording,
       </div>
       <div className="queue-foot">
         {first && onStart && !editing && <button type="button" className="queue-start" aria-label={`Start now: ${item.text}`}
-          title="Start now, before your calls" onClick={() => onStart(item.id)}><Icon name="play" size={10} /></button>}
+          title={startHint} onClick={() => onStart(item.id)}><Icon name="play" size={10} /></button>}
         {reword && <button type="button" className="queue-reword" aria-pressed={editing} aria-label={`Reword: ${item.text}`}
           title={editing ? "Leave as it was (Esc)" : "Reword"} onClick={reword}><Icon name="pencil" size={11} /></button>}
         <button type="button" className="queue-remove" aria-label={`Remove from the queue: ${item.text}`} title="Remove from the queue"

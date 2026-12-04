@@ -18,6 +18,8 @@ import { Hello, readReply } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
+import { claimTask } from "../services/taskQueue.js";
+import { createTask } from "../services/tasks.js";
 import { installRows, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
@@ -833,4 +835,64 @@ it("sends files to a project on another computer with progress, and pauses, resu
       { name: "b.png", sent: 0, state: "queued" },
     ],
   }), { timeout: 5000 });
+}, 60_000);
+
+it("holds a request until the files chosen before it have arrived from the other computer, and counts them as part of it", async () => {
+  const { studio, laptop } = await paired();
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+    return (await res.json() as { sends: FileSend[] }).sends;
+  };
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const host = studio.ctx.repos.hosts.put({ id: "host_studio", name: "Mac Studio", userId: "user", platform: "darwin", online: true,
+    agents: [{ id: "claude", installed: true }], lastSeenAt: new Date().toISOString() });
+  const ask = (instruction: string, context = {}) => createTask(studio.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction, context,
+    createdBy: { type: "human", name: "Editor" } });
+  // Scarlet's own checks run in slots of their own, which this host has none of.
+  const start = () => claimTask(studio.ctx, host, undefined, ["claude"], undefined, []);
+  const file = join(laptop.root, "a.png");
+  await writeFile(file, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(40e6)]));
+
+  const before = ask("Asked before any file was chosen");
+  await new Promise(r => setTimeout(r, 5));
+  const [send] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [file] });
+  await call("PUT", "/" + send!.id, { paused: true });
+  const held = ask("Make a first cut");
+
+  // The window says what it waits for, wherever the project is open from.
+  const { files } = await laptop.remote(studio.links).filesOnTheWay(project.id);
+  expect(files).toEqual([{ since: expect.any(String), sent: expect.any(Number), total: send!.total }]);
+  expect(start()?.id).toBe(before.id);
+  studio.ctx.db.prepare("UPDATE tasks SET state='done', json=json_set(json,'$.state','done') WHERE id=?").run(before.id);
+  expect(start()).toBeNull();
+
+  // Still on their way after the other computer was asked about them again.
+  await new Promise(r => setTimeout(r, 2500));
+  expect(start()).toBeNull();
+
+  const woken: string[] = [];
+  studio.ctx.bus.on("task.queued", e => { woken.push(e.taskId); });
+  await call("PUT", "/" + send!.id, { paused: false });
+  await vi.waitFor(() => expect(woken).toContain(held.id), { timeout: 20_000 });
+  expect((await studio.client.filesOnTheWay(project.id)).files).toEqual([]);
+  expect(start()?.id).toBe(held.id);
+  // It was chosen before the request, so it is part of it, however long it took to arrive.
+  const [media] = (await studio.client.media(project.id)).media;
+  expect(Date.parse(media!.addedAt!)).toBeLessThanOrEqual(Date.parse(held.createdAt!));
+  expect(Date.parse(media!.addedAt!)).toBeGreaterThan(Date.parse(before.createdAt!));
+  studio.ctx.db.prepare("UPDATE tasks SET state='done', json=json_set(json,'$.state','done') WHERE id=?").run(held.id);
+
+  // The editor can start without them, and cancelling the files lets a request go.
+  const [again] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [file] });
+  await call("PUT", "/" + again!.id, { paused: true });
+  const early = ask("Add a title");
+  expect(start()).toBeNull();
+  await studio.client.startBeforeCalls(early.id);
+  expect(start()?.id).toBe(early.id);
+  studio.ctx.db.prepare("UPDATE tasks SET state='done', json=json_set(json,'$.state','done') WHERE id=?").run(early.id);
+  const last = ask("Add music");
+  expect(start()).toBeNull();
+  await call("DELETE", "/" + again!.id);
+  await vi.waitFor(() => expect(start()?.id).toBe(last.id), { timeout: 8000 });
 }, 60_000);

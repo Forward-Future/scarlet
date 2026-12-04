@@ -94,7 +94,7 @@ export type ScarletApi = Pick<
   | "answerTask"
   | "holdForRewording"
   | "rewordTask"
-  | "startBeforeCalls"
+  | "startBeforeCalls" | "filesOnTheWay"
   | "projectUsage"
   | "usage"
   | "hosts"
