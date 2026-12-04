@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TrashedProject } from "@scarlet/shared";
 import { api, errorMessage } from "../../lib/client";
 import { trashedLine } from "../../lib/format";
@@ -18,11 +18,16 @@ export function TrashButton() {
   const [emptying, setEmptying] = useState(false);
   const [freed, setFreed] = useState("");
 
-  const refresh = () =>
-    api
+  // Moving several projects to Trash reads it again after each one, and the answers can come back in any order. Only
+  // the newest read may set the list: an older one, finished last, used to leave out the projects moved after it.
+  const latest = useRef(0);
+  const refresh = () => {
+    const read = ++latest.current;
+    return api
       .trash()
-      .then((r) => setItems(r.projects))
+      .then((r) => { if (read === latest.current) setItems(r.projects); })
       .catch(() => undefined);
+  };
   useEffect(() => {
     void refresh();
   }, [projectCount]);
@@ -48,7 +53,7 @@ export function TrashButton() {
 
   return (
     <>
-      <button className="btn-quiet" onClick={() => { setError(""); setOpen(true); }}>
+      <button className="btn-quiet" onClick={() => { setError(""); setOpen(true); void refresh(); }}>
         <Icon name="trash" size={14} /> Trash ({items.length})
       </button>
       <Modal
