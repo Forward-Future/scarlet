@@ -32,6 +32,7 @@ export * from "./adjustEdit.js";
 export * from "./volume.js";
 
 export * from "./history.js";
+export * from "./mergeSave.js";
 export * from "./handoff.js";
 export * from "./fcpxml.js";
 export * from "./splitJoin.js";
