@@ -77,6 +77,13 @@ export interface SavedShortcuts {
   customPresets?: { id: string; name: string; bindings: Record<string, string | null>; wheelZoom?: string; wheelPan?: string }[];
 }
 
+/** How many requests each assistant runs at the same time, its default and the most it may be set to. */
+export interface RequestsAtOnce {
+  value: number;
+  default: number;
+  max: number;
+}
+
 export interface DesktopInfo {
   updates?: UpdateSource | null;
   customOpenaiModels?: string[];
@@ -259,6 +266,10 @@ export const desktop = {
   info: () => invoke<DesktopInfo>("desktop_info"),
   saveEditorModel: (selection: AgentPick) => invoke<void>("save_editor_model", { selection }),
   saveShortcuts: (settings: SavedShortcuts) => invoke<void>("save_shortcuts", { settings }),
+  /** Settings → Advanced → Requests at once: how many requests each assistant runs at the same time. */
+  requestsAtOnce: () => invoke<RequestsAtOnce>("requests_at_once"),
+  /** Saved and applied to the running host at once; runs already going keep going. Returns what was saved. */
+  saveRequestsAtOnce: (value: number) => invoke<RequestsAtOnce>("save_requests_at_once", { value }),
   /** A verified build that installs on restart, and the build the updater has under way. */
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   checkForRelease: () => invoke<string | null>("check_for_release"),

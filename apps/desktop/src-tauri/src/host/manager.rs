@@ -1,7 +1,7 @@
 //! The host the app runs: started for the engine it connects to, and swapped when the engine or its token changes.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::api::Api;
 use super::workspace::claude_config_dir;
-use super::{detect, providers, Emit, HostIdSink, HostRuntime, HostStatus, McpLauncher, Undelivered};
+use super::{detect, providers, requests_at_once, Emit, HostIdSink, HostRuntime, HostStatus, McpLauncher, Undelivered};
 use crate::config::{AppConfig, Paths};
 use crate::util::human_duration;
 
@@ -62,7 +62,7 @@ impl HostManager {
         };
         let (models, (timeout, stall), max_parallel) = {
             let cfg = self.config.lock().unwrap();
-            (cfg.models.clone(), run_limits(&cfg), cfg.max_parallel.unwrap_or(4).clamp(1, 8))
+            (cfg.models.clone(), run_limits(&cfg), requests_at_once(cfg.max_parallel))
         };
         let config = self.config.clone();
         let cfg_path = self.paths.config_file.clone();
@@ -101,7 +101,7 @@ impl HostManager {
             models,
             timeout,
             stall,
-            max_parallel,
+            max_parallel: AtomicUsize::new(max_parallel),
             last_error: StdMutex::new(None),
             on_host_id,
             undelivered: self.undelivered.clone(),
@@ -115,6 +115,28 @@ impl HostManager {
 
     pub async fn stop(&self) {
         self.stop_as(false).await
+    }
+
+    /// Requests each assistant runs at once (Settings → Advanced), as saved in desktop.json.
+    pub fn max_parallel(&self) -> usize {
+        requests_at_once(self.config.lock().unwrap().max_parallel)
+    }
+
+    /// Save how many requests each assistant runs at once, and apply it to the running host without stopping its runs.
+    pub async fn set_max_parallel(&self, n: usize) -> anyhow::Result<usize> {
+        let n = requests_at_once(Some(n));
+        {
+            let mut cfg = self.config.lock().unwrap();
+            let mut next = cfg.clone();
+            next.max_parallel = Some(n);
+            next.save(&self.paths.config_file)?;
+            *cfg = next;
+        }
+        if let Some(rt) = self.runtime.lock().await.as_ref() {
+            rt.set_max_parallel(n);
+        }
+        log::info!("[desktop] requests-at-once value={n}");
+        Ok(n)
     }
 
     /// Stop because the engine went away by itself. A run cut short by that counts as a lost worker: an engine back

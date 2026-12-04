@@ -30,6 +30,9 @@ import { createEventForwarder, createLiveUsageReporter } from "./taskReports.js"
 import { clip, humanDuration, throttledLog } from "./logText.js";
 import { workspaceTools } from "./workspaceTools.js";
 
+/** The most requests a runtime may run at once (`MAX_PARALLEL_LIMIT` in the desktop host, apps/desktop/src-tauri/src/host/mod.rs). */
+export const MAX_PARALLEL_LIMIT = 12;
+
 const QUOTA_TTL_MS = 60_000;
 
 /** A positive number from agent.json, else undefined for its default: the file is edited by hand and may hold anything. */
@@ -560,7 +563,7 @@ export class AgentHost {
   // -- claim loop -----------------------------------------------------------
 
   private async claimLoop(): Promise<void> {
-    const limit = Math.min(8, Math.max(1, Math.floor(positive(this.config.maxParallel) ?? 4)));
+    const limit = Math.min(MAX_PARALLEL_LIMIT, Math.max(1, Math.floor(positive(this.config.maxParallel) ?? 4)));
     while (!this.stopped) {
       const available = claimableAgents(this.agents);
       const idle = available.filter(a => (this.busy.get(a.id) ?? 0) < parallelLimits(a.id, limit).tasks).map(a => a.id);
