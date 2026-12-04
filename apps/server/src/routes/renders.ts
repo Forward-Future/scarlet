@@ -283,6 +283,8 @@ export function renderRoutes(ctx: Ctx) {
     }
     const wait = c.req.query("wait") === "1";
     if (wait && body.kind !== "playback") throw badRequest("invalid_wait", "Only playback fragments support an inline response.");
+    if (body.hdrPreview && (body.kind !== "full" || body.range || body.quality !== "preview" || body.export))
+      throw badRequest("invalid_hdr_preview", "HDR playback needs a full preview.");
     if (body.exportOptions && body.kind !== "export") throw badRequest("invalid_export_options", "Use an export render for custom output settings.");
     if (body.kind === "export" && body.range) {
       const timeline = ctx.repos.versions.get(project.id, version)?.timeline;
@@ -311,6 +313,7 @@ export function renderRoutes(ctx: Ctx) {
         range: body.range ?? null,
         quality: body.quality,
         temporaryLevels,
+        hdrPreview: body.hdrPreview,
         exportOptions: body.exportOptions,
         projectSettings: project.settings,
       }, owner, body.export);
@@ -402,10 +405,11 @@ export function renderRoutes(ctx: Ctx) {
     const fullRenderKeys = full ? {
       context: fullRenderContext({ ...project, head: target }),
       delivery: ctx.renders.keyFor(project, { ...full, quality: "delivery" }),
+      hdrPreview: ctx.renders.keyFor(project, { ...full, quality: "preview", hdrPreview: true }),
       preview: ctx.renders.keyFor(project, { ...full, quality: "preview" }),
     } : undefined;
     const currentRows = async (rows: Render[]) => {
-      const checked = (row: Render) => row.state === "done" && (row.key === fullRenderKeys?.preview || row.key === fullRenderKeys?.delivery);
+      const checked = (row: Render) => row.state === "done" && (row.key === fullRenderKeys?.hdrPreview || row.key === fullRenderKeys?.preview || row.key === fullRenderKeys?.delivery);
       if (!target || !rows.some(checked)) return rows;
       let inputs: Project | undefined;
       return ctx.renders.withSources(project.id, target, () => rows.filter(row => {

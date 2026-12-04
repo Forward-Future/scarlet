@@ -56,6 +56,7 @@ export interface RenderInput {
   quality: "preview" | "delivery";
   /** A viewer may need this playback fragment next. Its bytes are identical to an opened fragment. */
   speculative?: boolean;
+  hdrPreview?: true;
   temporaryLevels?: true;
   changeId?: string;
   exportOptions?: Render["exportOptions"];
@@ -180,6 +181,7 @@ export function renderKeyFor(
   const key = sha256(
     stableStringify({
       renderer: RENDER_REVISION,
+      ...(input.hdrPreview && { hdrPreview: true }),
       ...(input.temporaryLevels && { temporaryLevels: true }),
       ...(input.kind === "full" && input.quality === "delivery" ? { programAudio: 1 } : {}),
       ...(input.kind === "export" ? { exportOptions: input.exportOptions } : {}),
@@ -363,7 +365,7 @@ export function computeRenderContentKey(
   if (range.end <= range.start) return undefined;
   const settings = ctx.settings().render;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
-    encoder: output?.hwaccel ?? settings.hwaccel };
+    encoder: (output?.hwaccel ?? settings.hwaccel) + (input.hdrPreview ? "-hdr" : "") };
   const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const { timeline, sourceIds } = previousMix && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;

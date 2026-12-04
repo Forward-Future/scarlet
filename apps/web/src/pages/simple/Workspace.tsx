@@ -21,7 +21,7 @@ import { MediaDrawer } from "../../components/media/MediaDrawer";
 import { useVideoCachingActive } from "../../components/media/MediaMenuItems";
 import { LearningsPanel, learningsToReview } from "../../components/review/LearningsPanel";
 import { TransitionsPanel } from "../../components/review/TransitionsPanel";
-import { usePlaybackCache } from "../../components/player/usePlaybackCache";
+import { useMonitorCache } from "../../components/player/hdrPreview";
 import { notifyMonitor } from "../../components/player/CaughtUp";
 import { focusAround } from "../../components/player/SimpleProgress";
 import { useCutReview, type SingleCutDrafts } from "../../components/review/useCutReview";
@@ -609,7 +609,7 @@ export function Workspace() {
   useLayoutEffect(() => { if (beforeAt !== undefined) player.seek(Math.max(0, beforeAt - 1), true); }, [beforeAt, draftVersion, head, suggestion?.id]);
 
   const hasCut = !!head && !!cutDuration;
-  const workingCache = usePlaybackCache(current.project, {
+  const workingCache = useMonitorCache(current.project, media, hasCut && timeline?.version === head ? timeline : undefined, {
     version: hasCut && timeline?.version === head ? timeline.version : undefined,
     automatic: true, settingsRevision: current.renderSettingsRevision,
   });

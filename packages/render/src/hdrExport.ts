@@ -1,15 +1,16 @@
 import { clipEnd, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { resolve } from "node:path";
-import { MissingFilterError, resolveFfmpeg, runCapture } from "./exec.js";
+import { ffmpegEncoders, MissingFilterError, resolveFfmpeg, runCapture } from "./exec.js";
 import { transferTag } from "./hdrConversion.js";
 import type { HdrTransfer } from "./hdr.js";
 import type { VideoEncoder } from "./encoder.js";
 import type { RenderOptions } from "./render.js";
 import { isMovingAsset, probeMedia } from "./probe.js";
 
-/** Decide once for the entire export, including any SDR-only sections. Unused files and audio-only clips don't count. */
-export async function originalHdrEncoder(project: Project, timeline: Timeline, opts: RenderOptions, range?: TimeRange): Promise<VideoEncoder | undefined> {
-  if (!opts.best || opts.quality !== "delivery") return;
+/** Decide once for the entire video, including any SDR-only sections. Unused files and audio-only clips don't count. */
+export async function hdrEncoder(project: Project, timeline: Timeline, opts: RenderOptions, range?: TimeRange): Promise<VideoEncoder | undefined> {
+  const preview = opts.hdrPreview && opts.quality === "preview" && opts.exportHeight === undefined;
+  if (!preview && (!opts.best || opts.quality !== "delivery")) return;
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const seen = new Set<string>();
   let hdr: HdrTransfer | undefined;
@@ -31,17 +32,40 @@ export async function originalHdrEncoder(project: Project, timeline: Timeline, o
     }
     if (hdr) break;
   }
-  if (!hdr) return;
+  if (!hdr) {
+    if (preview) throw new Error("No visible HDR footage in this edit.");
+    return;
+  }
+  const tags = ["-color_primaries", "bt2020", "-color_trc", transferTag(hdr), "-colorspace", "bt2020nc", "-color_range", "tv"];
+  if (preview && opts.hwaccel !== "none") {
+    const available = await ffmpegEncoders(resolveFfmpeg(opts.ffmpegPath));
+    const device = !opts.hwaccel || opts.hwaccel === "auto"
+      ? process.platform === "darwin" ? "videotoolbox" : ["nvenc", "qsv", "amf"].find(d => available.has("hevc_" + d))
+      : opts.hwaccel;
+    const name = "hevc_" + device;
+    if (device && available.has(name)) {
+      // VideoToolbox can omit the transfer tag even with -color_trc. Write it into the HEVC stream as well.
+      const metadata = "hevc_metadata=colour_primaries=9:transfer_characteristics=" + (hdr === "hlg" ? 18 : 16) + ":matrix_coefficients=9";
+      const args = ["-profile:v", "main10", "-b:v", "6M", "-tag:v", "hvc1", "-bsf:v", metadata, ...tags];
+      return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-preview-" + hdr + "-v1" };
+    }
+  }
   // Check the actual encoder before starting. Some FFmpeg builds silently substitute 8 bits for an unsupported format.
   const supports10Bit = async (encoder: string) => {
     const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), ["-hide_banner", "-h", "encoder=" + encoder], { signal: opts.signal });
     return /\byuv420p10le\b/.test(stdout.toString());
   };
-  const name = await supports10Bit("libx265") ? "libx265" : await supports10Bit("libx264") ? "libx264" : undefined;
+  const hevc = await supports10Bit("libx265");
+  if (preview) {
+    if (!hevc) throw new MissingFilterError("10-bit HEVC", "This computer can’t make an HDR preview.");
+    const args = ["-preset", "ultrafast", "-crf", "22", "-profile:v", "main10", "-tag:v", "hvc1", "-x265-params", "log-level=error:pools=2:frame-threads=2", ...tags];
+    return { name: "libx265", args, hdr, pixelFormat: "yuv420p10le", cacheKey: "libx265-preview-" + hdr + "-v1" };
+  }
+  const name = hevc ? "libx265" : await supports10Bit("libx264") ? "libx264" : undefined;
   if (!name) throw new MissingFilterError("10-bit encoder", "This FFmpeg can’t export 10-bit HDR. Install FFmpeg with 10-bit x265 or choose High for an SDR export.");
   const args = name === "libx265"
     ? ["-preset", "medium", "-crf", "14", "-profile:v", "main10", "-tag:v", "hvc1", "-x265-params", "log-level=error:pools=4"]
     : ["-preset", "slow", "-crf", "10", "-profile:v", "high10"];
-  args.push("-color_primaries", "bt2020", "-color_trc", transferTag(hdr), "-colorspace", "bt2020nc", "-color_range", "tv");
+  args.push(...tags);
   return { name, args, hdr, pixelFormat: "yuv420p10le", cacheKey: name + "-10bit-" + hdr + "-v1" };
 }

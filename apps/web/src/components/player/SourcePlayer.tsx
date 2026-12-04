@@ -7,8 +7,8 @@ import { usePlayerStore } from "../../stores/player";
 import { FramedVideo } from "./FramedVideo";
 
 /** `original`: what plays while it can, before parts made on demand: the recording itself unless said otherwise. */
-export function SourcePlayer({ id, name, duration, autoPlay, hidden, original }: {
-  id: string; name: string; duration: number; autoPlay: boolean; hidden: boolean; original?: string;
+export function SourcePlayer({ id, name, duration, autoPlay, hidden, original, previewOnly }: {
+  id: string; name: string; duration: number; autoPlay: boolean; hidden: boolean; original?: string; previewOnly?: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [poster] = useState(() => interactiveFrameUrl(api.frameUrl(id, usePlayerStore.getState().time, 960)));
@@ -16,11 +16,11 @@ export function SourcePlayer({ id, name, duration, autoPlay, hidden, original }:
   useLayoutEffect(() => {
     const video = ref.current!;
     const saved = usePlayerStore.getState();
-    const session = openSourcePlayback(video, { original: original ?? api.mediaFileUrl(id), chunkUrl: index => api.sourcePreviewUrl(id, index),
+    const session = openSourcePlayback(video, { previewOnly, original: original ?? api.mediaFileUrl(id), chunkUrl: index => api.sourcePreviewUrl(id, index),
       duration, start: saved.time, rate: saved.rate, onState: setState });
     player.attach(video, session);
     return () => { player.detach(); session.dispose(); };
-  }, [id, duration, original]);
+  }, [id, duration, original, previewOnly]);
   useLayoutEffect(() => { if (autoPlay) player.play(); }, [id, autoPlay]);
   return <div hidden={hidden} className="absolute inset-0 rounded-[inherit] bg-black">
     {/* A section being prepared is marked on the video. The monitor's play button shows the wait, in place of its icon. */}

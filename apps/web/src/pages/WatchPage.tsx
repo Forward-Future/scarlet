@@ -28,7 +28,7 @@ import { MonitorPlayback, PlayerTime } from "../components/player/MonitorPlaybac
 import { MonitorLoadOverlay } from "../components/player/MonitorLoadOverlay";
 import { usePictureWait } from "../components/player/usePictureWait";
 import { useCutAudio } from "../components/player/useCutAudio";
-import { usePlaybackCache } from "../components/player/usePlaybackCache";
+import { PreviewRange, useMonitorCache } from "../components/player/hdrPreview";
 import { CutStream } from "../components/player/CutStream";
 import { Player } from "../components/player/Player";
 import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
@@ -81,7 +81,7 @@ interface ThreadTimelineView {
 
 interface PreviewProps {
   threadView?: ThreadTimelineView;
-  workingCache: ReturnType<typeof usePlaybackCache>;
+  workingCache: ReturnType<typeof useMonitorCache>;
   draftVersion?: string;
   draft?: Timeline;
   draftFile?: string;
@@ -204,8 +204,13 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const loading = usePictureWait(monitor);
   const cacheVersion = draftVersion ?? head ?? undefined;
   const cacheSource = source?.kind === "video" ? source.id : undefined;
-  const selectedCache = usePlaybackCache(current.project, { version: draftVersion, mediaId: cacheSource, automatic: !!cacheSource && active, settingsRevision: current.renderSettingsRevision });
-  const { cache } = cut ? workingCache : selectedCache;
+  const selectedCache = useMonitorCache(current.project, current.media, draftVersion ? draft : undefined, {
+    version: draftVersion, source, automatic: !!cacheSource && active, settingsRevision: current.renderSettingsRevision,
+  });
+  const { cache, hdr } = cut ? workingCache : selectedCache;
+  const comparisonPreview = !!joined || !!(!source && simple.cutPlayback);
+  const hdrUrl = !comparisonPreview ? hdr?.url : undefined;
+  const standardUrl = hdr?.enabled ? undefined : cache?.url;
   const displayedTimeline = draftVersion ? draft : shownCut.timeline?.version === head ? shownCut.timeline : null;
   const missingTimeline = !!cacheVersion && !displayedTimeline;
   const timelineFailed = draftVersion ? draftFailed : !!current.headError;
@@ -213,9 +218,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     // The new head can arrive before its timeline. Its individual frames are still unknown during that read.
     if (missingTimeline) return timelineFailed ? undefined : null;
     if (!cacheVersion || cacheSource || IS_MOCK) return undefined;
+    if (hdr?.enabled) return undefined; // Draw tone-mapped source frames while the player uses 10-bit video.
     if (!cache) return null;
     return cache.renderId ? { id: cache.renderId, version: cacheVersion, fps: current.project.settings.fps } : undefined;
-  }, [missingTimeline, timelineFailed, cacheVersion, cacheSource, cache, current.project.settings.fps]);
+  }, [missingTimeline, timelineFailed, cacheVersion, cacheSource, cache, hdr?.enabled, current.project.settings.fps]);
   // A pass saves a new working cut every few seconds, and its timeline is read a moment after its head arrives. Until it
   // is, the timeline's lanes keep the working cut they drew instead of being built again for a gap: on 2026-11-21 that
   // gap rebuilt them as often as the saves did, and a busy engine never filled them.
@@ -228,13 +234,14 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     if (cut && displayedTimeline) lastLanes.current = { projectId: current.id, branch: shownCut.branch, timeline: displayedTimeline, strip: previewStrip };
   }, [cut, displayedTimeline, previewStrip, current.id, shownCut.branch]);
   const readyUrl = joined ? joined.file ?? (IS_MOCK ? api.renderFileUrl(joined.version) : undefined)
-    : cache?.url ?? (draftVersion ? draftFile : undefined) ?? (IS_MOCK && draftVersion && draft ? api.renderFileUrl(draftVersion) : undefined);
-  const selection = joined ? `joined:${joined.version}` : source?.id ?? cacheVersion;
+    : hdrUrl ?? standardUrl ?? (draftVersion ? draftFile : undefined) ?? (IS_MOCK && draftVersion && draft ? api.renderFileUrl(draftVersion) : undefined);
+  const selection = joined ? `joined:${joined.version}` : JSON.stringify([source?.id ?? cacheVersion, hdr?.enabled, comparisonPreview]);
   const displayed = useRef<{ selection?: string; url?: string }>(undefined);
   // A cache completing in the background must not replace a running decoder mid-sentence.
   const previous = displayed.current;
   const fullVideoUrl = playing && previous && previous.selection === selection && (cacheSource || !previous.url)
     ? previous.url : readyUrl;
+  const showingHdr = !!hdrUrl && fullVideoUrl === hdrUrl;
   useLayoutEffect(() => { displayed.current = { selection, url: fullVideoUrl }; }, [selection, fullVideoUrl]);
   // Which player is on screen and why. A change here swaps the video element, which is a flicker if it happens mid-listen.
   const shownBy = openingJoin ? "join-opening" : fullVideoUrl ? "file" : joined ? "joined-stream" : draftVersion ? draft ? "version-stream" : "version-opening" : "player";
@@ -295,7 +302,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const leadIn = reviewCut?.start ?? nextSelected?.before.start;
   const knownBeforeUrl = reviewCut?.beforeFile ?? beforeMedia?.file;
   const originalUrl = knownBeforeUrl ?? (reviewCut?.side === "before" ? fullVideoUrl : pairTimeline?.version === cacheVersion
-    ? cache?.url ?? (IS_MOCK && draftVersion ? api.renderFileUrl(draftVersion) : undefined) : undefined);
+    ? standardUrl ?? (IS_MOCK && draftVersion ? api.renderFileUrl(draftVersion) : undefined) : undefined);
   // The normal card opens on After. Keep just that decoder for the next decision while the
   // current comparison is ready. Its keyed layer becomes the selected layer on Down/Approve/Keep.
   const layers = [];
@@ -324,7 +331,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // samples the version drawn on the timeline, including footage in those gaps.
   const originalHoverUrl = source?.kind === "video" && source.id !== rejectedOriginal && canPlayOriginal(source)
     ? api.mediaFileUrl(source.id) : undefined;
-  const hoverVideoUrl = active && (cacheSource || (!source && displayedTimeline)) ? cache?.url ?? originalHoverUrl : undefined;
+  const hoverVideoUrl = active && (cacheSource || (!source && displayedTimeline)) ? (showingHdr ? hdrUrl : standardUrl ?? originalHoverUrl) : undefined;
   const hoverVideo = hoverVideoUrl ? { url: hoverVideoUrl, lastFrame } : undefined;
   const frameAt = useCallback((t: number, exact?: boolean) => {
     const at = Math.min(t, lastFrame);
@@ -772,7 +779,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
           </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
-            hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} />
+            hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
           : joined ? <div className="absolute inset-0">
             <CutStream key={`${joined.version}:${formatKey}`} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
           </div> : draftVersion && draft ? <div className="absolute inset-0">
@@ -780,7 +787,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           </div> : !source && !cut && !change && (pendingImports > 0 || preparing) ? <ImportPreview projectId={current.id} preparing={preparing} onMedia={onMedia} />
             : <Player key={source ? `source-${source.id}` : `${head ?? "cut"}:${formatKey}`} source={source} autoPlaySource={autoPlaySource} cut={cut} hidden={false}
             active={active} rejectedOriginal={rejectedOriginal} onRejectOriginal={rejectOriginal} onMedia={onMedia} />)}
-          {atSelectedFrame && selectedTime !== undefined && selectedFrameUrl &&
+          {!showingHdr && atSelectedFrame && selectedTime !== undefined && selectedFrameUrl &&
             <SelectedCutFrame key={JSON.stringify([fullVideoUrl, selectedFrameUrl])} time={selectedTime} url={selectedFrameUrl} fps={fps} />}
           <MonitorLoadOverlay
             monitor={monitor}
@@ -814,6 +821,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}
           {(source || cut || change || draftVersion) && <div className="monitor-controls">
+            <PreviewRange hdr={hdr} showing={showingHdr} comparison={comparisonPreview} />
             <MuteButton />
             <PlaybackSpeed playable={playable} />
             <button className="btn-icon" onClick={e => { blurOnPointerClick(e); void toggleFullscreen(); }} aria-label={expanded ? "Exit full screen" : "Full screen"} title={expanded ? "Exit full screen" : "Full screen"}>

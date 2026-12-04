@@ -165,6 +165,19 @@ describe("portrait HDR playback and export", () => {
       for (const x of [0, 100, 256, 444, 511]) expect(Math.abs(ramp[x]! - (64 + x * 876 / 511))).toBeLessThan(10);
       // 203 nits is roughly 75% HLG or 58% PQ, well below peak white.
       expect(Math.abs((await row("0.8"))[256]! - (hdr === "hlg" ? 721 : 573))).toBeLessThan(12);
+      const preview = join(dir, "preview.mp4");
+      const previewOptions = { ...options, quality: "preview" as const, best: false, height: 96 };
+      await renderFullCached(project, timeline, cache, preview, previewOptions);
+      expect((await probeMedia(preview)).color?.hdr).toBeUndefined();
+      if (result.encoder === "libx265") {
+        for (const hwaccel of ["none", "auto"] as const) {
+          const file = join(dir, hwaccel + ".mp4");
+          await renderFullCached(project, timeline, cache, file, { ...previewOptions, hdrPreview: true, hwaccel });
+          const picture = await probeMedia(file);
+          expect(picture.color).toMatchObject({ hdr, primaries: "bt2020", transfer: tag, bitDepth: 10 });
+          expect(picture.videoCodecTag).toBe("hvc1");
+        }
+      }
       const sdr = join(dir, "sdr.mp4");
       await renderFullCached(project, timeline, cache, sdr, { ...options, exportRange: { start: 0.5, end: 1 } });
       expect((await probeMedia(sdr)).color?.hdr).toBeUndefined();

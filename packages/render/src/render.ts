@@ -10,7 +10,7 @@ import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleC
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
-import { originalHdrEncoder } from "./hdrExport.js";
+import { hdrEncoder } from "./hdrExport.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
 import type { ProbeResult } from "./probe.js";
 
@@ -31,6 +31,8 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 export interface RenderOptions extends FontOptions {
   /** Interactive playback only. Estimate master gain while the full mix is measured. */
   temporaryLevels?: boolean;
+  /** A separate 10-bit playback copy, always made from the originals. */
+  hdrPreview?: boolean;
   /** A seekable sound copy for temporary playback. Exact mixes always read originals. */
   previewSound?: (asset: MediaAsset, signal?: AbortSignal) => Promise<MediaAsset | undefined>;
   pictureSource?: GraphOptions["pictureSource"];
@@ -139,7 +141,7 @@ export async function renderRange(
   const snapped = snapRange(range, settings.fps);
   const size = outputSize(settings, quality, opts.height, opts.exportHeight);
   if (!opts.videoEncoder) {
-    const hdr = await originalHdrEncoder(project, timeline, opts, snapped);
+    const hdr = await hdrEncoder(project, timeline, opts, snapped);
     if (hdr) return renderRange(project, timeline, range, output, { ...opts, videoEncoder: hdr });
     return withRenderEncoder({ ...size, fps: settings.fps }, opts,
       attempt => renderRange(project, timeline, range, output, attempt));

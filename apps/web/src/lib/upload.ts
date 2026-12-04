@@ -111,7 +111,7 @@ export function canPlayOriginal(media: MediaAsset): boolean {
   const type = media.originalPlaybackType;
   if ((media.kind !== "video" && media.kind !== "audio") || !type?.startsWith(`${media.kind}/`)) return false;
   if (playsChosenTrack(media)) return false;
-  // An HDR original plays from its preview, tone-mapped to SDR as the video and its export are.
+  // The monitor checks HDR playback separately. Other players must use the tone-mapped preview.
   if (media.color?.hdr) return false;
   let supported = nativeSupport.get(type);
   if (supported === undefined) {

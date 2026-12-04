@@ -62,6 +62,31 @@ afterEach(async () => {
 const settle = async () => { while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]); };
 const section = () => ({ projectId: project.id, version, kind: "segment", quality: "delivery", range: { start: 1, end: 3 } }) as const;
 
+it("keeps HDR playback separate from the SDR file, its cached pictures and exports", async () => {
+  const { ctx, app } = workspace;
+  const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => { writeFileSync(out, "movie"); });
+  const url = "/api/projects/" + project.id + "/renders";
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
+  const request = (body: object) => app.request(url, { method: "POST", headers,
+    body: JSON.stringify({ version, quality: "preview", kind: "full", ...body }) });
+  expect((await request({ hdrPreview: true, quality: "delivery" })).status).toBe(400);
+  expect((await request({ hdrPreview: true, range: { start: 0, end: 1 } })).status).toBe(400);
+  const { render: hdr } = await (await request({ hdrPreview: true })).json();
+  await settle();
+  expect(hdr.hdrPreview).toBe(true);
+  expect(assemble.mock.calls[0]?.[4].hdrPreview).toBe(true);
+  expect(ctx.renders.fullPreview(project, version)).toBeUndefined();
+  expect(await ctx.renders.coveringPreview(project, version, { start: 0, end: 1 }, 1)).toBeUndefined();
+  const { render: sdr } = await (await request({})).json();
+  await settle();
+  expect(hdr.key).not.toBe(sdr.key);
+  expect(hdr.previewContentKey).not.toBe(sdr.previewContentKey);
+  expect(assemble).toHaveBeenCalledTimes(2);
+  const { fullRenderKeys } = await (await app.request(url + "?kind=full&version=" + version, { headers })).json();
+  expect(fullRenderKeys).toMatchObject({ preview: sdr.key, hdrPreview: hdr.key });
+  expect((await (await request({ hdrPreview: true })).json()).render.id).toBe(hdr.id);
+});
+
 it("plays cold fragments and review windows independently of measurement, pins a stream's gain and keeps exports exact", async () => {
   const { ctx, app } = workspace;
   const audio = await import("@scarlet/render");

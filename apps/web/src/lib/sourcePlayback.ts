@@ -4,6 +4,7 @@ import { logPlayRefusal, playbackLog } from "./playbackLog";
 /** Keep the editor clock in source seconds while a standalone preview starts at zero. */
 export function openSourcePlayback(video: HTMLVideoElement, options: {
   original: string;
+  previewOnly?: boolean;
   chunkUrl(index: number): string;
   duration: number;
   start: number;
@@ -15,7 +16,7 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
   let chunk: number | undefined;
   let pendingTime: number | undefined;
   let wantsPlay = false;
-  let rejectedOriginal = false;
+  let rejectedOriginal = !!options.previewOnly;
   let requestedFrame = false;
   let frameSeek: { time: number; timer: ReturnType<typeof setTimeout> } | undefined;
   let failedChunk: number | undefined;
@@ -162,7 +163,8 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
     timeupdate: measureDrops, loadedmetadata: metadata, ended, error };
   for (const [name, fn] of Object.entries(events)) video.addEventListener(name, fn);
   video.playbackRate = options.rate;
-  switchTo(Math.min(options.start, duration));
+  const start = Math.min(options.start, duration);
+  switchTo(start, rejectedOriginal ? indexAt(start) : undefined);
 
   return {
     sourceTime, duration,

@@ -54,6 +54,7 @@ export interface WaveformCache extends WaveformData<number[] | Float32Array> {
 }
 
 export interface RenderOptions {
+  hdrPreview?: boolean;
   temporaryLevels?: boolean;
   /** Absolute dir that MediaAsset.path is relative to. */
   mediaRoot: string;

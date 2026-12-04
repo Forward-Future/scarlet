@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { player } from "../../lib/player";
 import { logId, playbackLog } from "../../lib/playbackLog";
 import { usePlayerStore } from "../../stores/player";
@@ -11,10 +11,40 @@ import type { CutPlaybackWindow } from "../review/usePrepareNextCut";
 const RELOADS = 2;
 const RELOAD_WINDOW_MS = 30_000;
 
+/** Require two consecutive poor intervals at normal speed. Seeking and background throttling don't count. */
+export function watchHdrPlayback(video: HTMLVideoElement, fallback: () => void) {
+  if (!video.getVideoPlaybackQuality) return;
+  let last: VideoPlaybackQuality | undefined;
+  let poor = 0;
+  const reset = () => { last = undefined; poor = 0; };
+  const timer = setInterval(() => {
+    if (document.hidden || video.paused || video.seeking || video.playbackRate !== 1) { reset(); return; }
+    const current = video.getVideoPlaybackQuality();
+    if (last) {
+      const frames = current.totalVideoFrames - last.totalVideoFrames;
+      const drops = current.droppedVideoFrames - last.droppedVideoFrames;
+      poor = frames >= 12 && drops / frames >= 0.15 ? poor + 1 : 0;
+      if (poor >= 2) { clearInterval(timer); fallback(); }
+    }
+    last = current;
+  }, 2000);
+  const events = ["pause", "seeking", "ratechange"];
+  for (const event of events) video.addEventListener(event, reset);
+  document.addEventListener("visibilitychange", reset);
+  return () => {
+    clearInterval(timer);
+    for (const event of events) video.removeEventListener(event, reset);
+    document.removeEventListener("visibilitychange", reset);
+  };
+}
+
 /** The completed preview uses one seekable local file and the same timeline clock. */
-export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect }: { url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
+export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect, onHdrFallback }: { onHdrFallback?: (reason: "slow" | "error") => void; url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
   windowed?: { file: CutPlaybackWindow; duration: number; outOfRange(time: number, playing: boolean): void } }) {
   const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (onHdrFallback && active && !hidden) return watchHdrPlayback(video.current!, () => onHdrFallback("slow"));
+  }, [onHdrFallback, active, hidden]);
   const outside = useRef(windowed?.outOfRange);
   outside.current = windowed?.outOfRange;
   const leavingAt = useRef<number>(undefined);
@@ -47,6 +77,10 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
     el.load();
   };
   const recover = (el: HTMLVideoElement) => {
+    if (onHdrFallback && (el.error?.code === 3 || el.error?.code === 4 || reloaded.current.length >= RELOADS)) {
+      onHdrFallback("error");
+      return;
+    }
     const now = performance.now();
     reloaded.current = reloaded.current.filter(time => now - time < RELOAD_WINDOW_MS);
     if (reloaded.current.length >= RELOADS) { setFailed(true); return; }

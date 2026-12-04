@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "./appLog";
 import { openSourcePlayback } from "./sourcePlayback";
 
-function open() {
+function open(previewOnly = false) {
   const video = document.createElement("video");
   let paused = true;
   vi.spyOn(video, "paused", "get").mockImplementation(() => paused);
@@ -13,11 +13,22 @@ function open() {
   const chunkUrl = vi.fn((index: number) => "/chunk/" + index);
   const event = (name: string) => video.dispatchEvent(new Event(name));
   const onState = vi.fn();
-  const session = openSourcePlayback(video, { original: "/original", chunkUrl, start: 44, duration: 67, rate: 1.5, onState });
+  const session = openSourcePlayback(video, { original: "/original", previewOnly, chunkUrl, start: 44, duration: 67, rate: 1.5, onState });
   event("loadedmetadata");
   return { video, session, event, chunkUrl, onState };
 }
 afterEach(() => { stopAppLog(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("never opens the HDR recording during SDR playback, including after a seek", () => {
+  const { video, session, event } = open(true);
+  expect(video.getAttribute("src")).toBe("/chunk/5");
+  expect(video.currentTime).toBe(4);
+  session.seek(17);
+  event("loadedmetadata");
+  expect(video.getAttribute("src")).toBe("/chunk/2");
+  expect(video.currentTime).toBe(1);
+  session.dispose();
+});
 
 it("uses only the original for smooth playback, short waits, pauses and seeks", async () => {
   vi.useFakeTimers();

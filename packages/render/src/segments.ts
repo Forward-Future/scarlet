@@ -9,7 +9,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
-import { originalHdrEncoder } from "./hdrExport.js";
+import { hdrEncoder } from "./hdrExport.js";
 import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
@@ -416,8 +416,17 @@ export async function renderFullCached(
   const quality = opts.quality ?? "preview";
   const size = outputSize(project.settings, quality, opts.height, opts.exportHeight);
   if (!opts.videoEncoder) {
-    const hdr = await originalHdrEncoder(project, timeline, opts, opts.exportRange);
-    if (hdr) return renderFullCached(project, timeline, cacheDir, output, { ...opts, videoEncoder: hdr });
+    const hdr = await hdrEncoder(project, timeline, opts, opts.exportRange);
+    if (hdr) {
+      try {
+        return await renderFullCached(project, timeline, cacheDir, output, { ...opts, videoEncoder: hdr, pictureSource: undefined });
+      } catch (error) {
+        if (!hdr.name.startsWith("hevc_") || opts.signal?.aborted || !(error instanceof FfmpegError)) throw error;
+        const retry = await renderFullCached(project, timeline, cacheDir, output, { ...opts, hwaccel: "none" });
+        retry.warnings.unshift("Hardware HDR preview failed. Retried in software.");
+        return retry;
+      }
+    }
     return withRenderEncoder({ ...size, fps: project.settings.fps }, opts,
       attempt => renderFullCached(project, timeline, cacheDir, output, attempt));
   }
