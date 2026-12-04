@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { PlaybackCacheStatus, SourceCacheStatus } from "@scarlet/shared";
-import { isPlayableMedia, SOURCE_PREVIEW_SECONDS } from "@scarlet/timeline";
+import { isPlayableMedia, previewPixelHeight, SOURCE_PREVIEW_SECONDS } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
@@ -47,12 +47,12 @@ class SourcePreviews {
     const dir = ctx.paths.proxies(media.projectId);
     const identity = await previewIdentity(ctx.paths.media(media.projectId), media);
     const { local, shared } = identity;
-    const variants = fullProxyVariants(dir, shared ? [shared, local] : [local], media.height);
-    const minimum = Math.min(poll?.previewHeight ?? ctx.settings().render.previewHeight, variants.at(-1)!.height);
+    const variants = fullProxyVariants(dir, shared ? [shared, local] : [local], media.height, media.width);
+    const minimum = Math.min(previewPixelHeight(media, poll?.previewHeight ?? ctx.settings().render.previewHeight), variants.at(-1)!.height);
     const candidates = variants.filter(v => v.height >= minimum);
     // Pin range requests to the published file even if the editor changes preview height mid-playback.
     const files = (fileKey === undefined ? candidates : variants).map(v => v.file);
-    if (!media.previewMode && (!media.fingerprintStamp || shared) && isPlayableMedia(media)) {
+    if (!media.previewMode && !media.color?.hdr && minimum <= 720 && (!media.fingerprintStamp || shared) && isPlayableMedia(media)) {
       files.unshift(join(dir, media.id + ".mp4"));
     }
     let readyFile: string | undefined;
@@ -162,7 +162,7 @@ class SourcePreviews {
     const root = ctx.paths.proxies(media.projectId);
     const { local } = await previewIdentity(ctx.paths.media(media.projectId), media);
     return [join(root, media.id + ".mp4"), join(root, "audio-" + local + ".mp4"), join(root, "source-" + local),
-      ...fullProxyVariants(root, [local], media.height).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
+      ...fullProxyVariants(root, [local], media.height, media.width).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
   }
 
   /**
@@ -215,7 +215,7 @@ class SourcePreviews {
       throw badRequest("bad_preview_range", "Preview chunk is outside the video");
     }
     const range = { start, end: Math.min(media.duration, start + SOURCE_PREVIEW_SECONDS) };
-    const height = Math.min(480, ctx.settings().render.previewHeight, media.height ?? 480);
+    const height = previewPixelHeight(media, Math.min(480, ctx.settings().render.previewHeight));
     const root = ctx.paths.proxies(media.projectId);
     const identity = await previewIdentity(ctx.paths.media(media.projectId), media);
     const early = join(root, "source-" + identity.local);

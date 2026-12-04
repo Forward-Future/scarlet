@@ -2,9 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
+import { createProject, makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
+import { convertTransfer } from "./hdrConversion.js";
 import { canZscale, pictureColorOf, toneMapChain } from "./hdr.js";
-import { buildFilterGraph, extractFrame, makeProxy, probeMedia, probeToAssetFields, renderRange, resolveFfmpeg, runCapture, segmentKey } from "./index.js";
+import { buildFilterGraph, extractFrame, makeProxy, outputSize, renderFullCached, probeMedia, probeToAssetFields, renderRange, resolveFfmpeg, runCapture, segmentKey } from "./index.js";
 
 describe("pictureColorOf", () => {
   it("reads HDR from the transfer tag", () => {
@@ -38,12 +39,12 @@ describe("pictureColorOf", () => {
 });
 
 describe("toneMapChain", () => {
-  it("adds nothing for SDR and tone-maps HDR with zimg, or converts its matrix without it", () => {
+  it("adds nothing for SDR and tone-maps HDR with zimg, or with a colour LUT without it", () => {
     expect(toneMapChain(undefined, true)).toEqual([]);
     expect(toneMapChain("hlg", true)[0]).toContain("tin=arib-std-b67");
     expect(toneMapChain("pq", true)[0]).toContain("tin=smpte2084");
     expect(toneMapChain("pq", true)).toContain("zscale=t=bt709:m=bt709:r=tv");
-    expect(toneMapChain("hlg", false)).toEqual([expect.stringMatching(/^colorspace=all=bt709:iall=bt2020/)]);
+    expect(toneMapChain("hlg", false)).toContainEqual(expect.stringMatching(/^lut3d=/));
   });
 });
 
@@ -67,7 +68,7 @@ describe("HDR sources", () => {
           "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt2020:t=arib-std-b67:m=bt2020nc:r=tv:npl=203,format=yuv420p10le",
           "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", hlg]);
       } else {
-        await runCapture(ffmpeg, [...bars, "-vf", "format=yuv420p10le", "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", hlg]);
+        await runCapture(ffmpeg, [...bars, "-vf", ["setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", ...convertTransfer("sdr", "hlg")].join(","), "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", hlg]);
       }
       const probe = await probeMedia(hlg);
       expect(probe.color).toMatchObject({ hdr: "hlg", primaries: "bt2020" });
@@ -79,7 +80,7 @@ describe("HDR sources", () => {
       const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 1 }]);
       const range = { start: 0, end: 1 };
       const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, quality: "delivery" });
-      expect(graph.graph).toContain(zscale ? "tonemap=" : "colorspace=");
+      expect(graph.graph).toContain(zscale ? "tonemap=" : "lut3d=");
       await graph.cleanup();
 
       // An SDR source's graph and cache key don't change, with or without its recorded colour.
@@ -95,7 +96,9 @@ describe("HDR sources", () => {
       const { color: _hdr, ...unread } = asset;
       expect(segmentKey(project, timeline, range, "delivery")).not.toBe(segmentKey({ ...project, media: [unread] }, timeline, range, "delivery"));
 
-      if (!zscale) return;
+      const fallback = join(dir, "fallback.mkv");
+      await runCapture(ffmpeg, ["-v", "error", "-i", hlg, "-vf", toneMapChain("hlg", false).join(","), "-c:v", "ffv1", fallback]);
+      expect((await probeMedia(fallback)).color?.hdr).toBeUndefined();
       const reference = await stats(sdr);
       const untreated = await stats(hlg);
       const rendered = join(dir, "out.mp4");
@@ -105,15 +108,69 @@ describe("HDR sources", () => {
       const frame = join(dir, "frame.jpg");
       await writeFile(frame, await extractFrame(hlg, 0.5, { width: 160, hdr: "hlg" }));
       expect((await readFile(frame)).length).toBeGreaterThan(100);
-      for (const file of [rendered, proxy]) {
+      for (const file of [rendered, proxy, fallback]) {
         const { yavg, sat } = await stats(file);
         // Read as BT.709, the HLG picture keeps under half its colour. Tone-mapped, it is close to the SDR it was made from.
         expect(untreated.sat).toBeLessThan(reference.sat * 0.5);
         expect(sat).toBeGreaterThan(reference.sat * 0.75);
         expect(Math.abs(yavg - reference.yavg)).toBeLessThan(reference.yavg * 0.1);
       }
-      const tags = (await probeMedia(proxy)).raw as { streams: Array<{ codec_type: string; color_transfer?: string }> };
-      expect(tags.streams.find(s => s.codec_type === "video")?.color_transfer).toBe("bt709");
+      for (const file of [proxy, rendered, fallback]) {
+        const tags = (await probeMedia(file)).raw as { streams: Array<{ codec_type: string; color_transfer?: string }> };
+        expect(tags.streams.find(s => s.codec_type === "video")?.color_transfer).toBe("bt709");
+      }
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 120_000);
+});
+
+describe("portrait HDR playback and export", () => {
+  it("budgets by the short edge, without upscaling small clips or changing explicit export heights", () => {
+    const phone = createProject("phone", { width: 1080, height: 1920 }).settings;
+    expect(outputSize(phone, "preview")).toEqual({ width: 540, height: 960 });
+    expect(outputSize({ ...phone, width: 1920, height: 1080 }, "preview")).toEqual({ width: 960, height: 540 });
+    expect(outputSize({ ...phone, width: 360, height: 640 }, "preview")).toEqual({ width: 360, height: 640 });
+    expect(outputSize(phone, "preview", undefined, 720)).toEqual({ width: 406, height: 720 });
+  });
+
+  it.each(["hlg", "pq"] as const)("keeps %s picture levels and ten-bit tags through a cut and SDR section", async hdr => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-hdr-export-"));
+    try {
+      const ffmpeg = resolveFfmpeg(), tag = hdr === "hlg" ? "arib-std-b67" : "smpte2084";
+      const file = join(dir, "ramp.mkv"), white = join(dir, "white.mkv");
+      const source = ["-v", "error", "-f", "lavfi", "-i"];
+      await runCapture(ffmpeg, [...source, "nullsrc=s=512x96:r=10:d=1,format=yuv420p10le,geq=lum='64+X*876/511':cb=512:cr=512",
+        "-vf", "setparams=range=tv:color_primaries=bt2020:colorspace=bt2020nc:color_trc=" + tag,
+        "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", tag, "-colorspace", "bt2020nc", file]);
+      await runCapture(ffmpeg, [...source, "color=white:s=512x96:r=10:d=1", "-c:v", "ffv1", white]);
+      const project = createProject("HDR", { width: 512, height: 96, fps: 10 });
+      for (const [id, path] of [["cam", file], ["white", white]] as const) {
+        project.media.push({ id, name: id, kind: "video", path, ...probeToAssetFields(await probeMedia(path)) });
+      }
+      const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0.2, end: 0.7 }]);
+      timeline.tracks[0]!.clips.push(makeMediaClip("white", 0, 0.5, 0.5));
+      const options = { mediaRoot: dir, quality: "delivery" as const, best: true, segmentSeconds: 0.5, hwaccel: "none" as const };
+      const out = join(dir, "original.mp4"), cache = join(dir, "cache");
+      const result = await renderFullCached(project, timeline, cache, out, options);
+      expect(result.rendered).toBe(2);
+      const probe = await probeMedia(out);
+      expect(probe.color).toMatchObject({ hdr, primaries: "bt2020", transfer: tag, bitDepth: 10 });
+      expect(probe.pixFmt).toBe("yuv420p10le");
+      if (result.encoder === "libx265") expect(probe.videoCodecTag).toBe("hvc1");
+      const row = async (time: string) => {
+        const { stdout } = await runCapture(ffmpeg, ["-v", "error", "-ss", time, "-i", out, "-frames:v", "1",
+          "-vf", "crop=512:2:0:48", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-"]);
+        return Array.from({ length: 512 }, (_, x) => stdout.readUInt16LE(x * 2));
+      };
+      const ramp = await row("0.1");
+      for (const x of [0, 100, 256, 444, 511]) expect(Math.abs(ramp[x]! - (64 + x * 876 / 511))).toBeLessThan(10);
+      // 203 nits is roughly 75% HLG or 58% PQ, well below peak white.
+      expect(Math.abs((await row("0.8"))[256]! - (hdr === "hlg" ? 721 : 573))).toBeLessThan(12);
+      const sdr = join(dir, "sdr.mp4");
+      await renderFullCached(project, timeline, cache, sdr, { ...options, exportRange: { start: 0.5, end: 1 } });
+      expect((await probeMedia(sdr)).color?.hdr).toBeUndefined();
+      const high = join(dir, "high.mp4");
+      await renderFullCached(project, timeline, cache, high, { ...options, best: false });
+      expect((await probeMedia(high)).color?.hdr).toBeUndefined();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 60_000);
 });

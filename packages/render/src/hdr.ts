@@ -1,8 +1,9 @@
 /**
- * Picture colour a file declares: HDR, which every picture Scarlet makes from it tone-maps to ordinary SDR, and camera
+ * Picture colour a file declares: HDR, which previews and standard exports convert to SDR, and camera
  * Log, which Scarlet converts to ordinary colour with the camera maker's published curve when it knows it
  * (`logConversion.ts`). The look on top of that is taste, so it stays the model's choice.
  */
+import { convertTransfer } from "./hdrConversion.js";
 import { ffmpegFilters } from "./exec.js";
 
 /** HDR transfers: HLG (iPhone, most phones and broadcast) and PQ (HDR10, Dolby Vision's base layer). */
@@ -10,7 +11,7 @@ export type HdrTransfer = "hlg" | "pq";
 
 /** What a file says about its picture's colour. Absent fields: the file doesn't say, or says ordinary BT.709. */
 export interface PictureColor {
-  /** An HDR transfer. Scarlet tone-maps it to BT.709 SDR wherever it makes a picture from the file. */
+  /** An HDR transfer. Scarlet tone-maps it to BT.709 SDR except in Original quality exports. */
   hdr?: HdrTransfer;
   /** A camera Log curve the file names, as named ("Apple Log", "S-Log3"). The picture is flat until a look is applied. */
   log?: string;
@@ -86,7 +87,7 @@ export function pictureColorOf(stream: ColorStream | undefined, formatTags?: Rec
 }
 
 /** Bumped when the tone-mapping changes, so pictures cached from an HDR file are made again. */
-export const TONE_MAP_REVISION = 1;
+export const TONE_MAP_REVISION = 2;
 
 /**
  * Filters that turn an HDR picture into BT.709 SDR for a normal screen: to linear light with SDR's 100-nit white at 1.0,
@@ -96,8 +97,7 @@ export const TONE_MAP_REVISION = 1;
  * 203 nits: average and peak levels within 4%, where the untreated HLG read as BT.709 kept a third of the saturation.
  * zimg (`zscale`) does the colour maths on the CPU. The bundled builds have no GPU tone-mapper (no libplacebo, and no
  * VideoToolbox or CUDA one), so hardware decoding still runs first where it is in use and hands the frames over. A
- * build without zscale gets FFmpeg's own `colorspace`, which converts BT.2020's matrix to BT.709 but can't read an HDR
- * curve, so the picture stays flat. Nothing for an SDR picture, which reaches the graph exactly as before.
+ * build without zscale uses a generated 3D LUT for the same transfer, gamut and highlight conversion.
  */
 export async function toneMapFilters(hdr: HdrTransfer | undefined, ffmpegPath?: string): Promise<string[]> {
   if (!hdr) return [];
@@ -107,7 +107,7 @@ export async function toneMapFilters(hdr: HdrTransfer | undefined, ffmpegPath?: 
 /** `toneMapFilters` once it is known whether this build has zscale and tonemap. */
 export function toneMapChain(hdr: HdrTransfer | undefined, zscale: boolean): string[] {
   if (!hdr) return [];
-  if (!zscale) return ["colorspace=all=bt709:iall=bt2020:range=tv:format=yuv420p:fast=1"];
+  if (!zscale) return convertTransfer(hdr, "sdr");
   const transfer = hdr === "hlg" ? "arib-std-b67" : "smpte2084";
   return [
     `zscale=tin=${transfer}:pin=bt2020:min=bt2020nc:t=linear:npl=100`,

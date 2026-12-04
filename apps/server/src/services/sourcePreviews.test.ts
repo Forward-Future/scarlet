@@ -263,3 +263,18 @@ it("logs a cache whose status can't be read once, however often the window asks"
   proxies.mockRestore();
   expect(await engine.states()).toEqual({ first: "uncached", second: "uncached" });
 }));
+
+it("caches portrait video at the same short-edge resolution as landscape and reopens the higher-resolution file", () =>
+  withVideos({}, {}, async engine => {
+    const ctx = engine.app().ctx;
+    const first = ctx.repos.projects.getMedia("first")!;
+    ctx.repos.projects.putMedia(engine.projectId, { ...first, width: 1080, height: 1920 }, "ready");
+    engine.finish();
+    prepareSourceProxies(ctx, ["first"], true);
+    await engine.settle();
+    expect(engine.encode).toHaveBeenCalledTimes(1);
+    expect(engine.encode.mock.calls[0]![2].height).toBe(960);
+    expect(engine.encode.mock.calls[0]![1]).toContain("-960");
+    await engine.reopen();
+    expect(await engine.states()).toEqual({ first: "ready", second: "uncached" });
+  }));

@@ -809,7 +809,7 @@ export class RenderQueue {
         let mode: string;
         if (encoding.encoder === "copy") mode = "copied original video";
         else if (encoding.rendered === 0) mode = "assembled cached video";
-        else mode = (encoding.encoder === "libx264" ? "software encoder " : "hardware encoder ") + encoding.encoder;
+        else mode = (["libx264", "libx265"].includes(encoding.encoder) ? "software encoder " : "hardware encoder ") + encoding.encoder;
         this.ctx.log(`[render] ${id} export video: ${mode}`);
       }
     } catch (e) {

@@ -4,7 +4,7 @@ import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises"
 import { basename, extname, isAbsolute, join } from "node:path";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type User } from "@scarlet/shared";
-import { clock, hasInitialTimeline, newId, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
+import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { readMissingColors } from "./mediaColor.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -587,7 +587,7 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     }
     let previewTrack: MediaAsset | undefined;
     if (asset.kind === "video" && !asset.previewMode && !(preparation?.stage === "waveform" && existsSync(proxy))) {
-      const height = Math.min(ctx.settings().render.previewHeight, asset.height ?? 720);
+      const height = previewPixelHeight(asset, ctx.settings().render.previewHeight);
       const onProgress = reportStage("preview");
       onProgress(0);
       // The editor can pick the recording's audio track while it is added: the preview plays the one chosen.

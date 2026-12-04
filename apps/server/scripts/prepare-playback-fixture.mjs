@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs, promisify } from "node:util";
-import { clipEnd, planPlaybackSegments, ProjectSettings, Timeline, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, planPlaybackSegments, previewPixelHeight, ProjectSettings, Timeline, timelineDuration } from "@scarlet/timeline";
 import { probeMedia } from "@scarlet/render";
 import { openDb } from "../dist/db.js";
 import { fullProxyVariants, previewIdentity } from "../dist/services/previewPictures.js";
@@ -102,11 +102,11 @@ try {
     }
     const newIdentity = await previewIdentity(join(copyProject, "media"), copied);
     const keys = identity.shared ? [identity.shared, identity.local] : [identity.local];
-    const ready = fullProxyVariants(join(sourceProject, "proxies"), keys, asset.height);
+    const ready = fullProxyVariants(join(sourceProject, "proxies"), keys, asset.height, asset.width);
     let copiedHeight;
     if (v.cache === "all" || (v.cache === "one" && !proxyReady.length)) {
       for (const candidate of ready) {
-        if (candidate.height < Math.min(render.previewHeight ?? 540, asset.height ?? 720)) continue;
+        if (candidate.height < previewPixelHeight(asset, render.previewHeight)) continue;
         if (!(await stat(candidate.file).catch(() => null))?.size) continue;
         const name = `cached-${newIdentity.shared ?? newIdentity.local}${candidate.suffix}.mp4`;
         await clone(candidate.file, join(copyProject, "proxies", name));

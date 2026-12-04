@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_PREVIEW_HEIGHT, type AudioTrackSelection } from "@scarlet/timeline";
+import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview } from "./exec.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
@@ -22,7 +22,7 @@ export interface ProxyOptions {
   checkpointDir?: string;
   /** Seek at input and encode only this source-time window. */
   range?: { start: number; end: number };
-  /** Target height in pixels (never upscaled); default 540. */
+  /** Target height in pixels (never upscaled); default 540 on the short edge. */
   height?: number;
   /** Zero-based audio stream index or `"all"` to mix all streams. Defaults to `0`. */
   audioTrack?: AudioTrackSelection;
@@ -125,7 +125,7 @@ export async function makeProxy(input: string, output: string, opts: ProxyOption
 
 async function encodeProxy(input: string, output: string, opts: ProxyOptions, hardwareDecode: boolean): Promise<ProxyResult> {
   const probe = await probeMedia(input, { ffprobePath: opts.ffprobePath, signal: opts.signal });
-  const height = Math.max(2, Math.round(opts.height ?? DEFAULT_PREVIEW_HEIGHT));
+  const height = Math.max(2, Math.round(opts.height ?? previewPixelHeight(probe)));
   const hasVideo = probe.hasVideo && !probe.isStillImage;
   const warnings: string[] = [];
   const encoding = hasVideo && probe.width && probe.height

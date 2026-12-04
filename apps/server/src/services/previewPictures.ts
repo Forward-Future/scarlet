@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { heardAudio, heardAudioKey, mediaFilePath, probeMedia, proxyCheckpoint, TONE_MAP_REVISION } from "@scarlet/render";
 import {
+  previewPixelHeight,
   sha256,
   SOURCE_PREVIEW_SECONDS,
   type MediaAsset,
@@ -34,11 +35,12 @@ export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
 }
 
 /** Smallest usable proxy first. The original unsuffixed files were capped at 720p. */
-export function fullProxyVariants(root: string, keys: string[], sourceHeight?: number) {
-  const max = Math.max(2, 2 * Math.floor(Math.min(720, sourceHeight ?? 720) / 2));
-  const heights = new Set([360, 480, 540, 720].map(height => Math.min(height, max)));
+export function fullProxyVariants(root: string, keys: string[], sourceHeight?: number, width?: number) {
+  const legacyMax = Math.max(2, 2 * Math.floor(Math.min(720, sourceHeight ?? 720) / 2));
+  const heights = new Set([360, 480, 540, 720].map(edge =>
+    Math.max(2, 2 * Math.floor(previewPixelHeight({ width, height: sourceHeight }, edge) / 2))));
   return [...heights].flatMap(height => {
-    const suffix = height === max ? "" : `-${height}`;
+    const suffix = height === legacyMax ? "" : `-${height}`;
     return keys.map(key => ({ height, suffix, file: join(root, `cached-${key}${suffix}.mp4`) }));
   });
 }
@@ -84,7 +86,7 @@ async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string
 /** Reuse an older complete encode only when its picture clock and frame count still match. */
 export async function legacyFullPicture(mediaRoot: string, asset: MediaAsset, keys: string[], minimumHeight: number, signal?: AbortSignal, fileKey?: string, knownFiles?: ReadonlySet<string>) {
   const root = join(dirname(mediaRoot), "proxies");
-  for (const { file, height } of fullProxyVariants(root, keys, asset.height)) {
+  for (const { file, height } of fullProxyVariants(root, keys, asset.height, asset.width)) {
     if (height < minimumHeight || (fileKey !== undefined && basename(file) !== fileKey)) continue;
     if (knownFiles && !knownFiles.has(basename(file))) continue;
     if (!(await stat(file).catch(() => undefined))?.size) continue;
@@ -105,7 +107,7 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
   const { local, shared, present } = await previewIdentity(mediaRoot, asset);
   if (!present || (asset.fingerprintStamp && !shared)) return;
   const root = join(dirname(mediaRoot), "proxies"), frame = 1 / asset.fps;
-  for (const { file, height } of fullProxyVariants(root, shared ? [shared, local] : [local], asset.height)) {
+  for (const { file, height } of fullProxyVariants(root, shared ? [shared, local] : [local], asset.height, asset.width)) {
     if (height < minimumHeight || !(await stat(file).catch(() => null))?.size) continue;
     try {
       const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal, imported: asset }), probeMedia(file, { signal })]);
@@ -158,7 +160,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     // A source cached before hashing or uploaded without a saved fingerprint can
     // still use the writer's asset-local path bound to this exact file stamp.
     const keys = shared ? [shared, local] : [local];
-    for (const { file, height } of fullProxyVariants(root, keys, asset.height)) {
+    for (const { file, height } of fullProxyVariants(root, keys, asset.height, asset.width)) {
       if (height >= minimumHeight && (await stat(file).catch(() => null))?.size) {
         // Older imports only recorded stream PTS. Their container can start
         // before the video even when its first absolute PTS was zero.
@@ -180,7 +182,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     )
       return;
     if (asset.duration && asset.duration > 30) {
-      for (const { height, suffix } of fullProxyVariants(root, [local], asset.height)) {
+      for (const { height, suffix } of fullProxyVariants(root, [local], asset.height, asset.width)) {
         if (height < minimumHeight) continue;
         const part = await proxyCheckpoint(sourceCheckpointDir(root, local, suffix), height, asset.fps, from, to);
         if (part) {
@@ -190,9 +192,9 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
       }
     }
     const index = Math.floor(from / SOURCE_PREVIEW_SECONDS), start = index * SOURCE_PREVIEW_SECONDS;
-    if (to > start + SOURCE_PREVIEW_SECONDS + 0.000001 || Math.min(480, asset.height) < minimumHeight) return;
+    if (to > start + SOURCE_PREVIEW_SECONDS + 0.000001 || previewPixelHeight(asset, 480) < minimumHeight) return;
     // An eight-second boundary rarely lands on a 30000/1001 picture frame.
-    for (const height of new Set([Math.min(360, asset.height), Math.min(480, asset.height)])) {
+    for (const height of new Set([previewPixelHeight(asset, 360), previewPixelHeight(asset, 480)])) {
       if (2 * Math.floor(height / 2) < minimumHeight) continue;
       for (const key of keys) {
         const file = join(root, "source-" + key, `v1-${height}-${index}.mp4`);

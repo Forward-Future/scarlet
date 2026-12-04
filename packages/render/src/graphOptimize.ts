@@ -150,7 +150,7 @@ export function directExportPicture(clip: MediaClip, p: Placement, asset: MediaA
       trackEffects?.some(e => e.enabled !== false && effectKind(e.type) !== "audio") ||
       p.pos !== 0 || Math.abs(p.vis - duration) > 1e-7) return false;
   if (clip.transform || clip.mask) return false;
-  if (!probe || !matchesCanvasFormat(probe) || probe.width !== width || probe.height !== height || probe.videoStreamCount !== 1 ||
+  if (!probe || asset.color?.hdr || probe.color?.hdr || !matchesCanvasFormat(probe) || probe.width !== width || probe.height !== height || probe.videoStreamCount !== 1 ||
       probe.videoCodec !== "h264" || probe.videoCodecTag !== "avc1" || !probe.formatName?.split(",").includes("mov") ||
       probe.previewClock?.startPts !== 0 || probe.videoStart !== 0 || probe.fps !== fps || !probe.videoTimeBase ||
       !probe.videoDuration || !probe.videoFrameCount || Math.abs(probe.videoDuration * fps - probe.videoFrameCount) > 0.001) return false;

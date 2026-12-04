@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { heardAudio, heardAudioKey, mediaFilePath } from "@scarlet/render";
-import type { MediaAsset } from "@scarlet/timeline";
+import { previewPixelHeight, type MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { humanDuration, logId } from "../logText.js";
 import type { MediaWithStatus } from "../repo/projects.js";
@@ -36,7 +36,7 @@ export async function remakeTrackPreview(ctx: Ctx, media: Media) {
   const proxy = join(ctx.paths.proxies(media.projectId), `${media.id}.mp4`);
   const temp = `${proxy}.${randomUUID()}.part.mp4`;
   const signal = ctx.mediaSignal(media.projectId);
-  const height = Math.min(ctx.settings().render.previewHeight, media.height ?? 720);
+  const height = previewPixelHeight(media, ctx.settings().render.previewHeight);
   const began = performance.now();
   try {
     await ctx.render.makeProxy(mediaFilePath(ctx.paths.media(media.projectId), media), temp, { height, audioTrack: media.audioTrack, signal,
