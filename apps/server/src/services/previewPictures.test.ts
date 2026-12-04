@@ -4,7 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { extractFrame, makeProxy, probeMedia, probeToAssetFields, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { previewIdentity, previewPictures, sourceCheckpointDir } from "./previewPictures.js";
+import { previewIdentity, previewPictures, previewSound, sourceCheckpointDir } from "./previewPictures.js";
+
+it("uses aligned stereo sound from a seekable screen preview and rejects a copy without sound", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scarlet-preview-sound-"));
+  try {
+    const media = join(root, "media"), proxies = join(root, "proxies");
+    await mkdir(media);
+    await mkdir(proxies);
+    const file = join(media, "screen.mkv");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x54:r=24:d=3",
+      "-f", "lavfi", "-i", "sine=duration=3:sample_rate=48000", "-c:v", "libx264", "-ac", "2", "-c:a", "pcm_s16le", file]);
+    const asset = { id: "camera", path: "screen.mkv", name: "Screen", kind: "video" as const, ...probeToAssetFields(await probeMedia(file)) };
+    const { local } = await previewIdentity(media, asset);
+    const proxy = join(proxies, `cached-${local}.mp4`);
+    const resolve = previewSound(media);
+    expect(await resolve(asset)).toBeUndefined();
+    await makeProxy(file, proxy, { height: 54 });
+    const copy = await resolve(asset);
+    expect(copy?.path).toBe(proxy);
+    expect(copy?.hash).toBeTruthy();
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-i", file, "-an", "-c:v", "copy", proxy]);
+    expect(await resolve(asset)).toBeUndefined();
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);
 
 it("uses complete, frame-aligned source checkpoints before the full proxy is available", async () => {
   const root = await mkdtemp(join(tmpdir(), "scarlet-early-proxy-"));

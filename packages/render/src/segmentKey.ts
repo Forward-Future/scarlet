@@ -229,7 +229,7 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     ...(roundedCanvas ? { projectAspectFit: 1 } : {}),
     captions: hasVisibleCaption && useChromeCaptions ? CAPTION_RENDER_REVISION : undefined,
     transitions: !legacyTransitions && tracks.some(track => track.clips.some(clip => clip.motion)) ? TRANSITION_RENDER_REVISION : undefined,
-    proxyClock: o.allowProxy && o.quality === "preview" && !o.pictureOnly && usesRevisedProxyClock(project, timeline, range, o.height, media) ? PROXY_CLOCK_REVISION : undefined,
+    proxyClock: o.allowProxy && o.quality === "preview" && usesRevisedProxyClock(project, timeline, range, o.height, media) ? PROXY_CLOCK_REVISION : undefined,
     pictureOnly: o.pictureOnly || undefined,
     allowProxy: o.allowProxy || undefined,
     settings: o.pictureOnly ? { width: project.settings.width, height: project.settings.height, fps: project.settings.fps } : project.settings,

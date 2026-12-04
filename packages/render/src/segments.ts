@@ -14,7 +14,7 @@ import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
-import { hasScopedLoudness, masterSoundEffects } from "./masterSound.js";
+import { hasScopedLoudness, isLoudnessEffect, masterSoundEffects } from "./masterSound.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
 import { RenderEtaEstimator, segmentComplexity } from "./renderEta.js";
@@ -275,14 +275,17 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const encoder = videoEncoder.cacheKey;
   await fs.mkdir(cacheDir, { recursive: true });
   const media = new Map(project.media.map(asset => [asset.id, asset]));
-  const transitions = planTransitions(timeline, media, project.settings.fps);
+  // Master loudness always supplies a separate soundtrack. Encoding the section's own
+  // single-pass loudnorm would read the originals again just to throw that sound away.
+  const pictureOnly = masterSoundEffects(timeline).some(isLoudnessEffect);
+  const transitions = planTransitions(pictureOnly ? deliveryPicture(project, timeline) : timeline, media, project.settings.fps);
   const [part] = segmentTimelines(transitions.timeline, [range]);
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
+  const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, pictureOnly, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.cached = await fileHasContent(seg.file);
   // With sound effects on the whole mix, the section's sound is mixed as the whole video has it there (`renderSectionSound`).
   const [written, sound] = await Promise.all([
-    fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly: false, editorWaiting: true }),
+    fillSegment(project, part!, seg, { ...opts, transitions, videoEncoder, quality, pictureOnly, editorWaiting: true }),
     renderSectionSound(project, timeline, range, cacheDir, opts),
   ]);
   warnings.push(...written);
@@ -391,11 +394,13 @@ export async function renderFullCached(
     return withRenderEncoder({ ...size, fps: project.settings.fps }, opts,
       attempt => renderFullCached(project, timeline, cacheDir, output, attempt));
   }
-  const pictureOnly = quality === "delivery" || opts.exportHeight !== undefined;
+  const exporting = quality === "delivery" || opts.exportHeight !== undefined;
+  // Share the player's picture sections while the exact soundtrack is being prepared.
+  const pictureOnly = exporting || masterSoundEffects(timeline).some(isLoudnessEffect);
   const started = Date.now();
   const visible = opts.omitCaptions ? { ...timeline, tracks: timeline.tracks.filter(t => t.kind !== "caption") } : timeline;
   const picture = pictureOnly ? deliveryPicture(project, visible) : visible;
-  const ranges = exportSegments(!pictureOnly && !opts.omitCaptions && opts.segmentSeconds === undefined
+  const ranges = exportSegments(!exporting && !opts.omitCaptions && opts.segmentSeconds === undefined
     ? planPlaybackSegments(project, timeline)
     : planSegments(project, picture, opts.segmentSeconds, timelineDuration(timeline)), opts.exportRange);
   if (!ranges.length) throw new Error("timeline is empty");
@@ -405,7 +410,7 @@ export async function renderFullCached(
   await fs.mkdir(cacheDir, { recursive: true });
 
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
-  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly, allowProxy: !pictureOnly && !!opts.pictureSource, captionRenderer };
+  const format = { quality, height: size.height, encoder: opts.videoEncoder.cacheKey, pictureOnly, allowProxy: !exporting && !!opts.pictureSource, captionRenderer };
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const transitions = planTransitions(picture, media, project.settings.fps);
   const parts = segmentTimelines(transitions.timeline, ranges);
@@ -458,7 +463,7 @@ export async function renderFullCached(
     : undefined;
   // Previews are short sections of long-GOP sources. Decoding each from its keyframe
   // in its own process costs more than the encode, so adjacent sections share one.
-  const runs = planRuns(todo, parts, quality === "preview" && !pictureOnly ? RUN_PARTS : 1);
+  const runs = planRuns(todo, parts, exporting ? 1 : RUN_PARTS);
   const complete = (seg: SegmentInfo, i: number, messages: string[]) => {
     if (opts.onCachedRanges) {
       published = mergeRanges([...published, seg.range]);
@@ -532,7 +537,7 @@ export async function renderFullCached(
   opts.onProgress?.(1);
 
   const reused = segments.filter(segment => segment.cached).length;
-  logRender(() => `[render] ${quality} ${pictureOnly ? "export" : "render"} of ${segments.length} section${segments.length === 1 ? "" : "s"}` +
+  logRender(() => `[render] ${quality} ${exporting ? "export" : "render"} of ${segments.length} section${segments.length === 1 ? "" : "s"}` +
     ` assembled in ${logElapsed(Date.now() - started)}: ${segments.length - reused} encoded with ${encoder}${runs.length < todo.length ? ` in ${runs.length} runs` : ""},` +
     ` ${reused} reused from the cache${sound ? ", sound mixed separately" : ""}`);
   return {

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { probeMedia } from "@scarlet/render";
 import type { WatchClipResult } from "@scarlet/shared";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
@@ -9,6 +9,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
 import { approveChange, proposeChange } from "../services/changes.js";
+import { editorFirst } from "../services/editorFirst.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -49,7 +51,7 @@ async function clipOf(body: object): Promise<Extract<WatchClipResult, { state: "
 
 it("makes a watch clip of the edit from its playback sections until the recordings have preview copies, then from the copies", async () => {
   const src = join(directory, "camera.mp4");
-  await ffmpeg(["-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=8", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
+  await ffmpeg(["-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=8", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8",
     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "24", "-c:a", "aac", "-shortest", src]);
   const imported = await api("POST", `/projects/${project.id}/media/import`, { path: src });
   expect(imported.status).toBe(201);
@@ -62,11 +64,19 @@ it("makes a watch clip of the edit from its playback sections until the recordin
   if (change.state !== "approved") approveChange(workspace.ctx, localUser(workspace.ctx), change, {});
   expect(workspace.ctx.repos.projects.get(project.id)!.head).toBeTruthy();
 
+  // The copy may finish while the first request is polling. Both stretches share
+  // one minute-long piece, so observe its priority from the very first request.
+  const draw = workspace.ctx.render.renderRange;
+  const priorities: boolean[] = [];
+  vi.spyOn(workspace.ctx.render, "renderRange").mockImplementation((...args) => {
+    if (args[4]?.pictureSource) priorities.push(editorFirst.current()?.() ?? false);
+    return draw(...args);
+  });
   const first = await clipOf({ from: 0, to: 4 });
   expect(first).toMatchObject({ clock: "edit", from: 0, to: 4, sound: true });
   const file = join(directory, "first.mp4");
   writeFileSync(file, Buffer.from(first.mp4, "base64"));
-  expect(await probeMedia(file)).toMatchObject({ height: 180, hasAudio: true });
+  expect(await probeMedia(file)).toMatchObject({ height: 360, hasAudio: true });
 
   // Once the recording's preview copy is made, a stretch is drawn from it in one pass, at no more than 360 high.
   await api("POST", `/media/${media.id}/playback-cache`, {});
@@ -77,6 +87,7 @@ it("makes a watch clip of the edit from its playback sections until the recordin
   }
   const renders = workspace.ctx.repos.renders.select("project_id = ?", [project.id]).length;
   const second = await clipOf({ from: 1, to: 3.5 });
+  expect(priorities).toEqual([true]);
   // Drawn by the watch copy, not by another playback render.
   expect(workspace.ctx.repos.renders.select("project_id = ?", [project.id])).toHaveLength(renders);
   expect(second).toMatchObject({ clock: "edit", from: 1, to: 3.5 });

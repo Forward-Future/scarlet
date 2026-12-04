@@ -50,7 +50,7 @@ export const sourceCheckpointDir = (root: string, local: string, suffix: string)
 async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string, chunkStart: number | undefined, minimumHeight: number, signal?: AbortSignal, legacyFull = false) {
   if (!asset.fps) return;
   try {
-    const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal }), probeMedia(file, { signal })]);
+    const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal, imported: asset }), probeMedia(file, { signal })]);
     if (source.hasAlpha || source.videoStreamCount !== 1 ||
         source.videoStart === undefined || Math.abs(source.fps - asset.fps) > 1e-6) return;
     const expectedStart = chunkStart === undefined ? source.videoStart : 0;
@@ -108,7 +108,7 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
   for (const { file, height } of fullProxyVariants(root, shared ? [shared, local] : [local], asset.height)) {
     if (height < minimumHeight || !(await stat(file).catch(() => null))?.size) continue;
     try {
-      const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal }), probeMedia(file, { signal })]);
+      const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal, imported: asset }), probeMedia(file, { signal })]);
       if (source.hasAlpha || source.videoStreamCount !== 1 || source.videoStart === undefined || proxy.videoStart === undefined) continue;
       if (proxy.height < minimumHeight || Math.abs(source.width * proxy.height / source.height - proxy.width) > 2) continue;
       const length = (probe: typeof source) => probe.videoDuration ?? probe.duration;
@@ -117,6 +117,25 @@ export async function previewCopyByTime(mediaRoot: string, asset: MediaAsset, mi
       return { file, start: source.videoStart - proxy.videoStart };
     } catch { signal?.throwIfAborted(); }
   }
+}
+
+/** Some screen recordings have no seek index. Reading four seconds of sound halfway through
+ * one can scan half the recording for every cut. Use the whole preview's seekable sound only
+ * for a single matching stereo stream on the same clock. Never substitute a mixed track. */
+export function previewSound(mediaRoot: string) {
+  return async (asset: MediaAsset, signal?: AbortSignal): Promise<MediaAsset | undefined> => {
+    if (asset.kind !== "video" || !/\.(mkv|webm)$/i.test(asset.path) || !asset.fps || !asset.hasAudio) return;
+    const copy = await previewCopyByTime(mediaRoot, asset, 1, signal);
+    if (!copy || copy.start !== 0) return;
+    const [source, preview] = await Promise.all([
+      probeMedia(mediaFilePath(mediaRoot, asset), { signal, imported: asset }), probeMedia(copy.file, { signal }),
+    ]);
+    if (source.audioStreams?.length !== 1 || preview.audioStreams?.length !== 1 ||
+        source.channels !== 2 || preview.channels !== 2 || !source.sampleRate || source.sampleRate !== preview.sampleRate ||
+        source.audioStart !== 0 || preview.audioStart !== 0 || !preview.audioDuration ||
+        Math.abs(preview.audioDuration - (source.audioDuration ?? source.duration)) > 2 / asset.fps) return;
+    return { ...asset, storage: "linked", path: copy.file, fingerprintStamp: undefined, hash: sha256("preview-sound:" + basename(copy.file)) };
+  };
 }
 
 /** Source preview chunks are independently decodable. Use picture only, and only at adequate resolution. */

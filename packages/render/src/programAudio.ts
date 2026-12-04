@@ -8,7 +8,7 @@ import { planSegments, sha256, stableStringify, timelineDuration } from "@scarle
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
-import { fnum, runFfmpeg, sampleCount } from "./exec.js";
+import { fnum, logRender, runFfmpeg, sampleCount } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { clipPlacement } from "./graphTransform.js";
 import {
@@ -108,11 +108,35 @@ function masterChain(effects: Effect[], project: Project, opts: RenderOptions): 
   ];
 }
 
+/** Keep temporary sound copies out of picture rendering, loudness measurement and exports.
+ * Resolve just the recordings in this window and retry the originals if a copy disappears. */
+async function withPreviewSound(project: Project, timeline: Timeline, range: TimeRange, opts: RenderOptions,
+  mix: (inputs: Project) => Promise<string>): Promise<string> {
+  const resolve = opts.previewSound;
+  if (!opts.temporaryLevels || !resolve) return mix(project);
+  const used = new Set(segmentTimelines(timeline, [range])[0]!.tracks.flatMap(track =>
+    track.clips.flatMap(clip => clip.kind === "media" && clip.volume > 0 ? [clip.mediaId] : [])));
+  try {
+    const media = await Promise.all(project.media.map(async asset =>
+      used.has(asset.id) ? await resolve(asset, opts.signal) ?? asset : asset));
+    if (media.some((asset, i) => asset !== project.media[i])) return await mix({ ...project, media });
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    logRender(() => `[render] Retrying preview sound from originals: ${String(error).split("\n")[0]}`);
+  }
+  return mix(project);
+}
+
 /** Each original sample is mixed once. One continuous AAC encode keeps priming out of the joins. */
 export async function renderProgramAudio(project: Project, timeline: Timeline, cacheDir: string, opts: ProgramAudioOptions): Promise<string> {
-  const media = new Map(project.media.map(asset => [asset.id, asset]));
   // The whole video's loudness, in a part of it too, so the part sounds as the player plays it.
   timeline = await resolveLoudness(project, timeline, cacheDir, opts);
+  return withPreviewSound(project, timeline, opts.exportRange ?? wholeVideo(project, timeline), opts,
+    inputs => mixProgram(inputs, timeline, cacheDir, opts));
+}
+
+async function mixProgram(project: Project, timeline: Timeline, cacheDir: string, opts: ProgramAudioOptions): Promise<string> {
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
   const audible = audibleTimeline(timeline, media);
   const bitrate = opts.best ? BEST_AUDIO_BITRATE : opts.quality === "preview" && opts.exportHeight !== undefined ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE;
   const { sampleRate, audioChannels } = project.settings;
@@ -181,9 +205,12 @@ export async function renderSectionSound(project: Project, timeline: Timeline, r
   const scoped = rangeUsesScopedLoudness(project, audible, spanRange, masterEffects);
   if (!masterMixes && !scoped) return undefined;
   const resolved = await resolveLoudness(project, timeline, cacheDir, opts, masterEffects.some(isLoudnessEffect) ? undefined : spanRange);
-  const plan = audioMixPlan(project, audibleTimeline(resolved, media), spanRange, cacheDir, "section", media,
-    undefined, { skip: start - from, samples: end - start });
-  return mixAudio(project, plan, opts);
+  return withPreviewSound(project, audible, spanRange, opts, inputs => {
+    const sources = new Map(inputs.media.map(asset => [asset.id, asset]));
+    const plan = audioMixPlan(inputs, audibleTimeline(resolved, sources), spanRange, cacheDir, "section", sources,
+      undefined, { skip: start - from, samples: end - start });
+    return mixAudio(inputs, plan, opts);
+  });
 }
 
 const isUnmeasuredLoudness = (effect: Effect) =>
@@ -196,13 +223,64 @@ const isUnmeasuredLoudness = (effect: Effect) =>
  * video is rendered from, avoiding single-pass `loudnorm` pumping short cut-boundary slices. Measured once per sound
  * version and cached in `cacheDir`.
  */
-export async function resolveLoudness(
+export function resolveLoudness(
   project: Project,
   timeline: Timeline,
   cacheDir: string,
   opts: RenderOptions,
   activeRange?: TimeRange,
 ): Promise<Timeline> {
+  // Every fragment uses the same opening sample. Measuring the fragment itself would turn
+  // quiet cuts up and loud cuts down. Don't start a separate measurement for every clip.
+  return applyLevels(project, timeline, activeRange, opts.temporaryLevels
+    ? (scope, range) => range ? Promise.resolve(-70) : previewLevel(project, scope, cacheDir, opts)
+    : (scope, range) => measureLoudness(project, scope, cacheDir, opts, range));
+}
+
+/** Estimate master gain from up to ten seconds starting at the first audible clip. Keep the
+ * sample small enough for a single graph, even in a densely cut opening. The silence value
+ * leaves gain alone but keeps the peak limiter when there is no usable sample. */
+async function previewLevel(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions) {
+  const audible = audibleTimeline(timeline, new Map(project.media.map(asset => [asset.id, asset])));
+  let start = Infinity;
+  for (const track of audible.tracks) for (const clip of track.clips) start = Math.min(start, clip.timelineIn);
+  const end = Math.min(start + 10, wholeVideo(project, timeline).end);
+  for (let length = end - start; length >= 0.4; length /= 2) {
+    const range = { start, end: start + length };
+    const sample = segmentTimelines(audible, [range])[0]!;
+    if (countClips(sample) > 16) continue;
+    try {
+      return await measureLoudness(project, sample, cacheDir, opts, range);
+    } catch (error) {
+      opts.signal?.throwIfAborted();
+      // An unavailable opening recording shouldn't stop playback elsewhere in the edit.
+      logRender(() => `[render] Could not estimate preview volume: ${String(error).split("\n")[0]}`);
+      break;
+    }
+  }
+  return -70;
+}
+
+const missingLevel = Symbol("loudness not measured yet");
+
+/** Follow the same dependencies as an export, stopping at the first missing measurement without starting an encoder. */
+export async function loudnessReady(project: Project, timeline: Timeline, cacheDir: string): Promise<boolean> {
+  try {
+    await applyLevels(project, timeline, undefined, async (scope, range) => {
+      const { file } = measurement(project, scope, cacheDir, range);
+      const value = await savedLevel(file);
+      if (value === undefined) throw missingLevel;
+      return value;
+    });
+    return true;
+  } catch (error) {
+    if (error === missingLevel) return false;
+    throw error;
+  }
+}
+
+async function applyLevels(project: Project, timeline: Timeline, activeRange: TimeRange | undefined,
+  read: (scope: Timeline, range?: TimeRange) => Promise<number>): Promise<Timeline> {
   const needsMaster = timeline.audioEffects?.some(isUnmeasuredLoudness) ?? false;
   const needsScoped = timeline.tracks.some(track =>
     track.kind !== "caption" && !track.muted && (
@@ -248,7 +326,7 @@ export async function resolveLoudness(
           continue;
         }
         const scope = clipLoudnessScope(timeline, track, clip, [...nextEffects]);
-        const measured = scope ? await measureLoudness(project, scope.timeline, cacheDir, opts, scope.range) : -70;
+        const measured = scope ? await read(scope.timeline, scope.range) : -70;
         nextEffects.push({ ...effect, params: { ...effect.params, measured } });
       }
       clipsChanged = true;
@@ -265,7 +343,7 @@ export async function resolveLoudness(
           continue;
         }
         const scope = trackLoudnessScope(project, timeline, nextTrack, trackAudibleClips, [...nextTrackEffects]);
-        const measured = scope ? await measureLoudness(project, scope.timeline, cacheDir, opts, scope.range) : -70;
+        const measured = scope ? await read(scope.timeline, scope.range) : -70;
         nextTrackEffects.push({ ...effect, params: { ...effect.params, measured } });
       }
       nextTrack = { ...nextTrack, effects: nextTrackEffects };
@@ -281,7 +359,7 @@ export async function resolveLoudness(
     const resolvedMaster: Effect[] = [];
     for (const effect of nextTimeline.audioEffects) {
       resolvedMaster.push(isUnmeasuredLoudness(effect)
-        ? { ...effect, params: { ...effect.params, measured: await measureLoudness(project, { ...nextTimeline, audioEffects: [...resolvedMaster] }, cacheDir, opts) } }
+        ? { ...effect, params: { ...effect.params, measured: await read({ ...nextTimeline, audioEffects: [...resolvedMaster] }) } }
         : effect);
     }
     nextTimeline = { ...nextTimeline, audioEffects: resolvedMaster };
@@ -297,17 +375,7 @@ interface SharedMeasure {
 
 const measuring = new Map<string, SharedMeasure>();
 
-/**
- * The integrated loudness (LUFS, BS.1770) of the sound in `range` through `timeline`'s effects. Sections of playback
- * asked for together wait on one measurement; it stops once none of them wants it.
- */
-async function measureLoudness(
-  project: Project,
-  timeline: Timeline,
-  cacheDir: string,
-  opts: RenderOptions,
-  range = wholeVideo(project, timeline),
-): Promise<number> {
+function measurement(project: Project, timeline: Timeline, cacheDir: string, range = wholeVideo(project, timeline)) {
   const media = new Map(project.media.map(asset => [asset.id, asset]));
   const audible = audibleTimeline(timeline, media);
   const duration = Math.max(timelineDuration(timeline), range.end);
@@ -316,8 +384,19 @@ async function measureLoudness(
   const key = sha256(stableStringify(["loudness-1", sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
     soundInputs(project, audible, range, media), effects]));
   const file = path.join(cacheDir, `loudness-${key}.json`);
-  const kept = await fs.readFile(file, "utf8").then(text => (JSON.parse(text) as { lufs?: unknown }).lufs, () => undefined);
-  if (typeof kept === "number") return kept;
+  return { file, audible, range, duration, effects, media };
+}
+
+async function savedLevel(file: string): Promise<number | undefined> {
+  const kept = await fs.readFile(file, "utf8").then(text => (JSON.parse(text) as { lufs?: unknown }).lufs).catch(() => undefined);
+  return typeof kept === "number" && Number.isFinite(kept) ? kept : undefined;
+}
+
+/** One measurement per mix, shared by background work and exports until the last caller leaves. */
+async function measureLoudness(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions, span?: TimeRange): Promise<number> {
+  const { file, audible, range, duration, effects, media } = measurement(project, timeline, cacheDir, span);
+  const kept = await savedLevel(file);
+  if (kept !== undefined) return kept;
   const signal = opts.signal;
   signal?.throwIfAborted();
   let job = measuring.get(file);

@@ -13,7 +13,7 @@ export * from "./proxy.js";
 export * from "./fonts.js";
 export * from "./effects.js";
 export { hasLoudnessEffects, hasScopedLoudness, masterSoundEffects, sectionSoundKey } from "./masterSound.js";
-export { resolveLoudness } from "./programAudio.js";
+export { loudnessReady, resolveLoudness } from "./programAudio.js";
 export * from "./graph.js";
 export * from "./render.js";
 export * from "./renderEta.js";

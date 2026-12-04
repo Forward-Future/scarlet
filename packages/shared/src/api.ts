@@ -422,6 +422,8 @@ export const Render = z.object({
   key: z.string(),
   /** Immutable inputs to a shareable render. The request key above remains version-specific. */
   previewContentKey: z.string().optional(),
+  /** Interactive preview made before the final loudness was available. Never used for delivery. */
+  temporaryLevels: z.literal(true).optional(),
   /** Pending work owned by live desktop requests in this engine process. */
   demandPid: z.number().int().positive().optional(),
   /** Engine that owns the encoder or its queued slot, including after a viewer requests durable work. */

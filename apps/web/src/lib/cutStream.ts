@@ -13,10 +13,13 @@ const SECTION_EDGE = 0.001;
 const SEEK_LANDING_TOLERANCE = 0.05;
 
 export function playbackLoader(projectId: string, version: string): Load {
+  // Keep the volume consistent across concurrent requests and seeks in this decoder.
+  const stream = crypto.randomUUID();
   return async (range, signal) => {
     signal.throwIfAborted();
     const url = new URL(api.fileUrl(`/projects/${encodeURIComponent(projectId)}/renders`));
     url.searchParams.set("wait", "1");
+    url.searchParams.set("stream", stream);
     const response = await loggedFetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "playback", quality: "preview", version, range }), signal });
     if (!response.ok) {

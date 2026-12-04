@@ -187,7 +187,7 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
       remember(media?.files, source.version, { url: file.url, checked: Date.now() });
       plan = { ...plan, [side]: { ...source, file: file.url } };
     } else {
-      remember(media?.windows, key, file);
+      if (!file.temporaryLevels) remember(media?.windows, key, file);
       plan = { ...plan, [side]: { ...source, window: file } };
     }
     onPlan(plan);
