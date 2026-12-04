@@ -242,6 +242,55 @@ describe("RenderEtaEstimator", () => {
     expect(adapted).toBeLessThan(98);
   });
 
+  it("measures the first batch using all sections encoded in that pass", () => {
+    let nowMs = 0;
+    const items = Array.from({ length: 16 }, (_, index) => ({ index, duration: 5, complexity: 1 }));
+    const eta = new RenderEtaEstimator(items, 1, () => nowMs);
+    const batch = items.slice(0, 8).map(item => item.index);
+    for (const index of batch) eta.markStarted(index);
+    nowMs = 40_000;
+    expect(eta.completeBatch(batch)).toBe(40);
+  });
+
+  it("keeps the same countdown when parallel workers report repeatedly in the same instant", () => {
+    let nowMs = 0;
+    const items = [0, 1].map(index => ({ index, duration: 1000, complexity: 1 }));
+    const eta = new RenderEtaEstimator(items, 2, () => nowMs);
+    eta.markStarted(0);
+    eta.markStarted(1);
+    nowMs = 30_000;
+    eta.update(0, 0.05);
+    eta.update(1, 0.05);
+    nowMs += 1000;
+    const left = eta.update(0, 0.06);
+    expect(left).toBeDefined();
+    for (let i = 0; i < 20; i++) expect(eta.update(1, 0.06)).toBe(left);
+  });
+
+  it("keeps the projected finish within a minute through alternating fast and slow sections of a long export", () => {
+    let nowMs = 0;
+    const eta = new RenderEtaEstimator([
+      { index: 0, duration: 2500, complexity: 1 },
+      { index: 1, duration: 500, complexity: 1 },
+    ], 1, () => nowMs);
+    eta.markStarted(0);
+
+    // Reach the last quarter at a steady pace, then alternate slow and fast sections every 30 seconds.
+    let done = 2100;
+    nowMs = done * 1000;
+    eta.update(0, done / 2500);
+    const finishTimes: number[] = [];
+    for (const rate of [1, 1, 0.24, 1.76, 0.24, 1.76]) {
+      for (let tick = 0; tick < 120; tick++) {
+        nowMs += 250;
+        done += rate * 0.25;
+        const left = eta.update(0, done / 2500)!;
+        finishTimes.push(nowMs / 1000 + left);
+      }
+    }
+    expect(Math.max(...finishTimes) - Math.min(...finishTimes)).toBeLessThan(60);
+  });
+
   it("guards tail parallelism when only one slow segment remains on a multi-worker export", () => {
     let nowMs = 0;
     // 2 concurrent workers: segments 0 and 1 run in parallel (10s wall for 20s video -> aggregate rate 2.0 video-s/s).

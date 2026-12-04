@@ -32,14 +32,15 @@ const MIN_DONE_FRACTION = 0.02;
 const MIN_DONE_SECONDS = 1.5;
 /** Sliding window bounds (seconds) for recent throughput measurement. */
 const RECENT_MIN_WINDOW_SEC = 15;
-const RECENT_MAX_WINDOW_SEC = 45;
+const SHORT_PACE_WINDOW_SEC = 45;
+const LONG_PACE_WINDOW_SEC = 180;
 const RECENT_SAMPLE_INTERVAL_MS = 1000;
-const RECENT_PRUNE_AGE_MS = 60_000;
 const MAX_RECENT_WEIGHT = 0.6;
 /** Prior pseudo-count (segments per tier) for online complexity calibration. */
 const CALIBRATION_PRIOR_WEIGHT = 2;
 /** Smoothing time constant (seconds) for predict-then-update display smoothing. */
-const SMOOTH_TAU_SEC = 8;
+const MIN_SMOOTH_SEC = 3;
+const MAX_SMOOTH_SEC = 120;
 
 const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
 
@@ -265,14 +266,22 @@ export class RenderEtaEstimator {
     return this.estimate(t);
   }
 
-  /**
-   * Mark a segment finished and fold its observed encoding duration into online calibration.
-   * Pass `calibrate = false` for multi-segment batched runs where per-segment timing isn't separate.
-   */
-  complete(index: number, calibrate = true): number | undefined {
-    const seg = this.segments.get(index);
-    if (!seg || seg.excluded || seg.completed) return this.estimate();
+  /** The sections in one encoder pass share a finish time and have no individual timings. */
+  completeBatch(indices: readonly number[]): number | undefined {
     const t = this.now();
+    for (const index of indices) this.finishSegment(index, t, false);
+    return this.estimate(t);
+  }
+
+  complete(index: number, calibrate = true): number | undefined {
+    const t = this.now();
+    this.finishSegment(index, t, calibrate);
+    return this.estimate(t);
+  }
+
+  private finishSegment(index: number, t: number, calibrate: boolean): void {
+    const seg = this.segments.get(index);
+    if (!seg || seg.excluded || seg.completed) return;
     this.firstStartMs ??= t;
     const delta = 1 - seg.fraction;
     if (delta > 0) {
@@ -300,7 +309,6 @@ export class RenderEtaEstimator {
         this.recalibrate();
       }
     }
-    return this.estimate(t);
   }
 
   /** Current calibrated complexity-excess scale factor (exposed for tests and diagnostics). */
@@ -325,7 +333,7 @@ export class RenderEtaEstimator {
     if (!last || atMs - last.atMs >= RECENT_SAMPLE_INTERVAL_MS) {
       this.samples.push({ atMs, doneRaw: this.doneRaw, doneExcess: this.doneExcess });
     }
-    const cutoff = atMs - RECENT_PRUNE_AGE_MS;
+    const cutoff = atMs - LONG_PACE_WINDOW_SEC * 1000;
     while (this.samples.length > 2 && this.samples[1]!.atMs < cutoff) {
       this.samples.shift();
     }
@@ -357,15 +365,17 @@ export class RenderEtaEstimator {
     const overallRate = doneWork / elapsedSec;
     let rate = overallRate;
 
-    // Blend with sliding-window recent pace once we have at least 15s of history.
-    const ref = this.findWindowSample(nowMs);
+    // A slow section is more representative of the next minute than of the next half-hour.
+    const overallRemaining = remWork / overallRate;
+    const paceWindowSec = clamp(overallRemaining * 0.15, SHORT_PACE_WINDOW_SEC, LONG_PACE_WINDOW_SEC);
+    const ref = this.findWindowSample(nowMs, paceWindowSec);
     if (ref) {
       const windowSec = (nowMs - ref.atMs) / 1000;
       const deltaWork = (this.doneRaw - ref.doneRaw) + this.kappa * (this.doneExcess - ref.doneExcess);
-      if (windowSec >= RECENT_MIN_WINDOW_SEC && deltaWork > 0) {
+      if (windowSec >= RECENT_MIN_WINDOW_SEC && deltaWork >= 0) {
         const recentRate = deltaWork / windowSec;
         const recentWeight = clamp(
-          MAX_RECENT_WEIGHT * ((windowSec - RECENT_MIN_WINDOW_SEC) / (RECENT_MAX_WINDOW_SEC - RECENT_MIN_WINDOW_SEC)),
+          MAX_RECENT_WEIGHT * ((windowSec - RECENT_MIN_WINDOW_SEC) / (paceWindowSec - RECENT_MIN_WINDOW_SEC)),
           0,
           MAX_RECENT_WEIGHT,
         );
@@ -395,7 +405,12 @@ export class RenderEtaEstimator {
     } else {
       const dt = Math.max(0, (nowMs - this.lastEstimateMs) / 1000);
       const predicted = Math.max(0, this.smoothedSeconds - dt);
-      const alpha = dt <= 0 ? 0.25 : clamp(1 - Math.exp(-dt / SMOOTH_TAU_SEC), 0.15, 0.5);
+      // Correct the predicted finish gradually. Only elapsed time gives a new observation weight,
+      // so several workers reporting together cannot amplify a short burst.
+      // Near the final minute, or while the initial pace is still settling, adapt more quickly.
+      const horizon = Math.max(predicted, rawRemaining);
+      const smoothingSec = clamp(Math.min(elapsedSec, (horizon - 60) * 0.1), MIN_SMOOTH_SEC, MAX_SMOOTH_SEC);
+      const alpha = -Math.expm1(-dt / smoothingSec);
       this.smoothedSeconds = predicted + alpha * (rawRemaining - predicted);
     }
     this.lastEstimateMs = nowMs;
@@ -403,9 +418,9 @@ export class RenderEtaEstimator {
     return Math.max(1, Math.round(this.smoothedSeconds));
   }
 
-  private findWindowSample(nowMs: number): ProgressSample | undefined {
+  private findWindowSample(nowMs: number, paceWindowSec: number): ProgressSample | undefined {
     if (this.samples.length < 2) return undefined;
-    const minCutoff = nowMs - RECENT_MAX_WINDOW_SEC * 1000;
+    const minCutoff = nowMs - paceWindowSec * 1000;
     let best: ProgressSample | undefined;
     for (const sample of this.samples) {
       if (sample.atMs >= minCutoff) {
