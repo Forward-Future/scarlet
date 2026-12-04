@@ -1,4 +1,4 @@
-import { ConversationButton, useConversationListRef, type ConversationList } from "./Conversations";
+import { ConversationButton, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -9,6 +9,7 @@ import { clock as clockLabel } from "../../lib/format";
 import { keyboardFocused } from "../../lib/focusRing";
 import { editKey, unkeepEdits } from "../../lib/keptEdits";
 import { recordUndo } from "../../lib/undo";
+import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
 import type { RailSection, RailStore, SafeEditsSort, UnifiedRailRow } from "./railStore";
@@ -57,7 +58,7 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   const text = (row.dataset.rowTip ?? words?.textContent ?? "").trim();
   if (!text) return null;
   const meta = row.dataset.rowMeta?.trim() || undefined;
-  const detail = row.dataset.rowDetail?.trim() || undefined;
+  const detail = row.querySelector(".review-work-step")?.textContent?.trim() || row.dataset.rowDetail?.trim() || undefined;
   const rowRect = row.getBoundingClientRect();
   const anchorRect = (words ?? row).getBoundingClientRect();
   const left = Math.max(8, Math.round(anchorRect.left));
@@ -89,7 +90,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   quietWorking?: boolean;
   /** Keep all confident edits at once. */
   onDoneLow?(): void;
-  /** Stop active edits or remove queued edits directly from Working (for one row or Stop all). */
+  /** Stop active edits or remove queued edits for one row in Working. */
   onStopWorking?(taskIds: readonly string[], queuedOnly?: boolean): void;
   /** Light the timeline's marker while hovering a row. */
   onHover?(time?: number, target?: HoveredReviewRow): void;
@@ -291,6 +292,16 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     setTip(cur => (cur && (nothing || !cur.row.isConnected) ? null : cur));
   }, [nothing, need, optional, working, done, open.working, open.done, open.low]);
 
+  // A long step may be clipped in the list. Keep its full text current while the pointer stays put.
+  const tipRow = tip?.row;
+  useEffect(() => {
+    const step = tipRow?.querySelector(".review-work-step");
+    if (!tipRow || !step) return;
+    const watch = new MutationObserver(() => setTip(cur => cur?.row === tipRow ? tooltipFor(tipRow) : cur));
+    watch.observe(step, { childList: true, characterData: true, subtree: true });
+    return () => watch.disconnect();
+  }, [tipRow]);
+
   // Tie aria-describedby to the hovered/focused row while the tooltip is open, and clamp its horizontal edge in view.
   useLayoutEffect(() => {
     if (!tip) { setTipLeft(null); return; }
@@ -372,8 +383,10 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
-        const request = conversations && key === "working" && !row.open && row.workingRunId
-          ? conversations.threadForRun(row.workingRunId) : undefined;
+        const inlineWork = !!conversations && key === "working";
+        const thread = inlineWork && row.workingRunId ? conversations.threadForRun(row.workingRunId) : undefined;
+        const request = !row.open ? thread : undefined;
+        const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations?.selected ? request?.id === conversations.selected : row.on;
         const picture = conversations && (key === "you" || key === "working") && !row.placeLabel
           ? conversations.thumbnail(row.displayAt) : undefined;
@@ -401,7 +414,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             data-row-tip={tipText}
             data-row-meta={tipMeta}
             data-row-detail={tipDetail}
-            aria-label={ariaLabel}
+            aria-label={inlineWork ? undefined : ariaLabel}
             onClick={letGo(() => {
               const fresh = freshRow(row.key);
               if (request) return conversations?.open(request.id);
@@ -418,21 +431,27 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
               {row.decided && !row.skipped && !row.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
               {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
               <span className="simple-pass-words simple-edit-words">{request?.title ?? row.label}
-                {poster && !request && <small className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</small>}
+                {inlineWork ? <small className="review-work-line">
+                  {!request && <span className="review-poster-time">{rowTime}</span>}
+                  {row.busy && <WorkSpin className="review-work-spin" />}
+                  <span className="review-work-step">{activeTask && thread
+                    ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
+                    : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</span>
+                </small> : poster && !request && <small className={needTime ? "review-poster-time is-need" : "review-poster-time"}>{rowTime}</small>}
               </span>
               {row.version > 0 && <EditVersion n={row.version} hover={row.spent} />}
               {row.fresh && <small className="edit-version is-new">New</small>}
               {moment && <span className="simple-pass-more" aria-expanded={moment.unfolded} title={moment.unfolded ? "Hide its edits" : "Show its edits"}
                 onClick={e => { e.stopPropagation(); freshRow(row.key)?.moment?.toggle(); }}>{moment.more}</span>}
             </span>
-            {!statusWord && value && (!poster || row.decided) && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+            {!inlineWork && !statusWord && value && (!poster || row.decided) && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
             </span>}
-            {!statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
+            {!inlineWork && !statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
               <WorkSpin className="review-work-spin" />
             </span>}
-            {statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
+            {!inlineWork && statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
             </span>}
@@ -499,20 +518,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
 
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = open[key] && count > 0;
-    const showStopAll = key === "working" && shown && !!onStopWorking && display.workingTaskIds.length > 0;
-    const toggle = <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-      onClick={letGo(() => onOpen(key, !open[key]))}>
-      {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
-      {/* With nothing in it there is nothing to open, so it has no arrow. */}
-      {count > 0 && <Icon name="chevron" size={10} />}</button>;
     return <>
-      {showStopAll ? <div className="review-sec-head has-action">
-        {toggle}
-        <button type="button" className="review-sec-stop" data-log-control="stop-all-working"
-          aria-label={`Stop all ${count} working ${count === 1 ? "edit" : "edits"}`}
-          title="Stop all edits in progress and waiting"
-          onClick={letGo(() => onStopWorking!(display.workingTaskIds, false))}>Stop all</button>
-      </div> : toggle}
+      <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
+        onClick={letGo(() => onOpen(key, !open[key]))}>
+        {sectionLabel(name, count, key === "working" ? workingBump : undefined)}
+        {count > 0 && <Icon name="chevron" size={10} />}
+      </button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>{key === "done" && doneQuestions}{renderSectionList(key)}</div>
     </>;
   };

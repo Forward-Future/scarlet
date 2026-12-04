@@ -267,9 +267,14 @@ describe("the workspace and its column of edits", () => {
       await click('[aria-label="Back to Edits"]');
       expect(edits().hidden).toBe(false);
       const working = '.review-sec-body[aria-label=Working] button.simple-edit';
+      const step = () => container.querySelector(working + " .review-work-step")?.textContent;
+      expect(step()).toBe("Working on your edit");
+      expect(container.querySelectorAll(working + " .review-work-spin")).toHaveLength(1);
+      expect(edits().textContent).not.toContain("Stop all");
       await click(working);
       expect(edits().hidden).toBe(true);
       expect(panel().hidden).toBe(false);
+      expect(panel().querySelector(".req-now-text")?.textContent).toBe(step());
       await click('[aria-label="Back to Edits"]');
       expect(document.activeElement).toBe(container.querySelector(working));
       tasks[1] = { ...next, state: "done", summary: "Predicting the next word.", finishedAt: "2026-11-24T10:03:00.000Z" };
@@ -285,6 +290,42 @@ describe("the workspace and its column of edits", () => {
     } finally {
       useHostsStore.setState(oldHosts, true);
     }
+  });
+
+  it("shows the current conversation step while the list stays open and keeps queued work still", async () => {
+    const { data } = setupReview();
+    const running = Task.parse({ ...data.tasks.at(-1)!, id: "active", state: "running", instruction: "Tighten the opening",
+      question: undefined, questionChoices: undefined });
+    const queued = Task.parse({ ...running, id: "waiting", state: "queued", instruction: "Check the outro" });
+    const update = (tool: string) => useProjectStore.setState({ current: {
+      ...data, tasks: [running, queued], changes: [], notes: [],
+      taskEvents: { active: [{ type: "tool", text: tool, data: { tool: "scarlet." + tool } }] },
+    } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    update("transcript_get");
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = (id: string) => container.querySelector<HTMLElement>(`.review-rail-foot li[data-run="${id}"]`)!;
+    const step = () => row("active").querySelector(".review-work-step")?.textContent;
+    expect(step()).toBe("Reading the transcript");
+    expect(row("active").querySelectorAll(".review-work-spin")).toHaveLength(1);
+    expect(row("active").querySelector(".simple-stop")?.textContent).toBe("Stop");
+    expect(row("waiting").querySelector(".review-work-spin")).toBeNull();
+    expect(row("waiting").querySelector(".review-work-step")?.textContent).toBeTruthy();
+    expect(row("waiting").querySelector(".simple-stop")?.textContent).toBe("Remove");
+
+    const button = row("active").querySelector<HTMLButtonElement>("button.simple-edit")!;
+    await act(async () => {
+      button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      await new Promise(resolve => setTimeout(resolve, 220));
+    });
+    const tip = () => container.querySelector(".review-rail-tip-detail")?.textContent;
+    expect(tip()).toBe(step());
+    await act(async () => update("timeline_get"));
+    expect(step()).toBe("Looking at the timeline");
+    expect(tip()).toBe(step());
+    expect(container.querySelector<HTMLElement>("#conversation-panel")?.hidden).toBe(true);
+    await act(async () => button.click());
+    expect(container.querySelector("#conversation-panel .req-now-text")?.textContent).toBe(step());
   });
 
   it("opens History in place, steps back one level at a time, and keeps separate drafts", async () => {
@@ -2790,7 +2831,7 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
-  it("keeps card-triggered Add progress purely in the Edits column's auto-opened Working section with Stop all, handed-off models, and live hover steps", async () => {
+  it("keeps card-triggered Add progress in Working with individual controls, handed-off models, and live hover steps", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseApproved = db.changes.find(c => c.state === "approved") ?? db.changes[0]!;
@@ -2878,11 +2919,10 @@ describe("the workspace and its column of edits", () => {
       expect(chat.querySelector(".queue-chat")).toBeNull();
       expect([...chat.querySelectorAll<HTMLElement>("[data-run]")].map(el => el.dataset.run)).toEqual(["task_broll_opt2"]);
 
-      // Working auto-opens in the Edits column with Stop all and all three rows (timestamps, spinners, Opus 5.5 handoff, live step detail).
+      // Working opens with all three rows.
       const workingBody = container.querySelector<HTMLElement>('.review-sec-body[aria-label="Working"]')!;
       expect(workingBody.hidden).toBe(false);
-      const stopAll = container.querySelector<HTMLButtonElement>(".review-sec-stop")!;
-      expect(stopAll?.textContent).toBe("Stop all");
+      expect(container.querySelector(".review-rail-foot")?.textContent).not.toContain("Stop all");
       const workingRows = [...workingBody.querySelectorAll<HTMLLIElement>("ol > li")];
       expect(workingRows.map(li => [
         li.dataset.run,
@@ -2903,12 +2943,10 @@ describe("the workspace and its column of edits", () => {
       await act(async () => timelineBtn.click());
       expect(workingRows[0]!.hasAttribute("data-flash")).toBe(true);
 
-      // Stop all cancels every running and queued task in Working.
-      await act(async () => stopAll.click());
-      await act(async () => {});
-      expect(cancelTask).toHaveBeenCalledWith(add0.id, false);
-      expect(cancelTask).toHaveBeenCalledWith(add1.id, false);
-      expect(cancelTask).toHaveBeenCalledWith(add2.id, false);
+      // Stopping one edit leaves the others alone. Removing a queued one only cancels it if still queued.
+      await act(async () => workingRows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
+      await act(async () => workingRows[2]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
+      expect(cancelTask.mock.calls).toEqual([[add0.id, false], [add2.id, true]]);
 
       // Manually collapsing Working stays collapsed and is respected until Working clears.
       const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]

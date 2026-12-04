@@ -72,7 +72,7 @@ it("says what the empty column is for, and draws no arrow on a section with noth
   store.dispose();
 });
 
-it("shows Stop all and per-row Stop/Remove controls in an expanded Working section with timestamps and handed-off model labels", async () => {
+it("only stops or removes the chosen Working row and keeps timestamps and handed-off model labels", async () => {
   const store = new RailStore();
   const onStopWorking = vi.fn();
   store.report("t1", {
@@ -94,8 +94,7 @@ it("shows Stop all and per-row Stop/Remove controls in an expanded Working secti
   });
   await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
 
-  const stopAll = container.querySelector<HTMLButtonElement>(".review-sec-stop")!;
-  expect(stopAll?.textContent).toBe("Stop all");
+  expect(container.textContent).not.toContain("Stop all");
   const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
   expect(rows.map(li => [
     li.dataset.run,
@@ -115,8 +114,7 @@ it("shows Stop all and per-row Stop/Remove controls in an expanded Working secti
   expect(onStopWorking).toHaveBeenLastCalledWith(["task_0"], false);
   await act(async () => rows[2]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
   expect(onStopWorking).toHaveBeenLastCalledWith(["task_2"], true);
-  await act(async () => stopAll.click());
-  expect(onStopWorking).toHaveBeenLastCalledWith(["task_0", "task_1", "task_2"], false);
+  expect(onStopWorking).toHaveBeenCalledTimes(2);
   store.dispose();
 });
 

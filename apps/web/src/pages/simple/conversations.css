@@ -56,6 +56,23 @@
   width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin-top: 1px;
 }
 [data-conversations] :is(.conversation-row, .with-poster) > svg { flex: none; color: var(--color-dim); }
+[data-conversations] .review-work-line {
+  display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
+}
+[data-conversations] .review-work-line .review-poster-time { flex: none; margin: 0 3px 0 0; }
+[data-conversations] .review-work-step { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Reserve the actual width of Stop or Remove in the arrow's column, even while the button is hidden. */
+[data-conversations] .review-sec-body[aria-label="Working"] .simple-pass-list.simple-edits {
+  grid-template-columns: max-content minmax(0, 1fr) auto; column-gap: 12px;
+}
+[data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits > li > button.with-poster {
+  display: grid; grid-template-columns: subgrid;
+}
+[data-conversations] .with-poster > svg { justify-self: end; }
+[data-conversations] .has-stop:is(:hover, :focus-within) > .with-poster > svg { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  [data-conversations] .review-work-line .review-work-spin { animation: none !important; }
+}
 /* Give the message box its own surface below Working and Done, even when either list is open. */
 [data-conversations] .simple-thread:not([data-notes-mode]) > .composer-dock {
   border-top: 1px solid #383838; background: #111;

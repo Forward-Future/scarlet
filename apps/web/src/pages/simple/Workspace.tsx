@@ -3883,6 +3883,7 @@ export function Workspace() {
       },
       thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
       threadForRun: run => threadsByRun?.get(run),
+      callTime: actions.callTime,
     } : undefined}
     open={railOpen} onOpen={(section, open) => {
       if (section === "working") workingFoldedByUser.current = !open;

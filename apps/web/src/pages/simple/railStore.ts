@@ -95,7 +95,7 @@ export interface RailRow {
   word?: string;
   /** Trailing status shown inside Working (e.g. handed-off model name "Opus 5.5", else `word`). */
   workingStatus?: string;
-  /** Active or queued task IDs backing this row while it sits in Working (used by Stop / Stop all). */
+  /** Active or queued task IDs backing this row while it sits in Working. */
   workingTaskIds?: readonly string[];
   /** Root run ID of the active task in Working, so TimelineWorking can scroll and flash this row. */
   workingRunId?: string;
@@ -176,8 +176,6 @@ export interface RailDisplayView {
   sections: Record<RailSection, readonly UnifiedRailRow[]>;
   working: number;
   done: number;
-  /** Deduplicated task IDs for every active or queued row currently shown in Working. */
-  workingTaskIds: readonly string[];
   /** True when at least one row currently shown in Working came from a card button (Add / Reject). */
   hasCardActionWorking: boolean;
   findByKey(key: string): UnifiedRailRow | undefined;
@@ -588,7 +586,6 @@ export function buildUnifiedRail(
         sections,
         working,
         done,
-        workingTaskIds: [],
         hasCardActionWorking: false,
         findByKey: () => undefined,
         sectionOf: () => undefined,
@@ -651,7 +648,6 @@ export function buildUnifiedRail(
     }
   }
 
-  const workingTaskIds = [...new Set(dispRaw.working.flatMap(r => r.workingTaskIds ?? []))];
   const hasCardActionWorking = dispRaw.working.some(r => !!r.isCardAction);
 
   return {
@@ -660,7 +656,6 @@ export function buildUnifiedRail(
       sections: dispRaw,
       working: dispRaw.working.length,
       done: dispRaw.done.length,
-      workingTaskIds,
       hasCardActionWorking,
       findByKey: key => dispByKey.get(key),
       sectionOf: key => sectionByKey.get(key),
