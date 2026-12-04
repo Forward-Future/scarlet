@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
-import { clipSoundContext, sectionSoundKey } from "./masterSound.js";
+import { clipSoundContext, delayedMixClock, sectionSoundKey } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -244,7 +244,7 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     settings: o.pictureOnly ? { width: project.settings.width, height: project.settings.height, fps: project.settings.fps } : project.settings,
     background: timeline.background,
     captionStyle: timeline.captionStyle ?? null,
-    ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects } : {}),
+    ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects, mixClock: o.previousMix ? undefined : delayedMixClock(timeline, range, media) } : {}),
     // A limiter on the whole mix opened every section with a gap as long as its attack (`hasRevisedSound`).
     ...(hasRevisedSound(masterAudioEffects) ? { revisedSound: true } : {}),
     quality: o.quality,

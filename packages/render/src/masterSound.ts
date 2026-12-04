@@ -84,6 +84,14 @@ export function clipSoundContext(p: Placement, effects: readonly Effect[], sampl
   return before || after ? { before, after } : undefined;
 }
 
+/** Only mixes with a delayed input could have been trimmed against an invalid clock.
+ * Include the lead-in when checking a playback section, just as renderSectionSound does. */
+export function delayedMixClock(timeline: Timeline, range: TimeRange, media: ReadonlyMap<string, MediaAsset>) {
+  const delayed = timeline.tracks.some(track => !track.muted && track.clips.some(clip =>
+    clip.timelineIn > range.start && clip.timelineIn < range.end && isAudibleClip(clip, media)));
+  return delayed ? "sample-clock-1" : undefined;
+}
+
 /** Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same. */
 export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix = false): unknown[] {
   const { sampleRate } = project.settings;
@@ -220,10 +228,12 @@ export function sectionSoundKey(project: Project, timeline: Timeline, range: Tim
   const audible = audibleTimeline(timeline, media);
   const scoped = scopedLoudnessKeyInputs(project, audible, { start: from / sampleRate, end: to / sampleRate }, effects, media, previousMix);
   if (!masterMixes && !scoped) return undefined;
+  const clock = !previousMix && masterMixes && delayedMixClock(audible, { start: from / sampleRate, end: to / sampleRate }, media);
   const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media, previousMix) : [];
   return sha256(stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
     whole ? soundInputs(project, audible, whole, media, previousMix) : null,
     // The loudness measurement includes silence at the end, even if the last clip has no sound.
     ...(whole && !previousMix ? [{ samples: Math.round(whole.end * sampleRate) }] : []),
+    ...(clock ? [clock] : []),
     ...(scoped ? [{ scopedLoudness: scoped }] : [])]));
 }
