@@ -29,7 +29,12 @@ const TOWARD_MIDDLE = .6;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-export const timelinePosition = (time: number, start: number, end: number) => Number.isFinite(time) ? clamp(time, start, end) : start;
+/** A fixed position, or a projection from the live player onto a longer review timeline. */
+export type Playhead = number | ((time: number) => number);
+export function timelinePosition(time: number, start: number, end: number, playhead?: Playhead) {
+  const at = typeof playhead === "function" ? playhead(time) : playhead ?? time;
+  return Number.isFinite(at) ? clamp(at, start, end) : start;
+}
 
 /** Keep the same scale and turn the page when playback or an external seek leaves the window. */
 function follow(view: TimeWindow, time: number, start: number, end: number): TimeWindow {
@@ -60,9 +65,9 @@ const CTRL_WHEEL_BREAKOUT_PX = 10;
  * own length, and stays there until the playhead moves.
  */
 export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: number, total: number,
-  playhead: number | undefined, dragging: RefObject<unknown>, carried?: TimeWindow) {
+  playhead: Playhead | undefined, dragging: RefObject<unknown>, carried?: TimeWindow) {
   const end = start + total;
-  const position = () => timelinePosition(playhead ?? usePlayerStore.getState().time, start, end);
+  const position = useCallback(() => timelinePosition(usePlayerStore.getState().time, start, end, playhead), [start, end, playhead]);
   const minSpan = Math.min(1, total);
   const [frame, setFrame] = useState<ZoomFrame>(() => {
     if (carried) {
@@ -142,7 +147,8 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
    * put it, as a fitted range does, instead of going back to the playhead on the next frame.
    */
   function lookAt(view: TimeWindow) {
-    const { time, playing } = usePlayerStore.getState();
+    const { playing } = usePlayerStore.getState();
+    const time = position();
     inspecting.current = playing && view.span < total && (time < view.from || time > view.from + view.span);
   }
 
@@ -164,10 +170,11 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
   const fitRange = useCallback((from = start, to = end, animate = true) => {
     const span = clamp(to - from, minSpan, total);
     const left = clamp((from + to - span) / 2, start, end - span);
-    const { time, playing } = usePlayerStore.getState();
+    const { playing } = usePlayerStore.getState();
+    const time = position();
     inspecting.current = playing && span < total && (time < left || time > left + span);
     move({ from: left, span }, animate ? "animate" : "snap");
-  }, [start, end, minSpan, total, move]);
+  }, [start, end, minSpan, total, move, position]);
 
   /**
    * Turn the view, at the same scale, to the page that shows `time`, and say where it went. A drag held past the
@@ -200,10 +207,10 @@ export function useTimelineZoom(track: RefObject<HTMLDivElement | null>, start: 
       if (next !== view) move(next);
     };
     followPosition(position());
-    if (playhead === undefined) return usePlayerStore.subscribe((state, previous) => {
-      if (state.time !== previous.time) followPosition(timelinePosition(state.time, start, end));
+    if (typeof playhead !== "number") return usePlayerStore.subscribe((state, previous) => {
+      if (state.time !== previous.time) followPosition(timelinePosition(state.time, start, end, playhead));
     });
-  }, [playhead, start, end, dragging, move]);
+  }, [playhead, start, end, dragging, move, position]);
 
   useLayoutEffect(() => {
     const el = track.current!;

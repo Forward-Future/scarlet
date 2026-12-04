@@ -5811,7 +5811,7 @@ it("keeps edits saved mid-run inside the run until it finishes", async () => {
 });
 
 /** An applied cut of 10–12 seconds whose current version has either a new shot in its lead-in or a caption at the join. */
-async function openCutWithLaterEdit(edit: "shot" | "caption" | "unrelated", cached: boolean) {
+async function openCutWithLaterEdit(edit: "shot" | "caption" | "unrelated", cached: boolean, at = 10) {
   idle();
   const id = "chg_approved_2", camera = data.media.find(asset => asset.kind === "video")!.id;
   const before = { ...timelineFromKeepRanges(PRJ, camera, [{ start: 0, end: 30 }]), version: "review-original" };
@@ -5829,7 +5829,7 @@ async function openCutWithLaterEdit(edit: "shot" | "caption" | "unrelated", cach
     timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...cut, reason: "Take out the aside" }] } : c) };
   useProjectStore.setState({ current: data });
   vi.mocked(api.threadEdits).mockResolvedValue({ version: working.version, edits: [
-    { changeId: id, spot: 0, label: "Take out the aside", range: { start: 8.5, end: 11.5 }, at: 10, previous: [],
+    { changeId: id, spot: 0, label: "Take out the aside", range: { start: at - 1.5, end: at + 1.5 }, at, previous: [],
       beforeCut: { version: before.version, removed: cut } },
   ] });
   vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : version === applied.version ? applied : working }));
@@ -5862,6 +5862,26 @@ it("buffers both sides of a cut before playing After directly on the current vid
   await openCutWithLaterEdit("unrelated", false);
   expect(container.querySelector(".cut-fallback-notice")).not.toBeNull();
   expect(bufferThrough).toHaveBeenCalledWith(8, 13, expect.any(AbortSignal), expect.any(Function));
+});
+
+it.each([true, false])("shows the entire removed passage at a moved join and opens its original footage on click (cached: %s)", async cached => {
+  const preview = vi.spyOn(watch, "CutPreview");
+  await openCutWithLaterEdit("unrelated", cached, 6);
+  const band = () => container.querySelector<HTMLElement>(".simple-timeline-band");
+  expect(band()?.classList.contains("is-live")).toBe(true);
+  expect(container.querySelector(".simple-timeline-cut")).toBeNull();
+  expect(preview.mock.lastCall?.[0].simple.focus?.band).toEqual({ start: 6, end: 8 });
+  await act(async () => { player.seek(7, true); });
+  expect(container.querySelector(".timeline-slider")?.getAttribute("aria-valuenow")).toBe("9");
+  expect(player.mediaTime(7)).toBe(7);
+  await clickBand();
+  expect(onVideo()).toContain("Before");
+  expect(preview.mock.lastCall?.[0].simple.focus?.band).toMatchObject({ start: 10, end: 12 });
+  expect(playhead()).toBeCloseTo(10);
+  await press("\\");
+  expect(onVideo()).toContain("After");
+  expect(band()?.classList.contains("is-live")).toBe(true);
+  expect(preview.mock.lastCall?.[0].simple.focus?.band).toEqual({ start: 6, end: 8 });
 });
 
 it("plays the current video with a quiet notice when a cut's After can't lock onto the old ruler, and still switches cleanly to Before", async () => {

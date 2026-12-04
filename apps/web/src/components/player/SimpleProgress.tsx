@@ -26,8 +26,8 @@ const MOST_OF_THE_VIDEO = 0.8;
 
 /** The context to show around a change: enough to see what comes before and after it. */
 export function focusAround(range: TimeRange, duration: number, bandLabel?: string,
-  { tone, undecided, playbackEnd, key }: { tone?: ProgressFocus["tone"]; undecided?: boolean; playbackEnd?: number; key?: string } = {}): ProgressFocus | undefined {
-  if (duration > 0 && range.end - range.start >= duration * MOST_OF_THE_VIDEO) return undefined;
+  { tone, undecided, playbackEnd, key, showFullCut }: { tone?: ProgressFocus["tone"]; undecided?: boolean; playbackEnd?: number; key?: string; showFullCut?: boolean } = {}): ProgressFocus | undefined {
+  if (!showFullCut && duration > 0 && range.end - range.start >= duration * MOST_OF_THE_VIDEO) return undefined;
   // Center the band with room past the last played frame, including any neighboring cuts the audition skips.
   const pad = Math.max(5, (range.end - range.start) * 0.15, (playbackEnd ?? range.end) - range.end + 2);
   return {

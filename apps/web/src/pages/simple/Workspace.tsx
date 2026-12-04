@@ -42,6 +42,7 @@ import { listMoments, momentRange } from "../../lib/editMoments";
 import { inListOrder, reviewStops, rowAfter, rowBeside, rowPlace, rowsOfTab, sectionStops, stopsShown, tabShown, type ListOrder, type ReviewStop } from "../../lib/reviewTabs";
 import { editFocus, editKindWord, editRowTitle } from "../../lib/editKind";
 import { player } from "../../lib/player";
+import { expandCut } from "../../lib/expandedCut";
 import { cutChange } from "../../lib/appliedCutPlayback";
 import { cutViewBase } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
@@ -1394,7 +1395,7 @@ export function Workspace() {
   const { edit: cutEdit, edits: cutEdits } = useSteadyCut(current.id, reviewingEdit, threadEdits, openBase, timeline);
   const {
     cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration, beforeCacheUrl,
-    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt, afterDuration,
+    cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt,
     otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
   } = useAppliedCut({ current, reviewingEdit: cutEdit, focusThread, threadTimeline, threadEdits: cutEdits, head, timeline, fps, cutSide, setCutSide,
@@ -1456,8 +1457,12 @@ export function Workspace() {
     if (appliedSide === "after") notifyMonitor("Switched to Before", "playing removed footage");
     setCutSide(prev => ({ key: cutKey, side: "before", take: (prev?.key === cutKey ? prev.take : 0) + 1, at: time, picked: true }));
   };
-  // The shaded passage takes a click only while the playing side steps over it. On Before it plays, and scrubs as any footage.
-  const onBand = cutKey && !afterFallback ? (appliedSide === "after" ? hearCutFrom : undefined)
+  const expandedCut = useMemo(() => fallbackAt !== undefined && appliedCut && beforeTimeline && afterTimeline
+    ? expandCut(afterTimeline, beforeTimeline, appliedCut, fallbackAt) : undefined,
+  [fallbackAt, appliedCut, beforeTimeline, afterTimeline]);
+  // The shaded passage takes a click only while the playing side steps over it. On Before it scrubs as any footage.
+  const onBand = expandedCut ? (time: number) => hearCutFrom(expandedCut.toBefore(time))
+    : cutKey ? (appliedSide === "after" ? hearCutFrom : undefined)
     : openCall && !conflict && listening?.side === "after" ? (time: number) => {
       notifyMonitor("Switched to Before", "playing removed footage");
       listenFrom(callView ? callView.toWorking.toMedia(time) : time);
@@ -1536,7 +1541,7 @@ export function Workspace() {
   // once decided, or for any settled edit, its edge is solid.
   const callUndecided = !openCall || openCallBack || passChoices[openCall.index] === undefined;
   const editUndecided = !!shownEdit?.check && !reviewed(shownEdit);
-  const callFocus = listening ? callView ? callView.focus : heard && callTimeline && focusAround(heard, callDuration ?? 0, conflict ? "Current passage" : `Cut · ${lengthLabel(heard.end - heard.start)}`) : undefined;
+  const callFocus = listening ? callView ? callView.focus : heard && callTimeline && focusAround(heard, callDuration ?? 0, conflict ? "Current passage" : `Cut · ${lengthLabel(heard.end - heard.start)}`, { showFullCut: !conflict }) : undefined;
   const shownTransitionWord = shownEdit?.kind === "transition"
     ? editTransitionWord(shownEdit, shownChange ?? threadTimeline.originalChange, timeline)
     : undefined;
@@ -1569,9 +1574,9 @@ export function Workspace() {
     : undefined;
   const lineFocus = listening ? callFocus ? { ...callFocus, ...callUndecided && { undecided: true }, ...(openCall && { key: `call:${openCall.askOrder ?? openCall.index}` }) } : undefined
     : places.length ? suggestionLine
-    : appliedCut && afterFallback && fallbackAt !== undefined ? focusAround({ start: fallbackAt, end: fallbackAt }, afterDuration,
-      `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, key: `${cutKey}:after-current` })
-    : appliedCut ? focusAround(appliedCut, beforeDuration, `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, playbackEnd: afterListen?.end, key: cutKey })
+    : appliedCut ? focusAround(expandedCut?.band ?? appliedCut, expandedCut?.duration ?? beforeDuration,
+      `Cut · ${lengthLabel(appliedCut.end - appliedCut.start)}`, { undecided: editUndecided, showFullCut: true,
+        playbackEnd: expandedCut ? undefined : afterListen?.end, key: expandedCut ? `${cutKey}:after-current` : cutKey })
     // Until the earlier version arrives, a line marks the join in the working cut and says how much came out there.
     : shownEdit?.beforeCut ? focusAround({ start: shownAt!, end: shownAt! }, cutDuration ?? 0,
       `Cut · ${lengthLabel(shownEdit.beforeCut.removed.end - shownEdit.beforeCut.removed.start)}`, { undecided: editUndecided })
@@ -3972,7 +3977,7 @@ export function Workspace() {
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
-          <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, hasTopHeader: notesMode,
+          <CutPreview simple={{ markReview, seekFromMessage, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={noteNeedsBox} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
                 <span>{afterSource?.version === head

@@ -3,7 +3,7 @@ import type { TimeRange } from "@scarlet/timeline";
 import { arrowSeekTime, playbackArrowTime } from "../../lib/hotkeys";
 import { displayClockParts, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { usePlayerStore } from "../../stores/player";
-import { timelinePosition } from "./useTimelineZoom";
+import { timelinePosition, type Playhead } from "./useTimelineZoom";
 import { GLIDE_FROM_SECONDS, GLIDE_FROM_SHARE, GLIDE_MS } from "./timelineMarkerLayout";
 
 /** Where the playhead and its time sit. Each moves as a transform of a layer as wide as the timeline (workspace.css),
@@ -26,12 +26,12 @@ export function playheadTransforms(percent: number, width: number, zoomSpace: nu
  * enters or leaves the stretch in view, or the timeline itself changes.
  */
 export function TimelineSlider({ playhead, start, end, from, span, width, zoomSpace, selectPosition, drag, skippedRanges, loupe, fps = 30, displayClock, children, ref, ...props }: ComponentProps<"div"> & {
-  playhead?: number; start: number; end: number; from: number; span: number; selectPosition(time: number): void;
+  playhead?: Playhead; start: number; end: number; from: number; span: number; selectPosition(time: number): void;
   width: number; zoomSpace: number;
   drag: RefObject<unknown>; skippedRanges?: TimeRange[]; loupe: boolean; fps?: number; displayClock?: TimelineDisplayClock;
 }) {
   const inView = usePlayerStore(s => {
-    const position = timelinePosition(playhead ?? s.time, start, end);
+    const position = timelinePosition(s.time, start, end, playhead);
     return position >= from && position <= from + span;
   });
   const slider = useRef<HTMLDivElement | null>(null);
@@ -45,7 +45,7 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
   current.current = { playhead, start, end, from, span, width, zoomSpace, drag, skippedRanges, displayClock };
   const position = () => {
     const { playhead, start, end } = current.current;
-    return timelinePosition(playhead ?? usePlayerStore.getState().time, start, end);
+    return timelinePosition(usePlayerStore.getState().time, start, end, playhead);
   };
 
   /** Puts the playhead, its time and the slider's value at `at`. While the video plays on, the value read out to
@@ -102,7 +102,7 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
   // Drawn again (a new view, zoom, cut or playhead, or the playhead coming into view): everything, exactly.
   useLayoutEffect(() => paint(position(), true));
   useLayoutEffect(() => {
-    if (playhead !== undefined) return;
+    if (typeof playhead === "number") return;
     return usePlayerStore.subscribe((state, before) => {
       const at = position();
       // A seek, or a video that isn't playing, writes the value at once.
@@ -124,7 +124,8 @@ export function TimelineSlider({ playhead, start, end, from, span, width, zoomSp
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         e.stopPropagation();
-        selectPosition(playhead === undefined ? playbackArrowTime(at, e.key, e.shiftKey, fps) : arrowSeekTime(at, e.key, e.shiftKey, fps));
+        selectPosition(typeof playhead === "function" ? playhead(playbackArrowTime(usePlayerStore.getState().time, e.key, e.shiftKey, fps))
+          : playhead === undefined ? playbackArrowTime(at, e.key, e.shiftKey, fps) : arrowSeekTime(at, e.key, e.shiftKey, fps));
         return;
       }
       const target = { Home: start, End: end, PageDown: at + span, PageUp: at - span }[e.key];
@@ -158,10 +159,10 @@ function assignRef<T>(ref: Ref<T> | undefined, node: T | null): (() => void) | u
 
 /** Where the playhead is, out of the video's length, in whole seconds: it draws again only when that changes. */
 export function TimelineClock({ playhead, start, end, total, displayClock }: {
-  playhead?: number; start: number; end: number; total: number; displayClock?: TimelineDisplayClock;
+  playhead?: Playhead; start: number; end: number; total: number; displayClock?: TimelineDisplayClock;
 }) {
   const shown = usePlayerStore(s => {
-    const raw = timelinePosition(playhead ?? s.time, start, end);
+    const raw = timelinePosition(s.time, start, end, playhead);
     const parts = displayClockParts(raw, total, start, displayClock);
     return `${parts.main}\n${parts.cutOffset ?? ""}\n${parts.total}`;
   });

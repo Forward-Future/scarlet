@@ -11,6 +11,7 @@ import { useImportCount } from "../components/media/UploadDropzone";
 import { pauseForScrub, player, type ScrubRelease } from "../lib/player";
 import { playbackLog } from "../lib/playbackLog";
 import type { JoinClock } from "../lib/joinClock";
+import type { ExpandedCut } from "../lib/expandedCut";
 import type { TimelineDisplayClock } from "../lib/timelineDisplayClock";
 import { api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
@@ -159,7 +160,8 @@ interface PreviewProps {
     /** Over the picture, at the foot of it: a word that something the editor did just happened, such as a note saved. */
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
-    displayClock?: TimelineDisplayClock };
+    displayClock?: TimelineDisplayClock;
+    expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
    * Its joins are inside the rendered media, so a cut sounds exactly as it will. `file` is its saved preview, when
@@ -326,11 +328,17 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     ? api.mediaFileUrl(source.id) : undefined;
   const hoverVideoUrl = active && (cacheSource || (!source && displayedTimeline)) ? cache?.url ?? originalHoverUrl : undefined;
   const hoverVideo = hoverVideoUrl ? { url: hoverVideoUrl, lastFrame } : undefined;
+  const expandedCut = source ? undefined : simple.expandedCut;
   const frameAt = useCallback((t: number, exact?: boolean) => {
+    if (expandedCut) {
+      if (t >= expandedCut.band.start && t < expandedCut.band.end)
+        return cutFrameUrl(current.project, expandedCut.before, expandedCut.toBefore(t), exact);
+      t = expandedCut.toMedia(t);
+    }
     const at = Math.min(t, lastFrame);
     return source ? scrubFrameUrl(source, null, current.media, at, exact)
       : cutFrameUrl(current.project, laneTimeline, at, exact);
-  }, [source, current.project, laneTimeline, current.media, lastFrame]);
+  }, [source, current.project, laneTimeline, current.media, lastFrame, expandedCut]);
   const beforeRender = useProjectStore(s => selectRender(s.current, pair?.before));
   const applied = change?.state === "approved" && (change.appliedVersion ?? change.toVersion) === shownCut.head;
   const missingBefore = !applied && !pair?.beforeRange && !beforeRender ? pair?.before : null;
@@ -830,7 +838,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         </div>}
         {simple.above}
         <div>
-          <PlayerTimeline activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
+          <PlayerTimeline expandedCut={expandedCut} activeShortcuts={active && !expanded} subjectKey={source ? undefined : `${current.id}:${shownCut.branch ?? "main"}`} foot={simple.foot} duration={duration} pictureAspect={pictureAspect} previewStrip={laneStrip} hoverVideo={hoverVideo}
             waveform={{ media: current.media, mediaPaused: current.project.mediaPaused, source, timeline: laneTimeline, ...sameClockBefore && {
               audioFrom: playingBefore ? sameClockBefore : undefined, scaleWith: playingBefore ? laneTimeline : sameClockBefore } }} frameAt={frameAt} onSeek={seekFull} onSelectTime={selectTime} onScrubStart={scrubStart}
             onAddTime={simple.onPick ? time => { seekFull(time); selectTime(time, "add"); } : undefined}
