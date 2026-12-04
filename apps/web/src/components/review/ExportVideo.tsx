@@ -3,7 +3,7 @@ import { cachedComputer } from "../../lib/linkedDevices";
 import { computerChoice } from "../ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
-import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia } from "@scarlet/timeline";
+import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
@@ -88,12 +88,12 @@ function exportJobSummary(job: ExportJob, width: number, height: number, fps: nu
   return [dims, `${Number(fps.toFixed(3))} fps`, QUALITY[quality].label, rangeText].filter(Boolean).join(" · ");
 }
 
-export function ExportSheet({ hasCut, onClose }: { hasCut: boolean; onClose(): void }) {
+export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const current = useProjectStore(s => s.current);
-  return current && <ExportForm key={current.id} current={current} hasCut={hasCut} onClose={onClose} />;
+  return current && <ExportForm key={current.id} current={current} hasCut={hasCut} initialRange={initialRange} onClose={onClose} />;
 }
 
-function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut: boolean; onClose(): void }) {
+function ExportForm({ current, hasCut, initialRange, onClose }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const { project } = current;
   const job = useExports(s => s.jobs[current.id]);
   const busy = job && "cancel" in job ? job : undefined;
@@ -120,6 +120,7 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
 
   const activeYouTubeUpload = useYouTubeStore(s => s.uploads[current.id]);
   const [tab, setTab] = useState<ExportTab>(() => {
+    if (!busy && initialRange) return "video";
     if (!busy && isYouTubeUploadActive(activeYouTubeUpload?.phase)) return "youtube";
     if (previous?.format === "folder") return "timeline";
     if (previous?.format === "srt" || previous?.format === "vtt") return "captions";
@@ -140,9 +141,14 @@ function ExportForm({ current, hasCut, onClose }: { current: ProjectData; hasCut
     if (!captionTrackChoices.some(t => t.id === trackId)) setTrackId(captionTrackChoices[0]?.id ?? "");
   }, [captionTrackChoices, trackId]);
 
-  const [customRange, setCustomRange] = useState(!!previous?.video.range);
-  const [start, setStart] = useState(() => playbackClock(previous?.video.range?.start ?? 0));
-  const [end, setEnd] = useState(() => playbackClock(previous?.video.range?.end ?? duration));
+  const seededRange = !busy && initialRange
+    ? (duration > 0 && initialRange.start < duration
+      ? { start: Math.max(0, initialRange.start), end: Math.min(initialRange.end, duration) }
+      : initialRange)
+    : previous?.video.range;
+  const [customRange, setCustomRange] = useState(!!seededRange);
+  const [start, setStart] = useState(() => playbackClock(seededRange?.start ?? 0));
+  const [end, setEnd] = useState(() => playbackClock(seededRange?.end ?? duration));
   // Until a range is picked, it starts as the whole video at the length it has now.
   useEffect(() => {
     if (customRange) return;

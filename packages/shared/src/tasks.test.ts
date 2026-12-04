@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  CreateTaskRequest, DialogueScanPage, PROJECT_EDIT_TASK_KINDS, SIDE_CHECK_KINDS, Task, TaskKind, canRetryTask, closingCheckFailed, isAsideTask, isProjectEditTask,
-  isSideCheck, planText, questionChoicesOf, sideCheckSlots, skillEditTarget, skillTaskTarget, styleGuideEditTarget, taskNeedsTranscripts, taskPlan,
+  CreateTaskRequest, DialogueScanPage, EXPORT_OFFER, PROJECT_EDIT_TASK_KINDS, SIDE_CHECK_KINDS, Task, TaskKind, canRetryTask, closingCheckFailed, exportOfferRange, isAsideTask, isProjectEditTask,
+  isSideCheck, offersExport, planText, questionChoicesOf, sideCheckSlots, skillEditTarget, skillTaskTarget, styleGuideEditTarget, taskNeedsTranscripts, taskPlan,
   taskRecoveryAction, taskWasStopped, type TaskEvent,
 } from "./tasks.js";
 
@@ -214,5 +214,24 @@ describe("taskPlan", () => {
     expect(taskPlan([plan([step]), { type: "plan" }])).toBeUndefined();
     expect(taskPlan([{ type: "log" }])).toBeUndefined();
     expect(taskPlan([])).toBeUndefined();
+  });
+});
+
+describe("exportOfferRange", () => {
+  const offer = (range?: unknown): Pick<TaskEvent, "type" | "data"> => ({
+    type: "log",
+    data: { kind: "editor_progress", offer: EXPORT_OFFER, ...(range !== undefined ? { range } : {}) },
+  });
+
+  it("extracts a valid timeline range from an export offer event", () => {
+    expect(offersExport(offer({ start: 18.473, end: 20.977 }))).toBe(true);
+    expect(exportOfferRange(offer({ start: 18.473, end: 20.977 }))).toEqual({ start: 18.473, end: 20.977 });
+  });
+
+  it("returns undefined when no range or an invalid range is attached", () => {
+    expect(exportOfferRange(offer())).toBeUndefined();
+    expect(exportOfferRange(offer({ start: 20, end: 18 }))).toBeUndefined();
+    expect(exportOfferRange(offer({ start: -1, end: 5 }))).toBeUndefined();
+    expect(exportOfferRange({ type: "log", data: { kind: "editor_progress", range: { start: 1, end: 2 } } })).toBeUndefined();
   });
 });

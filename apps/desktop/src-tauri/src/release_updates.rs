@@ -383,11 +383,14 @@ pub fn restart(app: &AppHandle, version: &str) -> Result<(), String> {
 }
 
 /// Helper executables that live under Scarlet's own Windows install folder and can hold a file lock during
-/// silent NSIS updates if an orphaned copy (e.g. an MCP subprocess or audio worker) outlived the main child.
+/// silent NSIS updates if an orphaned copy (e.g. an MCP subprocess, transcription worker, or media tool) outlived
+/// the main child.
 #[cfg_attr(not(windows), allow(dead_code))]
 const WINDOWS_UPDATE_HELPER_EXES: &[&str] = &[
     "scarlet-engine.exe",
     "whisper-cli.exe",
+    "ffmpeg.exe",
+    "ffprobe.exe",
     "chrome-headless-shell.exe",
     "scarlet-net.exe",
 ];
@@ -415,6 +418,7 @@ fn is_install_dir_helper(install_dir: &Path, exe_path: &Path) -> bool {
 
 /// On Windows, terminate any remaining Scarlet helper processes running from this install directory so the
 /// NSIS updater can overwrite `scarlet-engine.exe` and bundled tools cleanly instead of leaving stale versions.
+/// Runs up to three passes so a child spawned right before its parent exits is stopped before NSIS starts.
 #[cfg(windows)]
 fn stop_install_dir_helpers() {
     use std::ffi::OsString;
@@ -433,43 +437,52 @@ fn stop_install_dir_helpers() {
     let Some(install_dir) = current.parent() else { return };
     let self_pid = std::process::id();
 
-    // SAFETY: standard Win32 process snapshot; closed before returning.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
-        return;
-    }
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    while ok {
-        let pid = entry.th32ProcessID;
-        if pid != 0 && pid != self_pid {
-            let nul = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            let name = OsString::from_wide(&entry.szExeFile[..nul]).to_string_lossy().to_ascii_lowercase();
-            if WINDOWS_UPDATE_HELPER_EXES.contains(&name.as_str()) {
-                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
-                if !handle.is_null() {
-                    let mut buf = vec![0u16; 1024];
-                    let mut len = buf.len() as u32;
-                    let queried = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) } != 0;
-                    if queried {
-                        let exe = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
-                        if is_install_dir_helper(install_dir, &exe) {
-                            log::info!("[desktop] release-update-stop-helper name={name} pid={pid}");
-                            unsafe {
-                                if TerminateProcess(handle, 1) != 0 {
-                                    WaitForSingleObject(handle, 2000);
+    for pass in 0..3 {
+        // SAFETY: standard Win32 process snapshot; closed before returning.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+            return;
+        }
+        let mut stopped = 0usize;
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while ok {
+            let pid = entry.th32ProcessID;
+            if pid != 0 && pid != self_pid {
+                let nul = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = OsString::from_wide(&entry.szExeFile[..nul]).to_string_lossy().to_ascii_lowercase();
+                if WINDOWS_UPDATE_HELPER_EXES.contains(&name.as_str()) {
+                    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+                    if !handle.is_null() {
+                        let mut buf = vec![0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        let queried = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) } != 0;
+                        if queried {
+                            let exe = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+                            if is_install_dir_helper(install_dir, &exe) {
+                                log::info!("[desktop] release-update-stop-helper pass={pass} name={name} pid={pid}");
+                                stopped += 1;
+                                unsafe {
+                                    if TerminateProcess(handle, 1) != 0 {
+                                        WaitForSingleObject(handle, 2000);
+                                    }
                                 }
                             }
                         }
+                        unsafe { CloseHandle(handle); }
                     }
-                    unsafe { CloseHandle(handle); }
                 }
             }
+            ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
         }
-        ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        unsafe { CloseHandle(snapshot); }
+        if stopped == 0 {
+            break;
+        }
+        // Give Windows a brief moment to release file handles and catch any freshly spawned child on the next pass.
+        std::thread::sleep(Duration::from_millis(200));
     }
-    unsafe { CloseHandle(snapshot); }
 }
 
 /// Whether exiting Scarlet should run the staged release installer on a given target OS.
@@ -618,13 +631,32 @@ mod tests {
     fn windows_update_only_matches_helper_processes_inside_its_own_install_folder() {
         let dir = Path::new(r"C:\Users\ed\AppData\Local\Scarlet");
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-engine.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\whisper-cli.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"\\?\C:\Users\ed\AppData\Local\Scarlet\whisper-gpu\whisper-cli.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\ffmpeg.exe")));
+        assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\ffprobe.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\chrome-headless-shell\chrome-headless-shell.exe")));
         assert!(is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-net.exe")));
         // Never matches the desktop app itself, unrelated binaries, or another copy (such as a review build).
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet\scarlet-desktop.exe")));
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Users\ed\AppData\Local\Scarlet Review\scarlet-engine.exe")));
         assert!(!is_install_dir_helper(dir, Path::new(r"C:\Windows\System32\cmd.exe")));
+    }
+
+    #[test]
+    fn windows_nsis_config_registers_preinstall_and_preuninstall_helper_hooks() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let win_cfg: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(manifest_dir.join("tauri.windows.conf.json")).unwrap(),
+        ).unwrap();
+        let hooks_rel = win_cfg["bundle"]["windows"]["nsis"]["installerHooks"].as_str().unwrap();
+        assert_eq!(hooks_rel, "windows/hooks.nsh");
+        let hooks = std::fs::read_to_string(manifest_dir.join(hooks_rel)).unwrap();
+        assert!(hooks.contains("!macro NSIS_HOOK_PREINSTALL"));
+        assert!(hooks.contains("!macro NSIS_HOOK_PREUNINSTALL"));
+        assert!(hooks.contains("SCARLET_INSTDIR"));
+        assert!(hooks.contains("Sysnative"));
+        assert!(hooks.contains("Stop-Process"));
     }
 
     #[test]

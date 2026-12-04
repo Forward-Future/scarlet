@@ -103,3 +103,18 @@ it("shows rounded remaining render time beside the percentage and drops it when 
   await act(async () => useExports.setState({ jobs: { [PRJ]: { ...baseJob, progress: 0.97, remainingSeconds: 10 } } }));
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Finishing…");
 });
+
+it("pre-fills Video Custom range from initialRange and clamps an end slightly past the timeline duration", async () => {
+  await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 4.473, end: 10.25 }} onClose={() => {}} />));
+  expect(container.querySelector("#export-tab-video")?.getAttribute("aria-selected")).toBe("true");
+  expect(container.querySelector<HTMLInputElement>("#export-start")?.value).toBe("0:04.473");
+  expect(container.querySelector<HTMLInputElement>("#export-end")?.value).toBe("0:10.250");
+  expect(container.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
+
+  // Clamps end cleanly when it slightly overshoots the timeline duration.
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 4.473, end: 9999 }} onClose={() => {}} />));
+  expect(container.querySelector<HTMLInputElement>("#export-start")?.value).toBe("0:04.473");
+  expect(container.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
+});
