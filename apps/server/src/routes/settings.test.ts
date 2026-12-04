@@ -174,3 +174,11 @@ it("loads cleanly and strips retired alpha feature switches saved by earlier bui
   const body = (await res.json()) as { settings: ServerSettings };
   expect(body.settings.alphaFeatures).toEqual({});
 });
+
+it("keeps the optional combined review layout across settings changes", async () => {
+  expect(app.ctx.settings().alphaFeatures.unifiedReview).toBeFalsy();
+  expect((await save({ alphaFeatures: { unifiedReview: true } })).status).toBe(200);
+  await save({ transcription: { language: "fr" } });
+  expect(app.ctx.settings().alphaFeatures.unifiedReview).toBe(true);
+  expect((await save({ alphaFeatures: { unifiedReview: false } })).settings.alphaFeatures.unifiedReview).toBe(false);
+});

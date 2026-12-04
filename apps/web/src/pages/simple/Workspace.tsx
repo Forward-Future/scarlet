@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
+import { ConversationHistory, ConversationPanel, useConversations } from "./Conversations";
+import { scrubFrameUrl } from "../../components/review/thumbs";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
@@ -218,6 +220,8 @@ export function Workspace() {
       buildThreads({ changes, tasks: requestTasks.filter(t => !takenFromQueue(t) || again.has(t.id)), notes: notesStillAsked(notes, requestTasks) }));
   }, [changes, requestTasks, notes]);
   const ordered = useMemo(() => [...threads].sort((a, b) => parseTimestamp(a.createdAt) - parseTimestamp(b.createdAt)), [threads]);
+  const unified = useUiStore(s => !!s.alphaFeatures.unifiedReview);
+  const conversations = useConversations(unified, JSON.stringify([current.id, activeBranch, current.project.branchId]), ordered);
   const { justLanded, landedAt } = useLandingTracker(changes, current.reviewStatus);
 
   // Waiting questions stay in strict arrival (FIFO) order: newly arriving questions join the end
@@ -313,10 +317,10 @@ export function Workspace() {
   rail.setDoneOpen(railOpen.done);
   const railView = rail.view();
   const railWorkingCount = railView.display.working;
-  const railDoneCount = railView.display.done;
+  const railDoneCount = railView.display.done + conversations.doneCount;
   const railLowCount = railView.optional + railView.display.sections.low.length;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
-  const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches);
+  const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches) && !unified;
   const cardActionsInRail = !compact;
   // Remember if the editor manually folded Working during the current batch, so auto-opening for card clicks doesn't fight them.
   const workingFoldedByUser = useRef(false);
@@ -324,10 +328,10 @@ export function Workspace() {
     if (railWorkingCount === 0 && pendingRequests.length === 0) workingFoldedByUser.current = false;
   }, [railWorkingCount, pendingRequests.length, current.id]);
   useEffect(() => {
-    if (cardActionsInRail && railHasCardActionWorking && !workingFoldedByUser.current && !railOpen.working) {
+    if (cardActionsInRail && (railHasCardActionWorking || (unified && railWorkingCount > 0)) && !workingFoldedByUser.current && !railOpen.working) {
       setRailOpen(was => was.working ? was : { ...was, working: true });
     }
-  }, [cardActionsInRail, railHasCardActionWorking, railOpen.working]);
+  }, [cardActionsInRail, railHasCardActionWorking, railOpen.working, unified, railWorkingCount]);
   useEffect(() => {
     const workingEmpty = railWorkingCount === 0 && pendingRequests.length === 0;
     setRailOpen(was => (was.working && workingEmpty) || (was.done && railDoneCount === 0) || (was.low && railLowCount === 0)
@@ -649,6 +653,24 @@ export function Workspace() {
   const [replyTo, setReplyTo] = useState<string>();
   const [replyQuestion, setReplyQuestion] = useState<Task>();
   const replyThread = threads.find(t => t.id === replyTo);
+  const conversation = notesMode ? undefined : conversations.active;
+  useLayoutEffect(() => {
+    if (notesMode) conversations.select(undefined);
+  }, [notesMode, conversations.select]);
+  // A thread follow-up and a revision of an edit in that thread are separate drafts.
+  // Use the normal draft store so switching, closing, and reopening all restore the right words.
+  const draftThread = conversation ? "conversation/" + conversation.id : replyTo;
+  function closeConversation() {
+    if (!conversation || useUiStore.getState().speaking) return;
+    openDraft(current.id, replyTo);
+    conversations.select(undefined);
+  }
+  function openConversation(id: string) {
+    if (useUiStore.getState().speaking) return;
+    if (conversation?.id === id) return closeConversation();
+    conversations.select(id);
+    conversations.showHistory(false);
+  }
   const replyGone = !!replyTo && !replyThread;
   // Words chosen in the transcript that just took the box off a call to start a new edit: they are the message's, even
   // before anything is typed, so the move they made doesn't take them off again.
@@ -662,7 +684,8 @@ export function Workspace() {
     setReplyQuestion(undefined);
   }, [replyGone]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
-    openDraft(current.id, replyTo);
+    openDraft(current.id, draftThread);
+    if (conversation) return;
     // A point picked on the timeline, or words chosen in the transcript, are for the message written then. An empty
     // box doesn't come back still aimed at them.
     const box = useUiStore.getState();
@@ -670,7 +693,7 @@ export function Workspace() {
     const asked = askedWords.current;
     askedWords.current = undefined;
     if (!replyTo && !box.agentDraft.trim() && aimed && aimed !== "whole" && !aimed.changeId && !aimed.markedRange && aimed !== asked) box.setAgentContext(null);
-  }, [current.id, replyTo, openDraft]);
+  }, [current.id, draftThread, openDraft]);
   // What the next message revises: one cut, one edit, or the whole request. Shown above the box.
   const [targetLabel, setTargetLabel] = useState<string>();
   const agentContext = useUiStore(s => replyTo ? s.agentContext : undefined);
@@ -694,6 +717,7 @@ export function Workspace() {
   const dismissedAim = useRef<string | undefined>(undefined);
   /** Aim the message box at one cut, one edit or a whole proposal of a request, as the editor asked. */
   function aimAt(thread: Thread, target: AgentContext, label: string) {
+    closeConversation();
     dismissedAim.current = undefined;
     aimForItem.current = itemIsOpen.current;
     countAim();
@@ -919,6 +943,7 @@ export function Workspace() {
   }
   /** Opening an edit takes whatever else had the player: a call, a suggestion, a clip from Media, the last visit's side and words. */
   function leaveForEdit() {
+    if (unified) conversations.showHistory(false);
     setQuestionSpot(undefined);
     startVisit();
     player.pause();
@@ -1074,6 +1099,7 @@ export function Workspace() {
   function replyToThread(thread: Thread, questionTask?: Task) {
     // As Revise does, Answer waits for a message being spoken to go out: aiming the box now would drop it.
     if (useUiStore.getState().speaking) return;
+    closeConversation();
     if (dismissedAim.current?.startsWith("ask:")) dismissedAim.current = undefined;
     const question = (questionTask && questions.find(q => q.id === questionTask.id))
       ?? questions.find(q => thread.tasks.some(x => x.id === q.id))
@@ -2245,6 +2271,12 @@ export function Workspace() {
     ? ordered.reduce((latest, t) => parseTimestamp(t.updatedAt) > parseTimestamp(latest) ? t.updatedAt : latest, ordered[0]!.updatedAt)
     : undefined;
   useChatAutoFollow(chat, follow, ordered.length, lastActivity, current.tasks.length);
+  useLayoutEffect(() => {
+    if (!conversation) return;
+    follow.current = true;
+    if (chat.current) chat.current.scrollTop = chat.current.scrollHeight;
+    useUiStore.getState().focusComposer();
+  }, [conversation?.id]);
 
   // Single-edit revisions stay visible in the chat in chronological order rather than being hidden
   // under older threads or rail rows. Interleave threads and revision slots by creation time so each revision lands
@@ -2252,7 +2284,7 @@ export function Workspace() {
   const chatFeed = useMemo(() => {
 
     type FeedItem = { kind: "thread"; thread: Thread; index: number; at: number }
-      | { kind: "revision"; runId: string; at: number };
+      | { kind: "revision"; thread: Thread; runId: string; at: number };
     const items: FeedItem[] = [];
     ordered.forEach((thread, index) => {
       items.push({ kind: "thread", thread, index, at: parseTimestamp(thread.createdAt) });
@@ -2267,7 +2299,7 @@ export function Workspace() {
         const aim = aimOf(run);
         if (cardActionsInRail && (isAddRequest(aim) || isRejectRequest(aim))) continue;
         if (run !== owner && aboutOne(run) && !isRecheck(run.task)) {
-          items.push({ kind: "revision", runId: run.root, at: parseTimestamp(run.attempts[0]?.createdAt ?? run.task.createdAt) });
+          items.push({ kind: "revision", thread, runId: run.root, at: parseTimestamp(run.attempts[0]?.createdAt ?? run.task.createdAt) });
         }
       }
     });
@@ -2540,14 +2572,19 @@ export function Workspace() {
   // Whether a queued request's words are in the box to change. They hold it too.
   const heldForWords = useRef(false);
   settleAim.current = why => {
+    if (conversation && (why === "moved" || why === "sent")) return;
+    if (conversation) closeConversation();
     const ui = useUiStore.getState();
-    const carry = why === "take" || why === "new";
+    // Clearing an edit in the combined list starts an independent conversation.
+    // Leave any unfinished revision with its edit, including when returning from a thread.
+    const parkRevision = unified && why === "new" && !!replyTo;
+    const carry = why === "take" || (why === "new" && !parkRevision);
     // A message being spoken can't be brought along: its recording is in this box, and aiming the box elsewhere builds
     // it again, which would drop it. The tag's × waits until it is out.
     if (carry && ui.speaking) return;
     // Only spaces or line breaks are no message to keep aimed: opening an edit takes the aim off such a box, as off an
     // empty one, so it follows what's open the same way.
-    if (!carry && ui.agentDraft.trim()) return;
+    if (!carry && !parkRevision && ui.agentDraft.trim()) return;
     // A queued request's words being changed keep the box as well: aiming it elsewhere builds it again, which pulls the
     // caret back into it, and the next Esc would throw the new words away. The box follows what opened once they are done.
     if (!carry && heldForWords.current) return;
@@ -2614,9 +2651,10 @@ export function Workspace() {
     }
     // While the editor is already answering a live waiting question and didn't navigate to another
     // cut/edit or mode, newly arriving questions join the back of the queue instead of switching away.
+    if (conversation && navigated) closeConversation();
     if (!navigated && liveAnsweredQuestionRef.current) return;
     settleAim.current("moved");
-  }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone]);
+  }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone, conversation?.id]);
   // Revise (R) on a suggestion's card aimed the box there. That aim goes when the card closes, as one made for a cut
   // or an edit does.
   useLayoutEffect(() => { if (aimForItem.current) settleAim.current("moved"); }, [openSuggestion]);
@@ -3596,8 +3634,8 @@ export function Workspace() {
   // In the 3-column desktop view, card-triggered Add / Reject actions live in the Edits column's Working section
   // instead of appearing as queued "Add it" / "Reject edit" bubbles in chat.
   const chatQueued = useMemo(() => cardActionsInRail
-    ? queued.filter(t => !isAddRequest(t) && !isRejectRequest(t))
-    : queued, [cardActionsInRail, queued]);
+    ? queued.filter(t => !isAddRequest(t) && !isRejectRequest(t) && (!unified || conversation?.tasks.some(q => q.id === t.id)))
+    : queued, [cardActionsInRail, queued, unified, conversation]);
   const chatQueuedIds = useMemo(() => new Set(chatQueued.map(t => t.id)), [chatQueued]);
   const chatQueueItems = useMemo(() => cardActionsInRail
     ? queueItems.filter(item => chatQueuedIds.has(item.id))
@@ -3642,6 +3680,8 @@ export function Workspace() {
     onCreated: (task?: Task) => {
       const now = useProjectStore.getState().current;
       if (now?.id !== current.id || (now.project.branch ?? "main") !== activeBranch || now.project.branchId !== current.project.branchId) return;
+      // An unscoped message can be a question. Leave the editor looking at the same card.
+      if (unified && !notesMode && (editOpen || callCard) && !(task && taskSpotRange(task))) return;
       setQuestionSpot(undefined);
       follow.current = true;
       closedForPendingSpot.current = true;
@@ -3757,7 +3797,7 @@ export function Workspace() {
     fallback: askedFallback,
     onJump: range => showQuestionRange(replyThread, activeAskedTask.id, range),
   } : undefined;
-  const composer = <WorkspaceComposer key={JSON.stringify([current.id, replyTo])} {...composerProps}
+  const composer = <WorkspaceComposer newRequestHint={unified ? "Describe an edit or ask a question…" : undefined} key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
@@ -3780,15 +3820,74 @@ export function Workspace() {
   });
 
   const chatDropHint = dragActive && !chatDropping && !panel && !document.querySelector("dialog[open]");
+  const reviewError = (message: string | undefined) => <p className="simple-error" role="alert">{message}{" "}
+    <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>;
+  const reviewNotice = current.reviewStatus === "loading" ? <Loading label="Loading edits…" />
+    : current.reviewStatus === "error" ? reviewError(current.reviewError) : null;
+  const chatContent = <div ref={chat} className="simple-chat" hidden={notesMode} onScroll={e => {
+    const pane = e.currentTarget;
+    follow.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
+  }}>
+    {reviewNotice ?? (ordered.length ? chatFeed.map(item => {
+        const node = item.kind === "thread"
+          ? <Turn key={item.thread.id} projectId={current.id} thread={item.thread} threadOrder={item.index} actions={chatActions}
+            pinned={compact ? pinned : undefined} pinHost={compact ? pinHost : null} list={listOf(item.thread.id)}
+            askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail}
+            reportReviewMarkers={showOtherFlags && item.thread.id !== focusThread?.id && item.thread.id !== passThread?.id
+              ? reportReviewMarkers : undefined} />
+          : <div key={`rev:${item.runId}`} className="simple-revision-slot" ref={chatSlots.ref(item.runId)} />;
+        return unified ? <div key={item.kind === "thread" ? item.thread.id : "rev:" + item.runId}
+          className="conversation-turn" hidden={item.thread.id !== conversation?.id}>{node}</div> : node;
+      })
+      : !media.length ? <p className="simple-empty">Say what you want to make, or drop files here to attach them.</p>
+      : caching ? <p className="simple-empty" role="status">You can start editing while the video caches.</p>
+      : activeBranch !== "main" ? (
+        <div className="simple-version-empty">
+          <div className="simple-version-empty-head">
+            <AspectGlyph aspect={current.project.settings.aspect} size={14} />
+            <span>{versionDisplayName(activeBranch)}</span>
+            <span className="simple-version-empty-meta tnum">
+              {current.project.settings.aspect} · {current.project.settings.width}×{current.project.settings.height}
+            </span>
+          </div>
+          <p>
+            Ready to edit on its own timeline. Tell Scarlet how to adapt this mix — like reframing for vertical or cutting down to highlights.
+          </p>
+        </div>
+      )
+      // Footage and no request yet: the chat stays clear, and the message box glows softly to say where to begin.
+      : null)}
+    {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
+    {!unified && !current.reviewStatus && current.headError && reviewError(current.headError)}
+    {/* With room for three columns, queued bubbles stay inside the one chat scroll flow so no pinned block
+        can overlap or slice chat text. */}
+    {!compact && !notesMode && queueRows}
+  </div>;
+  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || (unified && conversations.history)}
+    conversations={unified ? {
+      rows: conversations.rows, selected: conversation?.id, open: openConversation, close: closeConversation,
+      history: () => { closeConversation(); conversations.showHistory(true); },
+      thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
+      threadForRun: run => threads.find(t => t.tasks.some(task => rootOf(task) === run)),
+    } : undefined}
+    open={railOpen} onOpen={(section, open) => {
+      if (section === "working") workingFoldedByUser.current = !open;
+      setRailOpen(was => ({ ...was, [section]: open }));
+    }}
+    lowSort={lowSort} onLowSort={chooseLowSort}
+    selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
+    spotlightRows={spotlight?.rows} quietWorking={quietWorking}
+    onDoneLow={keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />;
   const page = <>
-    <main className="min-h-0 flex flex-1 flex-col" data-workspace="">
+    <main className="min-h-0 flex flex-1 flex-col" data-workspace="" data-conversations={unified ? "" : undefined}>
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
-        <ChatRail compact={compact} id="simple-chat" className="simple-rail" label="Chat" storageKey="scarlet.simpleChatWidth" initialWidth={sideRailWidth} minWidth={SIMPLE_RAIL_MIN}
-          // With the Transcript open the chat leaves it its narrowest, so the two never take the player's room between them.
-          // It also leaves room for the column of edits at its narrowest.
-          reserve={(!notesMode ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
+        <ChatRail compact={compact} id="simple-chat" className="simple-rail" label={unified ? "Edits and conversations" : "Chat"}
+          storageKey={unified ? "scarlet.conversationsWidth" : "scarlet.simpleChatWidth"}
+          initialWidth={unified ? width => width * .35 : sideRailWidth} minWidth={SIMPLE_RAIL_MIN}
+          // Leave space for the transcript and, in the original layout, the separate edits column.
+          reserve={(!notesMode && !unified ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
-            threadInput={replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
+            threadInput={conversation ? conversation.question ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
             exportReady={exportReady} />
           {panel === "learnings" && <LearningsPanel focus={learnFocus} onOpenDecision={openDecision} onClose={() => { setPanel(null); setLearnFocus(undefined); }} />}
@@ -3804,52 +3903,18 @@ export function Workspace() {
             {notesMode && <NotesList name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id) ?? []}
               onSeek={time => player.seek(time, true)}
               onRemove={note => void useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {})} />}
-            <div ref={chat} className="simple-chat" hidden={notesMode} onScroll={e => {
-              const pane = e.currentTarget;
-              follow.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
-            }}>
-              {current.reviewStatus === "loading" ? <Loading label="Loading edits…" />
-                : current.reviewStatus === "error" ? <p className="simple-error" role="alert">{current.reviewError}{" "}
-                  <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>
-                : ordered.length ? chatFeed.map(item => item.kind === "thread"
-                  ? <Turn key={item.thread.id} projectId={current.id} thread={item.thread} threadOrder={item.index} actions={chatActions}
-                    pinned={compact ? pinned : undefined} pinHost={compact ? pinHost : null} list={listOf(item.thread.id)}
-                    askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail}
-                    reportReviewMarkers={showOtherFlags && item.thread.id !== focusThread?.id && item.thread.id !== passThread?.id
-                      ? reportReviewMarkers : undefined} />
-                  : <div key={`rev:${item.runId}`} className="simple-revision-slot" ref={chatSlots.ref(item.runId)} />)
-                : !media.length ? <p className="simple-empty">Say what you want to make, or drop files here to attach them.</p>
-                : caching ? <p className="simple-empty" role="status">You can start editing while the video caches.</p>
-                : activeBranch !== "main" ? (
-                  <div className="simple-version-empty">
-                    <div className="simple-version-empty-head">
-                      <AspectGlyph aspect={current.project.settings.aspect} size={14} />
-                      <span>{versionDisplayName(activeBranch)}</span>
-                      <span className="simple-version-empty-meta tnum">
-                        {current.project.settings.aspect} · {current.project.settings.width}×{current.project.settings.height}
-                      </span>
-                    </div>
-                    <p>
-                      Ready to edit on its own timeline. Tell Scarlet how to adapt this mix — like reframing for vertical or cutting down to highlights.
-                    </p>
-                  </div>
-                )
-                // Footage and no request yet: the chat stays clear, and the message box glows softly to say where to begin.
-                : null}
-              {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
-              {!current.reviewStatus && current.headError && <p className="simple-error" role="alert">{current.headError}{" "}
-                <button type="button" className="simple-link" onClick={() => void useProjectStore.getState().load(current.id)}>Retry</button></p>}
-              {/* With room for three columns, queued bubbles stay inside the one chat scroll flow so no pinned block
-                  can overlap or slice chat text. */}
-              {!compact && !notesMode && queueRows}
-            </div>
+            {unified && !notesMode && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
+            {unified && reviewList}
+            {unified && !notesMode && conversations.history && <ConversationHistory threads={ordered}
+              selected={conversation?.id} open={openConversation} back={() => conversations.showHistory(false)} />}
+            {!unified && chatContent}
             {compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
             {compact && !notesMode && queueRows}
             {/* The tag in the box shows where a message goes. This line says it for screen readers only. */}
-            {!rewordingItem && (replyThread || !aimMatches) && <div className="simple-target" role="status">
+            {!conversation && !rewordingItem && (replyThread || !aimMatches) && <div className="simple-target" role="status">
               <span>{aimLabel}</span>
             </div>}
-            {composer}
+            {!conversation && composer}
             {chatDropping && <div className="chat-drop-overlay" aria-hidden="true">
               <span>Attach to your message</span>
               <small>Images, sounds, video, or documents</small>
@@ -3860,15 +3925,13 @@ export function Workspace() {
           </div>
         </ChatRail>
         {/* Notes mode edits nothing, so the edits column steps aside while it's on and the player takes its room. */}
-        <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode}
-          open={railOpen} onOpen={(section, open) => {
-            if (section === "working") workingFoldedByUser.current = !open;
-            setRailOpen(was => ({ ...was, [section]: open }));
-          }}
-          lowSort={lowSort} onLowSort={chooseLowSort}
-          selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
-          spotlightRows={spotlight?.rows} quietWorking={quietWorking}
-          onDoneLow={keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />
+        {!unified && reviewList}
+        {unified && <ConversationPanel thread={conversation} transcriptOpen={transcript} close={closeConversation} finish={conversations.finish}>
+          {chatContent}
+          {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
+            onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
+            askedTask={conversation.question ?? null} rewording={composerProps.rewording} />}
+        </ConversationPanel>}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
@@ -3883,7 +3946,10 @@ export function Workspace() {
                 <span aria-hidden="true">·</span>
                 <button type="button" title="Play Before (\)" onClick={() => chooseCutSide("before")}>Show Before</button>
               </div> : undefined,
-            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} />{undoFoot}</>,
+            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={unified ? id => {
+              const thread = threads.find(t => t.tasks.some(task => rootOf(task) === id));
+              if (thread && thread.id !== conversation?.id) openConversation(thread.id);
+            } : undefined} />{undoFoot}</>,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)
               : cutKey || callView || !stagedCalls.length

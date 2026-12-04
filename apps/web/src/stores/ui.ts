@@ -321,7 +321,8 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   alphaFeatures: { ...DEFAULT_ALPHA_FEATURES },
   setAlphaFeatures: (features) => {
-    const merged: AlphaFeatures = { ...DEFAULT_ALPHA_FEATURES, ...get().alphaFeatures, ...features };
+    // Each settings response describes one computer. An absent opt-in there means off.
+    const merged: AlphaFeatures = { ...DEFAULT_ALPHA_FEATURES, ...features };
     set({ alphaFeatures: merged });
   },
 
