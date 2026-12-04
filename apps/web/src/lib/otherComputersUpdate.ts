@@ -6,6 +6,12 @@ import { deviceCall, devicesAvailable } from "./linkedDevices";
 const POLL_MS = 60_000;
 const RESTARTING_POLL_MS = 4_000;
 
+type ReadyComputer = ComputerUpdate & { ready: string };
+
+export function canUpdate(computer: ComputerUpdate): computer is ReadyComputer {
+  return !!computer.ready && !computer.restarting && !computer.blocked && !computer.unavailable;
+}
+
 let state = { computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let round = 0;
@@ -47,14 +53,15 @@ function subscribe(listener: () => void) {
 }
 
 /**
- * The editor's other computers that have a Scarlet update ready, as T3 Code offers them: each one's own update,
- * downloaded and verified there, which it installs when asked from here, closing and opening again by itself.
+ * The editor's linked computers and the updates ready on them. Each one installs its own update,
+ * downloaded and verified there, when asked from here.
  */
 export function useOtherComputersUpdate() {
   const { computers: all, pending, error } = useSyncExternalStore(subscribe, () => state);
-  const ready = all.filter(computer => !computer.restarting && !computer.blocked);
+  const ready = all.filter(canUpdate);
   return {
     computers: all,
+    refresh: poll,
     visible: all.length > 0 || !!error,
     /** Ready, and can restart into it when asked from here. */
     ready,
@@ -63,12 +70,12 @@ export function useOtherComputersUpdate() {
     error,
     clearError: () => { if (state.error) publish({ error: "" }); },
     request: () => updateOtherComputers(ready),
-    requestOne: (computer: ComputerUpdate) => updateOtherComputers([computer]),
+    requestOne: (computer: ReadyComputer) => updateOtherComputers([computer]),
   };
 }
 
 /** A failed or missing target keeps the initiating app open so the editor can see what happened. */
-async function updateOtherComputers(selected: ComputerUpdate[]): Promise<boolean> {
+async function updateOtherComputers(selected: ReadyComputer[]): Promise<boolean> {
   if (state.pending.length) return false;
   round++;
   clearTimeout(timer);

@@ -4,13 +4,12 @@ import { checkPublishedUpdate, usePublishedUpdate, type ReleaseChannel } from ".
 
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 
-export function ReleaseUpdateNotice({ channel }: { channel: ReleaseChannel }) {
-  const update = usePublishedUpdate();
-  const [openFailed, setOpenFailed] = useState(false);
+export function useReleaseChecks(channel: ReleaseChannel | null) {
   useEffect(() => {
-    function check() {
+    if (!channel) return;
+    const check = () => {
       void checkPublishedUpdate(channel).catch(() => { /* Settings reports failures on request. Retry in the background. */ });
-    }
+    };
     check();
     const timer = setInterval(check, CHECK_INTERVAL);
     window.addEventListener("online", check);
@@ -19,7 +18,12 @@ export function ReleaseUpdateNotice({ channel }: { channel: ReleaseChannel }) {
       window.removeEventListener("online", check);
     };
   }, [channel]);
+}
 
+export function ReleaseUpdateNotice({ channel }: { channel: ReleaseChannel }) {
+  useReleaseChecks(channel);
+  const update = usePublishedUpdate();
+  const [openFailed, setOpenFailed] = useState(false);
   if (!update) return null;
   async function openDownload(url: string) {
     setOpenFailed(false);

@@ -64,6 +64,8 @@ export interface LinkedDevicesView {
 export interface AppUpdateState {
   /** The version running there. */
   version: string;
+  /** The app version when a source build identifies itself by revision. */
+  appVersion?: string;
   /** What installs when it restarts, once it is downloaded and verified (or built). */
   ready?: string;
   /** A release version rather than a build's revision. */
@@ -74,9 +76,13 @@ export interface AppUpdateState {
   error?: string;
 }
 
-/** One of the editor's other computers with an update ready, as the update button offers it. */
+/** A linked computer, including when it has nothing to install. Only its installed identity is cached. */
 export interface ComputerUpdate extends DeviceIdentity {
-  ready: string;
+  version?: string;
+  appVersion?: string;
+  /** Without a live report any version shown is the last one seen. */
+  unavailable?: "offline" | "reconnecting" | "unreported";
+  ready?: string;
   release: boolean;
   blocked?: string;
   error?: string;

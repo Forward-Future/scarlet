@@ -23,7 +23,7 @@ export function deviceRoutes(ctx:Ctx) {
   r.get("/keep-awake", c => c.json({ awake: devices(ctx).keepAwake() }));
   // This computer's desktop app says how its own update stands, and hears of a restart another computer asked for.
   r.put("/app-update", async c => c.json(devices(ctx).updates.report(await jsonBody(c, AppUpdateReport))));
-  // The editor's other computers with an update ready, and restarting them into it from here (the update button).
+  // The editor's other computers, their installed versions, and any updates ready to install.
   r.get("/updates", async c => c.json({ computers: await devices(ctx).updates.others() }));
   r.post("/updates/restart", async c => {
     const { ids, offers } = await jsonBody(c, z.object({

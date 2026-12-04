@@ -3,7 +3,7 @@ import type { ComputerUpdate } from "@scarlet/shared";
 import type { useAppUpdate } from "../../lib/appUpdate";
 import { cachedComputer } from "../../lib/linkedDevices";
 import type { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
-import type { useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
+import { canUpdate, type useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { ComputerIcon } from "../ui/ComputerIcon";
 
 export type UpdateTargets = {
@@ -15,18 +15,43 @@ export function readyCount({ local, others }: UpdateTargets) {
   return others.ready.length + Number(local.canInstall);
 }
 
-function ComputerRow({ device, here, status, children }: {
-  device: Pick<ComputerUpdate, "name" | "kind">; here?: boolean; status: string; children?: ReactNode;
+function versionLabel(version: string, release: boolean, appVersion?: string) {
+  if (release || version === appVersion) return `v${version}`;
+  const build = `Build ${version.slice(0, 7)}`;
+  return appVersion ? `v${appVersion} · ${build}` : build;
+}
+
+function ComputerRow({ device, here, installed, status, working, children }: {
+  device: Pick<ComputerUpdate, "name" | "kind">; here?: boolean; installed: string;
+  status: string; working?: boolean; children?: ReactNode;
 }) {
   const unnamed = here && device.name === "This device";
   return <div className="computer-update-row">
-    <ComputerIcon device={device} size={18} />
-    <div>
-      <strong>{unnamed ? "This computer" : device.name}</strong>{here && !unnamed && <span> · This computer</span>}
-      <div aria-live="polite">{status}</div>
+    <ComputerIcon device={device} size={21} />
+    <div className="computer-update-details">
+      <div className="computer-update-name">
+        <strong>{unnamed ? "This computer" : device.name}</strong>
+        {here && !unnamed && <span>This computer</span>}
+      </div>
+      <div className="computer-update-info">
+        <span>{installed}</span>
+        {status && <span aria-live="polite">{status}</span>}
+      </div>
     </div>
-    {children}
+    {working ? <span aria-hidden="true" className="computer-update-spinner" /> : children}
   </div>;
+}
+
+function peerStatus(computer: ComputerUpdate, pending: boolean) {
+  const { restarting, blocked, error, ready, release, unavailable } = computer;
+  if (restarting) return "Restarting Scarlet…";
+  if (pending) return "Requesting update…";
+  if (blocked) return blocked;
+  if (error) return error;
+  if (unavailable === "offline") return "Offline";
+  if (unavailable === "reconnecting") return "Reconnecting…";
+  if (unavailable) return computer.version ? "No response" : "";
+  return ready ? `${versionLabel(ready, release)} ready` : "No update ready";
 }
 
 export function ComputerUpdates({ local, others, check }: UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck> }) {
@@ -46,19 +71,21 @@ export function ComputerUpdates({ local, others, check }: UpdateTargets & { chec
 
   return <section className="computer-updates" aria-label="Scarlet updates">
     <h2>Scarlet updates</h2>
-    <ComputerRow device={cachedComputer()} here status={hereStatus}>
+    <ComputerRow device={cachedComputer()} here status={hereStatus} working={local.restarting || !!local.updating}
+      installed={local.release ? `v${__SCARLET_VERSION__}` : versionLabel(__SCARLET_REVISION__ || __SCARLET_VERSION__, false, __SCARLET_VERSION__)}>
       {local.canInstall ? update("Update this computer", () => local.install())
-        : !local.updating && !local.restarting && (check.published
+        : check.published
           ? <button type="button" className="btn-ghost" onClick={check.download}>Download</button>
           : <button type="button" className="btn-ghost" aria-label="Check this computer for updates"
-            disabled={check.checking || busy} onClick={check.check}>Check</button>)}
+            disabled={check.checking || busy} onClick={check.check}>Check</button>}
     </ComputerRow>
     {others.computers.map(computer => {
-      const { id, name, restarting, blocked, error, ready, release } = computer;
-      const status = restarting ? "Restarting Scarlet…" : others.pending.includes(id) ? "Requesting update…"
-        : blocked || error || (release ? `Version ${ready} is ready.` : `Build ${ready.slice(0, 7)} is ready.`);
-      return <ComputerRow key={id} device={computer} status={status}>
-        {!restarting && !blocked && update(`Update ${name}`, () => { local.clearRefusal(); void others.requestOne(computer); })}
+      const { id, name, version, release, appVersion, unavailable } = computer;
+      const pending = others.pending.includes(id);
+      const installed = version ? versionLabel(version, release, appVersion) : "Version unavailable";
+      return <ComputerRow key={id} device={computer} status={peerStatus(computer, pending)}
+        installed={unavailable && version ? `Last known ${installed}` : installed} working={computer.restarting || pending}>
+        {canUpdate(computer) && update(`Update ${name}`, () => { local.clearRefusal(); void others.requestOne(computer); })}
       </ComputerRow>;
     })}
     {count > 0 && <p>Scarlet will restart on each computer you update.</p>}

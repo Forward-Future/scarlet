@@ -3,8 +3,9 @@
 //! Every few seconds the desktop app tells its engine how its own update stands: the version running and the one that
 //! installs on restart (`PUT /devices/app-update`). The engine answers with a restart one of the editor's other
 //! computers asked for, which this app then does as if Restart to update were pressed here, without the question
-//! about work under way: nobody may be here to answer it, and that work carries on once Scarlet reopens. Only a copy
-//! that something updates reports, and an Ubuntu release says it can't, since installing there asks for a password.
+//! about work under way: nobody may be here to answer it, and that work carries on once Scarlet reopens. Copies
+//! without an updater report only their version. An Ubuntu release can't restart remotely since installing
+//! there asks for a password.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -69,9 +70,10 @@ fn installed_version(source: Source) -> String {
 }
 
 pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
-    let Some(source) = app.try_state::<Source>().map(|source| *source) else { return };
+    if crate::is_demo(&app) { return; }
+    let source = app.try_state::<Source>().map(|source| *source);
     tauri::async_runtime::spawn(async move {
-        let version = installed_version(source);
+        let version = source.map(installed_version).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         let mut api: Option<(String, String, Api)> = None;
         // Why the last restart asked from elsewhere didn't install, and which update it was about.
         let mut failed: Option<(String, String)> = None;
@@ -86,13 +88,14 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
                 api = Some((url.to_string(), token.to_string(), Api::new(url, Some(token))));
             }
             let (_, _, client) = api.as_ref().unwrap();
-            let ready = crate::updates::update_status(app.clone()).await.ready;
+            let ready = if source.is_some() { crate::updates::update_status(app.clone()).await.ready } else { None };
             if failed.as_ref().is_some_and(|(about, _)| Some(about) != ready.as_ref()) {
                 failed = None;
             }
-            let mut report = json!({ "version": version, "release": source == Source::Release });
+            let mut report = json!({ "version": version, "release": source != Some(Source::Local) });
+            if source == Some(Source::Local) { report["appVersion"] = json!(env!("CARGO_PKG_VERSION")); }
             if let Some(ready) = &ready { report["ready"] = json!(ready); }
-            if let Some(reason) = blocked(source) { report["blocked"] = json!(reason); }
+            if let Some(reason) = source.and_then(blocked) { report["blocked"] = json!(reason); }
             if let Some((_, error)) = &failed { report["error"] = json!(error); }
             let reply = match client.put::<Reply>("/devices/app-update", report).await {
                 Ok(reply) => reply,
@@ -104,7 +107,7 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
                     continue;
                 }
             };
-            let Some(revision) = reply.restart.filter(|asked| Some(asked) == ready.as_ref()) else { continue };
+            let Some(revision) = reply.restart.filter(|asked| source.is_some() && Some(asked) == ready.as_ref()) else { continue };
             log::info!("[update] another of your computers asked this one to restart into {revision}");
             if let Err(error) = restart_if_clean(&app, &revision, reply.expires_at.unwrap_or(0)).await {
                 log::warn!("[update] restart into {revision} asked from another computer didn't happen: {error}");

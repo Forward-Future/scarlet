@@ -238,20 +238,28 @@ input[type="range"] {
     @keyframes update-hint-in { from { opacity: 0; } to { opacity: 1; } }
   }
   .computer-updates-popup {
-    @apply absolute right-0 top-full mt-1 w-[328px] overflow-y-auto rounded-[10px] border border-line bg-panel p-4;
+    @apply absolute right-0 top-full mt-1 overflow-y-auto rounded-xl border border-line bg-panel px-4 py-1;
+    width: min(412px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
     box-shadow: 0 8px 28px #0008;
   }
   .computer-updates { @apply w-full text-left text-[13px] leading-snug text-fg; overflow-wrap: anywhere; }
-  .computer-updates h2 { @apply mb-1 text-[15px] font-semibold; }
-  .computer-update-row { @apply flex items-center gap-2 py-3 text-[12px] text-muted; }
+  .computer-updates h2 { @apply border-b border-line py-2.5 text-[14px] font-semibold; }
+  .computer-update-row { @apply flex items-center gap-3 py-3.5 text-[12px] text-muted; }
   .computer-update-row + .computer-update-row { @apply border-t border-line; }
-  .computer-update-row > div { @apply min-w-0 flex-1; }
-  .computer-update-row strong { @apply text-[13px] font-medium text-fg; }
-  .computer-update-row button { @apply min-h-7 rounded-md px-2.5 text-[12px]; }
-  .computer-updates p { @apply mt-1 text-[12px] text-muted; }
-  .computer-updates > button { @apply mt-3 w-full; }
-  .computer-updates [role="alert"] { @apply mt-2 text-[12px]; }
+  .computer-update-row > .computer-icon { margin: 0; }
+  .computer-update-details { @apply min-w-0 flex-1; }
+  .computer-update-name, .computer-update-info { @apply flex flex-wrap items-baseline gap-x-2 gap-y-1; }
+  .computer-update-name strong { @apply text-[13px] font-medium text-fg; }
+  .computer-update-name span { @apply rounded bg-raised px-1.5 py-px text-[10.5px] font-medium whitespace-nowrap; }
+  .computer-update-info { @apply mt-1; font-variant-numeric: tabular-nums; }
+  .computer-update-info > span:first-child { @apply text-fg; }
+  .computer-update-info > span + span::before { content: "·"; margin-right: 8px; color: var(--color-dim); }
+  .computer-update-row button { @apply min-h-7 min-w-16 shrink-0 rounded-md px-2.5 text-[12px]; }
+  .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }
+  .computer-updates p { @apply border-t border-line pt-3 pb-2 text-[12px] text-muted; }
+  .computer-updates > button { @apply mt-1 mb-3 w-full; }
+  .computer-updates [role="alert"] { @apply mb-2 text-[12px]; }
   .update-button-error {
     @apply absolute right-0 top-full mt-1 w-max max-w-[260px] rounded-md border border-line bg-panel px-2.5 py-1.5 text-[12px] leading-snug text-muted;
     box-shadow: 0 6px 18px #0006;
