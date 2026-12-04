@@ -37,6 +37,9 @@ interface UseCutAdjustInputs {
   cutKey?: string;
   appliedCut?: TimeRange;
   beforeTimeline?: Timeline;
+  expandedTimeline?: Timeline;
+  /** The cut’s own recording, even when Before has been rebased onto a later review version. */
+  originalTimeline?: Timeline;
   otherCuts: readonly TimeRange[];
   stagedAround: readonly { removed: TimeRange }[];
   setCutSide: Dispatch<SetStateAction<AppliedCutSide | undefined>>;
@@ -123,19 +126,19 @@ export function footageEnds(timeline: Timeline, at: number, fps: number) {
 }
 
 /**
- * Provides quiet hover-only timeline edge-drag adjustment for any open edit that can be updated directly by the engine
+ * Provides timeline edge-drag adjustment for any open edit that can be updated directly by the engine
  * without asking the AI model again:
  * - An applied cut (`adjustCut`, zero model round-trip, ⌘Z undo)
  * - A waiting dialogue pass call (`reviseStagedCut`, ⌘Z undo)
  * - Any timed non-cut edit (`adjustEdit`: captions, B-roll, graphics, overlays, added audio clips, split-clip zooms/reframes/voice edits, music dips, J/L split edits)
- * Returns `undefined` whenever no edit is open, another edit spans a cut join, or the edit needs Scarlet to rethink.
+ * Applied cuts that cannot move keep their grips and explain why.
  */
 /** How long an edge waits for its last move to show on the band before it can be moved again regardless. */
 const MOVE_HOLD_MS = 3000;
 
 export function useCutAdjust({
   projectId, branch = "main", branchId, head, timeline, media, fps,
-  focusThread, shownChange, reviewingEdit, selectedMoment, hasReviewRange, singleEdit, leaving, cutKey, appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide, onAppliedRejected, onEngineLeave, cutName,
+  focusThread, shownChange, reviewingEdit, selectedMoment, hasReviewRange, singleEdit, leaving, cutKey, appliedCut, beforeTimeline, expandedTimeline, originalTimeline = beforeTimeline, otherCuts, stagedAround, setCutSide, onAppliedRejected, onEngineLeave, cutName,
   pass, openCall, listening, setListening, conflict, openCallBack, deciding, heard, callTimeline, callView, passRemovals, onDecideCall,
 }: UseCutAdjustInputs): CutAdjustOptions | undefined {
   const busy = useRef(false);
@@ -154,7 +157,7 @@ export function useCutAdjust({
   // A save that changed nothing reads the edit again as the same one: the hold ends by itself, so an edge is never stuck.
   const saving = useCallback(() => busy.current || (!!moved.current && Date.now() - moved.current.at < MOVE_HOLD_MS), []);
 
-  const activeMode = appliedCut && beforeTimeline && timeline && reviewingEdit && focusThread && !leaving && !reviewingEdit.rejected && !reviewingEdit.marker && reviewingEdit.at !== undefined && reviewingEdit.beforeCut
+  const activeMode = appliedCut && beforeTimeline && timeline && reviewingEdit && focusThread && !leaving && !reviewingEdit.rejected && !reviewingEdit.marker && reviewingEdit.beforeCut
     ? "applied" as const
     : !appliedCut && timeline && reviewingEdit && focusThread && !leaving && !reviewingEdit.rejected && !reviewingEdit.marker && !reviewingEdit.beforeCut && reviewingEdit.at === undefined && !selectedMoment && !hasReviewRange && reviewingEdit.range.end > reviewingEdit.range.start
       ? "edit" as const
@@ -163,7 +166,7 @@ export function useCutAdjust({
         : undefined;
 
   const displayedTimeline = activeMode === "applied"
-    ? beforeTimeline
+    ? expandedTimeline ?? beforeTimeline
     : activeMode === "edit"
       ? timeline ?? undefined
       : activeMode === "call"
@@ -222,10 +225,11 @@ export function useCutAdjust({
     if (reviewingEdit.at <= 0.5 / fps && ownRemoved.start > 1 / fps) return;
     // A join that doesn't match this cut alone holds the cuts that meet it there too (as the engine reads it). The edge
     // they share is theirs as well, and stays.
-    const raw = cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media)
-      ?? cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media, meetingCuts(appliedCut, otherCuts, fps));
+    const original = originalTimeline && { timeline: originalTimeline, start: ownRemoved.start };
+    const raw = cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media, { original })
+      ?? cutAdjustBounds(timeline, reviewingEdit.at, ownLen, fps, media, { original, ...meetingCuts(appliedCut, otherCuts, fps) });
     if (!raw) return;
-    const beforeDur = timelineDuration(beforeTimeline);
+    const beforeDur = timelineDuration(expandedTimeline ?? beforeTimeline);
     const neighbors = [...otherCuts, ...stagedAround.map(s => s.removed)];
     const prevEnd = neighbors.reduce((max, r) => r.end <= appliedCut.start + 0.5 / fps ? Math.max(max, r.end) : max, 0);
     const nextStart = neighbors.reduce((min, r) => r.start >= appliedCut.end - 0.5 / fps ? Math.min(min, r.start) : min, beforeDur);
@@ -257,21 +261,23 @@ export function useCutAdjust({
       end: { at: maxEnd, why: meets.end || byCutAfter ? "Up to the cut after" : ends.end },
     };
     return { bounds: { minStart, maxStart, minEnd, maxEnd }, meets, stops };
-  }, [activeMode, timeline, reviewingEdit, appliedCut, beforeTimeline, otherCuts, stagedAround, fps, media]);
+  }, [activeMode, timeline, reviewingEdit, appliedCut, beforeTimeline, expandedTimeline, originalTimeline, otherCuts, stagedAround, fps, media]);
 
   // An open cut whose edges can't move on the spot still shows them, dimmed, saying why, so the editor knows to ask
   // Scarlet instead of hunting for a grip that isn't there.
   const appliedLock = useMemo(() => {
-    if (activeMode !== "applied" || appliedBounds || !timeline || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut) return;
+    if (activeMode !== "applied" || appliedBounds || !timeline || !reviewingEdit?.beforeCut || !appliedCut) return;
+    if (reviewingEdit.at === undefined) return cutLockText({ why: "footage" });
     const removed = reviewingEdit.beforeCut.removed;
     const ownLen = removed.end - removed.start;
     if (ownLen <= 0.5 / fps || (reviewingEdit.at <= 0.5 / fps && removed.start > 1 / fps)) return cutLockText({ why: "footage" });
-    const plain = cutAdjustLock(timeline, reviewingEdit.at, ownLen, fps, media);
+    const original = originalTimeline && { timeline: originalTimeline, start: removed.start };
+    const plain = cutAdjustLock(timeline, reviewingEdit.at, ownLen, fps, media, { original });
     const met = meetingCuts(appliedCut, otherCuts, fps);
-    const meeting = plain && (met.lead > 0 || met.trail > 0) ? cutAdjustLock(timeline, reviewingEdit.at, ownLen, fps, media, met) : plain;
+    const meeting = plain && (met.lead > 0 || met.trail > 0) ? cutAdjustLock(timeline, reviewingEdit.at, ownLen, fps, media, { original, ...met }) : plain;
     // The engine could move an edge, but none has anywhere to go past the cuts beside it.
     return cutLockText(plain && meeting ? meeting : { why: "room" });
-  }, [activeMode, appliedBounds, timeline, reviewingEdit, appliedCut, otherCuts, fps, media]);
+  }, [activeMode, appliedBounds, timeline, reviewingEdit, appliedCut, originalTimeline, otherCuts, fps, media]);
 
   const describeCutEdge = useCallback((edge: "start" | "end", oldTime: number, newTime: number, nextRange: TimeRange): CutEdgeReadout => {
     if (nextRange.end - nextRange.start <= 0.5 / fps) {

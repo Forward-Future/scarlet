@@ -503,3 +503,32 @@ it("keeps a cut's join inside a colour laid across it, and still holds it for an
   expect(cutAdjustBounds(captioned, 10, 2, FPS)).toBeUndefined();
   expect(putBackCut(captioned, 10, 2, FPS)).toBeUndefined();
 });
+
+it.each([-0.3, 0.3])("keeps a verified silent picture cut %s seconds from the dialogue as either edge moves", offset => {
+  const { first, faded } = cutTwice();
+  const screen = makeTrack("video", "Screen", "screen");
+  first.tracks.unshift({ ...screen, clips: [makeMediaClip("screen", 5, 65, 0, { volume: 0 })] });
+  faded.tracks.unshift({ ...screen, clips: [
+    makeMediaClip("screen", 5, 15 + offset, 0, { volume: 0 }),
+    makeMediaClip("screen", 17 + offset, 25, 10 + offset, { volume: 0 }),
+  ] });
+  const context = { original: { timeline: first, start: 10 } };
+  const bounds = cutAdjustBounds(faded, 10, 2, FPS, undefined, context)!;
+  expect(bounds.anchorTrackIds).toEqual(["v1"]);
+  expect(bounds.minStartDelta).toBeGreaterThan(-10);
+  expect(bounds.maxEndDelta).toBeLessThan(8);
+  const adjusted = adjustCut(faded, 10, 2, 0.5, -0.25, FPS, undefined, context)!;
+  const [left, right] = adjusted.tracks[0]!.clips;
+  expect(clipEnd(left!)).toBeCloseTo(10.5 + offset);
+  expect(right!.timelineIn).toBeCloseTo(10.5 + offset);
+  expect(right!.kind === "media" && right!.sourceIn).toBeCloseTo(16.75 + offset);
+  expect(timelineDuration(adjusted)).toBeCloseTo(timelineDuration(faded) + 0.75);
+
+  // Matching lengths don't identify a cut on their own. Require the source, a separate aligned join and a silent track.
+  expect(cutAdjustBounds(faded, 10, 2, FPS)).toBeUndefined();
+  expect(cutAdjustBounds(faded, 10, 2, FPS, undefined, { original: { timeline: first, start: 9 } })).toBeUndefined();
+  expect(cutAdjustBounds({ ...faded, tracks: [faded.tracks[0]!] }, 10, 2, FPS, undefined, context)).toBeUndefined();
+  const clip = faded.tracks[0]!.clips[0]!;
+  if (clip.kind === "media") clip.volume = 1;
+  expect(cutAdjustBounds(faded, 10, 2, FPS, undefined, context)).toBeUndefined();
+});

@@ -52,7 +52,7 @@ export interface CutAdjustOptions {
   /** A move is being saved, or is saved and the band doesn't show it yet. Neither edge starts another until it does. */
   busy?(): boolean;
   /**
-   * The edges can't move on the spot, and this says why and what to do instead. They still show on hover, dimmed, with
+   * The edges can't move on the spot, and this says why and what to do instead. They still show dimmed, with
    * it as their note; a press on one scrubs the timeline as anywhere else does.
    */
   locked?: string;
@@ -121,8 +121,7 @@ const toFrame = (time: number, fps: number) => Math.round(time * fps) / fps;
 const clampTime = (time: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, time));
 
 /**
- * Quiet, hover-only edge handles on an open cut's band. Invisible at rest; hovering either edge reveals a slim grip
- * to pull clipped footage back in or trim further. Dragging seeks the player to the exact edge frame and shows a compact
+ * Drag either edge of an open cut to put footage back or trim further. Dragging seeks the player to the exact edge frame and shows a compact
  * word/time readout. Dragging up opens a compact frame-step close-up above the timeline (never on pause) without
  * covering the timeline waveform or cut edge, and dragging back down exits back to normal dragging smoothly.
  */
@@ -224,7 +223,9 @@ export function useCutTrim({
     const startAt = edge === "start" ? orig.start : orig.end;
     const g: Gesture = {
       id, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
-      moved: false, coarseOffset: 0, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
+      // Keep the grabbed point under the pointer, including grips just outside a very short cut.
+      coarseOffset: rect.width > 0 && cutAdjust.tone !== "edit" ? startAt - (from + (e.clientX - rect.left) * span / rect.width) : 0,
+      moved: false, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
     };
 
     const move = (event: globalThis.PointerEvent) => {
@@ -355,11 +356,13 @@ export function useCutTrim({
       || cutAdjust.bounds.maxEnd > (live?.orig.end ?? shown.end) + halfFrame;
     const tone = cutAdjust.tone ?? "cut";
     const toneClass = tone === "call" ? " is-call" : tone === "edit" ? " is-edit" : "";
+    const tight = tone !== "edit" && containerWidth && (shown.end - shown.start) * containerWidth / span < 14 ? " is-tight" : "";
     const subject = tone === "edit" ? "edit" : "cut";
     const visEps = Math.max(1e-6, span * 1e-6);
     const handle = (edge: "start" | "end") => {
-      const locked = cutAdjust.locked;
-      if (locked === undefined && (edge === "start" ? !canMoveStart : !canMoveEnd)) return null;
+      const movable = edge === "start" ? canMoveStart : canMoveEnd;
+      if (!movable && tone === "edit") return null;
+      const locked = cutAdjust.locked ?? (movable ? undefined : "There’s no room to move this edge.");
       const time = edge === "start" ? shown.start : shown.end;
       if (time < from - visEps || time > from + span + visEps) return null;
       if (locked !== undefined) {
@@ -368,7 +371,7 @@ export function useCutTrim({
           <button
             key={edge}
             type="button"
-            className={`timeline-cut-handle is-${edge} is-locked`}
+            className={`timeline-cut-handle is-${edge}${tight} is-locked`}
             style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
             aria-disabled="true"
             aria-label={`${edge === "start" ? "Start" : "End"} of cut, ${formatDisplayTime(time, displayClock)}. ${locked}`}
@@ -387,7 +390,7 @@ export function useCutTrim({
         <button
           key={edge}
           type="button"
-          className={`timeline-cut-handle is-${edge}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
+          className={`timeline-cut-handle is-${edge}${tight}${toneClass}${held ? " is-held" : ""}${meeting ? " is-meeting" : ""}`}
           style={{ left: `${Math.max(0, Math.min(100, percent(time)))}%` }}
           aria-label={`Adjust ${edge === "start" ? "start" : "end"} of ${subject}, ${formatDisplayTime(time, displayClock)}`}
           title={`Drag edge to adjust ${subject}${meet ? " · Shift-drag to move it without snapping to the next cut" : ""} · drag up for frame steps · ← → one frame`}

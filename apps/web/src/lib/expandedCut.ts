@@ -22,7 +22,7 @@ export function expandCut(after: Timeline, before: Timeline, removed: TimeRange,
     sample: t => t > at && t < band.end ? { time: at, cutOffset: t - at } : { time: toMedia(t) },
   };
 
-  // Each side retains its own track mutes, source offsets and levels. This copy is for the waveform only.
+  // Each side retains its own track mutes, source offsets and levels. This copy is for the waveform and trim readout.
   const tracks = (timeline: Timeline, start: number, end: number, shift: number) => timeline.tracks.map(track => ({
     ...track, clips: track.clips.flatMap(clip => {
       if (clip.kind !== "media" || clip.timelineIn >= end || clipEnd(clip) <= start) return [];

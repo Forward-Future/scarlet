@@ -1394,7 +1394,7 @@ export function Workspace() {
   const openBase = useMemo(() => reviewingEdit && viewBaseOf(reviewingEdit, focusThread, threadEdits), [reviewingEdit, focusThread, threadEdits, head]); // eslint-disable-line react-hooks/exhaustive-deps
   const { edit: cutEdit, edits: cutEdits } = useSteadyCut(current.id, reviewingEdit, threadEdits, openBase, timeline);
   const {
-    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration, beforeCacheUrl,
+    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, originalTimeline, beforeDuration, beforeCacheUrl,
     cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt,
     otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,
@@ -3838,11 +3838,24 @@ export function Workspace() {
     onOpenAsked={activeAskedTask?.cutConflict?.range && pass && !(answeringCut && callCard) ? () => replyToThread(replyThread!, activeAskedTask) : undefined} />;
 
   const adjustName = rejectTarget ? cutName(rejectTarget) ?? targetName(rejectTarget) : openCall && pass ? cutName({ changeId: pass.id, cutIndex: openCall.index }) : undefined;
+  // After may put the passage at a different time. Keep the trim limits and word readout on the
+  // visible ruler. The save uses the displacement from that band against the original cut.
+  const trimView = useMemo(() => {
+    if (!expandedCut || !appliedCut) return { appliedCut, beforeTimeline, otherCuts, stagedAround };
+    const offset = expandedCut.band.start - appliedCut.start;
+    return {
+      appliedCut: expandedCut.band, beforeTimeline, expandedTimeline: expandedCut.waveform,
+      otherCuts: otherCuts.map(r => ({ start: r.start + offset, end: r.end + offset })),
+      stagedAround: stagedCalls.flatMap(c => expandedCut.expandGap(c.removed).map(removed => ({ removed }))),
+    };
+  }, [expandedCut, appliedCut, beforeTimeline, otherCuts, stagedAround, stagedCalls]);
+  const trimEdit = useMemo(() => cutEdit?.savedCut && originalTimeline
+    ? { ...cutEdit, beforeCut: cutEdit.savedCut } : cutEdit, [cutEdit, originalTimeline]);
   const cutAdjust = useCutAdjust({
     projectId: current.id, branch: activeBranch, branchId: current.project.branchId, head, timeline, media, fps,
-    focusThread, shownChange: threadTimeline.originalChange ?? shownChange, reviewingEdit: editSentBack ? undefined : cutEdit,
+    focusThread, shownChange: threadTimeline.originalChange ?? shownChange, reviewingEdit: editSentBack ? undefined : trimEdit,
     selectedMoment: !!threadTimeline.selectedMoment || (!!openContinuousBroll && openContinuousBroll.members.length > 1), hasReviewRange: !!reviewRange, singleEdit: threadTimeline.single, leaving: threadTimeline.leaving,
-    cutKey, appliedCut: afterFallback ? undefined : appliedCut, beforeTimeline, otherCuts, stagedAround, setCutSide,
+    cutKey, ...trimView, originalTimeline, setCutSide,
     onEngineLeave: asked => asked ? beginEngineReject() : cancelEngineReject(),
     onAppliedRejected: version => finishAfterReject(version),
     ...(adjustName && { cutName: tagOf(adjustName) }),

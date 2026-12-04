@@ -299,7 +299,7 @@ it("keeps the final partial frame inside the clip and drops the loupe if capture
   expect(container.querySelector(".scrub-loupe")).toBeNull();
 });
 
-it("lets hover-only edge handles drag an open cut's start or end edge, shows live word readout, cancels on Esc, and nudges with arrow keys", async () => {
+it("lets edge handles drag an open cut's start or end edge, shows live word readout, cancels on Esc, and nudges with arrow keys", async () => {
   const onCommit = vi.fn();
   const onBand = vi.fn();
   await act(async () => root.render(

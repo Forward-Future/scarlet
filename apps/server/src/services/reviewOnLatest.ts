@@ -23,7 +23,15 @@ export function reviewOnLatest(ctx: Ctx, projectId: string, head: Timeline, fps:
     const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, read);
     return version && version !== edit.beforeCut.version ? { ...edit, beforeCut: { ...edit.beforeCut, version } } : edit;
   });
-  return putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
+  const shown = putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
+  return shown.map((edit, i) => {
+    const saved = edits[i]!.beforeCut, view = edit.beforeCut;
+    // A reconstructed passage can sit at a different time and contain newer overlays. A partial
+    // restoration, however, has different edges and cannot use simple displacements from the old cut.
+    if (!saved || !view || saved.version === view.version ||
+      Math.abs((saved.removed.end - saved.removed.start) - (view.removed.end - view.removed.start)) > 1e-6) return edit;
+    return { ...edit, savedCut: saved };
+  });
 }
 
 /** How near two joins are for the cut at one to show round the other, in seconds on the video. */
