@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAvailability, QuotaBucket, SubscriptionQuota } from "@scarlet/shared";
+import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import type { CliAgent } from "./modelCatalog.js";
 import { humanDuration, stderrTail } from "./logText.js";
 import { asRecord, jsonLine, spawnLines, type SpawnOutcome } from "./runners/spawn.js";
@@ -330,8 +331,10 @@ export async function probeSubscriptionQuota(
   env: NodeJS.ProcessEnv,
   log: (msg: string) => void = () => undefined,
 ): Promise<SubscriptionQuota | undefined> {
-  const cwd = await mkdtemp(join(tmpdir(), "scarlet-quota-"));
+  const releaseGate = agent === "gemini" ? await acquireGeminiAuthGate() : undefined;
+  let cwd: string | undefined;
   try {
+    cwd = await mkdtemp(join(tmpdir(), "scarlet-quota-"));
     if (agent === "gemini") {
       let stdout = "";
       const proc = spawnLines(file, ["-p", "/usage", "--output-format", "json"], {
@@ -457,6 +460,7 @@ export async function probeSubscriptionQuota(
     else if (!done) log(`probe ${probeEnd(outcome)} before its rate limits reply`);
     return rateLimitsResult ? parseCodexQuota(rateLimitsResult, accountResult) : undefined;
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    if (typeof releaseGate === "function") releaseGate();
+    if (cwd) await rm(cwd, { recursive: true, force: true });
   }
 }

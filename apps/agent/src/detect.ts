@@ -5,9 +5,11 @@
  * LM Studio, OpenRouter, a custom endpoint) are asked over the network (`providers.ts`).
  */
 import type { ProvidersConfig } from "./config.js";
+import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import { discoverModels, ModelCatalogError, type CliAgent } from "./modelCatalog.js";
 import { detectProviders, resolveProviders, type FetchFn } from "./providers.js";
 import { stopCliTree } from "./processTree.js";
+import { agyLogShowsNetworkError, captureLogSnapshot, isNetworkError } from "./runners/geminiOffline.js";
 import { CLI_TELEMETRY_OFF, errMsg } from "./runners/spawn.js";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -263,21 +265,40 @@ export async function detectCodex(o: DetectCtx): Promise<AgentAvailability> {
 export async function detectGemini(o: DetectCtx): Promise<AgentAvailability> {
   const path = await o.find(cliBinary("gemini"));
   if (!path) return { id: "gemini", installed: false };
-  const [v, st] = await Promise.all([
+  // Serialize against other `agy` auth calls so concurrent runs don't race on macOS Keychain writes, and inspect
+  // fresh `~/.gemini/antigravity-cli/log/` output so an offline network error isn't mistaken for a sign-out.
+  const geminiHome = join(o.env.HOME || o.env.USERPROFILE || o.home, ".gemini");
+  const modelsProbe = async () => {
+    const release = await acquireGeminiAuthGate();
+    try {
+      const logsBefore = await captureLogSnapshot(geminiHome);
+      const st = await o.exec(path, ["models"]).catch(() => null);
+      const logOffline = st ? await agyLogShowsNetworkError(geminiHome, logsBefore) : false;
+      return { st, logOffline };
+    } finally {
+      if (typeof release === "function") release();
+    }
+  };
+  const [v, { st, logOffline }] = await Promise.all([
     o.exec(path, ["--version"]),
-    o.exec(path, ["models"]).catch(() => null),
+    modelsProbe(),
   ]);
   const version = parseVersion(v.stdout + v.stderr);
   let loggedIn: boolean | undefined;
   let auth: AgentAvailability["auth"];
   // `agy models` runs without API-key vars, so a successful list reflects a signed-in Google account / ADC session.
   const out = st ? `${st.stdout}\n${st.stderr}`.toLowerCase() : "";
-  if (/not logged in|authentication required|unauthenticated|not authenticated|sign in|please login|run agy/.test(out)) {
-    loggedIn = false;
-  } else if (st && st.code === 0 && st.stdout.trim().length > 0) {
+  const authPrompt = /not logged in|authentication required|unauthenticated|not authenticated|sign in|please login|run agy/.test(out);
+  if (st && st.code === 0 && st.stdout.trim().length > 0 && !authPrompt) {
     loggedIn = true;
     auth = SUBSCRIPTION;
-  } else if (st && st.code !== 0) {
+  } else if (isNetworkError(out) || logOffline) {
+    // Offline while a saved token exists: `agy` logs a network error (and prints "Authentication required"),
+    // whereas a signed-out install has no token to validate. Keep Gemini marked signed in so model discovery
+    // retries once connectivity returns.
+    loggedIn = true;
+    auth = SUBSCRIPTION;
+  } else if (authPrompt || (st && st.code !== 0)) {
     loggedIn = false;
   }
   if (loggedIn !== true && hasApiKey("gemini", o.env)) {

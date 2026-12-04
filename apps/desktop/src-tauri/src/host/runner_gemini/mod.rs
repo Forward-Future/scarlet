@@ -18,11 +18,11 @@ pub use acp_parse::{
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, OwnedMutexGuard};
 
 use super::detect::has_api_key;
 use super::runner::{cut_short, exit_error, parse_json_object, report_usage, EventSink, RunOptions, UsageSink};
@@ -30,11 +30,26 @@ use super::spawn::spawn_interactive;
 use super::types::{brief_input, non_empty_str, tail_summary, RunResult, RunnerEvent};
 use super::usage::{add_usage, gemini_usage, AgentUsage};
 use acp_parse::{extract_tool_name, flush_streams};
+pub(in crate::host) use offline::{agy_log_shows_network_error, is_network_error, LogSnapshot};
 use offline::{
-    agy_log_shows_network_error, is_network_error, is_session_auth_error, probe_connectivity, wait_for_connectivity,
-    LogSnapshot, StartupRetryPolicy, WaitOutcome, GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR,
+    is_session_auth_error, probe_connectivity, wait_for_connectivity, StartupRetryPolicy, WaitOutcome,
+    GEMINI_NOT_SIGNED_IN_ERROR, GEMINI_OFFLINE_ERROR,
 };
 use transcript::{user_gemini_dir, TranscriptUsageTailer};
+
+/// Process-wide gate serializing Gemini (`agy`) startup authentication and probe commands.
+///
+/// On macOS, `agy` stores its Google OAuth token in the system keychain via `/usr/bin/security -i`
+/// (`add-generic-password -U`). Concurrent `agy` processes refreshing an expired access token race on
+/// that keychain update (exit 45 / `-25299`), causing `agy` to fall back to a token file inside its
+/// `--gemini-dir` and delete the keychain entry. Serializing `agy` auth startup (through `session/new`,
+/// plus `agy models`, model-catalog, and quota probes) prevents the race while keeping `session/prompt`
+/// turns concurrent.
+pub(in crate::host) fn gemini_auth_gate() -> Arc<tokio::sync::Mutex<()>> {
+    static GATE: LazyLock<Arc<tokio::sync::Mutex<()>>> =
+        LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
+    GATE.clone()
+}
 
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How many times a run carries on after agy ended Gemini's turn on a tool Scarlet refused.
@@ -130,6 +145,11 @@ struct AcpSession {
     env: HashMap<String, String>,
     /// The run's own folder for agy's settings and sessions (`gemini_dir`), when it could be made.
     gemini_dir: Option<PathBuf>,
+    /// Exact bytes copied from the user's sign-in file into `gemini_dir` before spawning `agy`, if any.
+    copied_sign_in: Option<Vec<u8>>,
+    /// Held across `agy` startup until `session/new` (or `session/resume`) finishes so concurrent runs
+    /// don't race on macOS Keychain updates during token refresh.
+    startup_gate: Option<OwnedMutexGuard<()>>,
     mcp_server: Value,
     model_override: Option<String>,
     effort_override: Option<String>,
@@ -187,6 +207,22 @@ impl AcpSession {
     fn stop_session(&mut self) {
         self.step = Step::Done;
         self.input.take();
+    }
+
+    fn preserve_sign_in(&mut self) {
+        let Some(ref dir) = self.gemini_dir else {
+            return;
+        };
+        match preserve_sign_in(&self.env, dir, self.copied_sign_in.as_deref()) {
+            Ok(Some(saved)) => {
+                self.copied_sign_in = Some(saved);
+                log::info!("agy: preserved fallback Google sign-in from the run's folder");
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("agy: could not preserve fallback Google sign-in from the run's folder: {e:#}");
+            }
+        }
     }
 
     fn fail_session(&mut self, message: impl Into<String>) {
@@ -434,6 +470,10 @@ impl AcpSession {
                     self.fail_session("Gemini session returned no sessionId");
                     return true;
                 };
+                // Rescue any fallback token `agy` wrote into `--gemini-dir` before releasing the startup gate so the
+                // next waiting Gemini run copies it immediately.
+                self.preserve_sign_in();
+                self.startup_gate.take();
                 self.st.session_id = Some(session_id.clone());
                 self.transcript.open(&self.env, self.gemini_dir.as_deref(), &session_id, self.resume_session.is_some());
                 self.config_options = parse_config_options(result);
@@ -570,24 +610,101 @@ pub fn gemini_dir(run_dir: &Path) -> PathBuf {
     run_dir.with_file_name(format!("{name}.gemini"))
 }
 
-/// `agy` keeps the Google sign-in in the system keychain, or, once it has run over SSH, in a file in the user's Gemini
-/// folder, where a run with a folder of its own doesn't look. Each run gets a copy of that file. It must not be a link:
-/// `agy` blanks the file it read when it moves the sign-in back to the keychain, which would sign the user out.
-fn copy_sign_in(env: &HashMap<String, String>, gemini_dir: &Path) -> anyhow::Result<()> {
+/// `agy` keeps the Google sign-in in the system keychain, or, once it has run over SSH or hit a keychain write
+/// failure, in a file in the user's Gemini folder, where a run with a folder of its own doesn't look. Each run gets a
+/// copy of that file. It must not be a link: `agy` blanks the file it read when it moves the sign-in back to the
+/// keychain, which would sign the user out. Returns the exact bytes copied, if any.
+fn copy_sign_in(env: &HashMap<String, String>, gemini_dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     let file = Path::new("antigravity-cli").join("antigravity-oauth-token");
     let own = gemini_dir.join(&file);
     match std::fs::read(user_gemini_dir(env).join(&file)) {
         Ok(sign_in) => {
             crate::config::private_directory(&gemini_dir.join("antigravity-cli"))?;
-            Ok(crate::util::write_file_atomic(&own, &sign_in, false)?)
+            crate::util::write_file_atomic(&own, &sign_in, false)?;
+            Ok(Some(sign_in))
         }
         // Kept in the keychain, or signed out: an earlier attempt's copy must not outlive it.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::remove_file(&own) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+            _ => Ok(None),
         },
         Err(e) => Err(e.into()),
     }
+}
+
+fn has_non_empty_token_field(obj: &serde_json::Map<String, Value>) -> bool {
+    ["access_token", "refresh_token"].iter().any(|key| {
+        obj.get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty())
+    })
+}
+
+/// True when `bytes` is a JSON object holding a non-empty OAuth access or refresh token (either at the top level or
+/// nested under `token`). Blanks or purged JSON (`""`, `{}`, `{"token":null}`) return false so migrating a token back
+/// to the keychain never wipes the user's file.
+pub(super) fn contains_oauth_token(bytes: &[u8]) -> bool {
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    if has_non_empty_token_field(&map) {
+        return true;
+    }
+    map.get("token")
+        .and_then(Value::as_object)
+        .is_some_and(has_non_empty_token_field)
+}
+
+/// If `agy` fell back to writing a refreshed/migrated OAuth token into the run's ephemeral `--gemini-dir` (which also
+/// deletes the keychain entry), copy that token atomically to `~/.gemini/antigravity-cli/antigravity-oauth-token`
+/// before the task folder is deleted. Returns `Ok(Some(bytes))` when rescued, `Ok(None)` when nothing changed or no
+/// rescue was needed.
+pub(super) fn preserve_sign_in(
+    env: &HashMap<String, String>,
+    gemini_dir: &Path,
+    before: Option<&[u8]>,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let rel = Path::new("antigravity-cli").join("antigravity-oauth-token");
+    let own = gemini_dir.join(&rel);
+    let own_meta = match std::fs::symlink_metadata(&own) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let own_bytes = match std::fs::read(&own) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if before == Some(own_bytes.as_slice()) || !contains_oauth_token(&own_bytes) {
+        return Ok(None);
+    }
+    let users = user_gemini_dir(env).join(&rel);
+    if own == users {
+        return Ok(None);
+    }
+    if let Ok(users_meta) = std::fs::metadata(&users) {
+        if let Ok(users_bytes) = std::fs::read(&users) {
+            if users_bytes == own_bytes {
+                return Ok(None);
+            }
+            if contains_oauth_token(&users_bytes) {
+                if let (Ok(users_mtime), Ok(own_mtime)) = (users_meta.modified(), own_meta.modified()) {
+                    if users_mtime > own_mtime {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(parent) = users.parent() {
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    crate::util::write_file_atomic(&users, &own_bytes, false)?;
+    Ok(Some(own_bytes))
 }
 
 struct AttemptOutcome {
@@ -597,6 +714,30 @@ struct AttemptOutcome {
 }
 
 async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Path>) -> AttemptOutcome {
+    let startup_gate = tokio::select! {
+        biased;
+        _ = opts.cancel.cancelled() => {
+            return AttemptOutcome {
+                result: RunResult {
+                    ok: false,
+                    aborted: true,
+                    error: Some("cancelled".into()),
+                    ..Default::default()
+                },
+                startup_failure: None,
+                logs_before: LogSnapshot::default(),
+            };
+        }
+        guard = gemini_auth_gate().lock_owned() => guard,
+    };
+    let copied_sign_in = match gemini_dir.map(|dir| copy_sign_in(&opts.env, dir)) {
+        Some(Ok(bytes)) => bytes,
+        Some(Err(e)) => {
+            log::warn!("agy: the saved Google sign-in couldn't be copied to the run's folder: {e:#}");
+            None
+        }
+        None => None,
+    };
     let logs_before = LogSnapshot::capture(gemini_dir);
     let cmd = build_gemini_command(bin, gemini_dir);
 
@@ -614,6 +755,8 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         cwd: opts.cwd.to_string_lossy().into_owned(),
         env: opts.env.clone(),
         gemini_dir: gemini_dir.map(Path::to_path_buf),
+        copied_sign_in,
+        startup_gate: Some(startup_gate),
         mcp_server: acp_mcp_server(&opts.mcp),
         model_override: opts.model.clone(),
         effort_override: opts.effort.clone(),
@@ -692,6 +835,10 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
 
     let (st, startup_failure) = {
         let mut sess = state.lock().unwrap();
+        // Catch any fallback token written mid-run (e.g. a 1-hour OAuth refresh) or during a failed startup
+        // before releasing the startup gate or returning to clean up `gemini_dir`.
+        sess.preserve_sign_in();
+        sess.startup_gate.take();
         let mut remaining = Vec::new();
         flush_streams(&mut sess.st, &mut remaining);
         for ev in remaining {
@@ -765,9 +912,6 @@ async fn run_gemini_with(opts: RunOptions, policy: StartupRetryPolicy) -> RunRes
             None
         }
     };
-    if let Some(Err(e)) = gemini_dir.as_deref().map(|dir| copy_sign_in(&opts.env, dir)) {
-        log::warn!("agy: the saved Google sign-in couldn't be copied to the run's folder: {e:#}");
-    }
 
     let budget = opts.timeout.map_or(policy.budget, |t| policy.budget.min(t));
     let mut deadline: Option<Instant> = None;

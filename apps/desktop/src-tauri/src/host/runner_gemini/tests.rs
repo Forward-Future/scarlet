@@ -1216,3 +1216,345 @@ done
     assert_eq!(res.session_id.as_deref(), Some("s-prev"));
     assert_eq!(res.summary, "Resumed.");
 }
+
+#[test]
+fn preserves_fallback_oauth_token_from_run_folder_without_blanking_or_clobbering_newer_sign_in() {
+    assert!(contains_oauth_token(br#"{"access_token":"ya29.a","refresh_token":"1//r"}"#));
+    assert!(contains_oauth_token(br#"{"token":{"access_token":"ya29.a","refresh_token":"1//r"},"user_tier":"ultra"}"#));
+    assert!(contains_oauth_token(br#"{"refresh_token":"1//only-refresh"}"#));
+    for empty in [
+        b"".as_slice(),
+        b"{}",
+        br#"{"token":null}"#,
+        br#"{"access_token":"","refresh_token":"   "}"#,
+        br#"{"token":{"access_token":""}}"#,
+        br#"{"user_tier":"ultra"}"#,
+        b"saved sign-in",
+    ] {
+        assert!(!contains_oauth_token(empty), "expected false for {:?}", String::from_utf8_lossy(empty));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let own_dir = dir.path().join("task.gemini");
+    let user_cli_dir = home.join(".gemini").join("antigravity-cli");
+    let own_cli_dir = own_dir.join("antigravity-cli");
+    std::fs::create_dir_all(&user_cli_dir).unwrap();
+    std::fs::create_dir_all(&own_cli_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&user_cli_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let env = HashMap::from([
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("USERPROFILE".to_string(), home.to_string_lossy().into_owned()),
+    ]);
+    let own_token = own_cli_dir.join("antigravity-oauth-token");
+    let user_token = user_cli_dir.join("antigravity-oauth-token");
+
+    // 1. Fresh fallback token written into `--gemini-dir` is rescued to `~/.gemini` with 0600, leaving dir mode intact.
+    let token_v1 = br#"{"access_token":"ya29.v1","refresh_token":"1//r1"}"#;
+    std::fs::write(&own_token, token_v1).unwrap();
+    assert_eq!(preserve_sign_in(&env, &own_dir, None).unwrap().as_deref(), Some(token_v1.as_slice()));
+    assert_eq!(std::fs::read(&user_token).unwrap(), token_v1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&user_token).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&user_cli_dir).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    // 2. Unchanged token or blanked/purged token in `--gemini-dir` never wipes the user's token.
+    assert_eq!(preserve_sign_in(&env, &own_dir, Some(token_v1)).unwrap(), None);
+    for blank in [b"".as_slice(), b"{}", br#"{"token":null}"#] {
+        std::fs::write(&own_token, blank).unwrap();
+        assert_eq!(preserve_sign_in(&env, &own_dir, Some(token_v1)).unwrap(), None);
+        assert_eq!(std::fs::read(&user_token).unwrap(), token_v1);
+    }
+
+    // 3. A newer valid sign-in already in `~/.gemini` is never clobbered by an older run folder copy.
+    let token_v2 = br#"{"access_token":"ya29.v2","refresh_token":"1//r2"}"#;
+    let token_stale = br#"{"access_token":"ya29.stale","refresh_token":"1//stale"}"#;
+    std::fs::write(&own_token, token_stale).unwrap();
+    let older = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&own_token).unwrap().set_modified(older).unwrap();
+    std::fs::write(&user_token, token_v2).unwrap();
+    assert_eq!(preserve_sign_in(&env, &own_dir, Some(token_v1)).unwrap(), None);
+    assert_eq!(std::fs::read(&user_token).unwrap(), token_v2);
+
+    // 4. A fresher refreshed token written later in `--gemini-dir` DOES update `~/.gemini`.
+    let token_v3 = br#"{"token":{"access_token":"ya29.v3","refresh_token":"1//r3"}}"#;
+    std::fs::write(&own_token, token_v3).unwrap();
+    let newer = std::time::SystemTime::now() + Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&own_token).unwrap().set_modified(newer).unwrap();
+    assert_eq!(preserve_sign_in(&env, &own_dir, Some(token_v1)).unwrap().as_deref(), Some(token_v3.as_slice()));
+    assert_eq!(std::fs::read(&user_token).unwrap(), token_v3);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn serializes_gemini_startup_across_concurrent_runs_while_allowing_parallel_prompts_and_rescuing_fallback_tokens() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let task1 = dir.path().join("task1");
+    let task2 = dir.path().join("task2");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&task1).unwrap();
+    std::fs::create_dir_all(&task2).unwrap();
+
+    let startup_log = dir.path().join("startup.log");
+    let seen_token = dir.path().join("run2-seen-token");
+    let ready1 = dir.path().join("prompt1.ready");
+    let ready2 = dir.path().join("prompt2.ready");
+    let script = dir.path().join("fake-agy-concurrent");
+    let rescued_json = r#"{"access_token":"ya29.rescued","refresh_token":"1//rescued"}"#;
+
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf 'start:%s\n' "$TEST_RUN_ID" >> '{startup_log}'
+      if [ "$TEST_RUN_ID" = "1" ]; then
+        sleep 0.15
+        mkdir -p "$gemini_dir/antigravity-cli"
+        printf '%s' '{rescued_json}' > "$gemini_dir/antigravity-cli/antigravity-oauth-token"
+      else
+        if [ -f "$gemini_dir/antigravity-cli/antigravity-oauth-token" ]; then
+          cp "$gemini_dir/antigravity-cli/antigravity-oauth-token" '{seen_token}'
+        fi
+        sleep 0.15
+      fi
+      printf 'end:%s\n' "$TEST_RUN_ID" >> '{startup_log}'
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"s-$TEST_RUN_ID\",\"configOptions\":[]}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      if [ "$TEST_RUN_ID" = "1" ]; then
+        : > '{ready1}'
+        peer='{ready2}'
+      else
+        : > '{ready2}'
+        peer='{ready1}'
+      fi
+      # Wait for both runs to be inside session/prompt at the same time (proves the gate was released at session/new).
+      waited=0
+      while [ ! -f "$peer" ] && [ "$waited" -lt 60 ]; do
+        sleep 0.05
+        waited=$((waited + 1))
+      done
+      if [ ! -f "$peer" ]; then
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"prompts did not overlap\"}}}}"
+      else
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      fi
+      ;;
+  esac
+done
+"#,
+            startup_log = startup_log.display(),
+            rescued_json = rescued_json,
+            seen_token = seen_token.display(),
+            ready1 = ready1.display(),
+            ready2 = ready2.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut opts1, _) = crate::host::runner::testing::options("gemini", &task1, Some(script.to_string_lossy().into_owned()));
+    opts1.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts1.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    opts1.env.insert("TEST_RUN_ID".into(), "1".into());
+
+    let (mut opts2, _) = crate::host::runner::testing::options("gemini", &task2, Some(script.to_string_lossy().into_owned()));
+    opts2.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts2.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    opts2.env.insert("TEST_RUN_ID".into(), "2".into());
+
+    let h1 = tokio::spawn(run_gemini(opts1));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let h2 = tokio::spawn(run_gemini(opts2));
+    let (res1, res2) = tokio::join!(h1, h2);
+    let (res1, res2) = (res1.unwrap(), res2.unwrap());
+
+    assert!(res1.ok, "run 1 failed: {:?}", res1.error);
+    assert!(res2.ok, "run 2 failed: {:?}", res2.error);
+
+    let log_lines: Vec<String> = std::fs::read_to_string(&startup_log)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(log_lines, vec!["start:1", "end:1", "start:2", "end:2"]);
+
+    let user_token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    assert_eq!(std::fs::read_to_string(&user_token).unwrap(), rescued_json);
+    assert_eq!(std::fs::read_to_string(&seen_token).unwrap(), rescued_json);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancels_promptly_while_waiting_for_gemini_startup_gate() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let task1 = dir.path().join("task1");
+    let task2 = dir.path().join("task2");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&task1).unwrap();
+    std::fs::create_dir_all(&task2).unwrap();
+
+    let in_startup = dir.path().join("run1.in_startup");
+    let release = dir.path().join("run1.release");
+    let run2_spawned = dir.path().join("run2.spawned");
+    let script = dir.path().join("fake-agy-gate-cancel");
+
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+if [ "$TEST_RUN_ID" = "2" ]; then
+  : > '{run2_spawned}'
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      if [ "$TEST_RUN_ID" = "1" ]; then
+        : > '{in_startup}'
+        waited=0
+        while [ ! -f '{release}' ] && [ "$waited" -lt 100 ]; do
+          sleep 0.05
+          waited=$((waited + 1))
+        done
+      fi
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"s-$TEST_RUN_ID\",\"configOptions\":[]}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            run2_spawned = run2_spawned.display(),
+            in_startup = in_startup.display(),
+            release = release.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut opts1, _) = crate::host::runner::testing::options("gemini", &task1, Some(script.to_string_lossy().into_owned()));
+    opts1.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts1.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    opts1.env.insert("TEST_RUN_ID".into(), "1".into());
+    let h1 = tokio::spawn(run_gemini(opts1));
+
+    // Wait until run 1 is inside session/new holding the startup gate.
+    let wait_start = Instant::now();
+    while !in_startup.exists() && wait_start.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(in_startup.exists(), "run 1 never reached session/new");
+
+    let (mut opts2, _) = crate::host::runner::testing::options("gemini", &task2, Some(script.to_string_lossy().into_owned()));
+    opts2.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts2.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    opts2.env.insert("TEST_RUN_ID".into(), "2".into());
+    let cancel2 = opts2.cancel.clone();
+    let h2 = tokio::spawn(run_gemini(opts2));
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!run2_spawned.exists(), "run 2 should wait on startup gate before spawning");
+    let cancel_started = Instant::now();
+    cancel2.cancel();
+    let res2 = h2.await.unwrap();
+    assert!(res2.aborted, "expected run 2 to abort while waiting on gate, got {res2:?}");
+    assert_eq!(res2.error.as_deref(), Some("cancelled"));
+    assert!(cancel_started.elapsed() < Duration::from_secs(1));
+    assert!(!run2_spawned.exists());
+
+    std::fs::write(&release, "").unwrap();
+    let res1 = h1.await.unwrap();
+    assert!(res1.ok, "run 1 failed: {:?}", res1.error);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rescues_mid_run_fallback_token_written_during_prompt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let task = dir.path().join("task");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&task).unwrap();
+
+    let mid_run_json = r#"{"access_token":"ya29.midrun","refresh_token":"1//midrun"}"#;
+    let script = dir.path().join("fake-agy-midrun-token");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+gemini_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--gemini-dir" ]; then
+    gemini_dir="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"_meta":{{"antigravity":{{"systemPrompt":{{"append":true}}}}}}}}}}}}'
+      ;;
+    *'"method":"session/new"'*)
+      echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s-mid","configOptions":[]}}}}'
+      ;;
+    *'"method":"session/prompt"'*)
+      mkdir -p "$gemini_dir/antigravity-cli"
+      printf '%s' '{mid_run_json}' > "$gemini_dir/antigravity-cli/antigravity-oauth-token"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+      ;;
+  esac
+done
+"#,
+            mid_run_json = mid_run_json,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (mut opts, _) = crate::host::runner::testing::options("gemini", &task, Some(script.to_string_lossy().into_owned()));
+    opts.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    opts.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
+    let res = run_gemini(opts).await;
+    assert!(res.ok, "unexpected error: {:?}", res.error);
+    let user_token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    assert_eq!(std::fs::read_to_string(&user_token).unwrap(), mid_run_json);
+}

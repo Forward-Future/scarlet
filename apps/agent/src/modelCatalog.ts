@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod/v3";
 import { AgentOptionId, type AgentAvailability, type ModelOptions } from "@scarlet/shared";
 import { hasApiKey } from "./detect.js";
+import { acquireGeminiAuthGate } from "./geminiAuthGate.js";
 import { DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, isAcpAuthError } from "./runners/acp.js";
 import { stderrTail } from "./logText.js";
 import { spawnLines } from "./runners/spawn.js";
@@ -89,35 +90,37 @@ export class ModelCatalogError extends Error {
 
 /** Ask the installed CLI for its picker catalog without sending a user turn. */
 export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.ProcessEnv): Promise<Catalog | undefined> {
-  const cwd = await mkdtemp(join(tmpdir(), "scarlet-models-"));
-  const names = new Map<string, string>();
-  const modelOptions = new Map<string, ModelOptions>();
-  let defaultModel: string | undefined;
-  let plan: string | undefined;
-  const add = (id: string, name: string, options: ModelOptions = { efforts: [], speeds: [] }) => {
-    if (id && !MODEL_ID.test(id)) return;
-    names.set(id, name || id);
-    const efforts = options.efforts.filter(o => AgentOptionId.safeParse(o.id).success);
-    const speeds = options.speeds.filter(o => AgentOptionId.safeParse(o.id).success);
-    modelOptions.set(id, {
-      efforts, speeds,
-      defaultEffort: efforts.find(o => o.id === options.defaultEffort)?.id,
-      defaultSpeed: speeds.find(o => o.id === options.defaultSpeed)?.id,
-    });
-  };
-  const args = {
-    claude: ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
-    codex: ["app-server", "-c", "analytics.enabled=false"],
-    gemini: ["acp", "--disable-telemetry"],
-  };
-  let requestId = 1;
-  let pendingStep: "initialize" | "authenticate" | "session_new" | "model_list" = "initialize";
-  let triedApiKeyAuth = false;
-  let complete = false;
-  let failure: ProbeFailure | undefined;
-  const cursors = new Set<string>();
-  const hasGeminiApiKey = hasApiKey("gemini", env);
+  const releaseGate = agent === "gemini" ? await acquireGeminiAuthGate() : undefined;
+  let cwd: string | undefined;
   try {
+    cwd = await mkdtemp(join(tmpdir(), "scarlet-models-"));
+    const names = new Map<string, string>();
+    const modelOptions = new Map<string, ModelOptions>();
+    let defaultModel: string | undefined;
+    let plan: string | undefined;
+    const add = (id: string, name: string, options: ModelOptions = { efforts: [], speeds: [] }) => {
+      if (id && !MODEL_ID.test(id)) return;
+      names.set(id, name || id);
+      const efforts = options.efforts.filter(o => AgentOptionId.safeParse(o.id).success);
+      const speeds = options.speeds.filter(o => AgentOptionId.safeParse(o.id).success);
+      modelOptions.set(id, {
+        efforts, speeds,
+        defaultEffort: efforts.find(o => o.id === options.defaultEffort)?.id,
+        defaultSpeed: speeds.find(o => o.id === options.defaultSpeed)?.id,
+      });
+    };
+    const args = {
+      claude: ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
+      codex: ["app-server", "-c", "analytics.enabled=false"],
+      gemini: ["acp", "--disable-telemetry"],
+    };
+    let requestId = 1;
+    let pendingStep: "initialize" | "authenticate" | "session_new" | "model_list" = "initialize";
+    let triedApiKeyAuth = false;
+    let complete = false;
+    let failure: ProbeFailure | undefined;
+    const cursors = new Set<string>();
+    const hasGeminiApiKey = hasApiKey("gemini", env);
     const fail = (reason: ProbeFailure) => {
       failure = reason;
       proc.kill();
@@ -256,6 +259,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       ...(plan ? { plan } : {}),
     };
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    if (typeof releaseGate === "function") releaseGate();
+    if (cwd) await rm(cwd, { recursive: true, force: true });
   }
 }

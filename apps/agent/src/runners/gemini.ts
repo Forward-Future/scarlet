@@ -7,9 +7,11 @@
  * This module drives the session; `geminiAcp.ts` parses what agy reports and decides its permissions, and
  * `geminiTranscript.ts` reads live token counts from agy's transcript.
  */
-import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { hasApiKey } from "../detect.js";
+import { acquireGeminiAuthGate } from "../geminiAuthGate.js";
 import { privateDirectory, writePrivateFile } from "../private-files.js";
 import { briefInput, DEFAULT_STALL_MS, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { acpConfigHasValue, DEFAULT_GEMINI_EFFORT, findAcpEffortOption, findAcpModelOption, type AcpConfigOption } from "./acp.js";
@@ -102,7 +104,61 @@ async function runGeminiAttempt(
   ownDir: string | undefined,
   runLog: (line: string) => void,
 ): Promise<AttemptOutcome> {
-  const logsBefore = await captureLogSnapshot(ownDir);
+  const gate = await acquireGeminiAuthGate(opts.signal);
+  if (gate === "cancelled") {
+    return {
+      result: { ok: false, summary: "", aborted: true, error: "cancelled" },
+      logsBefore: new Map(),
+    };
+  }
+  let startupGateReleased = false;
+  let releaseGateFn: (() => void) | undefined = gate;
+  const releaseStartupGate = () => {
+    if (startupGateReleased) return;
+    startupGateReleased = true;
+    releaseGateFn?.();
+    releaseGateFn = undefined;
+  };
+  if (opts.signal?.aborted) {
+    releaseStartupGate();
+    return {
+      result: { ok: false, summary: "", aborted: true, error: "cancelled" },
+      logsBefore: new Map(),
+    };
+  }
+
+  let copiedSignIn: string | undefined;
+  let pendingPreserve: Promise<void> | undefined;
+  const runPreserveSignIn = (): Promise<void> => {
+    if (!ownDir) return Promise.resolve();
+    const run = (pendingPreserve ?? Promise.resolve()).then(async () => {
+      try {
+        const saved = await preserveSignIn(env, ownDir, copiedSignIn);
+        if (saved !== undefined) {
+          copiedSignIn = saved;
+          runLog("preserved fallback Google sign-in from the run's folder");
+        }
+      } catch (err: unknown) {
+        runLog(`could not preserve fallback Google sign-in from the run's folder: ${clip(errMsg(err))}`);
+      }
+    });
+    pendingPreserve = run;
+    return run;
+  };
+
+  let logsBefore: LogSnapshot;
+  try {
+    if (ownDir) {
+      copiedSignIn = await copySignIn(env, ownDir).catch((err: unknown) => {
+        runLog(`the saved Google sign-in couldn't be copied to the run's folder: ${clip(errMsg(err))}`);
+        return undefined;
+      });
+    }
+    logsBefore = await captureLogSnapshot(ownDir);
+  } catch (err) {
+    releaseStartupGate();
+    throw err;
+  }
   const cmd = buildGeminiCommand(bin, ownDir);
 
   const st = newGeminiState();
@@ -307,6 +363,9 @@ async function runGeminiAttempt(
       failSession("Gemini session returned no sessionId");
       return;
     }
+    // Rescue any fallback token `agy` wrote into `--gemini-dir` before releasing the startup gate so the
+    // next waiting Gemini run copies it immediately.
+    void runPreserveSignIn().finally(releaseStartupGate);
     transcript.open(env, ownDir, st.sessionId, resuming);
     configOptions = parseConfigOptions(result);
     const legacyModels = asRecord(result.models);
@@ -416,60 +475,65 @@ async function runGeminiAttempt(
     }
   };
 
-  handle = spawnLines(cmd.file, cmd.args, {
-    cwd: opts.cwd,
-    env,
-    interactive: true,
-    signal: opts.signal,
-    interrupt: cancelTurn,
-    timeoutMs: opts.timeoutMs,
-    stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
-    log: opts.log,
-    task: opts.task,
-    onLine: (line) => {
-      const msg = jsonLine(line);
-      if (!msg) {
-        notJson++;
-        opts.onEvent({ type: "log", text: line });
-        return;
-      }
-
-      // Incoming agent -> client request or notification
-      if (typeof msg.method === "string") {
-        if (msg.id !== undefined) answerRequest(msg);
-        else if (msg.method === "session/update") onSessionUpdate(asRecord(msg.params));
-        return;
-      }
-
-      // Response to our pending request
-      if (msg.id !== requestId || step === "done") return;
-      onResponse(msg);
-    },
-  });
-
-  // Start the ACP handshake.
-  send({
-    id: requestId,
-    method: "initialize",
-    params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "scarlet", version: "0.1.4" } },
-  });
-
-  // Periodically poll transcript.jsonl while a prompt turn is active so token counts
-  // still update if agy flushes PLANNER_RESPONSE right after tool_call before a slow tool runs.
-  const usagePoll = setInterval(() => {
-    if (step === "prompt") {
-      pollTranscriptUsage();
-      reportUsage();
-    }
-  }, 2_000);
-  usagePoll.unref();
-
+  let usagePoll: NodeJS.Timeout | undefined;
   let outcome;
   try {
+    handle = spawnLines(cmd.file, cmd.args, {
+      cwd: opts.cwd,
+      env,
+      interactive: true,
+      signal: opts.signal,
+      interrupt: cancelTurn,
+      timeoutMs: opts.timeoutMs,
+      stallMs: opts.stallMs ?? DEFAULT_STALL_MS,
+      log: opts.log,
+      task: opts.task,
+      onLine: (line) => {
+        const msg = jsonLine(line);
+        if (!msg) {
+          notJson++;
+          opts.onEvent({ type: "log", text: line });
+          return;
+        }
+
+        // Incoming agent -> client request or notification
+        if (typeof msg.method === "string") {
+          if (msg.id !== undefined) answerRequest(msg);
+          else if (msg.method === "session/update") onSessionUpdate(asRecord(msg.params));
+          return;
+        }
+
+        // Response to our pending request
+        if (msg.id !== requestId || step === "done") return;
+        onResponse(msg);
+      },
+    });
+
+    // Start the ACP handshake.
+    send({
+      id: requestId,
+      method: "initialize",
+      params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "scarlet", version: "0.1.4" } },
+    });
+
+    // Periodically poll transcript.jsonl while a prompt turn is active so token counts
+    // still update if agy flushes PLANNER_RESPONSE right after tool_call before a slow tool runs.
+    usagePoll = setInterval(() => {
+      if (step === "prompt") {
+        pollTranscriptUsage();
+        reportUsage();
+      }
+    }, 2_000);
+    usagePoll.unref();
+
     outcome = await handle.done;
   } finally {
     clearInterval(usagePoll);
     clearTimeout(stopTimer);
+    // Catch any fallback token written mid-run (e.g. a 1-hour OAuth refresh) or during a failed startup
+    // before releasing the startup gate or returning to clean up `ownDir`.
+    await runPreserveSignIn();
+    releaseStartupGate();
   }
   if (notJson) runLog(`wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
 
@@ -505,21 +569,99 @@ async function runGeminiAttempt(
 }
 
 /**
- * `agy` keeps the Google sign-in in the system keychain, or, once it has run over SSH, in a file in the user's Gemini
- * folder, where a run with a folder of its own doesn't look. Each run gets a copy of that file. It must not be a link:
- * `agy` blanks the file it read when it moves the sign-in back to the keychain, which would sign the user out.
+ * `agy` keeps the Google sign-in in the system keychain, or, once it has run over SSH or hit a keychain write
+ * failure, in a file in the user's Gemini folder, where a run with a folder of its own doesn't look. Each run gets a
+ * copy of that file. It must not be a link: `agy` blanks the file it read when it moves the sign-in back to the
+ * keychain, which would sign the user out. Returns the exact contents copied, if any.
  */
-async function copySignIn(env: Record<string, string | undefined>, ownDir: string): Promise<void> {
+async function copySignIn(env: Record<string, string | undefined>, ownDir: string): Promise<string | undefined> {
   const userDir = userGeminiDir(env);
-  if (!userDir) return;
+  if (!userDir) return undefined;
   const file = join("antigravity-cli", "antigravity-oauth-token");
   const signIn = await readFile(join(userDir, file), "utf8").catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return undefined;
     throw err;
   });
   // Kept in the keychain, or signed out: an earlier attempt's copy must not outlive it.
-  if (signIn === undefined) return rm(join(ownDir, file), { force: true });
+  if (signIn === undefined) {
+    await rm(join(ownDir, file), { force: true });
+    return undefined;
+  }
   await writePrivateFile(join(ownDir, file), signIn);
+  return signIn;
+}
+
+function hasNonEmptyTokenField(obj: Record<string, unknown>): boolean {
+  return ["access_token", "refresh_token"].some((key) => typeof obj[key] === "string" && obj[key].trim().length > 0);
+}
+
+/**
+ * True when `raw` is a JSON object holding a non-empty OAuth access or refresh token (either at the top level or
+ * nested under `token`). Blanks or purged JSON (`""`, `{}`, `{"token":null}`) return false so migrating a token back
+ * to the keychain never wipes the user's file.
+ */
+export function containsOAuthToken(raw: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  const obj = asRecord(parsed);
+  if (!obj) return false;
+  if (hasNonEmptyTokenField(obj)) return true;
+  const nested = asRecord(obj.token);
+  return nested ? hasNonEmptyTokenField(nested) : false;
+}
+
+async function writeTokenFileAtomic(path: string, content: string): Promise<void> {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const temp = join(dir, `.oauth-token-${randomUUID()}`);
+  try {
+    await writeFile(temp, content, { flag: "wx", mode: 0o600 });
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+/**
+ * If `agy` fell back to writing a refreshed/migrated OAuth token into the run's ephemeral `--gemini-dir` (which also
+ * deletes the keychain entry), copy that token atomically to `~/.gemini/antigravity-cli/antigravity-oauth-token`
+ * before the task folder is deleted. Returns the saved content when rescued, or `undefined` otherwise.
+ */
+export async function preserveSignIn(
+  env: Record<string, string | undefined>,
+  ownDir: string,
+  before: string | undefined,
+): Promise<string | undefined> {
+  const userDir = userGeminiDir(env);
+  if (!userDir) return undefined;
+  const rel = join("antigravity-cli", "antigravity-oauth-token");
+  const own = join(ownDir, rel);
+  const ownStat = await lstat(own).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return undefined;
+    throw err;
+  });
+  if (!ownStat || !ownStat.isFile()) return undefined;
+  const ownContent = await readFile(own, "utf8").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") return undefined;
+    throw err;
+  });
+  if (ownContent === undefined || ownContent === before || !containsOAuthToken(ownContent)) return undefined;
+  const users = join(userDir, rel);
+  if (own === users) return undefined;
+  const usersStat = await stat(users).catch(() => undefined);
+  if (usersStat?.isFile()) {
+    const usersContent = await readFile(users, "utf8").catch(() => undefined);
+    if (usersContent === ownContent) return undefined;
+    if (usersContent !== undefined && containsOAuthToken(usersContent) && usersStat.mtimeMs > ownStat.mtimeMs) {
+      return undefined;
+    }
+  }
+  await writeTokenFileAtomic(users, ownContent);
+  return ownContent;
 }
 
 export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> {
@@ -538,10 +680,6 @@ export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupR
     return false;
   });
   const activeGeminiDir = madeOwnDir ? ownDir : undefined;
-  if (activeGeminiDir) {
-    await copySignIn(env, activeGeminiDir).catch((err: unknown) =>
-      runLog(`the saved Google sign-in couldn't be copied to the run's folder: ${clip(errMsg(err))}`));
-  }
 
   const budgetMs = opts.timeoutMs !== undefined ? Math.min(policy.budgetMs, opts.timeoutMs) : policy.budgetMs;
   let deadlineMs: number | undefined;

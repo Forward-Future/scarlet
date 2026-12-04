@@ -80,7 +80,7 @@ pub(super) fn is_session_auth_error(code: Option<i64>, detail: &str) -> bool {
 }
 
 /// True when `text` directly names a DNS, socket, or offline connectivity error.
-pub(super) fn is_network_error(text: &str) -> bool {
+pub(in crate::host) fn is_network_error(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     const NEEDLES: &[&str] = &[
         "no such host",
@@ -114,12 +114,12 @@ pub(super) fn is_network_error(text: &str) -> bool {
 /// Snapshot of existing log file sizes in `<gemini_dir>/antigravity-cli/log/` taken right before an attempt starts,
 /// so we inspect only bytes written by that attempt and never confuse a retry with an earlier attempt's log.
 #[derive(Debug, Default)]
-pub(super) struct LogSnapshot {
+pub(in crate::host) struct LogSnapshot {
     sizes: HashMap<PathBuf, u64>,
 }
 
 impl LogSnapshot {
-    pub(super) fn capture(gemini_dir: Option<&Path>) -> Self {
+    pub(in crate::host) fn capture(gemini_dir: Option<&Path>) -> Self {
         let mut sizes = HashMap::new();
         let Some(dir) = gemini_dir else {
             return Self { sizes };
@@ -145,7 +145,7 @@ impl LogSnapshot {
 
 /// Inspect only new log files or newly appended bytes written inside `<gemini_dir>/antigravity-cli/log/`
 /// during this attempt. Returns `true` when `agy` logged a network/DNS failure during OAuth token refresh or validation.
-pub(super) fn agy_log_shows_network_error(gemini_dir: Option<&Path>, before: &LogSnapshot) -> bool {
+pub(in crate::host) fn agy_log_shows_network_error(gemini_dir: Option<&Path>, before: &LogSnapshot) -> bool {
     let Some(dir) = gemini_dir else {
         return false;
     };
