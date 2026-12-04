@@ -6,7 +6,7 @@ import { deviceCall, devicesAvailable } from "./linkedDevices";
 const POLL_MS = 60_000;
 const RESTARTING_POLL_MS = 4_000;
 
-let state = { computers: [] as ComputerUpdate[], asking: false, error: "" };
+let state = { computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let round = 0;
 const listeners = new Set<() => void>();
@@ -23,7 +23,7 @@ function schedule() {
 }
 
 async function poll() {
-  if (state.asking) return;
+  if (state.pending.length) return;
   const mine = ++round;
   const next = await deviceCall<{ computers: ComputerUpdate[] }>("/updates").then(reply => reply.computers, () => state.computers);
   if (mine !== round) return;
@@ -51,28 +51,28 @@ function subscribe(listener: () => void) {
  * downloaded and verified there, which it installs when asked from here, closing and opening again by itself.
  */
 export function useOtherComputersUpdate() {
-  const { computers: all, asking, error } = useSyncExternalStore(subscribe, () => state);
+  const { computers: all, pending, error } = useSyncExternalStore(subscribe, () => state);
   const ready = all.filter(computer => !computer.restarting && !computer.blocked);
   return {
+    computers: all,
+    visible: all.length > 0 || !!error,
     /** Ready, and can restart into it when asked from here. */
     ready,
-    asking,
+    asking: pending.length > 0,
+    pending,
     error,
     clearError: () => { if (state.error) publish({ error: "" }); },
     request: () => updateOtherComputers(ready),
-    /** Asked from here, and not back on the new version yet. */
-    restarting: all.filter(computer => computer.restarting),
-    /** Ready, but only someone at that computer can install it. */
-    blocked: all.filter(computer => computer.blocked && !computer.restarting),
+    requestOne: (computer: ComputerUpdate) => updateOtherComputers([computer]),
   };
 }
 
 /** A failed or missing target keeps the initiating app open so the editor can see what happened. */
 async function updateOtherComputers(selected: ComputerUpdate[]): Promise<boolean> {
-  if (state.asking) return false;
+  if (state.pending.length) return false;
   round++;
   clearTimeout(timer);
-  publish({ asking: true, error: "" });
+  publish({ pending: selected.map(computer => computer.id), error: "" });
   try {
     const offers = selected.map(({ id, ready, release }) => ({ id, ready, release }));
     const result = await deviceCall<{ computers: ComputerUpdate[]; failures?: { name: string; error: string }[] }>(
@@ -89,7 +89,7 @@ async function updateOtherComputers(selected: ComputerUpdate[]): Promise<boolean
     publish({ error: error instanceof Error ? error.message : String(error) });
     return false;
   } finally {
-    publish({ asking: false });
+    publish({ pending: [] });
     schedule();
   }
 }

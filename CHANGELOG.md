@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- When a linked computer has an update, you can see what’s ready here and on your other computers, then update one or all of them together.
 - Google no longer gets signed out when Scarlet runs several Gemini tasks at once or opens while offline.
 - Scarlet does less work when opening large projects and long transcripts, and exports videos with fixed masks and freeze frames faster.
 - Settings › Media now has All media: every file you’ve added, listed project by project, on this computer and your other computers, with its length and size and a way to show it in Finder.

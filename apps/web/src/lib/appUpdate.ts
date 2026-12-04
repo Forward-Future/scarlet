@@ -64,6 +64,7 @@ export function useAppUpdate() {
 
   return {
     ready, restarting, error,
+    canInstall: !!ready && !updating && !restarting,
     release: source === "release",
     /** The build under way, when that is what to show, and how far along it is. */
     updating, percent: updating ? buildPercent(updating, now) : 0,
