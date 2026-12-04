@@ -480,8 +480,8 @@ export async function renderFullCached(
           return undefined;
         });
         if (messages) {
+          if (eta) opts.onRemainingSeconds?.(eta.completeBatch(run.map(([, i]) => i)));
           for (const [seg, i] of run) {
-            if (eta) opts.onRemainingSeconds?.(eta.complete(i, false));
             complete(seg, i, messages);
           }
           return;
