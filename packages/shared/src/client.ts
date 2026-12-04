@@ -26,7 +26,7 @@ import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLe
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitPlan, KitPreference } from "./kits.js";
-import type { Skill, SkillVersion, EditSkillRequest, UpsertSkillRequest } from "./skills.js";
+import type { Skill, SkillVersion, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
 import type { BuiltInStyleSound } from "./builtInSfx.js";
 import type {
   ActiveStyleGuide,
@@ -838,6 +838,9 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ skill: Skill }>(`/projects/${projectId}/tasks/${taskId}/skill`, body);
   }
   /** Ask an agent to revise the skill as the editor describes. The skill changes when the task saves it. */
+  settleSkillConflict(skillId: string, body: SettleSkillConflictRequest) {
+    return this.post<{ skill: Skill }>(`/skills/${skillId}/conflict`, body);
+  }
   editSkill(skillId: string, body: EditSkillRequest) {
     return this.post<{ task: Task }>(`/skills/${skillId}/edit`, body);
   }

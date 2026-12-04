@@ -21,6 +21,7 @@ it.each([
   ["POST", "/skills", "skill.create"],
   ["POST", "/skills/from-change", "skill.from_change"],
   ["POST", "/skills/s1/edit", "skill.edit"],
+  ["POST", "/skills/s1/conflict", "skill.settle_conflict"],
   ["POST", "/projects/p1/tasks/t1/skill", "skill.from_task"],
   ["POST", "/projects/p1/tasks/t1/skill-edit", "skill.edit_from_task"],
   ["POST", "/tasks/t1/cancel", "task.cancel"],

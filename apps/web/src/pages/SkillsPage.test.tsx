@@ -111,3 +111,9 @@ it("lists favorited skills in a Favorites section at the top and toggles them wi
   expect(update).toHaveBeenLastCalledWith("skl_zoom-in", { favorite: false });
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
+
+it("lists a skill with lines changed on two computers first", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [skill("pacing"), skill("my-style", { favorite: true, conflicts: [{ computer: "MacBook Pro", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] })] });
+  await show();
+  expect(sections()).toEqual([["Changed on two computers", ["my-style"]], ["Other skills", ["pacing"]]]);
+});

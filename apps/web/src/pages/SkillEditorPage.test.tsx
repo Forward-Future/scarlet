@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import type { Skill } from "@scarlet/shared";
 import { expect, it, vi } from "vitest";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
@@ -40,6 +41,50 @@ it("shows the name as it was saved once a renamed skill is saved", async () => {
     // With nothing left to save, the field and the saved skill say the same name.
     expect(save.disabled).toBe(true);
     expect(name.value).toBe("my-skill");
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useSkillsStore.setState(useSkillsStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows lines two computers changed at once, and settles on either wording", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const db = buildDb(), createdAt = "2026-12-04T10:00:00.000Z";
+  const content = (cut: string, color = "Use blue.") => `---\nname: my-style\ndescription: Mine\n---\n\n${cut}\n\nMiddle.\n\n${color}\n`;
+  let skill = { ...db.skills[0]!, name: "my-style", description: "Mine", version: 2, content: content("Never cut."),
+    conflicts: [{ computer: "MacBook Pro", content: content("Cut loose.", "Try green."), createdAt }] as Skill["conflicts"] };
+  const versions = [{ version: 1, content: content("Cut tight.") }, { version: 2, content: content("Never cut."), createdAt }];
+  vi.spyOn(api, "skill").mockImplementation(async () => ({ skill, versions }));
+  const settle = vi.spyOn(api, "settleSkillConflict").mockImplementation(async (_id, { use }) => {
+    // The first press takes one change, and the second turns the other down.
+    skill = use ? { ...skill, version: 3, content: content("Cut loose.") } : { ...skill, conflicts: undefined };
+    if (use) versions.push({ version: 3, content: skill.content, createdAt: "2026-12-04T11:00:00.000Z" });
+    return { skill };
+  });
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([{ path: "/settings/skills/:skillId", element: <SkillEditorPage /> }], { initialEntries: [`/settings/skills/${skill.id}`] });
+  const buttons = (text: string) => [...el.querySelectorAll("button")].filter(b => b.textContent?.trim() === text);
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    expect(el.textContent).toContain("Also changed on MacBook Pro");
+    await act(async () => buttons("Compare")[0]!.click());
+    expect([...el.querySelectorAll("ins")].map(i => i.textContent)).toEqual(["Cut loose.", "Try green."]);
+    expect(el.querySelector(".skill-version-text[aria-label*='MacBook Pro']")!.textContent).not.toContain("name: my-style");
+    expect([buttons("Accept").length, buttons("Reject").length]).toEqual([2, 2]);
+    await act(async () => buttons("Accept")[0]!.click());
+    expect(settle).toHaveBeenLastCalledWith(skill.id, { createdAt, use: true, change: { index: 0, of: 2, version: 2 } });
+    expect([...el.querySelectorAll("ins")].map(i => i.textContent)).toEqual(["Try green."]);
+    expect(buttons("Accept all")).toEqual([]);
+    await act(async () => buttons("Reject")[0]!.click());
+    expect(settle).toHaveBeenLastCalledWith(skill.id, { createdAt, use: false, change: { index: 0, of: 1, version: 3 } });
+    expect(el.querySelector<HTMLTextAreaElement>('[aria-label="Skill markdown"]')!.value).toContain("Cut loose.\n\nMiddle.\n\nUse blue.");
+    expect(el.textContent).not.toContain("Also changed on MacBook Pro");
   } finally {
     await act(async () => root.unmount());
     el.remove();

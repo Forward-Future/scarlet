@@ -15,6 +15,12 @@ interface SkillsState {
   remove(id: string): Promise<void>;
 }
 
+/** Why Skills needs the editor: a skill whose same lines were changed on two of their computers. */
+export function useSkillConflict(): string | undefined {
+  const name = useSkillsStore(s => s.skills.find(skill => skill.conflicts?.length)?.name);
+  return name && `“${name}” was changed on two computers`;
+}
+
 export type SkillCommand = Skill & { alias?: true };
 
 export function sortSkillCommands<T extends Pick<Skill, "name" | "favorite">>(skills: T[]): T[] {

@@ -116,6 +116,7 @@
  *   DELETE /skills/:skillId                              → {}
  *   POST   /projects/:id/tasks/:taskId/skill { changeId, hostId, description, instructions } → { skill: Skill } (active skill-from-change task only)
  *   POST   /skills/from-change      { changeId, name }   → { task: Task }     (ask an agent to draft a skill from an approved change)
+ *   POST   /skills/:skillId/conflict SettleSkillConflictRequest → { skill: Skill } (choose between wordings two computers gave the same lines)
  *   POST   /skills/:skillId/edit    EditSkillRequest     → { task: Task }     (ask an agent to revise a skill as the editor describes)
  *   POST   /projects/:id/tasks/:taskId/skill-edit { skillId, hostId, description, instructions } → { skill: Skill } (active skill-edit task only)
  *

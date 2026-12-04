@@ -1,11 +1,11 @@
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
-import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, skillHistory, updateSkill } from "../services/skills.js";
+import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
 import { approveLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
@@ -24,7 +24,9 @@ export function skillRoutes(ctx: Ctx) {
       const taskId = c.req.query("taskId");
       const task = taskId ? ctx.repos.tasks.get(taskId) : null;
       if (taskId && (!task || task.projectId !== projectId)) throw notFound("task in this project");
-      return c.json({ skills: task && view === "prompt" ? taskSkills(ctx, task) : assistantSkills(skills, task?.context.skillIds, view === "prompt") });
+      const shown = task && view === "prompt" ? taskSkills(ctx, task) : assistantSkills(skills, task?.context.skillIds, view === "prompt");
+      // The other wording of a skill is the editor's to choose, never a run's to follow.
+      return c.json({ skills: shown.map(({ conflicts: _, ...skill }) => skill) });
     }
     return c.json({ skills });
   });
@@ -44,6 +46,11 @@ export function skillRoutes(ctx: Ctx) {
     const body = await jsonBody(c, UpsertSkillRequest.partial());
     // Reread after the body arrives: an overlapping save would otherwise be overwritten and reuse its version number.
     return c.json({ skill: ctx.db.transaction(() => updateSkill(ctx, c.var.user, requireSkill(c.req.param("skillId")), body), "immediate")() });
+  });
+
+  r.post("/skills/:skillId/conflict", async (c) => {
+    const body = await jsonBody(c, SettleSkillConflictRequest);
+    return c.json({ skill: ctx.db.transaction(() => settleConflict(ctx, c.var.user, requireSkill(c.req.param("skillId")), body), "immediate")() });
   });
 
   r.delete("/skills/:skillId", (c) => {

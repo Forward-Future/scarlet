@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { SkillVersion } from "@scarlet/shared";
 import { clockTime, dayName } from "../../lib/format";
 import type { DiffLine } from "../../lib/textDiff";
@@ -23,8 +23,8 @@ export function changedIn(v: SkillVersion, me?: string): string {
   return `What ${name || "was"} changed in v${v.version}${from ? `, ${from}` : ""}${when}`;
 }
 
-/** Text with what changed marked in it: a bar beside each changed line, taken-out words struck, added ones tinted. */
-export function ChangedText({ lines, find }: { lines: DiffLine[]; find?: SkillFindState }) {
+/** Text with what changed marked in it: a bar beside each changed line, taken-out words struck, added ones tinted. `choose` goes under each change. */
+export function ChangedText({ lines, find, choose }: { lines: DiffLine[]; find?: SkillFindState; choose?: (change: number) => ReactNode }) {
   let offset = 0;
   return <>{lines.map((line, i) => {
     const pieces = line.pieces.map((piece, k) => {
@@ -34,10 +34,11 @@ export function ChangedText({ lines, find }: { lines: DiffLine[]; find?: SkillFi
       return piece.kind === "add" ? <ins key={k}>{marked}</ins> : <Fragment key={k}>{marked}</Fragment>;
     });
     if (line.pieces.some(piece => piece.kind !== "del")) offset++;
-    return <div key={i} data-changed={line.changed ? "" : undefined}>
+    const ends = choose && line.change !== undefined && lines[i + 1]?.change !== line.change;
+    return <Fragment key={i}><div data-changed={line.changed ? "" : undefined}>
       {pieces}
       {/* An empty line keeps its height. */}
       {!line.pieces.some(piece => piece.text) && "\u200b"}
-    </div>;
+    </div>{ends && choose(line.change!)}</Fragment>;
   })}</>;
 }

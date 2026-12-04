@@ -26,13 +26,15 @@ export function SkillsPage() {
   const filtered = skills.filter(s => s.name.toLowerCase().includes(query) || s.description.toLowerCase().includes(query))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const favorites = filtered.filter(s => s.favorite);
+  const waiting = filtered.filter(s => s.conflicts?.length);
+  const favorites = filtered.filter(s => s.favorite && !waiting.includes(s));
   const groups = new Map<string, Skill[]>([
+    ["Changed on two computers", waiting],
     ["Favorites", favorites],
     ...categories.map((category): [string, Skill[]] => [category, []]),
   ]);
   for (const skill of filtered) {
-    if (skill.favorite) continue;
+    if (skill.favorite || waiting.includes(skill)) continue;
     const category = splitFrontmatter(skill.content).frontmatter.category?.trim() || "Other skills";
     const group = groups.get(category);
     if (group) group.push(skill);

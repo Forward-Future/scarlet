@@ -114,6 +114,7 @@ const FEATURES = [
   ["POST", "/skills/:skillId/edit", "skill.edit"],
   ["DELETE", "/skills/:skillId", "skill.delete"],
   ["POST", "/skills/from-change", "skill.from_change"],
+  ["POST", "/skills/:skillId/conflict", "skill.settle_conflict"],
   ["POST", "/projects/:id/tasks/:taskId/skill", "skill.from_task"],
   ["POST", "/projects/:id/tasks/:taskId/skill-edit", "skill.edit_from_task"],
 

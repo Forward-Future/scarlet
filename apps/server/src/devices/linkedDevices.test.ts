@@ -9,6 +9,7 @@ import { ScarletClient, type ComputerKind, type FileSend } from "@scarlet/shared
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
+import type { Ctx } from "../context.js";
 import { accessToken } from "../auth.js";
 import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
@@ -282,6 +283,168 @@ it("syncs a custom skill, a style with its files, saved LUTs and transitions, in
   await studio.client.deleteSkill(skill.id);
   await laptop.links.library.sync();
   expect(laptop.ctx.repos.skills.get(skill.id)).toBeNull();
+});
+
+/** Two computers that already share one skill, and the rounds of sync that settle an edit made on each. */
+async function sharing(content:string) {
+  const {studio,laptop}=await paired();
+  const settle=async()=>{ for (let i=0;i<3;i++) { await laptop.links.library.sync(); await studio.links.library.sync(); } };
+  const {skill}=await studio.client.createSkill({name:"my-style",content});
+  await settle();
+  return {studio,laptop,settle,id:skill.id};
+}
+const skillsOn=(m:{ctx:Ctx})=>
+  m.ctx.repos.skills.select("coalesce(json_extract(json, '$.source'), '') != 'bundled'").map(s=>[s.id,s.name,s.version,s.content]).sort();
+const stockBroll=(m:{ctx:Ctx})=>m.ctx.repos.skills.select("name = 'b-roll'")[0]!;
+
+it("combines edits made to one skill on two computers, keeping both histories",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
+  await laptop.client.updateSkill(id,{content:"Cut loose.\n\nUse blue.\n"});
+  await studio.client.updateSkill(id,{content:"Cut tight.\n\nUse green.\n"});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)).toMatchObject({content:"Cut loose.\n\nUse green.\n"});
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+    expect(m.ctx.repos.skillVersions.list(id).map(v=>v.content)).toEqual(expect.arrayContaining(["Cut loose.\n\nUse blue.\n","Cut tight.\n\nUse green.\n"]));
+  }
+  expect(skillsOn(studio)).toEqual(skillsOn(laptop));
+  const revisions=()=>studio.ctx.db.prepare("SELECT kind,id,time FROM linked_assets ORDER BY id").all();
+  const before=revisions(); await settle();
+  expect(revisions()).toEqual(before);
+});
+
+it("keeps the newer wording when both computers changed the same line, and asks on both until it is settled on one",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
+  await laptop.client.updateSkill(id,{content:"Cut loose.\n\nUse blue.\n"});
+  await new Promise(r=>setTimeout(r,5));
+  await studio.client.updateSkill(id,{content:"Never cut.\n\nUse blue.\n"});
+  await settle();
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)).toMatchObject({content:"Never cut.\n\nUse blue.\n",
+    conflicts:[{computer:"MacBook Pro",content:"Cut loose.\n\nUse blue.\n"}]});
+  // An edit made since stays when the other wording is chosen.
+  await laptop.client.updateSkill(id,{content:"Never cut.\n\nUse green.\n"});
+  const at=laptop.ctx.repos.skills.get(id)!.conflicts![0]!.createdAt;
+  await laptop.client.settleSkillConflict(id,{createdAt:at,use:true});
+  await settle();
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)?.content).toBe("Cut loose.\n\nUse green.\n");
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+  }
+});
+
+it("takes one change of another computer's wording and leaves another, on every computer",async()=>{
+  const text=(when:string,cut:string,color:string)=>`---\nname: my-style\ndescription: ${when}\n---\n\n${cut}\n\nMiddle.\n\n${color}\n`;
+  const {studio,laptop,settle,id}=await sharing(text("Any video","Cut tight.","Use blue."));
+  await laptop.client.updateSkill(id,{content:text("Interviews","Cut loose.","Use green."),description:"Interviews"});
+  await new Promise(r=>setTimeout(r,5));
+  await studio.client.updateSkill(id,{content:text("Demos","Never cut.","Use red."),description:"Demos"});
+  await settle();
+  const choose=async(use:boolean,index:number,of:number)=>{
+    const {conflicts,version}=studio.ctx.repos.skills.get(id)!;
+    await studio.client.settleSkillConflict(id,{createdAt:conflicts![0]!.createdAt,use,change:{index,of,version}});
+    await settle();
+  };
+  await choose(true,0,3);
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)).toMatchObject({description:"Interviews",content:text("Interviews","Never cut.","Use red."),
+    conflicts:[{computer:"MacBook Pro",content:text("Interviews","Cut loose.","Use green.")}]});
+  // Pressed twice, or on a page that is behind: never the next change by mistake.
+  await expect(choose(true,0,3)).rejects.toThrow("changed");
+  await choose(false,0,2);
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)?.conflicts).toMatchObject([{content:text("Interviews","Never cut.","Use green.")}]);
+  await choose(true,0,1);
+  for (const m of [studio,laptop]) {
+    expect(m.ctx.repos.skills.get(id)?.content).toBe(text("Interviews","Never cut.","Use green."));
+    expect(m.ctx.repos.skills.get(id)?.conflicts).toBeUndefined();
+  }
+});
+
+it("puts a customized skill in the place of the standard one by the same name, with what pointed at it",async()=>{
+  const {studio,laptop}=await paired();
+  const stock=stockBroll(studio);
+  const {project}=await studio.client.createProject({name:"Pinned"});
+  const task=createTask(studio.ctx,{projectId:project.id,kind:"edit",agent:"claude",instruction:"Add b-roll",context:{skillIds:[stock.id]},createdBy:{type:"human",name:"Editor"}});
+  const mine=stockBroll(laptop);
+  await laptop.client.updateSkill(mine.id,{content:"Mine."});
+  await studio.links.library.sync();
+  expect(skillsOn(studio)).toEqual([[mine.id,"b-roll",2,"Mine."]]);
+  expect(studio.ctx.repos.skills.get(stock.id)).toBeNull();
+  expect(studio.ctx.repos.tasks.get(task.id)?.context.skillIds).toEqual([mine.id]);
+});
+
+it("makes one skill of two that each computer customized under the same name",async()=>{
+  const {studio,laptop}=await paired();
+  const text=stockBroll(studio).content;
+  await studio.client.updateSkill(stockBroll(studio).id,{content:text.replace(/^# .*$/m,"# Always")});
+  await laptop.client.updateSkill(stockBroll(laptop).id,{content:text+"\nFramed.\n"});
+  for (let i=0;i<4;i++) await Promise.all([laptop.links.library.sync(),studio.links.library.sync()]);
+  expect(skillsOn(studio)).toMatchObject([[expect.any(String),"b-roll",expect.any(Number),text.replace(/^# .*$/m,"# Always")+"\nFramed.\n"]]);
+  expect(stockBroll(studio).conflicts).toBeUndefined();
+  expect(skillsOn(laptop)).toEqual(skillsOn(studio));
+});
+
+it("settles on the same skills whatever order edits, renames and syncs happen in",async()=>{
+  const {studio,laptop}=await paired(), machines=[studio,laptop];
+  let seed=7; const pick=(n:number)=>(seed=(seed*1103515245+12345)%2147483648)%n;
+  for (let i=0;i<60;i++) {
+    const m=machines[pick(2)]!, mine=skillsOn(m), [id,,,content]=mine[pick(mine.length||1)] ?? [];
+    const name="style-"+pick(4), taken=m.ctx.repos.skills.select("name = ?",[name]).length;
+    const lines=(content??"").split("\n"); lines[pick(lines.length)]="Rule "+i;
+    const act=pick(6);
+    if (act===0 || !id) { if (!taken) await m.client.createSkill({name,content:"One\nTwo\nThree\nFour "+i}); }
+    else if (act===1) { if (!taken) await m.client.updateSkill(id,{name}); }
+    else if (act===2) await m.client.updateSkill(id,{content:lines.join("\n")});
+    else if (act===3) await m.client.deleteSkill(id);
+    else await m.links.library.sync();
+  }
+  for (let i=0;i<5;i++) for (const m of machines) await m.links.library.sync();
+  expect(skillsOn(studio)).toEqual(skillsOn(laptop));
+  const revisions=()=>machines.map(m=>m.ctx.db.prepare("SELECT kind,id,time FROM linked_assets ORDER BY id").all());
+  const before=revisions();
+  for (const m of machines) await m.links.library.sync();
+  expect(revisions()).toEqual(before);
+  expect(machines.flatMap(m=>m.logs).filter(l=>l.includes("Couldn’t sync"))).toEqual([]);
+},60000);
+
+it("gives a skill an earlier sync renamed its own name back, and the skills that call it",async()=>{
+  const {studio,laptop}=await paired();
+  const {skill}=await studio.client.createSkill({name:"mine",content:"Mine."});
+  const renamed="b-roll-"+skill.id.slice(-6);
+  await studio.client.updateSkill(skill.id,{name:renamed});
+  const {skill:style}=await studio.client.createSkill({name:"my-style",content:`Follow /${renamed}. Then /pacing.`});
+  await studio.links.library.sync(); await laptop.links.library.sync();
+  for (const m of [studio,laptop]) {
+    expect(skillsOn(m).map(s=>s[1]).sort()).toEqual(["b-roll","my-style"]);
+    expect(m.ctx.repos.skills.get(skill.id)).toMatchObject({name:"b-roll",content:"Mine."});
+    expect(m.ctx.repos.skills.get(style.id)?.content).toBe("Follow /b-roll. Then /pacing.");
+  }
+});
+
+it("keeps a skill edited on one computer before it heard the other deleted it",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.");
+  await laptop.client.updateSkill(id,{content:"Cut loose."});
+  await laptop.links.library.receive("/library/index",new Request("http://x"));
+  await new Promise(r=>setTimeout(r,5));
+  await studio.client.deleteSkill(id);
+  await settle();
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)?.content).toBe("Cut loose.");
+  await studio.client.deleteSkill(id);
+  await settle();
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)).toBeNull();
+});
+
+it("leaves a shared skill on the other computer when this one's copy becomes the standard skill again",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.");
+  studio.ctx.repos.skills.put({...studio.ctx.repos.skills.get(id)!,source:"bundled"});
+  await settle();
+  for (const m of [studio,laptop]) expect(m.ctx.repos.skills.get(id)?.content).toBe("Cut tight.");
+});
+
+it("replaces a deleted skill with a new one made under its name",async()=>{
+  const {studio,laptop,settle,id}=await sharing("Cut tight.");
+  await studio.client.deleteSkill(id);
+  const {skill}=await studio.client.createSkill({name:"my-style",content:"Start over."});
+  await settle();
+  for (const m of [studio,laptop]) expect(skillsOn(m)).toEqual([[skill.id,"my-style",1,"Start over."]]);
 });
 
 it("keeps a deleted style deleted when another style became the default in its place",async()=>{

@@ -29,6 +29,7 @@ import { DesktopAgents, DesktopDiagnostics, ExportLogs } from "../components/she
 import { FfmpegSetupCard, useFfmpegMissing } from "../components/shell/FfmpegSetup";
 import { YouTubeSettings } from "../components/shell/YouTubeSettings";
 import { EditingToolsSettings } from "../components/shell/EditingToolsSettings";
+import { useSkillConflict, useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { ErrorState, Field, Icon, InlineError, Loading, Modal, SectionTitle, Spinner, Toggle } from "../components/ui/primitives";
 
@@ -342,7 +343,9 @@ export function SettingsPage() {
   const learn = useMatch("/settings/learn");
   const kits = useMatch("/settings/kits");
   // A section with something for the editor to do carries the amber dot, as the menus do.
-  const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined };
+  const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined, tools: useSkillConflict() };
+  const skillsUnread = useSkillsStore(s => s.status === "idle");
+  useEffect(() => { if (skillsUnread) void useSkillsStore.getState().load(); }, [skillsUnread]);
   // Where this computer can't be linked to others, Connections would be an empty page, so it isn't listed.
   const { view: devices } = useDeviceList();
   const canLink = devicesAvailable && devices?.state !== "unavailable";

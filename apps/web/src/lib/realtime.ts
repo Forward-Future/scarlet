@@ -70,6 +70,8 @@ export function dispatchWsEvent(ev: WsEvent) {
     case "host.quota_refresh":
       return;
     case "skill.updated":
+      // Names are unique: one another computer's copy took the place of is gone.
+      useSkillsStore.setState(s => ({ skills: s.skills.filter(old => old.name !== ev.skill.name || old.id === ev.skill.id) }));
       useSkillsStore.getState().apply(ev.skill);
       return;
     case "style_guide.updated":

@@ -2,8 +2,36 @@
 import { z } from "zod/v3";
 import { Author, Id } from "@scarlet/timeline";
 import { AgentId, RunChoice } from "./agents.js";
+import { mergeText } from "./mergeText.js";
 
 export const SkillSlug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/);
+
+/** Wording another of the editor's computers gave the same lines of a skill, for the editor to choose between. */
+export const SkillConflict = z.object({
+  /** The computer the other wording came from. */
+  computer: z.string(),
+  /** The whole skill with the other wording in it. */
+  content: z.string(),
+  /** When the two were put together: the version saved at this moment has the wording in force. */
+  createdAt: z.string().datetime(),
+  /** When the version it was last set beside was saved, once some of it is settled. */
+  beside: z.string().datetime().optional(),
+});
+export type SkillConflict = z.infer<typeof SkillConflict>;
+
+/** The skill as it would read with the other wording, keeping what was edited since the question came up. */
+export function withOtherWording(skill: Pick<Skill, "content">, versions: SkillVersion[], conflict: SkillConflict): string {
+  return mergeText(versions.findLast(v => v.createdAt === (conflict.beside ?? conflict.createdAt))?.content, skill.content, conflict.content).other;
+}
+
+export const SettleSkillConflictRequest = z.object({
+  createdAt: z.string().datetime(),
+  /** Take the other wording, or keep the skill's own. */
+  use: z.boolean(),
+  /** One change of the `of` that differ from this version of the skill (`textChanges`), or all of them. */
+  change: z.object({ index: z.number().int().nonnegative(), of: z.number().int(), version: z.number().int() }).optional(),
+});
+export type SettleSkillConflictRequest = z.infer<typeof SettleSkillConflictRequest>;
 
 export const Skill = z.object({
   id: Id,
@@ -22,6 +50,8 @@ export const Skill = z.object({
   /** Shown at the top of the `/` skills list above the message box. */
   favorite: z.boolean().optional(),
   version: z.number().int().default(1),
+  /** Lines changed on two linked computers at once, until the editor settles them. */
+  conflicts: z.array(SkillConflict).optional(),
   /** Original shipped name, retained when the editor customizes the guide. */
   bundledName: SkillSlug.optional(),
   /** "bundled" or "seed" while a skill Scarlet came with is unedited, then unset. Otherwise where an added skill came from. */
