@@ -6,6 +6,7 @@ import { TASK_HEADER, type User } from "@scarlet/shared";
 import type { Ctx } from "./context.js";
 import { askedFrom, PEER_HEADER } from "./devices/origin.js";
 import { unauthorized } from "./errors.js";
+import { startupFileAccess } from "./paths.js";
 import { restrictWindowsAccess } from "./privateStorage.js";
 
 /**
@@ -54,13 +55,13 @@ export function accessToken(ctx: Ctx): string {
       protectToken(tmp, fd);
       const token = "sct_" + randomBytes(32).toString("hex");
       writeFileSync(fd, token + "\n");
-      linkSync(tmp, file);
+      startupFileAccess("token", () => linkSync(tmp, file), ctx.log);
       published = token;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     } finally {
       closeSync(fd);
-      unlinkSync(tmp);
+      startupFileAccess("token", () => unlinkSync(tmp), ctx.log);
     }
     // The new hard link is the same file we already protected. A racing engine reads the winner below.
     if (published) {
@@ -70,8 +71,10 @@ export function accessToken(ctx: Ctx): string {
       return published;
     }
   }
-  if (!lstatSync(file).isFile()) throw new Error("Invalid workspace access-token file");
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const fd = startupFileAccess("token", () => {
+    if (!lstatSync(file).isFile()) throw new Error("Invalid workspace access-token file");
+    return openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  }, ctx.log);
   let token: string;
   try {
     protectToken(file, fd);
@@ -95,7 +98,7 @@ export function publishDesktopSession(ctx: Ctx, port: number) {
       protectToken(tmp, fd);
       writeFileSync(fd, JSON.stringify({ port, token }) + "\n");
     } finally { closeSync(fd); }
-    renameSync(tmp, file);
+    startupFileAccess("session", () => renameSync(tmp, file), ctx.log);
     desktopSessions.set(ctx, token);
   } finally {
     if (existsSync(tmp)) unlinkSync(tmp);

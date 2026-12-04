@@ -807,6 +807,7 @@ mod tests {
     fn preserves_diagnostic_codes_and_newer_routes_without_leaking_user_paths() {
         let raw = [
             "[engine] [http] GET /api/style-guides → 404 in 2ms route=unmatched",
+            "[engine] [lifecycle] startup-access stage=library operation=open code=EACCES delayMs=50",
             "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 1: No space left on device at C:\\Users\\ana\\export.mp4",
             "[engine] [render] rnd_123456789abc failed: ffmpeg exited with code 234: C:\\Users\\ana\\clip.mp4: Invalid data found when processing input",
             "[engine] [error] POST /api/projects/prj_123456789abc/rejected-edits: SqliteError: SQLITE_BUSY: database is locked",
@@ -825,6 +826,7 @@ mod tests {
         let safe = support_log(&raw);
         for expected in [
             "[http] GET 404 in 2ms route=unmatched path=/api/style-guides",
+            "[lifecycle] startup-access stage=library operation=open code=EACCES delayMs=50",
             "[render] rnd_123456789abc failed code=out-of-disk",
             "[render] rnd_123456789abc failed code=media-unreadable",
             "[error] POST path=/api/projects/prj_123456789abc/rejected-edits code=SQLITE_BUSY",

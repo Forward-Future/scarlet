@@ -3,6 +3,29 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, parse, relative, resolve } from "node:path";
 import { restrictWindowsAccess } from "./privateStorage.js";
 
+/**
+ * Just before the desktop handshake, a previous engine or a scanner can still have a private
+ * file open on Windows. Retry the synchronous setup step, never an already-open database or a
+ * running server. A persistent denial must still prevent the engine from reporting ready.
+ */
+export function startupFileAccess<T>(stage: "library" | "token" | "session", run: () => T, log: (line: string) => void) {
+  if (process.platform !== "win32") return run();
+  for (let attempt = 0; ; attempt++) {
+    try { return run(); } catch (error) {
+      const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException;
+      if (code !== "EACCES" && code !== "EPERM" && code !== "EBUSY") throw error;
+      // A spawn error's syscall can include an executable's path. Only log known file operations.
+      const operation = syscall && ["open", "mkdir", "scandir", "lstat", "stat", "realpath", "rename", "link", "unlink"].includes(syscall)
+        ? syscall : "unknown";
+      const delay = operation === "unknown" ? undefined : [50, 150, 350][attempt];
+      log(`[lifecycle] startup-access stage=${stage} operation=${operation} code=${code} delayMs=${delay ?? 0}`);
+      if (delay === undefined) throw error;
+      // These calls run synchronously before the ready handshake. Wait at most 550 ms per step.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
+}
+
 const chooseLibrary = "Choose an empty directory or an existing Scarlet library for --data so its files can be made private.";
 
 function canTightenLibraryPermissions(path: string) {

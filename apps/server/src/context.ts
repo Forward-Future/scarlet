@@ -9,7 +9,7 @@ import { openDb, type Db } from "./db.js";
 import { startWalCheckpointer } from "./walCheckpointer.js";
 import { Bus } from "./events.js";
 import { humanDuration, logId } from "./logText.js";
-import { Paths } from "./paths.js";
+import { Paths, startupFileAccess } from "./paths.js";
 import { createRepos, type Repos } from "./repo/index.js";
 import type { RenderAdapter, WaveformCache } from "./render/adapter.js";
 import { closeCaptionBrowsers } from "@scarlet/render";
@@ -220,7 +220,7 @@ export interface Ctx {
 
 export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
   const paths = new Paths(options.dataDir);
-  paths.ensureRoot();
+  startupFileAccess("library", () => paths.ensureRoot(), options.log ?? console.log);
   // The library's schema changes go to this engine's log too.
   const db = openDb(paths.db, options.log ?? (m => console.log(m)));
   const env = options.env ?? process.env;
