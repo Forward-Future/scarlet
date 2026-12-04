@@ -237,6 +237,21 @@ input[type="range"] {
     .update-control:hover > .update-hint { animation: update-hint-in 90ms ease-out 220ms backwards; }
     @keyframes update-hint-in { from { opacity: 0; } to { opacity: 1; } }
   }
+  .computer-updates-popup {
+    @apply absolute right-0 top-full mt-1 w-[328px] overflow-y-auto rounded-[10px] border border-line bg-panel p-4;
+    max-height: calc(100vh - 48px);
+    box-shadow: 0 8px 28px #0008;
+  }
+  .computer-updates { @apply w-full text-left text-[13px] leading-snug text-fg; overflow-wrap: anywhere; }
+  .computer-updates h2 { @apply mb-1 text-[15px] font-semibold; }
+  .computer-update-row { @apply flex items-center gap-2 py-3 text-[12px] text-muted; }
+  .computer-update-row + .computer-update-row { @apply border-t border-line; }
+  .computer-update-row > div { @apply min-w-0 flex-1; }
+  .computer-update-row strong { @apply text-[13px] font-medium text-fg; }
+  .computer-update-row button { @apply min-h-7 rounded-md px-2.5 text-[12px]; }
+  .computer-updates p { @apply mt-1 text-[12px] text-muted; }
+  .computer-updates > button { @apply mt-3 w-full; }
+  .computer-updates [role="alert"] { @apply mt-2 text-[12px]; }
   .update-button-error {
     @apply absolute right-0 top-full mt-1 w-max max-w-[260px] rounded-md border border-line bg-panel px-2.5 py-1.5 text-[12px] leading-snug text-muted;
     box-shadow: 0 6px 18px #0006;
