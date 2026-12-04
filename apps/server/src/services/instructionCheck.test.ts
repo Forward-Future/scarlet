@@ -1,0 +1,125 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { createProject } from "@scarlet/timeline";
+import type { Task } from "@scarlet/shared";
+import { createApp, type ScarletApp } from "../app.js";
+import { localUser } from "../auth.js";
+import { proposeChange, submitDialogueCuts } from "./changes.js";
+import { instructionCheckContext } from "./instructionCheck.js";
+import { taskPrompt } from "./taskPrompts.js";
+import { appendTaskEvent, completeTask, createTask } from "./tasks.js";
+import { resolveTimeline } from "./timeline.js";
+
+let app: ScarletApp;
+let directory: string;
+let projectId: string;
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "scarlet-instructions-"));
+  app = createApp({ dataDir: directory, env: {}, log: () => {} });
+  projectId = app.ctx.repos.projects.insert(createProject("Demo")).id;
+});
+afterEach(async () => {
+  await app.ctx.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+const head = () => resolveTimeline(app.ctx, app.ctx.repos.projects.header(projectId)!);
+const checks = () => app.ctx.repos.tasks.select("kind = 'instruction_check'", [], "rowid");
+const edit = (resumeRootId?: string) => createTask(app.ctx, { projectId, kind: "edit", agent: "codex",
+  instruction: "Edit this talk", createdBy: { type: "human", name: "Editor" }, resumeRootId, state: "running" });
+const done = (task: Task, summary: string) => completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary });
+const todo = "Play both examples after the introduction.";
+const verified = { id: 1, status: "verified", kind: "picture", start: 6, end: 10, evidence: "Both examples play.", todo };
+
+function prepare(resume = false) {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  const first = edit();
+  ctx.repos.projects.putMedia(projectId, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration: 30,
+    hasAudio: true, transcriptId: "trs" }, "ready");
+  ctx.repos.transcripts.put({ projectId, id: "trs", mediaId: "cam", segments: [
+    { id: "intro", start: 6, end: 10, text: "Here are two examples", words: [] },
+    { id: "direction", start: 10, end: 14, text: "Put the demos here", words: [] },
+    { id: "next", start: 14, end: 17, text: "Now another topic", words: [] },
+  ] });
+  proposeChange(ctx, user, projectId, { taskId: first.id, intent: "requested", description: "Assemble", skipRender: true,
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "raw", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 30 } }] });
+  submitDialogueCuts(ctx, user, projectId, { taskId: first.id, fromVersion: head().version, description: "Cut asides",
+    cuts: [{ start: 10, end: 14, review: false, kind: "coaching", reason: "Kept the shorter introduction." }] });
+  if (!resume) return first;
+  completeTask(ctx, ctx.repos.tasks.get(first.id)!, { state: "failed", interrupted: true });
+  expect(checks()).toHaveLength(0);
+  const next = edit(first.id);
+  proposeChange(ctx, user, projectId, { taskId: next.id, intent: "requested", description: "Trim opening", skipRender: true,
+    ops: [{ op: "rippleDelete", start: 0, end: 2 }] });
+  return next;
+}
+
+it("recovers a spoken direction before an interruption and leaves a real To do at the new join", () => {
+  const task = prepare(true);
+  done(task, "Showed both demos");
+  const [check] = checks();
+  expect(check).toMatchObject({ state: "queued", context: { checksTaskId: task.id } });
+  expect(instructionCheckContext(app.ctx, check!).cues).toMatchObject([{ at: 8, removed: "Put the demos here", before: "Here are two examples", after: "Now another topic" }]);
+  expect(taskPrompt(app.ctx, check!).systemPrompt).toContain("Brief glimpses");
+  const before = head();
+  done(check!, JSON.stringify([{ id: 1, status: "todo", todo }]));
+  expect(head().markers).toMatchObject([{ kind: "todo", text: todo, time: 8, resolved: false }]);
+  expect(head().tracks).toEqual(before.tracks);
+  const saved = app.ctx.repos.tasks.get(task.id)!;
+  expect(app.ctx.repos.changes.get(saved.changeIds.at(-1)!)).toMatchObject({ state: "approved", taskId: task.id,
+    timelineEdits: [{ range: { start: 8, end: 8 } }] });
+  expect(checks()).toHaveLength(1);
+});
+
+it.each([["wrong version", "old", [7, 9]], ["elsewhere", "head", [2, 5]], ["no pictures", "head", []], ["single frame", "head", [7, 7]],
+  ["in place", "head", [7, 9]]] as const)("checks playback evidence for a claimed visual fulfillment (%s)", (which, version, times) => {
+  done(prepare(), "Done");
+  const check = checks()[0]!;
+  if (times.length) appendTaskEvent(app.ctx, check, { taskId: check.id, type: "log", text: "",
+    data: { kind: "instruction_evidence", version: version === "head" ? head().version : version, times } });
+  done(check, JSON.stringify([verified]));
+  expect(head().markers).toHaveLength(which === "in place" ? 0 : 1);
+});
+
+it("rechecks when playback moved and respects a To do already left by another edit", () => {
+  done(prepare(), "Done");
+  const check = checks()[0]!;
+  proposeChange(app.ctx, localUser(app.ctx), projectId, { taskId: edit().id, intent: "requested", description: "Mark demos", skipRender: true,
+    ops: [{ op: "addMarker", marker: { id: "already", time: 10, text: "Add examples", kind: "todo", resolved: false } }] });
+  done(check, JSON.stringify([{ id: 1, status: "todo", todo }]));
+  expect(checks()).toHaveLength(2);
+  const next = checks()[1]!;
+  expect(instructionCheckContext(app.ctx, next).todos[0]?.id).toBe("already");
+  done(next, JSON.stringify([{ id: 1, status: "existing", markerId: "already" }]));
+  expect(head().markers).toHaveLength(1);
+});
+
+it("leaves ordinary edits and non-instruction asides alone", () => {
+  done(edit(), "No change");
+  expect(checks()).toHaveLength(0);
+  done(prepare(), "Done");
+  done(checks()[0]!, '[{"id":1,"status":"aside"}]');
+  expect(head().markers).toHaveLength(0);
+});
+
+
+it("retries a missing decision once and keeps the original words when an unsupported claim omits its action", () => {
+  done(prepare(), "Done");
+  done(checks()[0]!, "[]");
+  expect(checks()).toHaveLength(2);
+  done(checks()[1]!, JSON.stringify([{ ...verified, todo: undefined }]));
+  expect(head().markers[0]).toMatchObject({ kind: "todo", time: 10, text: expect.stringContaining("Put the demos here") });
+  expect(checks()).toHaveLength(2);
+});
+
+it.each(["dialogue", "sound"])("requires the matching %s evidence on the edited passage", kind => {
+  done(prepare(), "Done");
+  const check = checks()[0]!;
+  appendTaskEvent(app.ctx, check, { taskId: check.id, type: "log", text: "", data: { kind: "instruction_evidence",
+    version: head().version, ...(kind === "sound" ? { from: 6, to: 10 } : { transcript: { start: 6, end: 10 } }) } });
+  done(check, JSON.stringify([{ ...verified, kind }]));
+  expect(head().markers).toHaveLength(0);
+});

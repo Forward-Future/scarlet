@@ -27,6 +27,7 @@ import {
 import { describeDialogueRemovals, dialogueReceipt, dialogueRemovals, newId, type Author, type Change } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
+import { checkSpokenInstructions } from "./instructionCheck.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -398,6 +399,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     const change = ctx.repos.changes.get(id);
     return change?.taskId === task.id && change.projectId === task.projectId ? [change] : [];
   });
+  let instructionChanges: string[] = [];
   // The editor asked for their calls to apply as soon as the pass finished. Do it before a queued follow-up starts on the edit.
   if (body.state === "done") {
     const finished = { ...task, state: "done" as const };
@@ -405,7 +407,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     for (const change of own()) applyChoicesWhenDone(ctx, change);
     // A pass with calls still waiting puts the cuts it settled into the video as it finishes, so the video is the edit as it will be.
     for (const change of own()) applySettledCuts(ctx, change);
-    retireStaleSaves(ctx, task);
+    const applied = retireStaleSaves(ctx, task);
+    instructionChanges = applied.filter(c => c.cutReasons?.some(cut => cut.kind === "coaching")).map(c => c.id);
     // A run resumed after a quit may finish without saving another part. Its earlier attempts' pass still applies.
     const attempts = task.resumeRootId && runAttemptIds(task.projectId, task.resumeRootId);
     if (attempts) for (const change of ctx.repos.changes.select(`project_id = ? AND state = 'ready' AND json_extract(json, '$.taskId') IN (${attempts.sql})`,
@@ -501,7 +504,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
   // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
-  if (!isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
+  if (saved.kind !== "instruction_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -516,6 +519,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
+  checkSpokenInstructions(ctx, saved, instructionChanges);
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.
