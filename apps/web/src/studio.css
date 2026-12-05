@@ -594,6 +594,8 @@
 .settings-nav a:hover { color: var(--color-fg); background: var(--color-hi-dim); }
 .settings-nav a[aria-current="page"] { color: var(--color-fg); background: var(--color-raised); }
 .settings-nav-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-warn); }
+.settings-nav-dot.is-ok { background: var(--color-ok); }
+.window-actions:empty { display: none; }
 .settings-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .settings-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .settings-page { max-width: 860px; }

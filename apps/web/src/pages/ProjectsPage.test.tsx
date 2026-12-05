@@ -687,27 +687,26 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
   enableUpdateStatus();
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
-    const shortcut = container.querySelector<HTMLButtonElement>('.library-heading button[aria-label="Scarlet updates"]')!;
-    expect(shortcut.nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
-    expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
-    expect(shortcut.classList.contains("text-ok")).toBe(false);
-    await act(async () => shortcut.click());
-    expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
-    await act(async () => container.querySelector<HTMLButtonElement>('dialog button[aria-label="Close"]')!.click());
+    expect(container.querySelector(".library-heading .update-trigger")).toBeNull();
 
     const revision = "d".repeat(40);
     status.mockResolvedValue({ ready: null, building: { revision, done: 0.6, step: 0, stepStarted: 0, stepSeconds: 1 } });
     await act(async () => refreshUpdateStatus());
-    expect(shortcut.title).toContain("60%");
-    expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
+    const shortcut = () => container.querySelector<HTMLButtonElement>(".library-heading button.update-trigger")!;
+    expect(shortcut().nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
+    expect(shortcut().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(shortcut().textContent).toBe("Updating 60%");
+    expect(shortcut().title).toBe("Preparing Scarlet update · 60%");
+    expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
 
     status.mockResolvedValue({ ready: revision, building: null });
     await act(async () => refreshUpdateStatus());
-    expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
-    expect(shortcut.textContent).toBe("Update Scarlet");
-    expect(shortcut.classList.contains("text-ok")).toBe(true);
-    expect(shortcut.querySelector(".update-button-ring")).toBeNull();
-    await act(async () => shortcut.click());
+    expect(shortcut().getAttribute("aria-label")).toBe("Update Scarlet");
+    expect(shortcut().textContent).toBe("Update Scarlet");
+    expect(shortcut().classList.contains("is-ready")).toBe(true);
+    expect(shortcut().querySelector(".update-button-ring")).toBeNull();
+    await act(async () => shortcut().click());
+    expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
     expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
     expect(restart).not.toHaveBeenCalled();
   } finally {

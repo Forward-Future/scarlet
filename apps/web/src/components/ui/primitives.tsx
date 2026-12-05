@@ -363,7 +363,7 @@ function CloseIcon() {
   );
 }
 
-export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions"
+export type IconName = "fullscreen" | "more" | "undo" | "reply" | "refresh" | "update" | "play" | "pause" | "mic" | "stop" | "plus" | "chevron" | "check" | "checks" | "x" | "note" | "chat" | "diff" | "down" | "upload" | "export" | "link" | "trash" | "search" | "zoom" | "settings" | "help" | "compare" | "film" | "library" | "history" | "clock" | "stack" | "audio" | "sound" | "sound-off" | "image" | "arrow" | "monitor" | "review" | "star" | "star-filled" | "trim" | "captions" | "scissors" | "bulb" | "pencil" | "box" | "point" | "file" | "paperclip" | "transitions"
   | "laptop" | "desktop-pc" | "all-in-one" | "mac-mini" | "mac-studio" | "mac-pro" | "server" | "computer-chip";
 
 const iconPaths: Record<IconName, ReactNode> = {
@@ -387,6 +387,8 @@ const iconPaths: Record<IconName, ReactNode> = {
   box: <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" />,
   point: <><circle cx="8" cy="7" r="4.5" /><path d="M8 11.5V14" /></>,
   refresh: <path d="M13.5 6a5.8 5.8 0 1 0 .2 3.5M13.5 2.5V6H10" />,
+  // Circle with downward arrow: app update (distinct from reload/refresh and upward export/upload arrows).
+  update: <><circle cx="8" cy="8" r="6" /><path d="M8 5v6M5.5 8.5 8 11l2.5-2.5" /></>,
   undo: <path d="M4 6.5h5.5a3.25 3.25 0 0 1 0 6.5H6.5M6.5 4 4 6.5 6.5 9" />,
   reply: <path d="M6.5 4.5 2.5 8l4 3.5M3 8h7a3.5 3.5 0 0 1 3.5 3.5v1" />,
   chat: <path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" />,

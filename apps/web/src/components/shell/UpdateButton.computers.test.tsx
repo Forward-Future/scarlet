@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ComputerUpdate } from "@scarlet/shared";
 import { desktop, type UpdateStatus } from "../../lib/desktop";
 import { enableUpdateStatus } from "../../lib/updateStatus";
-import { UpdateButton } from "./UpdateButton";
+import { UpdateButton, UpdatesDialog } from "./UpdateButton";
 import { UpdateSettings } from "./UpdateSettings";
 
 const requests: { ids: string[]; offers: unknown[] }[] = [];
@@ -44,10 +44,10 @@ const refresh = () => act(async () => {
   window.dispatchEvent(new Event("scarlet:device-change"));
   await vi.advanceTimersByTimeAsync(5000);
 });
-async function open(about = false) {
-  await act(async () => root.render(about ? <UpdateSettings /> : <UpdateButton />));
+async function open(mode: boolean | "dialog" = false) {
+  await act(async () => root.render(mode === true ? <UpdateSettings /> : mode === "dialog" ? <UpdatesDialog onClose={() => {}} /> : <UpdateButton />));
   await refresh();
-  if (!about) await press(trigger());
+  if (mode === false) await press(trigger());
 }
 
 beforeEach(() => {
@@ -77,7 +77,7 @@ afterEach(async () => {
 it("checks here and on linked computers, keeping Check all busy until each responds", async () => {
   listed = [{ ...studio, ready: undefined }];
   const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
-  await open();
+  await open("dialog");
   const button = named("Check all computers for updates");
   expect(button.closest("dialog")?.querySelector("h2")?.textContent).toBe("Scarlet updates");
   expect(container.querySelector(".computer-update-row button")).toBeNull();
@@ -102,7 +102,9 @@ it("checks here and on linked computers, keeping Check all busy until each respo
 
 it("opens without installing, distinguishes this Mac, and updates only the Studio", async () => {
   await open();
-  expect(trigger().title).toBe("Scarlet update available");
+  expect(trigger().textContent).toBe("Update Scarlet");
+  expect(trigger().classList.contains("is-ready")).toBe(true);
+  expect(trigger().title).toBe("Scarlet v1.5.0 is ready on Mac Studio");
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   const info = () => [...container.querySelectorAll(".computer-update-info")].map(row => [...row.children].map(el => el.textContent));
@@ -118,11 +120,13 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   expect(container.textContent).toContain("Restarting Scarlet…");
   expect(named("Update Mac Studio")).toBeNull();
+  expect(trigger().textContent).toBe("Updating…");
+  expect(trigger().title).toBe("Restarting Scarlet on Mac Studio…");
   expect(info()[1]).toEqual(["v1.4.0", "Restarting Scarlet…"]);
   listed = [{ ...studio, version: "1.5.0", ready: undefined }];
   await refresh();
   expect(info()[1]).toEqual(["v1.5.0", "No update ready"]);
-  expect(trigger().title).toBe("Scarlet updates");
+  expect(trigger()).toBeNull();
   expect(named("Update Mac Studio")).toBeNull();
   listed = [];
   await refresh();
@@ -135,12 +139,16 @@ it("keeps ready rows to the version and action, but shows a restart refusal", as
   status.mockResolvedValue({ ready: "abcdef12345", building: null, source: "local" });
   listed = [{ ...studio, release: false, appVersion: "1.4.0", version: "1234567", ready: "abcdef12345" }];
   await open();
+  expect(trigger().textContent).toBe("Update Scarlet (2)");
+  expect(trigger().title).toBe("Scarlet updates ready on this computer and Mac Studio");
   const info = [...container.querySelectorAll(".computer-update-info")];
   expect(info.map(row => row.querySelector(".sr-only[aria-live]")?.textContent)).toEqual(["Update ready", "Update ready"]);
   expect(container.textContent).not.toMatch(/abcdef1|1234567/);
   expect(group().textContent).toBe("Update all");
   await press(named("Update this computer"));
   expect(info[0]!.querySelector("[aria-live]:not(.sr-only)")?.textContent).toBe("Restart cancelled.");
+  expect(trigger().classList.contains("is-warn")).toBe(true);
+  expect(trigger().textContent).toBe("Update issue");
 });
 
 it("shows idle, offline and unknown versions and only offers live updates", async () => {
@@ -189,7 +197,7 @@ it("shows each check result without showing build codes or treating an available
 it("shows Update as soon as a check finds a version and enables it only after verification", async () => {
   listed = [{ ...studio, ready: undefined, check: "available" }];
   vi.spyOn(desktop, "checkForRelease").mockResolvedValue("1.5.0");
-  await open();
+  await open("dialog");
   await press(named("Check all computers for updates"));
   for (const name of ["Update this computer", "Update Mac Studio"]) {
     expect(named(name).disabled).toBe(true);
@@ -214,16 +222,21 @@ it("shows Update as soon as a check finds a version and enables it only after ve
 it("follows live preparation on a linked computer even without a manual check", async () => {
   listed = [{ ...studio, ready: undefined, preparingPercent: 0 }];
   await open();
+  expect(trigger().textContent).toBe("Updating 0%");
+  expect(trigger().title).toBe("Preparing Scarlet update on Mac Studio · 0%");
   expect(container.textContent).toContain("Preparing 0%");
   expect(named("Update Mac Studio").disabled).toBe(true);
   for (const preparingPercent of [42, 99]) {
     listed = [{ ...studio, ready: undefined, preparingPercent, check: "available" }];
     await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(trigger().textContent).toBe(`Updating ${preparingPercent}%`);
     expect(container.textContent).toContain(`Preparing ${preparingPercent}%`);
     expect(named("Update Mac Studio").disabled).toBe(true);
   }
   listed = [studio];
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(trigger().textContent).toBe("Update Scarlet");
+  expect(trigger().classList.contains("is-ready")).toBe(true);
   expect(container.textContent).not.toContain("Preparing");
   expect(named("Update Mac Studio").disabled).toBe(false);
   expect(checked).not.toHaveBeenCalled();
@@ -274,6 +287,8 @@ it("checks unsaved work first and restarts here only after all selected computer
   status.mockResolvedValue({ ready: "1.5.0", building: null });
   vi.mocked(desktop.restartForUpdate).mockResolvedValue();
   await open();
+  expect(trigger().textContent).toBe("Update Scarlet (3)");
+  expect(trigger().title).toBe("Scarlet updates ready on 3 computers");
   expect(group().textContent).toBe("Update all");
   expect(container.textContent).not.toContain("Scarlet will restart");
   const dirty = (event: Event) => event.preventDefault();

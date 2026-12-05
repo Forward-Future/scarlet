@@ -787,3 +787,19 @@ it("shows imported preferences immediately in General and refreshes them again a
   await press("Undo changes");
   expect(field.value).toBe("");
 });
+
+it("shows the Update pill and About green dot on other tabs, and hides the duplicate header pill on About", async () => {
+  const updateStatus = await import("../lib/updateStatus");
+  vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
+  await open();
+  const headerPill = () => el.querySelector<HTMLButtonElement>(".page-heading button.update-trigger");
+  expect(headerPill()?.textContent).toBe("Update Scarlet");
+  expect(headerPill()?.classList.contains("is-ready")).toBe(true);
+  const aboutLink = [...el.querySelectorAll(".settings-nav a")].find(a => a.textContent === "About")!;
+  expect(aboutLink.querySelector(".settings-nav-dot.is-ok")).not.toBeNull();
+  expect(aboutLink.getAttribute("title")).toBe("Scarlet v1.5.0 is ready to install");
+  await press("About");
+  expect(headerPill()).toBeNull();
+  expect(el.querySelector(".about-updates")?.textContent).toContain("→ v1.5.0");
+});

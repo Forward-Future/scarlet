@@ -4805,7 +4805,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
     await click(dialog.querySelector('button[aria-label="Close"]')!);
   }
   await openMenu();
-  expect(menuItem("Updates").title).toBe("Scarlet updates");
+  expect(menuItem("Updates").title).toBe("Check for Scarlet updates");
   await click(menuItem("Updates"));
   expect(container.querySelector('[role="menu"]')).toBeNull();
   const updates = container.querySelector("dialog[open]")!;
@@ -4820,43 +4820,52 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   useUiStore.getState().setProjectSettingsOpen(false);
 });
 
-const updateShortcut = () => container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Update Scarlet"]');
+const updateShortcut = () => container.querySelector<HTMLButtonElement>(".simple-tools button.update-trigger");
 
-it("opens updates from the navigation bar and ⋯ without restarting until explicitly asked", async () => {
+it("opens updates from the header pill and ⋯ without duplicating the dot on ⋯ or restarting", async () => {
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   const restart = vi.spyOn(desktop, "restartForUpdate").mockResolvedValue();
   await show();
   const shortcut = updateShortcut()!;
+  expect(shortcut.classList.contains("is-ready")).toBe(true);
   expect(shortcut.textContent).toBe("Update Scarlet");
-  expect(shortcut.querySelector("svg")).toBeNull();
+  expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
+  expect(shortcut.title).toBe("Scarlet v1.5.0 is ready to install");
+  expect(shortcut.querySelector("svg")).not.toBeNull();
   expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
+  // The header pill already flags the update, so ⋯ does not show a duplicate amber dot beside it.
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
   await click(shortcut);
   expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
   expect(restart).not.toHaveBeenCalled();
   await click(container.querySelector('dialog[open] button[aria-label="Close"]')!);
-  expect(moreTitle()).toContain("Scarlet update available");
-  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
   await openMenu();
-  const row = menuItem("Updates (1)");
+  const row = menuRow("Updates");
+  expect(row.textContent).toContain("v1.5.0");
   expect(row.title).toBe(shortcut.title);
-  expect(row.querySelector(".menu-dot")).not.toBeNull();
+  expect(row.querySelector(".menu-dot.is-ok")).not.toBeNull();
   await click(row);
   expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
   expect(restart).not.toHaveBeenCalled();
 });
 
-it("shows update progress in ⋯ without an attention dot while Scarlet downloads", async () => {
+it("shows update progress on the header pill and in ⋯ without an attention dot while Scarlet downloads", async () => {
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   await show();
-  expect(updateShortcut()).toBeNull();
-  expect(moreTitle()).toContain("Updating Scarlet · 42%");
+  const shortcut = updateShortcut()!;
+  expect(shortcut.classList.contains("is-busy")).toBe(true);
+  expect(shortcut.textContent).toBe("Updating 42%");
+  expect(shortcut.title).toBe("Downloading Scarlet v1.5.0 · 42%");
+  expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await openMenu();
-  expect(menuItem("Updates").title).toBe("Updating Scarlet · 42%");
-  await click(menuItem("Updates"));
+  const row = menuRow("Updates");
+  expect(row.textContent).toContain("Updating 42%");
+  expect(row.title).toBe("Downloading Scarlet v1.5.0 · 42%");
+  await click(row);
   expect(container.querySelector("dialog[open]")?.textContent).toContain("Preparing 42%");
   expect(container.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
 });
