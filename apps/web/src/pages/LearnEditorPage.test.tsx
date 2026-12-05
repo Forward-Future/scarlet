@@ -18,6 +18,7 @@ function mountLearn(initialPath: string) {
   document.body.append(el);
   const root = createRoot(el);
   const router = createMemoryRouter([
+    { path: "/settings", element: <div>Settings home</div> },
     { path: "/settings/learn", element: <div>Learn list</div> },
     { path: "/settings/learn/new", element: <LearnEditorPage /> },
     { path: "/settings/learn/:learnId", element: <LearnEditorPage /> },
@@ -39,6 +40,7 @@ describe("LearnEditorPage", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     useHostsStore.setState({ hosts: [buildDb().hosts.find(h => h.online)!] });
     useUiStore.setState({ agent: { agent: "gemini", model: "gemini-3-pro" } });
+    useUiStore.getState().setAlphaFeatures({ learnFromVideos: true });
     useLearnStore.setState({ sessions: [], status: "ready", error: null });
     useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
     useSkillsStore.setState({ skills: [], status: "ready", error: null });
@@ -143,6 +145,37 @@ describe("LearnEditorPage", () => {
       await act(async () => saveBtn.click());
       expect(saveSpy).toHaveBeenCalledWith(demo.id, { name: "studio-commentary" });
       expect(view.el.textContent).toContain("Saved @studio-commentary and /studio-commentary");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("redirects away from Learn routes when Learn from videos is off in Alpha features", async () => {
+    useUiStore.getState().setAlphaFeatures({ learnFromVideos: false });
+    const createSpy = vi.spyOn(api, "createLearnSession");
+    const view = mountLearn("/settings/learn/new");
+    try {
+      await view.render();
+      expect(view.router.state.location.pathname).toBe("/settings");
+      expect(view.el.textContent).toContain("Settings home");
+      expect(createSpy).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("waits for saved settings before opening a Learn URL on a fresh reload", async () => {
+    const db = buildDb();
+    useUiStore.setState(useUiStore.getInitialState());
+    vi.spyOn(api, "settings").mockResolvedValue({
+      settings: { ...db.settings, alphaFeatures: { ...db.settings.alphaFeatures, learnFromVideos: true } },
+      transcriptionAvailable: true,
+    });
+    const view = mountLearn("/settings/learn/new");
+    try {
+      await view.render();
+      expect(view.router.state.location.pathname).toBe("/settings/learn/new");
+      expect(view.el.textContent).toContain("Drop videos anywhere");
     } finally {
       await view.unmount();
     }

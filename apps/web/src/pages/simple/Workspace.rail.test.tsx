@@ -28,7 +28,7 @@ describe("the workspace and its column of edits", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const initialUi = useUiStore.getState();
-  const oldUi = { ...initialUi, alphaFeatures: { unifiedReview: false } };
+  const oldUi = { ...initialUi, alphaFeatures: { ...initialUi.alphaFeatures, unifiedReview: false } };
   const oldProject = useProjectStore.getState();
 
   beforeEach(() => {

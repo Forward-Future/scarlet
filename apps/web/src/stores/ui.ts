@@ -196,6 +196,7 @@ interface UiState {
 
   /** Workspace switches synced from ServerSettings. */
   alphaFeatures: AlphaFeatures;
+  alphaFeaturesLoaded: boolean;
   setAlphaFeatures(features: Partial<AlphaFeatures>): void;
 
   /** Context pinned to the next agent instruction (from transcript span, note popover, etc). */
@@ -322,10 +323,11 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   alphaFeatures: { ...DEFAULT_ALPHA_FEATURES },
+  alphaFeaturesLoaded: false,
   setAlphaFeatures: (features) => {
     // Each settings response describes one computer. Use defaults for any missing switches.
     const merged: AlphaFeatures = { ...DEFAULT_ALPHA_FEATURES, ...features };
-    set({ alphaFeatures: merged });
+    set({ alphaFeatures: merged, alphaFeaturesLoaded: true });
   },
 
   draftOwner: null,

@@ -172,13 +172,16 @@ it("loads cleanly and strips retired alpha feature switches saved by earlier bui
   const res = await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(res.status).toBe(200);
   const body = (await res.json()) as { settings: ServerSettings };
-  expect(body.settings.alphaFeatures).toEqual({ unifiedReview: true });
+  expect(body.settings.alphaFeatures).toEqual({ unifiedReview: true, learnFromVideos: false });
 });
 
-it("defaults to combined review and preserves an explicit opt-out across settings changes", async () => {
-  expect(app.ctx.settings().alphaFeatures.unifiedReview).toBe(true);
-  expect((await save({ alphaFeatures: { unifiedReview: false } })).status).toBe(200);
+it("defaults to combined review and Learn from videos off, preserving choices across settings changes", async () => {
+  expect(app.ctx.settings().alphaFeatures).toEqual({ unifiedReview: true, learnFromVideos: false });
+  expect((await save({ alphaFeatures: { unifiedReview: false, learnFromVideos: true } })).status).toBe(200);
   await save({ transcription: { language: "fr" } });
-  expect(app.ctx.settings().alphaFeatures.unifiedReview).toBe(false);
-  expect((await save({ alphaFeatures: { unifiedReview: true } })).settings.alphaFeatures.unifiedReview).toBe(true);
+  expect(app.ctx.settings().alphaFeatures).toEqual({ unifiedReview: false, learnFromVideos: true });
+  expect((await save({ alphaFeatures: { unifiedReview: true, learnFromVideos: false } })).settings.alphaFeatures).toEqual({
+    unifiedReview: true,
+    learnFromVideos: false,
+  });
 });

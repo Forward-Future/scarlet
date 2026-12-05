@@ -94,8 +94,10 @@ export function AppShell() {
     if (status !== "ready") return;
     let active = true;
     void computerApi().settings().then(({ settings }) => {
-      if (active && settings.alphaFeatures) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures);
-    }).catch(() => undefined);
+      if (active) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures ?? {});
+    }).catch(() => {
+      if (active) useUiStore.setState({ alphaFeaturesLoaded: true });
+    });
     return () => { active = false; };
   }, [status]);
 
