@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- The Update button appears as soon as Scarlet finds an update and turns on when it’s ready to install.
+
 - Check all asks each connected computer to look for updates and shows its version and result without the build code.
 
 - One Check button at the top right of Scarlet updates refreshes the status of all your computers.

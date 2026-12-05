@@ -163,12 +163,37 @@ it("shows each check result without showing build codes or treating an available
   await press(named("Check all computers for updates"));
   expect(container.textContent).toContain("Mac Studiov1.4.0Scarlet is up to date.");
   expect(container.textContent).toContain("Mac miniv1.3.0Couldn’t check for updates.");
-  expect(container.textContent).toContain("Desktopv1.2.0An update is available.");
+  expect(container.textContent).toContain("Desktopv1.2.0Update found. Not ready yet.");
   expect(container.textContent).toContain("Older MacVersion unavailableCheck on that computer.");
   expect(container.textContent).toContain("Another Macv1.3.0Update ready");
   expect(container.textContent).not.toMatch(/build|1234567|abc1234|abcdef1/i);
-  expect(named("Update Desktop")).toBeNull();
+  expect(named("Update Desktop").disabled).toBe(true);
   expect(named("Update Another Mac")).not.toBeNull();
+});
+
+it("shows Update as soon as a check finds a version and enables it only after verification", async () => {
+  listed = [{ ...studio, ready: undefined, check: "available" }];
+  vi.spyOn(desktop, "checkForRelease").mockResolvedValue("1.5.0");
+  await open();
+  await press(named("Check all computers for updates"));
+  for (const name of ["Update this computer", "Update Mac Studio"]) {
+    expect(named(name).disabled).toBe(true);
+    await press(named(name));
+  }
+  expect(group()).toBeNull();
+  expect(requests).toEqual([]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+  listed = [studio];
+  status.mockResolvedValue({ ready: "1.5.0", building: null, source: "release" });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(named("Update this computer").disabled).toBe(false);
+  expect(named("Update Mac Studio").disabled).toBe(false);
+  expect(group().textContent).toBe("Update all");
+  expect(checked).toHaveBeenCalledTimes(1);
+  expect(requests).toEqual([]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+  await press(named("Update Mac Studio"));
+  expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
 });
 
 it("lets About update just this computer or one linked computer, leaving the others alone", async () => {
@@ -191,7 +216,7 @@ it("keeps a newer local download visible and updates all ready linked computers 
   await open();
   expect(container.textContent).toContain("Preparing update · 42%");
   expect(named("Check all computers for updates").disabled).toBe(false);
-  expect(named("Update this computer")).toBeNull();
+  expect(named("Update this computer").disabled).toBe(true);
   expect(group().textContent).toBe("Update all");
   await press(group());
   expect(requests).toEqual([{ ids: [studio.id, mini.id], offers: [offer(studio), offer(mini)] }]);

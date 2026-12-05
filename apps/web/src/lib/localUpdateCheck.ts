@@ -29,8 +29,9 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
         return;
       }
       const latest = await desktop.latestUpdateRevision();
-      setAnswer({ found: latest, text: latest === __SCARLET_REVISION__ ? "Scarlet is up to date."
-        : __SCARLET_REVISION__ ? "An update is available." : "Couldn’t identify the installed version." });
+      if (!__SCARLET_REVISION__) setAnswer({ text: "Couldn’t identify the installed version." });
+      else if (latest === __SCARLET_REVISION__) setAnswer({ text: "Scarlet is up to date." });
+      else setAnswer({ found: latest, text: "An update is available." });
       refreshUpdateStatus();
     } catch (error) {
       setAnswer({ text: error instanceof Error ? error.message : String(error) });
@@ -53,5 +54,6 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
     if (published) void desktop.openUrl(published.url).catch(() => setAnswer({ text: "Couldn’t open the download page. Try again." }));
   }
 
-  return { checking, check, message: message(), published, download };
+  const waiting = !!answer?.found && !ready && !!updateSource();
+  return { checking, check, waiting, message: message(), published, download };
 }

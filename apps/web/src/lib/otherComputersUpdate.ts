@@ -2,15 +2,19 @@ import { useSyncExternalStore } from "react";
 import type { ComputerUpdate } from "@scarlet/shared";
 import { deviceCall, devicesAvailable } from "./linkedDevices";
 
-/** How often the editor's other computers are asked what they have ready, and how often while one restarts. */
+/** Read status more often during checks, preparation and restarts. */
 const POLL_MS = 60_000;
 const CHECKING_POLL_MS = 2_000;
-const RESTARTING_POLL_MS = 4_000;
+const ACTIVE_POLL_MS = 4_000;
 
 type ReadyComputer = ComputerUpdate & { ready: string };
 
 export function canUpdate(computer: ComputerUpdate): computer is ReadyComputer {
   return !!computer.ready && !computer.restarting && !computer.blocked && !computer.unavailable;
+}
+
+export function waitingForUpdate(computer: ComputerUpdate) {
+  return computer.check === "available" && !computer.ready && !computer.unavailable && !computer.blocked && !computer.error;
 }
 
 let state = { requestingCheck: false, computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
@@ -27,8 +31,8 @@ function schedule() {
   clearTimeout(timer);
   if (!listeners.size) return;
   const checking = state.computers.some(computer => computer.check === "checking");
-  timer = setTimeout(poll, checking ? CHECKING_POLL_MS
-    : state.computers.some(computer => computer.restarting) ? RESTARTING_POLL_MS : POLL_MS);
+  const active = state.computers.some(c => c.restarting || waitingForUpdate(c));
+  timer = setTimeout(poll, checking ? CHECKING_POLL_MS : active ? ACTIVE_POLL_MS : POLL_MS);
 }
 
 // Opening the panel only reads status. Only a deliberate Check asks each app to contact its updater.

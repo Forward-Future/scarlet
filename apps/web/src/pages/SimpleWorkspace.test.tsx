@@ -4820,7 +4820,7 @@ it("shows update progress in ⋯ without an attention dot while Scarlet download
   await openMenu();
   await click(menuItem("Updates"));
   expect(container.querySelector("dialog[open]")?.textContent).toContain("Preparing update · 42%");
-  expect(container.querySelector('button[aria-label="Update this computer"]')).toBeNull();
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
 });
 
 /** The Transcript from the menu, once its pane and the words have loaded. */
