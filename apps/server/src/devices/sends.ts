@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FileSend, FileSendItem, FileSendPhase } from "@scarlet/shared";
 import { engineIsAlive } from "../context.js";
-import { badRequest, HttpError, notFound } from "../errors.js";
+import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import type { Announced } from "./arrivals.js";
 import { DeviceId, readReply } from "./transport.js";
 import { Id } from "./files.js";
@@ -29,6 +29,9 @@ async function regularFile(file: string) {
   } finally { await handle.close(); }
 }
 
+/** Still being written, as a recording or a copy that hasn't finished is: sending it again now would fail the same way. */
+const fileChanged = () => conflict("file_changed", "The file changed while it was being sent. Try again once it has finished saving.");
+
 /** A file on this computer as the upload another computer's engine takes, read only as fast as it is sent. */
 export async function fileUpload(file: string, { name = basename(file), signal, onChunk, onDone }: {
   name?: string; signal?: AbortSignal; onChunk?(bytes: number, size: number): void | Promise<void>; onDone?(): void;
@@ -42,11 +45,13 @@ export async function fileUpload(file: string, { name = basename(file), signal, 
     let read = 0;
     for await (const chunk of createReadStream(file, { signal })) {
       read += chunk.length;
+      // More than promised would spill past the upload into what the other computer reads next.
+      if (read > size) throw fileChanged();
       await onChunk?.(chunk.length, size);
       yield chunk;
     }
     // Fewer bytes than promised would leave the other computer waiting for the rest.
-    if (read !== size) throw new Error("The file changed while it was being sent.");
+    if (read !== size) throw fileChanged();
     yield end;
     onDone?.();
   })())) as ReadableStream<Uint8Array>;
@@ -285,6 +290,8 @@ export class FileSends {
         : await fileUpload(item.source, {
           signal,
           onChunk: async (bytes, size) => {
+            // Measured again for each try, so the progress is of the file as it is now.
+            item.size = size;
             // Nothing more is read while paused: the other computer holds what it has and waits for the rest.
             await this.resumed(job, signal);
             const now = Date.now();

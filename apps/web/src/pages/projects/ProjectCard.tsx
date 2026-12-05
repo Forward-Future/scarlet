@@ -15,6 +15,7 @@ import { SendProgress } from "../../components/media/SendProgress";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { ReconnectButton } from "../../components/shell/ReconnectButton";
+import { trashChanged } from "../../components/shell/TrashButton";
 import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
 import { ConfirmDialog, Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
 
@@ -171,7 +172,10 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
     {dialog === "trash" && <ConfirmDialog open onClose={() => setDialog(null)} danger
       title={`Move “${project.name}” to Trash?`} confirmLabel="Move to Trash"
       body="You can restore it from Trash for 30 days."
-      onConfirm={async () => { if(project.device) { await clientForDevice(project.device.id).deleteProject(project.id); refresh?.(); } else await remove(project.id); }} />}
+      onConfirm={async () => {
+        if (project.device) { await clientForDevice(project.device.id).deleteProject(project.id); refresh?.(); } else await remove(project.id);
+        trashChanged();
+      }} />}
   </>;
 }
 

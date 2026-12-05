@@ -92,3 +92,18 @@ it("reads several sends to one project as one", async () => {
   expect(changeFileSend).toHaveBeenCalledWith("PUT", "s1", { paused: true });
   expect(changeFileSend).toHaveBeenCalledWith("PUT", "s2", { paused: true });
 });
+
+it("retries and dismisses only the send that failed, leaving the others going or paused", async () => {
+  const failed: FileSend = { ...send, state: "failed", phase: undefined, rate: undefined, error: "b.mp4: No space left" };
+  const going: FileSend = { ...send, id: "s2", name: "d.mp4", file: 1, files: 1, sent: 0, total: 2 * GB,
+    items: [{ name: "d.mp4", size: 2 * GB, sent: GB, state: "sending" }] };
+  const paused: FileSend = { ...going, id: "s3", name: "e.mp4", state: "paused", phase: undefined, rate: undefined,
+    items: [{ name: "e.mp4", size: 2 * GB, sent: 0, state: "paused" }] };
+  await show([going, failed, paused]);
+  expect(el.querySelector("h1")!.textContent).toBe("Some files weren’t sent");
+  await press("Retry");
+  expect(changeFileSend.mock.calls).toEqual([["PUT", "s1", { paused: false }]]);
+  changeFileSend.mockClear();
+  await press("Dismiss");
+  expect(changeFileSend.mock.calls).toEqual([["DELETE", "s1", undefined]]);
+});

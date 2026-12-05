@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -1135,6 +1135,81 @@ it("updates the editor's other computers from this one: lists what each has read
   } finally { transport.mockRestore(); }
 }, 60000);
 
+it("lets a failed restart go once that computer has moved on from the update it was about", async () => {
+  const { studio, laptop } = await paired();
+  const identity = { id: studio.links.id, name: "Mac Studio", kind: "mac-studio" };
+  const saved = () => (laptop.ctx.db.prepare("SELECT update_request FROM device_peers WHERE id=?").get(studio.links.id) as { update_request: string | null }).update_request;
+  const dirty = "Save your changes on that computer before restarting.";
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true });
+  expect((await laptop.links.updates.restart([studio.links.id])).failures).toEqual([]);
+  expect(studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true })).toMatchObject({ restart: "1.5.0" });
+  // It didn't happen there, and says why here.
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true, error: dirty });
+  expect(await laptop.links.updates.others()).toEqual([{ ...identity, version: "1.4.0", ready: "1.5.0", release: true, error: dirty }]);
+  // While a newer update is prepared there, the failure still says what happened.
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true, error: dirty,
+    building: { revision: "1.6.0", done: 0.5, step: 0, stepStarted: 0, stepSeconds: 0 } });
+  expect(await laptop.links.updates.others()).toMatchObject([{ preparingPercent: 50, error: dirty }]);
+  // The editor updated it there directly: the old offer and its failure are gone for good.
+  studio.links.updates.report({ version: "1.6.0", release: true });
+  expect(await laptop.links.updates.others()).toEqual([{ ...identity, version: "1.6.0", release: true }]);
+  expect(saved()).toBeNull();
+  expect(await new AppUpdates(laptop.links).others()).toEqual([{ ...identity, version: "1.6.0", release: true }]);
+
+  // A restart refused because the offer changed there in the meantime: the newer offer stands, without the old failure.
+  studio.links.updates.report({ version: "1.6.0", ready: "1.7.0", release: true });
+  const stale = { id: studio.links.id, ready: "1.6.5", release: true };
+  const refused = await laptop.links.updates.restart([stale.id], [stale]);
+  expect(refused.failures).toEqual([{ id: stale.id, name: "Mac Studio", error: "Couldn’t confirm the selected update on that computer." }]);
+  expect(refused.computers).toEqual([{ ...identity, version: "1.6.0", ready: "1.7.0", release: true }]);
+  expect(saved()).toBeNull();
+
+  // One that didn't answer keeps its failure while it still offers the same update, and loses it once it moves on.
+  const request = laptop.links.request.bind(laptop.links);
+  const transport = vi.spyOn(laptop.links, "request").mockImplementation(async (id, path, ...rest) => {
+    if (path === "/app-update/restart") throw new Error("Connection lost.");
+    return request(id, path, ...rest);
+  });
+  try {
+    expect((await laptop.links.updates.restart([studio.links.id])).failures).toEqual([{ id: studio.links.id, name: "Mac Studio", error: "Connection lost." }]);
+  } finally { transport.mockRestore(); }
+  expect(await laptop.links.updates.others()).toEqual([{ ...identity, version: "1.6.0", ready: "1.7.0", release: true, error: "Connection lost." }]);
+  studio.links.updates.report({ version: "1.6.0", ready: "1.8.0", release: true });
+  expect(await laptop.links.updates.others()).toEqual([{ ...identity, version: "1.6.0", ready: "1.8.0", release: true }]);
+  expect(saved()).toBeNull();
+}, 60000);
+
+it("delivers a restart the editor asked for even when a newer update starts preparing there first", async () => {
+  const { studio, laptop } = await paired();
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true });
+  expect(await laptop.links.updates.restart([studio.links.id])).toMatchObject({ failures: [], computers: [{ restarting: true }] });
+  const building = { revision: "1.6.0", done: 0.1, step: 0, stepStarted: 0, stepSeconds: 0 };
+  expect(studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true, building }))
+    .toEqual({ restart: "1.5.0", expiresAt: expect.any(Number) });
+  expect(studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true, building })).toEqual({ restart: null });
+  // Still under way here, and it settles once that computer opens on what was asked.
+  expect(await laptop.links.updates.others()).toMatchObject([{ restarting: true, ready: "1.5.0" }]);
+  studio.links.updates.report({ version: "1.5.0", release: true, building });
+  expect(await laptop.links.updates.others()).toMatchObject([{ version: "1.5.0", preparingPercent: 10 }]);
+  expect((await laptop.links.updates.others())[0]?.restarting).toBeUndefined();
+}, 60000);
+
+it("forgets the last failed restart once another is asked, also while a manual check is under way", async () => {
+  const { studio, laptop } = await paired();
+  const failed = "Save your changes on that computer before restarting.";
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true, error: failed });
+  expect(studio.links.updates.askCheck()).toMatchObject({ check: "checking", error: failed });
+  studio.links.updates.ask("1.5.0");
+  expect(studio.links.updates.current()).toMatchObject({ check: "checking" });
+  expect(studio.links.updates.current()?.error).toBeUndefined();
+  // Asked from the other computer, it reads as restarting there rather than the old failure.
+  studio.links.updates.report({ version: "1.4.0", ready: "1.5.0", release: true, error: failed });
+  studio.links.updates.askCheck();
+  const asked = await laptop.links.updates.restart([studio.links.id]);
+  expect(asked.failures).toEqual([]);
+  expect(asked.computers).toMatchObject([{ id: studio.links.id, ready: "1.5.0", restarting: true }]);
+}, 60000);
+
 it("sends files to a project on another computer with progress, and pauses, resumes, cancels and survives a restart", async () => {
   const { studio, laptop, account } = await paired();
   const call = async (method: string, path = "", body?: unknown) => {
@@ -1223,6 +1298,46 @@ it("sends files to a project on another computer with progress, and pauses, resu
       { name: "b.png", sent: 0, state: "queued" },
     ],
   }), { timeout: 5000 });
+}, 60_000);
+
+it("stops sending a file that changes on its way and says why, then sends it again on Retry", async () => {
+  const { studio, laptop } = await paired();
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends" + path, { method, headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+    return (await res.json() as { sends: FileSend[] }).sends;
+  };
+  const { project } = await studio.client.createProject({ name: "Recording" });
+  const file = join(laptop.root, "a.png");
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await writeFile(file, Buffer.concat([picture, Buffer.alloc(40e6)]));
+  const [send] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [file] });
+  await call("PUT", "/" + send!.id, { paused: true });
+  // Still being written while it goes: it grows before the rest has left.
+  await appendFile(file, Buffer.alloc(1e6, 1));
+  await call("PUT", "/" + send!.id, { paused: false });
+  const failed = { state: "failed", items: [{ name: "a.png", state: "failed", error: expect.stringMatching(/changed while it was being sent/) }] };
+  await vi.waitFor(async () => expect((await call("GET"))[0]).toMatchObject(failed), { timeout: 20_000 });
+  // It isn't sent again and again in the background.
+  await new Promise(r => setTimeout(r, 6000));
+  const after = (await call("GET"))[0]!;
+  expect(after).toMatchObject(failed);
+  expect(after.retries).toBeUndefined();
+  expect(await studio.client.media(project.id)).toMatchObject({ media: [] });
+  // Once it's finished saving, Retry sends it whole.
+  await call("PUT", "/" + send!.id, { paused: false });
+  await vi.waitFor(async () => expect(await call("GET")).toEqual([]), { timeout: 20_000 });
+  expect((await studio.client.media(project.id)).media.map(m => m.name)).toEqual(["a.png"]);
+
+  // One cut short on its way says so too, rather than waiting on the other computer for bytes that never come.
+  const short = join(laptop.root, "b.png");
+  await writeFile(short, Buffer.concat([picture, Buffer.alloc(40e6)]));
+  const [again] = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [short] });
+  await call("PUT", "/" + again!.id, { paused: true });
+  await truncate(short, 20e6);
+  await call("PUT", "/" + again!.id, { paused: false });
+  await vi.waitFor(async () => expect((await call("GET"))[0]).toMatchObject({ ...failed, items: [{ ...failed.items[0], name: "b.png" }] }), { timeout: 20_000 });
+  expect((await call("GET"))[0]?.retries).toBeUndefined();
 }, 60_000);
 
 it("holds a request until the files chosen before it have arrived from the other computer, and counts them as part of it", async () => {
