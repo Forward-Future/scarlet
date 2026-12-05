@@ -1,0 +1,181 @@
+/* A new project on another computer while its footage is still on its way there. */
+.sending-project {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #0b0b0b;
+  color: var(--color-fg);
+}
+
+.sending-project-head {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 54px;
+  padding: 0 14px 0 18px;
+  border-bottom: 1px solid var(--color-seam);
+}
+
+:root[data-title-bar="overlay"]:not([data-fullscreen]) .sending-project-head {
+  padding-left: 100px;
+}
+
+.sending-project-back {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--color-muted);
+}
+.sending-project-back:hover,
+.sending-project-back:focus-visible { color: var(--color-fg); background: var(--color-raised); }
+
+.sending-project-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 60%;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.sending-project-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.sending-project-computer { display: inline-flex; align-items: center; gap: 6px; color: var(--color-dim); }
+.sending-project-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-ok); }
+
+.sending-project-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  padding: 32px 24px;
+}
+
+.sending-project-panel {
+  width: 100%;
+  max-width: 720px;
+  margin: auto;
+}
+
+.sending-project-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.sending-project-top h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sending-project-actions { display: flex; gap: 4px; flex: none; }
+
+.sending-project-bar { margin-top: 12px; height: 4px; }
+.sending-project-bar::-webkit-progress-value { background: var(--color-fg); }
+
+.sending-project-status {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.sending-project-grid {
+  --columns: 3;
+  list-style: none;
+  margin: 24px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  gap: 16px;
+}
+.sending-project-grid.is-single { max-width: 420px; margin-inline: auto; }
+
+@media (max-width: 640px) {
+  .sending-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.sending-card { min-width: 0; display: flex; flex-direction: column; }
+
+.sending-poster {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #151515;
+  border: 1px solid var(--color-seam);
+}
+.sending-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.sending-poster-glyph {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--color-dim);
+}
+.sending-poster.is-queued .sending-poster-glyph,
+.sending-poster.is-paused .sending-poster-glyph { opacity: .5; }
+
+/* How much of the file is there: the poster lightens from the left as it arrives. */
+.sending-poster-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--share) * 100%);
+  background: rgba(255, 255, 255, .06);
+  border-right: 1px solid rgba(255, 255, 255, .18);
+  transition: width .6s ease;
+}
+
+.sending-poster-chip {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .65);
+  color: var(--color-fg);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+.sending-poster-chip.is-state { left: 6px; bottom: 6px; }
+.sending-poster-chip.is-length { right: 6px; bottom: 6px; }
+.sending-poster-chip.is-ready { right: 6px; top: 6px; border-radius: 999px; padding: 1px 8px; }
+.sending-poster.is-failed .sending-poster-chip.is-state,
+.sending-poster.is-waiting .sending-poster-chip.is-state { color: var(--color-warn); }
+.sending-poster-spin { width: 10px; height: 10px; }
+
+.sending-card-name {
+  margin-top: 8px;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sending-card-meta {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--color-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sending-project-note {
+  margin: 28px 0 0;
+  font-size: 12px;
+  color: var(--color-dim);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sending-poster-fill { transition: none; }
+}

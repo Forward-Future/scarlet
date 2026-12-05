@@ -1,0 +1,94 @@
+// @vitest-environment happy-dom
+import type { FileSend } from "@scarlet/shared";
+import type { MediaAsset } from "@scarlet/timeline";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../lib/linkedDevices", () => ({ changeFileSend, cachedComputer: () => ({ name: "Mac Studio" }) }));
+vi.mock("../../lib/client", () => ({
+  api: { frameUrl: (id: string) => `frame:${id}` },
+  errorMessage: (e: unknown) => String(e),
+}));
+const { SendingProjectView } = await import("./SendingProjectView");
+
+const GB = 1024 ** 3;
+const send: FileSend = {
+  id: "s1", projectId: "p1", destination: "d1", state: "sending", phase: "sending", name: "b.mp4", file: 2, files: 3,
+  sent: 4 * GB, total: 8 * GB, rate: GB / 60, route: "local",
+  items: [
+    { name: "a.mov", size: 3 * GB, sent: 3 * GB, state: "done" },
+    { name: "b.mp4", size: 4 * GB, sent: GB, state: "sending" },
+    { name: "c.wav", size: GB, sent: 0, state: "queued" },
+  ],
+};
+const arrived = { id: "m1", name: "a.mov", kind: "video", path: "a.mov", duration: 125 } as MediaAsset;
+
+let el: HTMLDivElement, root: Root;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+});
+afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.unstubAllGlobals(); changeFileSend.mockClear(); });
+const show = (sends: FileSend[], media: MediaAsset[] = [arrived]) => act(async () => root.render(
+  <MemoryRouter><SendingProjectView projectName="ai news 2" computer="Mac Studio" sends={sends} media={media} /></MemoryRouter>,
+));
+const press = (label: string) => act(async () => [...el.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+const cards = () => [...el.querySelectorAll(".sending-card")];
+
+it("fills the window with each file on its way, its overall progress, and Pause and Cancel", async () => {
+  await show([send]);
+  expect(el.querySelector(".sending-project-name")!.textContent).toBe("ai news 2");
+  expect(el.querySelector(".sending-project-computer")!.textContent).toBe("Mac Studio");
+  expect(el.querySelector("h1")!.textContent).toBe("Sending to Mac Studio");
+  expect(el.querySelector('[role="status"]')!.textContent).toBe("50% · 4.00 GB of 8.00 GB · 17.1 MB/s · About 4 min left · Local network");
+  expect(el.querySelector("progress")!.value).toBe(0.5);
+
+  expect(cards().map(c => c.querySelector(".sending-card-name")!.textContent)).toEqual(["a.mov", "b.mp4", "c.wav"]);
+  // The file that arrived shows its own picture and length, ready.
+  const [first, second, third] = cards();
+  expect(first!.querySelector("img")!.getAttribute("src")).toBe("frame:m1");
+  expect(first!.querySelector(".is-ready")!.textContent).toContain("Ready");
+  expect(first!.querySelector(".is-length")!.textContent).toBe("2:05");
+  // The one on its way fills as it goes; the next waits.
+  expect(second!.querySelector(".is-state")!.textContent).toBe("25%");
+  expect(second!.querySelector<HTMLElement>(".sending-poster-fill")!.style.getPropertyValue("--share")).toBe("0.25");
+  expect(second!.querySelector(".sending-card-meta")!.textContent).toBe("25% · 1.00 GB of 4.00 GB");
+  expect(third!.querySelector(".is-state")!.textContent).toBe("Queued");
+  expect(third!.querySelector("img")).toBeNull();
+
+  await press("Pause");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: true });
+  await press("Cancel");
+  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "s1", undefined);
+});
+
+it("offers Resume while paused, and Retry and Dismiss once sending failed", async () => {
+  await show([{ ...send, state: "paused", phase: undefined, rate: undefined }]);
+  expect(el.querySelector('[role="status"]')!.textContent).toBe("Paused · 50% · 4.00 GB of 8.00 GB");
+  await press("Resume");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false });
+
+  await show([{ ...send, state: "failed", phase: undefined, rate: undefined, error: "b.mp4: No space left" }]);
+  expect(el.querySelector("h1")!.textContent).toBe("Some files weren’t sent");
+  expect(el.querySelector('[role="alert"]')!.textContent).toBe("b.mp4: No space left");
+  await press("Retry");
+  expect(changeFileSend).toHaveBeenLastCalledWith("PUT", "s1", { paused: false });
+  await press("Dismiss");
+  expect(changeFileSend).toHaveBeenLastCalledWith("DELETE", "s1", undefined);
+});
+
+it("reads several sends to one project as one", async () => {
+  const other: FileSend = { ...send, id: "s2", name: "d.mp4", file: 1, files: 1, sent: 0, total: 2 * GB, rate: undefined, state: "sending",
+    items: [{ name: "d.mp4", size: 2 * GB, sent: 0, state: "queued" }] };
+  await show([send, other]);
+  expect(cards()).toHaveLength(4);
+  expect(el.querySelector('[role="status"]')!.textContent).toBe("40% · 4.00 GB of 10.00 GB · 17.1 MB/s · About 6 min left · Local network");
+  await press("Pause");
+  expect(changeFileSend).toHaveBeenCalledWith("PUT", "s1", { paused: true });
+  expect(changeFileSend).toHaveBeenCalledWith("PUT", "s2", { paused: true });
+});

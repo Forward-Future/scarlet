@@ -1,0 +1,138 @@
+import { useState, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
+import type { FileSend, FileSendItem } from "@scarlet/shared";
+import type { MediaAsset } from "@scarlet/timeline";
+import { clock } from "@scarlet/timeline";
+import { api, errorMessage } from "../../lib/client";
+import { changeFileSend } from "../../lib/linkedDevices";
+import { itemMeta, sendStatus } from "../media/SendProgress";
+import { Icon, InlineError, Spinner, type IconName } from "../ui/primitives";
+import "./sending-project.css";
+
+const AUDIO = /\.(wav|mp3|m4a|aac|flac|aif|aiff|ogg|opus)$/i;
+const IMAGE = /\.(png|jpe?g|gif|webp|heic|tiff?|bmp|svg)$/i;
+
+function glyphFor(name: string): IconName {
+  if (AUDIO.test(name)) return "audio";
+  if (IMAGE.test(name)) return "image";
+  return "film";
+}
+
+/** Several sends to one project read as one: their bytes, speed and files together. */
+function combine(sends: FileSend[]): FileSend {
+  if (sends.length === 1) return sends[0]!;
+  const lead = sends.find(s => s.state === "failed") ?? sends.find(s => s.state === "sending") ?? sends[0]!;
+  const items = sends.flatMap(s => s.items ?? [{ name: s.name, size: s.total, sent: s.sent, state: s.state === "failed" ? "failed" : s.state === "paused" ? "paused" : "sending" } satisfies FileSendItem]);
+  const rate = sends.reduce((sum, s) => sum + (s.rate ?? 0), 0);
+  return {
+    ...lead,
+    sent: sends.reduce((sum, s) => sum + s.sent, 0),
+    total: sends.reduce((sum, s) => sum + s.total, 0),
+    rate: rate || undefined,
+    files: items.length,
+    items,
+  };
+}
+
+function itemsOf(send: FileSend): FileSendItem[] {
+  if (send.items?.length) return send.items;
+  const state = send.state === "failed" ? "failed" : send.state === "paused" ? "paused" : send.state === "waiting" ? "waiting" : "sending";
+  return [{ name: send.name, size: send.total, sent: send.sent, state }];
+}
+
+function Poster({ item, media }: { item: FileSendItem; media?: MediaAsset }) {
+  const [failed, setFailed] = useState(false);
+  const arrived = item.state === "done";
+  const picture = arrived && media && media.kind !== "audio" && !failed;
+  const share = item.size > 0 ? Math.min(item.sent / item.size, 1) : 0;
+  const busy = item.state === "finishing" || item.state === "downloading";
+  const tag = item.state === "sending" ? `${Math.floor(share * 100)}%`
+    : item.state === "queued" ? "Queued"
+      : item.state === "paused" ? "Paused"
+        : item.state === "waiting" ? "Waiting"
+          : item.state === "failed" ? "Failed"
+            : busy ? "Saving…" : "";
+  return (
+    <div className={`sending-poster is-${item.state}`}>
+      {picture
+        ? <img src={api.frameUrl(media.id, media.duration ? Math.min(1, media.duration / 2) : 0, 640)} alt="" draggable={false} onError={() => setFailed(true)} />
+        : <span className="sending-poster-glyph" aria-hidden="true"><Icon name={glyphFor(item.name)} size={22} /></span>}
+      {item.state === "sending" && <span className="sending-poster-fill" style={{ "--share": share } as CSSProperties} aria-hidden="true" />}
+      {arrived && <span className="sending-poster-chip is-ready"><Icon name="check" size={10} /> Ready</span>}
+      {tag && <span className="sending-poster-chip is-state">{busy && <Spinner className="sending-poster-spin" />}{tag}</span>}
+      {arrived && media?.duration ? <span className="sending-poster-chip is-length">{clock(media.duration)}</span> : null}
+    </div>
+  );
+}
+
+/**
+ * A new project on another computer whose footage is still on its way there from this one. Nothing in it can be edited
+ * yet, so the whole window is the sending: each file as a poster that fills as it goes, with Pause and Cancel. The
+ * project opens as usual once the last file is in.
+ */
+export function SendingProjectView({ projectName, computer, sends, media }: {
+  projectName: string;
+  computer: string;
+  sends: FileSend[];
+  media: MediaAsset[];
+}) {
+  const [error, setError] = useState("");
+  const send = combine(sends);
+  const { state } = send;
+  const { statusParts, route, barValue, phase } = sendStatus(send, computer);
+  const items = itemsOf(send);
+  const change = (method: "PUT" | "DELETE", body?: unknown) => {
+    setError("");
+    void Promise.all(sends.map(s => changeFileSend(method, s.id, body))).catch(e => setError(errorMessage(e)));
+  };
+  const heading = state === "failed"
+    ? (items.length === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
+    : `Sending to ${computer}`;
+  const columns = Math.min(items.length, 3);
+
+  return (
+    <div className="sending-project">
+      <header className="sending-project-head" data-tauri-drag-region="deep">
+        <Link to="/" className="sending-project-back" aria-label="Back to projects" title="Back to projects">
+          <span className="rotate-180 inline-flex"><Icon name="arrow" size={14} /></span>
+        </Link>
+        <div className="sending-project-title" data-tauri-drag-region>
+          <span className="sending-project-name">{projectName}</span>
+          <span className="sending-project-computer"><span className="sending-project-dot" aria-hidden="true" />{computer}</span>
+        </div>
+      </header>
+      <main className="sending-project-body">
+        <section className="sending-project-panel" aria-label="Sending footage">
+          <div className="sending-project-top">
+            <h1>{heading}</h1>
+            <div className="sending-project-actions">
+              {state === "failed"
+                ? <button type="button" className="btn-quiet" onClick={() => change("PUT", { paused: false })}>Retry</button>
+                : <button type="button" className="btn-quiet" onClick={() => change("PUT", { paused: state !== "paused" })}>{state === "paused" ? "Resume" : "Pause"}</button>}
+              <button type="button" className="btn-quiet" onClick={() => change("DELETE")}>{state === "failed" ? "Dismiss" : "Cancel"}</button>
+            </div>
+          </div>
+          <progress className="activity-progress sending-project-bar" aria-label={`Sending files to ${computer}`} value={barValue} max={1} />
+          <p role="status" className="sending-project-status tnum">
+            {statusParts.join(" · ")}
+            {route && <>
+              {statusParts.length > 0 && " · "}
+              <span className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>
+            </>}
+          </p>
+          <InlineError>{error || send.error}</InlineError>
+          <ul className={`sending-project-grid${columns === 1 ? " is-single" : ""}`} style={{ "--columns": columns } as CSSProperties}>
+            {items.map((item, i) => (
+              <li key={`${i}-${item.name}`} className="sending-card">
+                <Poster item={item} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
+                <span className="sending-card-name" title={item.name}>{item.name}</span>
+                <span className="sending-card-meta tnum" title={item.error}>{itemMeta(item, phase, computer)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="sending-project-note">The project opens here once everything has arrived. You can close this window: sending carries on.</p>
+        </section>
+      </main>
+    </div>
+  );
+}

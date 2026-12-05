@@ -22,7 +22,7 @@ function routeInfo(route?: FileSendRoute, relay?: string) {
   return null;
 }
 
-function effectivePhase(send: FileSend): FileSendPhase | undefined {
+export function effectivePhase(send: FileSend): FileSendPhase | undefined {
   if (send.state !== "sending") return undefined;
   if (send.phase) return send.phase;
   if (!send.total) return "downloading";
@@ -30,7 +30,7 @@ function effectivePhase(send: FileSend): FileSendPhase | undefined {
   return "sending";
 }
 
-function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, computer: string): string {
+export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, computer: string): string {
   switch (item.state) {
     case "done":
       return item.size ? `Added · ${fmtBytes(item.size)}` : "Added";
@@ -71,18 +71,10 @@ function itemGlyph(item: FileSendItem, phase: FileSendPhase | undefined) {
   return <span className="file-send-glyph is-queued" aria-hidden="true" />;
 }
 
-/** Files on their way to a project on another computer: how far they are, with Pause and Cancel. */
-export function SendProgress({ send, detailed = false }: { send: FileSend; detailed?: boolean }) {
-  const [error, setError] = useState("");
-  const [expanded, setExpanded] = useState(false);
+/** The line under a send's bar, what the connection is, and how full the bar is (undefined while it can't say). */
+export function sendStatus(send: FileSend, computer: string) {
   const { state, sent, total, rate } = send;
-  const computer = cachedComputer(send.destination).name;
   const phase = effectivePhase(send);
-  const change = (method: "PUT" | "DELETE", body?: unknown) => {
-    setError("");
-    void changeFileSend(method, send.id, body).catch(e => setError(errorMessage(e)));
-  };
-
   const amount = total ? `${pct(Math.min(sent / total, 0.99))} · ${fmtBytes(sent)} of ${fmtBytes(total)}` : "";
   const speed = state === "sending" && phase === "sending" && rate ? fmtRate(rate) : "";
   const eta = speed && rate && total > sent ? remainingTimeLabel((total - sent) / rate) : "";
@@ -118,6 +110,21 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
   );
   const barValue = indeterminate ? undefined : (total ? Math.min(sent / total, 1) : 0);
 
+  return { statusParts, route, barValue, phase };
+}
+
+/** Files on their way to a project on another computer: how far they are, with Pause and Cancel. */
+export function SendProgress({ send, detailed = false }: { send: FileSend; detailed?: boolean }) {
+  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const { state } = send;
+  const computer = cachedComputer(send.destination).name;
+  const change = (method: "PUT" | "DELETE", body?: unknown) => {
+    setError("");
+    void changeFileSend(method, send.id, body).catch(e => setError(errorMessage(e)));
+  };
+
+  const { statusParts, route, barValue, phase } = sendStatus(send, computer);
   const heading = state === "failed"
     ? (send.files === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
     : detailed
