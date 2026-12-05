@@ -8,7 +8,7 @@ import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@
 import { effectKind, escapeFilterPath } from "./effects.js";
 import { fnum } from "./exec.js";
 import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
-import { hasIndexedAvc, matchesCanvasFormat, sampleAspectRatio, type ProbeResult } from "./probe.js";
+import { hasIndexedAvc, matchesCanvasFormat, parseRate, sampleAspectRatio, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
 
 export function hasIndexedClock(source: ProbeResult | undefined, fps: number | undefined): source is ProbeResult {
@@ -123,12 +123,40 @@ export function overlayWindow(p: Placement, filled: boolean) {
   return { start, end, enable: `between(t,${start},${end})` };
 }
 
-/** A plain moving layer whose final filter is fps, on the canvas clock from the start of its placement. */
-export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: number): clip is MediaClip {
+function plainRateConversion(clip: Clip, asset: MediaAsset | undefined, fps: number): clip is MediaClip {
   return clip.kind === "media" && asset?.kind === "video" && asset.previewClock?.videoStart === 0 && clip.sourceIn >= 0 &&
     clip.speed === 1 && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length && !clip.keyframes?.length &&
-    !clip.transform && !clip.mask && !clip.videoFadeIn && !clip.videoFadeOut && !clip.effects.length &&
+    !clip.transform && !clip.mask && !clip.videoFadeIn && !clip.videoFadeOut &&
     (!clip.blendMode || clip.blendMode === "normal") && fillsFrames(clip, asset, fps);
+}
+
+/** A plain moving layer whose final filter is fps, on the canvas clock from the start of its placement. */
+export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: number): clip is MediaClip {
+  return plainRateConversion(clip, asset, fps) && !clip.effects.length;
+}
+
+/**
+ * A seek between two source pictures discards the first, then resetting timestamps at the
+ * section's first decoded picture starts the frame-rate conversion over. Keep its phase on
+ * the clip instead. Only plain, frame-aligned takes with a known source clock use this path.
+ */
+export function sectionPictureClock(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, fps: number,
+  trackEffects?: readonly Effect[]) {
+  const rate = asset?.fps;
+  // Only imports with matching measured and declared rates have a preview clock.
+  if (!rate || asset?.previewClock?.startPts !== 0 || parseRate(asset.previewClock.frameRate) !== rate ||
+      asset.hasAlpha !== false || !plainRateConversion(clip, asset, fps) ||
+      clip.effects.some(e => effectKind(e.type) !== "audio") || trackEffects?.some(e => effectKind(e.type) !== "audio")) return;
+  const position = (p.pos - p.local0) * fps;
+  const shift = Math.round(position);
+  if (Math.abs(position - shift) > 1e-6) return;
+  const origin = Math.ceil(clip.sourceIn * rate - 1e-7);
+  // Leave room on both sides for rounded container timestamps and the fps filter's next
+  // picture. Keep the read bounded even deep into a long recording.
+  const start = Math.max(0, Math.floor(origin + p.local0 * rate) - 2);
+  const end = Math.min(Math.ceil(clip.sourceOut * rate - 1e-7), Math.ceil(origin + (p.local0 + p.vis + 1 / fps) * rate) + 1);
+  if (end <= origin) return;
+  return { rate, origin, start, end, shift };
 }
 
 /**

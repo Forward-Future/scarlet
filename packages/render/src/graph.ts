@@ -46,7 +46,7 @@ import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
-import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, hasIndexedClock, onCanvasClock, overlayWindow } from "./graphOptimize.js";
+import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, hasIndexedClock, onCanvasClock, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import {
   FRAME_CLOCKED,
   FRAME_SLACK,
@@ -179,6 +179,7 @@ interface MediaPicture {
   cudaScale: boolean;
   /** Where the clip's first frame is in an input it shares with the clips beside it. */
   sharedStart?: number;
+  clock?: ReturnType<typeof sectionPictureClock>;
   /** A still read once and repeated in the graph. */
   held: boolean;
   /** One picture on every project frame (`fillsFrames`). */
@@ -437,7 +438,7 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame);
@@ -551,6 +552,11 @@ async function writeFilterGraph(
           chain.push(`setpts=(PTS-STARTPTS)${div}`);
         }
         if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
+      } else if (clock) {
+        // Recover the source tick from each timestamp, including millisecond-rounded recordings
+        // and their finer-clocked preview copies. Never count decoded frames across a gap.
+        clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS${signed(clock.start - clock.origin)}`,
+          `trim=start_pts=0:end_pts=${clock.end - clock.origin}`);
       } else {
         clipTime.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
@@ -575,12 +581,13 @@ async function writeFilterGraph(
       : `format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
     if (hdrOutput) chain.push(...convertTransfer(sourceHdr ?? "sdr", hdrOutput, true));
     // Clip-local → output time.
-    if (shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
+    if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
     const onCanvasFrames = filled && !smooth && !(ramped && !opts.singleFrame);
     if (onCanvasFrames) chain.push(onFrames);
+    if (clock) chain.push(`setpts=PTS${signed(clock.shift)}`, "trim=start_pts=0");
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
     if (check) {
@@ -862,11 +869,15 @@ async function writeFilterGraph(
         const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
         const visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
-        const pictureSeek = Math.max(seek, firstPicture);
+        const clock = opts.singleFrame ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        const pictureSeek = clock ? clock.start / clock.rate : Math.max(seek, firstPicture);
+        const pictureDuration = clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !freeze && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
-          if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + visible.vis * speed, needed);
+          if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
+          // A chunk that begins after the requested read cannot supply its clock origin.
+          if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
         }
         // Older imports lack a saved picture clock. Validate the current file once
         // before allowing header-only seeks for stills. Probe results follow file changes.
@@ -885,7 +896,7 @@ async function writeFilterGraph(
           ? Math.max(0.5, 4 / (asset.fps || fps))
           : opts.singleFrame && (reversed || ramped)
             ? Math.max(0.2, 4 / (asset.fps || fps))
-            : visWin.duration;
+            : pictureDuration;
         const idx = held ? addInput(["-t", fnum(p.vis)], file)
           : shared ? open(file, shared.start / fps, true, (shared.end - shared.start) / fps)
           : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, readDur);
@@ -893,6 +904,7 @@ async function writeFilterGraph(
         await videoForMedia(clip, idx, visible, {
           still,
           cudaScale: cudaScale && !proxy,
+          clock,
           sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
           held,
           // A single frame already seeks to the picture shown at its time.

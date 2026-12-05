@@ -15,6 +15,7 @@ import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
 import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
+import { sectionPictureClock } from "./graphOptimize.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
 import { motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
@@ -176,6 +177,8 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // an animated or speed-ramped take of any file, which is put on the project's frames before it is moved. Such takes
   // are set apart from the ones cached then. One that starts with its section and has no clock of its own to keep was
   // not moved, and is left, as is a held frame, which was already moved by whole ticks.
+  const pictureClock = clip.kind === "media" && !format.previousMix && track.kind === "video" && !track.hidden
+    ? sectionPictureClock(clip, asset, p, settings.fps, track.effects) : undefined;
   const videoStart = videoClockStart(rest, p.local0, track.effects);
   const frameClock = (track.kind === "video" && !track.hidden && !!asset && isMovingAsset(asset) && !freeze &&
     (FRAME_CLOCKED.test(asset.path) || smoothTransform !== undefined || !!rest.speedKeyframes?.length) &&
@@ -193,7 +196,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), pictureClock, frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
@@ -207,7 +210,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    pictureClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
