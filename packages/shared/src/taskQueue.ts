@@ -394,6 +394,8 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
   const ahead = (task: T, prior: T) => others(task, prior) && order(prior, task) < 0
     && !reviews(task).some(change => aboutChange(task, change) && !aboutChange(prior, change));
   const running = (task: T) => active.find(other => others(task, other));
+  /** The runs it takes turns with that Scarlet is working on, not waiting on the editor's answer. */
+  const working = (task: T) => active.find(other => other.state !== "waiting_for_user" && others(task, other));
   const blocker = (task: T, remaining: readonly T[] = queued) => {
     const run = running(task);
     if (run) return { reason: run.state === "waiting_for_user" ? "question" : "active_run", id: run.id } as const;
@@ -403,7 +405,7 @@ function queuePolicy<T extends QueueTask, C extends QueueChange>(tasks: readonly
     return prior ? { reason: "earlier_request", id: prior.id } as const : undefined;
   };
 
-  return { active, queued, holding, ahead, running, blocker, turnReason,
+  return { active, queued, holding, ahead, running, working, blocker, turnReason,
     canClaim: (task: T, remaining?: readonly T[]) => blocker(task, remaining) === undefined };
 }
 
@@ -457,12 +459,15 @@ export function queueWaits(tasks: readonly Task[], changes: readonly Change[], m
 /**
  * The request each queued request is held behind, for one snapshot, with why they take turns. It says which request
  * the editor's waits for, as "Starts after 2:44, which is working on the whole video", instead of a bare "Up next".
+ * A run that asked the editor a question isn't one Scarlet is working on: a request held only by it waits for the
+ * editor's answer, which the queue says as it is ("Answer Scarlet first", `queueWaits`), and one behind another
+ * request in line starts after that one.
  */
 export function queueHolds(tasks: readonly Task[], changes: readonly Change[], mapSpot?: SpotRangeMapper): (task: Task) => QueueHold | undefined {
   const policy = queuePolicy(tasks, changes, lineageOf(changes), mapSpot);
   return task => {
     if (task.state !== "queued" || !editsVideo(task)) return undefined;
-    const run = policy.running(task);
+    const run = policy.working(task);
     if (run) return { task: run, why: policy.turnReason(task, run) ?? "whole-video", running: true };
     // The last of those ahead of it it takes turns with: it starts once that one has.
     const prior = [...policy.queued].reverse().find(other => policy.ahead(task, other));

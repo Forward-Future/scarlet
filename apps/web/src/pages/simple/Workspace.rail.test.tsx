@@ -4154,6 +4154,62 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("says a request behind Scarlet's question waits for the editor's answer, never that Scarlet is working on it", async () => {
+    // A request about the whole video asked the editor something, and two more waited behind it. The next one's bubble
+    // said "Answer Scarlet first", but its row in Working said "After …", and the one after it "After the current edit",
+    // both on hover "which is working on the whole video".
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const human = { type: "human" as const, name: "Editor" };
+    const base = { projectId: PRJ, agent: "claude" as const, model: "opus", createdBy: human, changeIds: [] };
+    const asking = Task.parse({ ...base, id: "task_asks", kind: "edit", instruction: "Fix the music everywhere", state: "waiting_for_user",
+      question: "Keep the upbeat bed or the calm one?", questionChoices: ["Upbeat", "Calm"],
+      context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:00:00.000Z", startedAt: "2026-12-01T10:00:01.000Z" });
+    const next = Task.parse({ ...base, id: "task_next", kind: "edit", instruction: "Add captions",
+      state: "queued", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:01:00.000Z" });
+    const last = Task.parse({ ...base, id: "task_last", kind: "edit", instruction: "Brighten the whole video",
+      state: "queued", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:02:00.000Z" });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state === "done"), asking, next, last], taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    const prevHosts = useHostsStore.getState();
+    useUiStore.setState(oldUi, true);
+    useHostsStore.setState({ hosts: db.hosts });
+    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
+    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      await act(async () => {});
+      const lines = Object.fromEntries([...container.querySelectorAll<HTMLElement>(".queue-chat .queue-row")]
+        .map(row => [row.querySelector(".queue-text")?.textContent, [row.querySelector(".queue-next")?.textContent, row.querySelector(".queue-next")?.getAttribute("title")]]));
+      expect(lines).toEqual({
+        "Add captions": ["Answer Scarlet first", "Answer Scarlet’s question"],
+        "Brighten the whole video": ["After an earlier edit", "Starts after “Add captions”, which is about the whole video"],
+      });
+      // In Working, the next one says it waits for the answer, and nothing says Scarlet is working on either.
+      const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+      const row = (text: string) => rows.find(li => li.textContent?.includes(text));
+      expect(row("Add captions")?.querySelector(".simple-edit-check")?.textContent).toBe("Answer Scarlet first");
+      expect(row("Add captions")?.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Starts once you’ve answered Scarlet");
+      expect(row("Brighten the whole video")?.querySelector(".simple-edit-check")?.textContent).toBe("Queued");
+      expect(container.querySelector(".queue-chat")?.innerHTML).not.toContain("which is working");
+      expect(rows.map(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-detail") ?? "").join("|")).not.toContain("which is working");
+    } finally {
+      useHostsStore.setState(prevHosts, true);
+    }
+  });
+
   it("closes an open edit on whole-video submit, releases a hidden Done revision when seeking away, and stays put when rejecting a staged cut", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;

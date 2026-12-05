@@ -428,6 +428,23 @@ it("names the request a queued one is held behind, and why they take turns", () 
   expect(holds(wipes)).toBeUndefined();
 });
 
+it("never names a request that waits for the editor's answer as one Scarlet is working on", () => {
+  // A request about the whole video asked the editor a question; two more wait their turn behind it.
+  const asking = task("asking", "waiting_for_user", 0);
+  const next = task("next", "queued", 1), last = task("last", "queued", 2);
+  const holds = queueHolds([asking, next, last], []);
+  // The next one waits for the editor's answer, which the queue says as such ("Answer Scarlet first").
+  expect(holds(next)).toBeUndefined();
+  expect(queueWait(next, [asking, next, last], [])).toEqual({ kind: "question", task: asking });
+  // The one after it starts after the next one.
+  expect(holds(last)).toEqual({ task: next, why: "whole-video", running: false });
+  // A run that is working is still the one it starts after, whoever else asks.
+  const working = task("working", "running", 0, { layers: ["sound"] });
+  const asks = task("asks", "waiting_for_user", 0, { layers: ["captions"] });
+  const behind = task("behind", "queued", 1);
+  expect(queueHolds([asks, working, behind], [])(behind)).toEqual({ task: working, why: "whole-video", running: true });
+});
+
 it("runs whole-video requests that change different parts of the video at once", () => {
   const captions = task("captions", "running", 0, { layers: ["captions"] });
   const music = task("music", "queued", 1, { layers: ["sound"] });
@@ -450,5 +467,7 @@ it("runs whole-video requests that change different parts of the video at once",
   expect(held({ layers: ["sound"] }, task("pass", "running", 0, { layers: ["captions"], dialogueOperation: "first-cut" }))).toBe("whole-video");
   // A reply follows on from its conversation, and a question may change what its request does.
   expect(held({ layers: ["sound"], threadId: "captions" })).toBe("whole-video");
-  expect(held({ layers: ["sound"] }, { ...captions, state: "waiting_for_user" })).toBe("whole-video");
+  // Held by a question, it waits for the editor's answer rather than for a run Scarlet is working on.
+  const asked = { ...captions, state: "waiting_for_user" as const }, behind = task("next", "queued", 2, { layers: ["sound"] });
+  expect(queueWait(behind, [asked, behind], [])).toEqual({ kind: "question", task: asked });
 });
