@@ -178,7 +178,11 @@ it("reviews cache cleanup separately from permanent project deletion", async () 
   expect(clean).not.toHaveBeenCalled();
   await click(button("Empty Trash"));
   expect(document.querySelector("dialog h2")?.textContent).toBe("Empty Trash?");
-  expect(document.querySelector("dialog")?.textContent).toContain("Permanently delete Retired cut? This frees 8 KB and cannot be undone.");
+  const confirmText = document.querySelector("dialog")?.textContent ?? "";
+  expect(confirmText).toContain("Retired cut");
+  expect(confirmText).toContain("Space to be freed");
+  expect(confirmText).toContain("8 KB");
+  expect(confirmText).toContain("This cannot be undone.");
   catalog.mockResolvedValue({ projects: [live] });
   await click(button("Delete permanently"));
   expect(clean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: trashed.id, deletedAt: trashed.deletedAt }] });
@@ -600,4 +604,97 @@ it("lists the projects in every linked computer's Trash, and restores and emptie
   await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.includes("Delete permanently"))!.click());
   expect(remoteClean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: "prj_s2", deletedAt }] });
   expect(localClean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: "prj_h1", deletedAt }] });
+});
+
+it("shows each trashed project's computer, dates, and space to be freed across linked computers in Empty Trash", async () => {
+  const now = Date.now();
+  const trashedToday = new Date(now - 10 * 60_000).toISOString();
+  const editedEarlier = new Date(now - 5 * 86_400_000).toISOString();
+  const purgeAt = new Date(now + 30 * 86_400_000).toISOString();
+  const studio = { id: "dev_studio", name: "Mac Studio", kind: "mac-studio" as const };
+  const here = { id: "dev_here", name: "MacBook Pro", kind: "laptop" as const };
+  const remote = clientForDevice(studio.id);
+
+  vi.spyOn(api, "trash").mockResolvedValue({
+    projects: [
+      { id: "prj_h1", name: "Laptop recap", updatedAt: editedEarlier, deletedAt: trashedToday, purgeAt },
+      { id: "prj_h2", name: "Same day test", updatedAt: trashedToday, deletedAt: trashedToday, purgeAt },
+    ],
+  });
+  const remoteTrash = vi.spyOn(remote, "trash").mockImplementation(async (opts) => ({
+    projects: [
+      {
+        id: "prj_s1",
+        name: "Studio interview",
+        updatedAt: editedEarlier,
+        deletedAt: trashedToday,
+        purgeAt,
+        ...(opts?.sizes && { bytes: 2 * 1024 ** 3, estimated: true }),
+      },
+    ],
+  }));
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_h1: { bytes: 1024 ** 3, files: 4, estimated: false },
+    prj_h2: { bytes: 512 * 1024 ** 2, files: 2, estimated: false },
+  });
+
+  await mount(<TrashButton here={here} others={[studio]} />);
+  expect(remoteTrash).toHaveBeenCalledWith();
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (3)"))!);
+  expect(remoteTrash).toHaveBeenCalledWith({ sizes: true });
+
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  const dialog = el.querySelector("dialog[open]")!;
+  expect(dialog.querySelector("h2")?.textContent).toBe("Empty Trash?");
+  // Summary shows total space across both computers plus each computer's breakdown.
+  expect(dialog.querySelector(".empty-trash-summary-value")?.textContent).toBe("≈ 3.50 GB");
+  const chips = [...dialog.querySelectorAll(".empty-trash-computer-chip")].map(c => c.textContent ?? "");
+  expect(chips).toHaveLength(2);
+  expect(chips.some(c => c.includes("MacBook Pro") && c.includes("1.50 GB"))).toBe(true);
+  expect(chips.some(c => c.includes("Mac Studio") && c.includes("≈ 2.00 GB"))).toBe(true);
+  // Each project sits on its own row with computer, dates (Edited omitted when same day), and size.
+  const rows = [...dialog.querySelectorAll(".empty-trash-row")];
+  expect(rows).toHaveLength(3);
+  const byName = (name: string) => rows.find(r => r.querySelector(".empty-trash-name")?.textContent === name)!;
+  expect(byName("Studio interview").textContent).toContain("Mac Studio");
+  expect(byName("Studio interview").textContent).toContain("Edited ");
+  expect(byName("Studio interview").textContent).toContain("Trashed today");
+  expect(byName("Studio interview").querySelector(".empty-trash-size")?.textContent).toBe("≈ 2.00 GB");
+
+  expect(byName("Laptop recap").textContent).toContain("MacBook Pro");
+  expect(byName("Laptop recap").textContent).toContain("Edited ");
+  expect(byName("Laptop recap").textContent).toContain("Trashed today");
+  expect(byName("Laptop recap").querySelector(".empty-trash-size")?.textContent).toBe("1.00 GB");
+
+  expect(byName("Same day test").textContent).toContain("MacBook Pro");
+  expect(byName("Same day test").textContent).not.toContain("Edited ");
+  expect(byName("Same day test").textContent).toContain("Trashed today");
+  expect(byName("Same day test").querySelector(".empty-trash-size")?.textContent).toBe("512.0 MB");
+});
+
+it("shows a partial space total honestly when an older linked computer omits trash sizes", async () => {
+  const trashedToday = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const studio = { id: "dev_old_studio", name: "Older Studio" };
+  const here = { id: "dev_here", name: "MacBook Pro" };
+  const remote = clientForDevice(studio.id);
+
+  vi.spyOn(api, "trash").mockResolvedValue({
+    projects: [{ id: "prj_h1", name: "Local cut", deletedAt: trashedToday, purgeAt }],
+  });
+  vi.spyOn(remote, "trash").mockResolvedValue({
+    projects: [{ id: "prj_s1", name: "Remote cut", deletedAt: trashedToday, purgeAt }],
+  });
+  vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({
+    prj_h1: { bytes: 2 * 1024 ** 3, files: 3, estimated: false },
+  });
+
+  await mount(<TrashButton here={here} others={[studio]} />);
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash (2)"))!);
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  const dialog = el.querySelector("dialog[open]")!;
+  expect(dialog.querySelector(".empty-trash-summary-value")?.textContent).toBe("At least 2.00 GB");
+  const rows = [...dialog.querySelectorAll(".empty-trash-row")];
+  const remoteRow = rows.find(r => r.textContent?.includes("Remote cut"))!;
+  expect(remoteRow.querySelector(".empty-trash-size")?.textContent).toBe("—");
 });

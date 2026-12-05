@@ -483,7 +483,15 @@ export const ActivityEntry = z.object({
 });
 export type ActivityEntry = z.infer<typeof ActivityEntry>;
 
-export const TrashedProject = z.object({ id: Id, name: z.string(), deletedAt: z.string().datetime(), purgeAt: z.string().datetime() });
+export const TrashedProject = z.object({
+  id: Id,
+  name: z.string(),
+  updatedAt: z.string().datetime().optional(),
+  deletedAt: z.string().datetime(),
+  purgeAt: z.string().datetime(),
+  bytes: z.number().int().nonnegative().optional(),
+  estimated: z.boolean().optional(),
+});
 export type TrashedProject = z.infer<typeof TrashedProject>;
 
 // ---------------------------------------------------------------------------

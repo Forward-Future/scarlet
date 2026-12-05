@@ -25,6 +25,8 @@ export type StorageCacheScope = "segments" | "renders" | "proxies" | "unusedGrap
 
 export interface StorageProject extends StorageSelection {
   name: string;
+  /** When the project was last edited. Old engines omit this field. */
+  updatedAt?: string;
   /** When a trashed project is removed for good, as the Trash lists it. Old engines omit this field. */
   purgeAt?: string;
   busy: boolean;

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -332,4 +332,33 @@ it.runIf(lockable)("clears the other projects' cached renders when one project's
   expect(res.status).toBe(200);
   expect(existsSync(join(ctx.paths.segments(id), segment))).toBe(false);
   expect(existsSync(join(ctx.paths.segments(stuck), segment))).toBe(true);
+});
+it("measures trashed project folder sizes on GET /trash?sizes=1 without following symlinks or double-counting hardlinks", async () => {
+  const ctx = workspace.ctx;
+  const mediaDir = ctx.paths.media(id);
+  const clip = join(mediaDir, "clip.mp4");
+  writeFileSync(clip, Buffer.alloc(4096, 1));
+  // Hardlink inside the same project folder should count once; symlink outside must not be counted.
+  linkSync(clip, join(mediaDir, "clip-hardlink.mp4"));
+  const external = join(root, "external.bin");
+  writeFileSync(external, Buffer.alloc(65_536, 2));
+  symlinkSync(external, join(mediaDir, "linked.bin"));
+
+  const emptyId = ctx.repos.projects.insert(createProject("Empty trashed")).id;
+  await api("DELETE", `/projects/${id}`);
+  await api("DELETE", `/projects/${emptyId}`);
+
+  // Default /trash omits disk measurement so background refreshes do no filesystem walk.
+  const quick = await (await api("GET", "/trash")).json() as { projects: Array<{ id: string; updatedAt?: string; bytes?: number }> };
+  expect(quick.projects).toHaveLength(2);
+  for (const p of quick.projects) {
+    expect(p.updatedAt).toBeTruthy();
+    expect(p.bytes).toBeUndefined();
+  }
+
+  // With ?sizes=1, each project reports its on-disk bytes safely.
+  const measured = await (await api("GET", "/trash?sizes=1")).json() as { projects: Array<{ id: string; bytes?: number; estimated?: boolean }> };
+  const byId = new Map(measured.projects.map(p => [p.id, p]));
+  expect(byId.get(id)).toMatchObject({ bytes: 4096, estimated: true });
+  expect(byId.get(emptyId)).toMatchObject({ bytes: 0, estimated: false });
 });

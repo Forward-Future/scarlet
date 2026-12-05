@@ -9,6 +9,7 @@ import { badRequest, notFound } from "../errors.js";
 import { actorFor, logActivity } from "../services/activity.js";
 import { proposeChange } from "../services/changes.js";
 import { ensureHead, resolveTimeline } from "../services/timeline.js";
+import { measureTrashedProjectSize } from "../services/storage.js";
 import { purgeDate } from "../services/trash.js";
 import { jsonBody, requireProjectHeader, TIMELINE_JSON_BYTES } from "./util.js";
 
@@ -54,10 +55,20 @@ export function historyRoutes(ctx: Ctx) {
     return c.json({ activity });
   });
 
-  r.get("/trash", (c) => {
-    const projects = ctx.repos.projects
-      .listDeleted()
-      .map((p) => ({ id: p.id, name: p.name, deletedAt: p.deletedAt, purgeAt: purgeDate(p.deletedAt) }));
+  r.get("/trash", async (c) => {
+    const withSizes = c.req.query("sizes") === "1" || c.req.query("sizes") === "true";
+    const rows = ctx.repos.projects.listDeleted();
+    const projects = await Promise.all(rows.map(async (p) => {
+      const measured = withSizes ? await measureTrashedProjectSize(ctx, p.id) : undefined;
+      return {
+        id: p.id,
+        name: p.name,
+        updatedAt: p.updatedAt,
+        deletedAt: p.deletedAt,
+        purgeAt: purgeDate(p.deletedAt),
+        ...(measured && { bytes: measured.bytes, estimated: measured.estimated }),
+      };
+    }));
     return c.json({ projects });
   });
 

@@ -234,7 +234,7 @@ export function Modal({ open, onClose, title, children, width = 440, footer, foc
   );
 }
 
-export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLabel = "Confirm", danger }: { open: boolean; onClose: () => void; onConfirm: () => void | Promise<void>; title: string; body?: ReactNode; confirmLabel?: string; danger?: boolean }) {
+export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLabel = "Confirm", danger, width }: { open: boolean; onClose: () => void; onConfirm: () => void | Promise<void>; title: string; body?: ReactNode; confirmLabel?: string; danger?: boolean; width?: number }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // A dialog that stays mounted while closed opens clean: the last attempt's error isn't this one's.
@@ -242,6 +242,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
   return (
     <Modal
       open={open}
+      width={width}
       // The dialog stays until its action settles, as Cancel does: closed by Esc or the ×, a failure would have nowhere to show.
       onClose={() => { if (!busy) onClose(); }}
       title={title}

@@ -155,10 +155,11 @@ export class ProjectsRepo {
     this.db.prepare("UPDATE projects SET deleted_at = NULL, archived = 0 WHERE id = ?").run(id);
   }
 
-  listDeleted(): Array<{ id: string; name: string; deletedAt: string }> {
-    return (this.db.prepare("SELECT id, name, deleted_at FROM projects WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all() as Array<{ id: string; name: string; deleted_at: string }>).map((r) => ({
+  listDeleted(): Array<{ id: string; name: string; updatedAt: string; deletedAt: string }> {
+    return (this.db.prepare("SELECT id, name, updated_at, deleted_at FROM projects WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all() as Array<{ id: string; name: string; updated_at: string; deleted_at: string }>).map((r) => ({
       id: r.id,
       name: r.name,
+      updatedAt: r.updated_at,
       deletedAt: r.deleted_at,
     }));
   }

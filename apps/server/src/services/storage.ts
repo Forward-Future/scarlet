@@ -221,7 +221,7 @@ export function unusedGraphics(ctx: Ctx, id: string, opts?: { olderThanMs?: numb
 }
 
 export async function storageProjects(ctx: Ctx): Promise<StorageProject[]> {
-  const rows = ctx.db.prepare("SELECT id,name,deleted_at AS deletedAt FROM projects ORDER BY name COLLATE NOCASE,id").all() as (StorageSelection & { name: string })[];
+  const rows = ctx.db.prepare("SELECT id,name,updated_at AS updatedAt,deleted_at AS deletedAt FROM projects ORDER BY name COLLATE NOCASE,id").all() as (StorageSelection & { name: string; updatedAt: string })[];
   const result: StorageProject[] = [];
   for (const row of rows) {
     if (row.deletedAt) {
@@ -419,6 +419,63 @@ async function dirSize(dir: string): Promise<number> {
     else if (entry.isDirectory()) total += await dirSize(path);
   }
   return total;
+}
+
+/**
+ * Measure the on-disk size of a trashed project folder without following symlinks and without double-counting
+ * Unix hardlinks. Used by `GET /trash?sizes=1` so another linked computer (or a non-desktop caller) can show
+ * how much space emptying Trash will free on this computer.
+ */
+export async function measureTrashedProjectSize(
+  ctx: Ctx,
+  id: string,
+): Promise<{ bytes: number; files: number; estimated: boolean } | undefined> {
+  let folder: string;
+  try {
+    folder = checkedProjectDir(ctx, id);
+  } catch {
+    return undefined;
+  }
+  const rootInfo = await lstatOf(folder);
+  if (!rootInfo) return { bytes: 0, files: 0, estimated: false };
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return undefined;
+
+  let bytes = 0;
+  let files = 0;
+  const links = new Map<string, number>();
+
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return [];
+      throw e;
+    });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        const info = await lstatOf(full);
+        if (!info || info.isSymbolicLink() || !info.isFile()) continue;
+        files += 1;
+        if (process.platform !== "win32" && info.nlink > 1) {
+          const key = `${info.dev}:${info.ino}`;
+          const seen = (links.get(key) ?? 0) + 1;
+          links.set(key, seen);
+          if (seen < info.nlink) continue;
+        }
+        bytes += info.size;
+      }
+    }
+  };
+
+  try {
+    await walk(folder);
+  } catch {
+    return undefined;
+  }
+  // Logical file size does not account for APFS copy-on-write clones, so non-zero totals are estimated.
+  return { bytes, files, estimated: bytes > 0 };
 }
 
 // ---------------------------------------------------------------------------

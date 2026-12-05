@@ -37,6 +37,24 @@ export function dayName(iso: string, now = new Date()): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
+/** Inline date for compact metadata ("today", "yesterday", "Nov 13", or "Nov 13, 2025"). */
+export function inlineDay(iso?: string, now = new Date()): string {
+  if (!iso) return "";
+  const label = dayName(iso, now);
+  if (label === "Today") return "today";
+  if (label === "Yesterday") return "yesterday";
+  return label;
+}
+
+/** Whether two ISO timestamps fall on the same local calendar day. */
+export function sameCalendarDay(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  const da = new Date(a);
+  const db = new Date(b);
+  if (Number.isNaN(da.getTime()) || Number.isNaN(db.getTime())) return false;
+  return da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate();
+}
+
 /** The time of day, as "9:35 AM" where the clock reads that way. */
 export function clockTime(iso: string): string {
   const d = new Date(iso);
