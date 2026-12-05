@@ -482,6 +482,11 @@ const byVideoTime = (a: UnifiedRailRow, b: UnifiedRailRow) =>
   || (a.threadId === b.threadId ? a.sourceOrder - b.sourceOrder : b.threadOrder - a.threadOrder)
   || a.key.localeCompare(b.key);
 
+/** The combined layout has one Done list. A saved request sort from the separate layout never changes its order. */
+export function doneInTimelineOrder(sections: RailView["sections"]) {
+  return sections.low.length ? [...sections.done, ...sections.low].sort(byVideoTime) : sections.done;
+}
+
 /** Safe edits surface newest requests first so a new request's edits appear at the top, ordered by video time within each request. */
 const byNewestRequestThenTime = (a: UnifiedRailRow, b: UnifiedRailRow) =>
   b.latestThreadOrder - a.latestThreadOrder

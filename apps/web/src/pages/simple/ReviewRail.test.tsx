@@ -298,55 +298,47 @@ it("spotlights only the selected reply’s rows", async () => {
   }
 });
 
-it("keeps the Done heading plain, offers safe review inside it and keeps both sort choices stable", async () => {
+it("shows Applied and Kept in one chronological Done list regardless of the other layout's sort", async () => {
   const store = new RailStore();
-  const onOpen = vi.fn();
+  const onOpen = vi.fn(), first = vi.fn(), last = vi.fn();
   try {
-    const first = vi.fn();
-    store.report("t1", { you: 0, optional: 2, working: 0, done: 1, threadOrder: 0, listLoaded: true, rows: [
-      graphic(0, 10, "Opening", { open: first }), graphic(1, 20, "Close-up"),
-      graphic(2, 30, "Credits", { place: "done", decided: true }),
+    store.report("t1", { you: 0, optional: 1, working: 0, done: 1, threadOrder: 0, listLoaded: true, rows: [
+      graphic(0, 10, "Opening", { open: first }),
+      graphic(1, 20, "Close-up", { place: "done", decided: true }),
+    ] });
+    store.report("t2", { you: 0, optional: 1, working: 0, done: 0, threadOrder: 1, listLoaded: true, rows: [
+      graphic(2, 30, "Credits", { threadId: "t2", threadOrder: 1, open: last }),
     ] });
     store.setLowSort("request");
-    const render = (done: boolean, low = false) => act(async () => root.render(
-      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done, low }} onOpen={onOpen}
+    const render = (done: boolean) => act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done }} onOpen={onOpen} onDoneLow={vi.fn()}
         conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: t => `/frame/${t}`, threadForRow: () => undefined }} />,
     ));
-    const sort = () => container.querySelector<HTMLElement>(".review-tier-sep [aria-label='Sort safe edits']")!;
-    const selected = () => sort().querySelector('[aria-pressed="true"]')?.textContent;
     await render(false);
-    expect(container.querySelector(".review-rail-list .review-low-body")).toBeNull();
     const heading = container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!;
     expect(heading.textContent).toBe("Done3");
-    expect(container.textContent).not.toContain("Review 2 safe edits");
-    expect(container.querySelector(".review-low-body img")).toBeNull();
+    expect(container.querySelector(".review-rail-foot img")).toBeNull();
     await act(async () => heading.click());
     expect(onOpen).toHaveBeenCalledWith("done", true);
     await render(true);
     expect(first).not.toHaveBeenCalled();
-    const review = container.querySelector<HTMLButtonElement>('[aria-label="Done"] .review-safe-toggle')!;
-    expect(review.textContent).toContain("Review");
-    await act(async () => review.click());
-    expect(first).toHaveBeenCalledOnce();
-    expect(onOpen).toHaveBeenCalledWith("low", true);
-    onOpen.mockClear();
-    await render(true, true);
-    expect(container.querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!.hidden).toBe(false);
-    const frame = container.querySelector<HTMLImageElement>(".review-low-body .review-poster img")!;
+    const done = container.querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!;
+    expect(done.hidden).toBe(false);
+    expect(done.querySelectorAll("ol")).toHaveLength(1);
+    expect(container.querySelector(".review-low-body, .review-head-keep, .review-sort-seg, .review-request-sep")).toBeNull();
+    expect(container.textContent).not.toMatch(/safe edits/i);
+    const rows = [...done.querySelectorAll<HTMLButtonElement>("button.simple-edit")];
+    expect(rows.map(r => r.querySelector(".review-poster-meta")?.textContent))
+      .toEqual(["0:10 · Applied", "0:20 · Kept", "0:30 · Applied"]);
+    const frame = rows[0]!.querySelector<HTMLImageElement>(".review-poster img")!;
     expect(frame.getAttribute("src")).toBe("/frame/10");
     expect(frame.hasAttribute("data-loaded")).toBe(false);
     frame.dispatchEvent(new Event("load"));
     expect(frame.hasAttribute("data-loaded")).toBe(true);
-    expect(container.querySelector(".review-low-body .review-poster-meta")?.textContent).toBe("0:10 · Graphic");
-    expect(selected()).toBe("By request");
-    await act(async () => sort().querySelector("button")!.click());
-    expect(selected()).toBe("By time");
-    expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(false);
-    await act(async () => sort().querySelector<HTMLButtonElement>("button:last-child")!.click());
-    expect(selected()).toBe("By request");
-    expect(container.querySelector(".review-request-sep")).toBeTruthy();
-    expect(container.querySelector<HTMLElement>(".review-low-body")!.hidden).toBe(false);
-    expect(onOpen).not.toHaveBeenCalled();
+    await act(async () => rows[2]!.click());
+    expect(last).toHaveBeenCalledOnce();
+    expect(first).not.toHaveBeenCalled();
+    expect(onOpen).toHaveBeenCalledTimes(1);
   } finally {
     store.dispose();
   }
@@ -447,34 +439,28 @@ it("sorts Safe edits by video time by default and switches cleanly to request gr
   }
 });
 
-it("confirms a bulk Keep once on the stack without changing individual Keeps after undo", async () => {
+it("keeps a Done row in place and the total stable through Keep and undo", async () => {
   const store = new RailStore();
-  const update = (count: number) => store.report("t1", {
-    you: 0, optional: titles.length - count, working: 0, done: count, threadOrder: 0, listLoaded: true,
-    rows: titles.map((title, i) => graphic(i, 10 + 20 * i, title, i < count ? { place: "done", decided: true } : {})),
+  const update = (kept: boolean) => store.report("t1", {
+    you: 0, optional: kept ? 0 : 1, working: 0, done: kept ? 2 : 1, threadOrder: 0, listLoaded: true,
+    rows: [graphic(0, 10, "Opening", kept ? { place: "done", decided: true } : {}),
+      graphic(1, 20, "Outro", { place: "done", decided: true })],
   });
   try {
-    update(0);
+    update(false);
     await act(async () => root.render(<ReviewRail projectId={PRJ} store={store}
-      open={{ working: false, done: true, low: true }} onOpen={() => {}} onDoneLow={vi.fn()}
+      open={{ working: false, done: true }} onOpen={() => {}}
       conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => "/frame", threadForRow: () => undefined }} />));
-    const stack = () => container.querySelector(".review-safe-stack .review-poster:last-child .review-poster-kept");
-    const checks = () => container.querySelectorAll(".review-poster-kept");
-    await act(async () => container.querySelector<HTMLButtonElement>(".review-head-keep")!.click());
-    // Thread reports can arrive in a separate render after the button press.
-    expect(checks()).toHaveLength(0);
-    await act(async () => update(3));
-    expect(stack()).toBeTruthy();
-    expect(checks()).toHaveLength(1);
-    expect(container.querySelectorAll('.review-low-body li[data-lingering="done"]')).toHaveLength(3);
-    await act(async () => update(0));
-    expect(checks()).toHaveLength(0);
-    await act(async () => update(1));
-    await act(async () => update(2));
-    expect(stack()).toBeNull();
-    expect(checks()).toHaveLength(2);
-    await act(async () => { vi.advanceTimersByTime(4000); });
-    expect(checks()).toHaveLength(0);
+    const first = () => container.querySelector('[aria-label="Done"] button.simple-edit');
+    const opening = first();
+    for (const kept of [true, false]) {
+      await act(async () => update(kept));
+      expect(first()).toBe(opening);
+      expect(first()?.textContent).toContain(kept ? "Kept" : "Applied");
+      expect(container.querySelector(".review-rail-foot > .review-sec:last-of-type")?.textContent).toBe("Done2");
+      expect(container.querySelectorAll('[aria-label="Done"] button.simple-edit')).toHaveLength(2);
+      expect(container.querySelector("li.is-leaving")).toBeNull();
+    }
   } finally {
     store.dispose();
   }

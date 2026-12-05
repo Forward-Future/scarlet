@@ -12,7 +12,7 @@ import { recordUndo } from "../../lib/undo";
 import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
-import type { RailSection, RailStore, SafeEditsSort, UnifiedRailRow } from "./railStore";
+import { doneInTimelineOrder, type RailSection, type RailStore, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow } from "./types";
 import { WorkSpin } from "./WorkSpin";
 
@@ -73,10 +73,10 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-function ReviewPoster({ src, chat, kept, stacked }: { src?: string; chat?: boolean; kept?: boolean; stacked?: boolean }) {
+function ReviewPoster({ src, chat, kept }: { src?: string; chat?: boolean; kept?: boolean }) {
   return <span className="review-poster" aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />
-    {src && <img key={src} src={src} loading={stacked ? "eager" : "lazy"} alt=""
+    {src && <img key={src} src={src} loading="lazy" alt=""
       onLoad={e => { e.currentTarget.dataset.loaded = ""; }}
       onError={e => { e.currentTarget.hidden = true; }} />}
     {kept && <span className="review-poster-kept"><Icon name="check" size={22} /></span>}
@@ -114,7 +114,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const [pressedInWorking, setPressedInWorking] = useState<string>();
   useEffect(() => { if (!quietWorking) setPressedInWorking(undefined); }, [quietWorking]);
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  store.setLowOpen(!!open.low);
+  store.setLowOpen(!conversations && !!open.low);
   const doneOpen = open.done;
   store.setDoneOpen(doneOpen);
   if (lowSort !== undefined) store.setLowSort(lowSort, false);
@@ -142,15 +142,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const workingConversations = conversationRows("working");
   const working = display.working + workingConversations.length;
   const combined = !!conversations;
-  // Remember the rows from the actual bulk action. Rapid individual Keeps still get their own checks.
-  const [keepBatch, setKeepBatch] = useState<ReadonlySet<string>>();
-  const confirmingBatch = !!keepBatch && sections.low.some(row =>
-    row.lingerFrom === "optional" && row.decided && keepBatch.has(row.key));
-  useEffect(() => {
-    // The list can report its decisions one render after the click. Clear only when the confirmation ends.
-    if (!confirmingBatch) setKeepBatch(undefined);
-  }, [confirmingBatch]);
-
   // WebKit does not anchor scroll position when a new answer arrives above
   // the edit being read. Compensate only when the first edit was scrolled past.
   const previousTop = useRef<{ offset: number; count: number }>(undefined);
@@ -170,12 +161,12 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     previousTop.current = { offset, count: reviewQuestions.length };
   }, [combined, reviewQuestions.length, sections.you.length, hidden]);
   const need = view.need + reviewQuestions.length;
-  // Safe edits are already applied. Count them once in Done, including while a keep is moving there.
+  // Applied and kept edits both count once. Keeping one only changes its status.
   const done = display.done + doneQuestions.length + (combined ? sections.low.length : 0);
   const hasYouRows = sections.you.length > 0 || reviewQuestions.length > 0;
   const showConfident = optional > 0 || sections.low.length > 0;
   // Sorting belongs to Safe edits. Its visibility and the fold are independent of the chosen order.
-  const showSortToggle = combined ? optional > 0 : new Set(sections.low.map(r => r.latestThreadOrder)).size > 1;
+  const showSortToggle = !combined && new Set(sections.low.map(r => r.latestThreadOrder)).size > 1;
   const chooseLowSort = (next: SafeEditsSort) => {
     if (onLowSort) onLowSort(next);
     else store.setLowSort(next);
@@ -372,7 +363,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   };
 
   const renderSectionList = (key: RailSection) => {
-    const rows = sections[key];
+    const rows = combined && key === "done" ? doneInTimelineOrder(sections) : sections[key];
     if (!rows.length) return null;
     const listClass = pastHour ? "simple-pass-list simple-edits has-hours" : "simple-pass-list simple-edits";
     const freshRow = (rowKey: string) => {
@@ -381,7 +372,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     };
     const showRequestDividers = key === "low" && showSortToggle && activeLowSort === "request";
     const expanded = key === "you" || (key === "low" ? lowShown : key === "done" ? doneOpen : open.working);
-    return <ol className={listClass} aria-label={SECTION_LABELS[key]}>
+    return <ol className={listClass} aria-label={combined && key === "done" ? "Completed edits" : SECTION_LABELS[key]}>
       {rows.map((row, idx) => {
         const showRequestSep = showRequestDividers
           && (idx === 0 || rows[idx - 1]!.latestThreadOrder !== row.latestThreadOrder);
@@ -404,7 +395,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
         const tipMeta = row.tipMeta && row.tipMeta !== tipText ? row.tipMeta : undefined;
         const tipDetail = row.tipDetail && row.tipDetail !== tipText && row.tipDetail !== tipMeta ? row.tipDetail : undefined;
         const moment = row.moment;
-        const unkeepTip = row.unkeepTip ?? "Move back to Needs review";
+        const applied = combined && key === "done" && row.place === "optional";
+        const unkeepTip = combined && !row.hadCheck && !row.isCall ? "Undo Keep" : row.unkeepTip ?? "Move back to Needs review";
         const statusWord = key === "working" ? (row.workingStatus ?? row.word) : row.word;
         const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
@@ -416,13 +408,13 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
         const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations?.selected ? request?.id === conversations.selected : row.on;
         const kept = row.decided && !row.skipped && !row.rejected && !row.needs;
-        const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected"
+        const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
         // Folded lists can contain hundreds of edits. Only the open edit still needs a picture in the composer.
         const picture = conversations && (expanded || row.on) && !row.placeLabel
           ? conversations.thumbnail(row.displayAt) : undefined;
         const poster = conversations && <ReviewPoster src={picture} chat={request && request.tasks.length > 1}
-          kept={kept && lingerKind === "done" && !keepBatch?.has(row.key)} />;
+          kept={kept && lingerKind === "done"} />;
         const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <Fragment key={row.key}>
@@ -443,7 +435,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             data-row-tip={tipText}
             data-row-meta={tipMeta}
             data-row-detail={tipDetail}
-            aria-label={inlineWork ? undefined : ariaLabel}
+            aria-label={inlineWork ? undefined : applied ? `${ariaLabel}, applied` : ariaLabel}
             onClick={request ? event => openConversation(request.id, event.currentTarget) : letGo(() => {
               const fresh = freshRow(row.key);
               if (fresh?.open) conversations?.close();
@@ -561,65 +553,29 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       title="Group safe edits newest request first" onClick={letGo(() => chooseLowSort("request"))}>By request</button>
   </div>;
   const safeLabel = optional ? `${optional} safe ${optional === 1 ? "edit" : "edits"}` : "Safe edits";
-  const reviewSafe = () => {
-    onOpen("low", true);
-    const reviewable = store.view().sections.low.filter(r => r.open && !r.rejected && !r.skipped);
-    const first = reviewable.find(r => r.on) ?? reviewable[0];
-    if (first) {
-      conversations?.close();
-      first.open?.();
-    }
-  };
   const keepSafe = onDoneLow && optional > 0 && <button type="button" className="review-head-keep"
-    title={doneLabel(optional)} aria-label={doneLabel(optional)} onClick={letGo(() => {
-      if (combined && optional > 1) setKeepBatch(new Set(view.sections.low.map(row => row.key)));
-      onDoneLow();
-    })}>
+    title={doneLabel(optional)} aria-label={doneLabel(optional)} onClick={letGo(onDoneLow)}>
     <Icon name="check" size={12} /><span>Keep {safeLabel}</span>
   </button>;
-  const safeRows = <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>
-    {renderSectionList("low")}
-  </div>;
-  const safeList = conversations ? showConfident && <div className="review-safe-group">
-    <div className={sepLeaving ? "review-tier-sep is-leaving" : "review-tier-sep"}>
-      <button type="button" className="review-safe-toggle review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
-        onClick={letGo(() => {
-          if (!lowShown) return reviewSafe();
-          onOpen("low", false);
-        })}>
-        <span className="review-safe-stack" aria-hidden="true">
-          {sections.low.slice(0, 3).reverse().map(row => {
-            const src = doneOpen ? conversations.thumbnail(row.displayAt) : undefined;
-            return <ReviewPoster key={row.key} src={src} stacked kept={confirmingBatch && row === sections.low[0]} />;
-          })}
-        </span>
-        <span className="review-safe-label">{safeLabel}<small>Already applied</small></span>
-        <span className="review-safe-action">{lowShown ? "Hide" : "Review"}</span><Icon name="chevron" size={12} />
-      </button>
-      {lowShown && <div className="review-safe-tools">{sortToggle}{keepSafe}</div>}
-    </div>
-    {safeRows}
-  </div> : <>
+  const safeList = !combined && <>
     {showConfident && <div className={["review-tier-sep", need === 0 && !hasYouRows && "is-first", sepLeaving && "is-leaving"].filter(Boolean).join(" ")}>
       <button type="button" className="review-tier-label review-tier-toggle" aria-expanded={lowShown} aria-controls={`${tipId}-low`}
         onClick={letGo(() => onOpen("low", !open.low))}><span>{optional > 0 ? `Safe edits (${optional})` : "Safe edits"}</span><Icon name="chevron" size={10} /></button>
       {keepSafe}
     </div>}
-    {safeRows}
+    <div id={`${tipId}-low`} className="review-low-body" role="group" aria-label="Safe edits" hidden={!lowShown}>
+      {renderSectionList("low")}
+    </div>
   </>;
   const section = (name: "Working" | "Done", key: "working" | "done", count: number) => {
     const shown = (key === "done" ? doneOpen : open.working) && count > 0;
     return <>
       <button type="button" className={count ? "review-sec" : "review-sec is-none"} aria-expanded={shown} disabled={!count}
-        onClick={letGo(() => {
-          if (combined && key === "done" && shown && lowShown) onOpen("low", false);
-          onOpen(key, !shown);
-        })}>
+        onClick={letGo(() => onOpen(key, !shown))}>
         {sectionLabel(name, count, key === "working" && !(combined && shown) ? workingBump : undefined)}
         {count > 0 && <Icon name="chevron" size={10} />}
       </button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
-        {key === "done" && combined && safeList}
         {key === "done" ? doneQuestions : workingConversations}
         {renderSectionList(key)}
       </div>
@@ -641,7 +597,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       <div className="review-rail-list" role="group" aria-label="Needs review">
         {reviewQuestions}
         {renderSectionList("you")}
-        {!combined && safeList}
+        {safeList}
         {!hasYouRows && (combined || !showConfident) && (
           working > 0 || nothing
             ? <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>
