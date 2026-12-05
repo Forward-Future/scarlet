@@ -103,13 +103,13 @@ interface UndoState {
   steps: UndoStep[];
   /** The step being taken back now. */
   undoing?: number;
-  /** Why the last ⌘Z couldn't take its step back, for the project it was in. */
-  error?: { projectId: string; branch?: string; text: string };
+  /** Why the last Undo or edge drag failed. */
+  error?: { projectId: string; branch?: string; text: string; failedDrag?: true };
   notice?: UndoNotice;
 }
 
-/** A Reject or Add pressed whose step isn't recorded yet, because its request is still on its way. */
-interface PendingStep { word: "Reject" | "Add"; name?: string; done: Promise<void>; recorded?: number }
+/** A request or drag whose undo step is still being saved. */
+interface PendingStep { word: "Reject" | "Add" | "Adjust"; name?: string; done: Promise<void>; recorded?: number; claimed?: boolean }
 
 /** Enough to walk back a long review, and no more than a session's worth. */
 const LIMIT = 100;
@@ -148,11 +148,16 @@ export function moveUndoHistory(projectId: string, branch: string, nextBranch?: 
 
 /** The editor did something ⌘Z can take back. */
 export function recordUndo(step: NewStep) {
+  saveStep(step);
+}
+
+function saveStep(step: NewStep, drag?: PendingStep) {
   const branch = step.branch ?? currentBranch(step.projectId);
   const branchId = step.branchId ?? visibleBranchId(step.projectId, branch);
   const next = { ...step, branch, ...(branchId && { branchId }), id: ++ids } as UndoStep;
   const waiting = pending.get(pendingKey(step.projectId, branch, branchId));
-  if (waiting && step.kind === "revision" && step.word === waiting.word) waiting.recorded = next.id;
+  if (drag) drag.recorded = next.id;
+  else if (waiting && waiting.word !== "Adjust" && step.kind === "revision" && step.word === waiting.word) waiting.recorded = next.id;
   useUndoStore.setState(s => ({
     steps: [...s.steps.filter(other => !sameMix(other, step.projectId, branch)), ...s.steps.filter(other => sameMix(other, step.projectId, branch)).slice(-(LIMIT - 1)), next],
     error: s.error && sameMix(s.error, step.projectId, branch) ? undefined : s.error,
@@ -160,24 +165,50 @@ export function recordUndo(step: NewStep) {
   }));
 }
 
+function reserveUndo(key: string, info: Pick<PendingStep, "word" | "name">) {
+  let finish!: () => void;
+  const entry: PendingStep = { ...info, done: new Promise<void>(resolve => { finish = resolve; }) };
+  pending.set(key, entry);
+  const settled = () => {
+    if (pending.get(key) === entry) pending.delete(key);
+    finish();
+  };
+  return { entry, settled };
+}
+
 /**
  * A Reject or Add was pressed and its step is recorded once its request is in. ⌘Z pressed meanwhile waits for it and
  * takes back that one, not the step before it. Call what this returns once the request is in or has failed.
  */
 export function beginPendingUndo(projectId: string, info: { word: "Reject" | "Add"; name?: string }): () => void {
-  let finish!: () => void;
-  const entry: PendingStep = { ...info, done: new Promise<void>(resolve => { finish = resolve; }) };
-  const key = pendingKey(projectId, currentBranch(projectId));
-  pending.set(key, entry);
-  return () => {
-    if (pending.get(key) === entry) pending.delete(key);
-    finish();
+  return reserveUndo(pendingKey(projectId, currentBranch(projectId)), info).settled;
+}
+
+/** A drag can turn into an adjustment, a rejection, or a replacement pass. Tie Undo to that exact save. */
+export function beginEdgeUndo(projectId: string, branch: string, branchId?: string, name?: string) {
+  const key = pendingKey(projectId, branch, branchId);
+  const { entry, settled } = reserveUndo(key, { word: "Adjust", name });
+  const previous = lastStep(useUndoStore.getState().steps, projectId, branch);
+  return {
+    settled,
+    get claimed() { return !!entry.claimed; },
+    record(step: NewStep) { saveStep(step, entry); },
+    failed(error: unknown) {
+      // Undo during the save already consumed this drag. A later action also takes priority.
+      if (entry.claimed || pending.get(key) !== entry || lastStep(useUndoStore.getState().steps, projectId, branch) !== previous) return;
+      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(error), failedDrag: true } });
+    },
   };
 }
 
-/** A Reject or Add is on its way in this project, and ⌘Z would take it back. */
+/** While the failed drag's alert is up, one Undo dismisses it without reaching an older edit. */
+function failedDrag(state: UndoState, projectId: string, branch: string) {
+  return state.error?.failedDrag && sameMix(state.error, projectId, branch);
+}
+
 export function hasPendingUndo(projectId: string) {
-  return pending.has(pendingKey(projectId, currentBranch(projectId)));
+  const branch = currentBranch(projectId);
+  return pending.has(pendingKey(projectId, branch)) || !!failedDrag(useUndoStore.getState(), projectId, branch);
 }
 
 /** The step was taken back and what it put back is on screen: the notice says so, and goes a moment later. */
@@ -259,8 +290,8 @@ export async function undoLast(projectId: string, project: { changes: readonly C
   const branch = options.branch ?? currentBranch(projectId);
   const waiting = pending.get(pendingKey(projectId, branch));
   if (waiting) {
-    // A Reject (or Add) pressed a moment ago is still on its way. The press shows at once, and takes that one back
-    // once it is in: never the step before it, and nothing at all when it didn't go through.
+    // Wait for this exact action. A failed save must never fall through to the previous step.
+    waiting.claimed = true;
     const id = ++notices;
     useUndoStore.setState({ undoing: -1, error: undefined, notice: { id, projectId, branch, phase: "undoing", word: noticeWord(waiting.word), name: waiting.name } });
     await waiting.done;
@@ -272,6 +303,10 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       return;
     }
     project = now ?? project;
+  } else if (failedDrag(state, projectId, branch)) {
+    useUndoStore.setState({ error: undefined });
+    appLog("action", "undo-skipped", { project: projectId, reason: "drag-failed" });
+    return;
   } else {
     found = lastStep(state.steps, projectId, branch);
     if (!found) { appLog("action", "undo-skipped", { project: projectId, reason: "empty" }); return; }
