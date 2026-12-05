@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { usePopoverDismiss } from "../../lib/uiHooks";
-import { Icon } from "../ui/primitives";
+import { Icon, Modal } from "../ui/primitives";
 import { ComputerUpdates, readyCount, type UpdateTargets } from "./ComputerUpdates";
 import { useAppUpdate } from "../../lib/appUpdate";
 import { computerNames, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { desktop } from "../../lib/desktop";
 import { updateSource } from "../../lib/updateStatus";
-import { useReleaseChecks } from "./ReleaseUpdateNotice";
+import { usePublishedUpdate } from "../../lib/publishedUpdate";
+import { ReleaseUpdateNotice, useReleaseChecks } from "./ReleaseUpdateNotice";
 
 const RING = 2 * Math.PI * 5;
 const build = (revision: string) => <span className="font-mono">{revision.slice(0, 7)}</span>;
@@ -55,17 +56,22 @@ function useChanges(revision: string) {
  * build brings, in the changelog's words.
  */
 function UpdateHint({ id, revision, title, children }: { id: string; revision: string; title: ReactNode; children: ReactNode }) {
-  const news = useChanges(revision);
   return <span id={id} role="tooltip" className="update-hint"><span>
     <span className="text-fg">{title}</span>
     <span>You’re on {__SCARLET_VERSION__}{__SCARLET_REVISION__ && <>, build {build(__SCARLET_REVISION__)}</>}.</span>
     {children}
-    {news.length > 0 && <span className="update-hint-news">
-      <span className="text-fg">What’s new</span>
-      <ul>{news.slice(0, MOST_CHANGES).map((change, i) => <li key={i}>{change}</li>)}</ul>
-      {news.length > MOST_CHANGES && <span>And {news.length - MOST_CHANGES} more in Settings › About once it’s installed.</span>}
-    </span>}
+    <UpdateNews revision={revision} />
   </span></span>;
+}
+
+function UpdateNews({ revision }: { revision: string }) {
+  const news = useChanges(revision);
+  if (!news.length) return null;
+  return <span className="update-hint-news">
+    <span className="text-fg">What’s new</span>
+    <ul>{news.slice(0, MOST_CHANGES).map((change, i) => <li key={i}>{change}</li>)}</ul>
+    {news.length > MOST_CHANGES && <span>And {news.length - MOST_CHANGES} more in Settings › About once it’s installed.</span>}
+  </span>;
 }
 
 /** Opening the list never restarts an app. Each action names its own targets. */
@@ -105,7 +111,34 @@ function LinkedUpdates({ local, others }: UpdateTargets) {
   </aside>;
 }
 
-export function UpdateButton({ fallback = null }: { fallback?: ReactNode } = {}) {
+/** The workspace keeps checking even when the menu is closed. Only actionable updates mark ⋯. */
+export function useUpdateMenu() {
+  const local = useAppUpdate();
+  const others = useOtherComputersUpdate();
+  useReleaseChecks(updateSource() ? null : __SCARLET_RELEASE_CHANNEL__);
+  const published = usePublishedUpdate();
+  const count = readyCount({ local, others });
+  const available = count > 0 || !!published;
+  const warning = local.error || others.error || others.computers.find(c => c.error)?.error
+    || (available ? "Scarlet update available" : undefined);
+  const activity = local.restarting ? "Restarting Scarlet…"
+    : local.updating ? `Updating Scarlet · ${local.percent}%`
+    : others.asking || others.computers.some(c => c.restarting) ? "Updating Scarlet…" : undefined;
+  return { available, warning, activity, count, refresh: others.visible ? others.refresh : undefined };
+}
+
+export function UpdatesDialog({ onClose }: { onClose: () => void }) {
+  const local = useAppUpdate();
+  const others = useOtherComputersUpdate();
+  const check = useLocalUpdateCheck(local);
+  const revision = local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
+  return <Modal open title="Scarlet updates" onClose={() => { local.clearRefusal(); onClose(); }} focusSelf>
+    <ComputerUpdates local={local} others={others} check={check} showHeading={false} />
+    {revision && <div className="text-[12px] text-muted"><UpdateNews revision={revision} /></div>}
+  </Modal>;
+}
+
+export function UpdateButton() {
   const local = useAppUpdate();
   const others = useOtherComputersUpdate();
   const hint = useId();
@@ -124,7 +157,7 @@ export function UpdateButton({ fallback = null }: { fallback?: ReactNode } = {})
         </UpdateHint>}
     </aside>;
   }
-  if (!updating) return fallback;
+  if (!updating) return !updateSource() && __SCARLET_RELEASE_CHANNEL__ && <ReleaseUpdateNotice channel={__SCARLET_RELEASE_CHANNEL__} />;
   return <aside className="update-control update-corner" aria-label="Scarlet update">
     <span role="status" className="update-button" aria-label={`Updating Scarlet, ${percent}% ${release ? "downloaded" : "built"}`} aria-describedby={hint}>
       <svg className="update-button-ring" viewBox="0 0 14 14" aria-hidden="true">

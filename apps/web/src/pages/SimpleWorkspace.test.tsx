@@ -8,6 +8,7 @@ import { fullRenderContext, REVISED_CHECK, ScarletApiError, Task, threadEditList
 import { applyOps, makeMediaClip, makeTimeMap, makeTrack, planCutReview, timelineDuration, timelineFromKeepRanges, type MediaClip, type TimeMap } from "@scarlet/timeline";
 import { api } from "../lib/client";
 import { desktop } from "../lib/desktop";
+import * as updateStatus from "../lib/updateStatus";
 import { startAppLog, stopAppLog } from "../lib/appLog";
 import { useExports, type ExportJob } from "../lib/exportJobs";
 import { keepEdits } from "../lib/keptEdits";
@@ -4754,7 +4755,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   expect(moreButton().getAttribute("aria-description")).toBeNull();
   await openMenu();
   expect(container.querySelector('[role="menu"] .simple-menu-project')?.textContent).toBe(data.project.name);
-  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", "App settings"]);
+  expect(menuItems()).toEqual(["Export", "Learnings", "Transcript", "Transitions", "Project settings", "App settings", "Updates"]);
   expect(container.querySelector('[role="menu"] .menu-dot')).toBeNull();
   await click(menuItem("Transitions"));
   expect(container.querySelector('[role="dialog"][aria-label="Transitions"]')).not.toBeNull();
@@ -4768,9 +4769,54 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
     await click(dialog.querySelector('button[aria-label="Close"]')!);
   }
   await openMenu();
+  await click(menuItem("Updates"));
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+  const updates = container.querySelector("dialog[open]")!;
+  expect(updates.querySelector("h2")?.textContent).toBe("Scarlet updates");
+  expect(updates.querySelector('button[aria-label="Check this computer for updates"]')).not.toBeNull();
+  await click(updates.querySelector('button[aria-label="Close"]')!);
+  await openMenu();
   await click(menuItem("Project settings"));
   expect(useUiStore.getState().projectSettingsOpen).toBe(true);
   useUiStore.getState().setProjectSettingsOpen(false);
+});
+
+const updateShortcut = () => container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Scarlet update available"]');
+
+it("opens updates from the navigation bar and ⋯ without restarting until explicitly asked", async () => {
+  vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
+  const restart = vi.spyOn(desktop, "restartForUpdate").mockResolvedValue();
+  await show();
+  const shortcut = updateShortcut()!;
+  expect(shortcut.querySelector("svg")).not.toBeNull();
+  expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
+  await click(shortcut);
+  expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+  expect(restart).not.toHaveBeenCalled();
+  await click(container.querySelector('dialog[open] button[aria-label="Close"]')!);
+  expect(moreTitle()).toContain("Scarlet update available");
+  expect(moreButton().querySelector(".needs-you")).not.toBeNull();
+  await openMenu();
+  const row = menuItem("Updates (1)");
+  expect(row.querySelector(".menu-dot")).not.toBeNull();
+  await click(row);
+  expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+  expect(restart).not.toHaveBeenCalled();
+});
+
+it("shows update progress in ⋯ without an attention dot while Scarlet downloads", async () => {
+  const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
+  vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
+  await show();
+  expect(updateShortcut()).toBeNull();
+  expect(moreTitle()).toContain("Updating Scarlet · 42%");
+  expect(moreButton().querySelector(".needs-you")).toBeNull();
+  await openMenu();
+  await click(menuItem("Updates"));
+  expect(container.querySelector("dialog[open]")?.textContent).toContain("Preparing update · 42%");
+  expect(container.querySelector('button[aria-label="Update this computer"]')).toBeNull();
 });
 
 /** The Transcript from the menu, once its pane and the words have loaded. */
@@ -4918,8 +4964,10 @@ it("opens the model selector from the header button, keeps it in the window, and
     useHostsStore.setState({ hosts: buildDb().hosts, status: "ready" });
     await show();
     const trigger = modelButton();
-    expect(trigger.textContent).toBe("Opus 5.5");
+    expect(trigger.textContent).toBe("");
+    expect(trigger.querySelector("img")).toBeNull();
     expect(trigger.querySelector("svg")).not.toBeNull();
+    expect(trigger.getAttribute("aria-label")).toContain("Claude · Opus 5.5");
     expect(trigger.title).toContain("Claude · Opus 5.5");
     vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(280, 11, 90, 32));
     const selectorSize = (size: number) => function (this: HTMLElement) { return this.getAttribute("aria-label") === "Model selector" ? size : 0; };
@@ -4976,9 +5024,10 @@ it("keeps the header's model button while no model is ready, and marks it only o
     expect(modelButton().classList.contains("needs-you")).toBe(true);
     expect(modelButton().querySelector(".menu-dot")?.getAttribute("aria-label")).toBe("No model is ready");
     expect(moreButton().querySelector(".needs-you")).toBeNull();
-    // Back online, the button names the model in use and the mark goes.
+    // Back online, the dial returns and the mark goes.
     await act(async () => useHostsStore.setState({ hosts: buildDb().hosts }));
-    expect(modelButton().textContent).toBe("Opus 5.5");
+    expect(modelButton().textContent).toBe("");
+    expect(modelButton().title).toContain("Claude · Opus 5.5");
     expect(modelButton().classList.contains("needs-you")).toBe(false);
     expect(modelButton().querySelector(".menu-dot")).toBeNull();
     expect(moreButton().querySelector(".needs-you")).toBeNull();

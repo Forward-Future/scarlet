@@ -1214,9 +1214,12 @@ it("marks the header's model button when a newer Codex is out and updates it fro
   await act(() => root.render(<MemoryRouter><AgentChip variant="header" /></MemoryRouter>));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const trigger = container.querySelector<HTMLButtonElement>(".simple-model")!;
-  // The model's name and dial stay; the amber dot says something needs the editor, and what.
+  // The dial stays visible. The tooltip and accessible label identify the model.
   expect(trigger.classList.contains("needs-you")).toBe(true);
-  expect(trigger.textContent).toBe("gpt-6.1-sol");
+  expect(trigger.textContent).toBe("");
+  expect(trigger.title).toContain("Codex · gpt-6.1-sol");
+  expect(trigger.getAttribute("aria-label")).toContain("Codex · gpt-6.1-sol");
+  expect(trigger.querySelector("img")).toBeNull();
   expect(trigger.querySelectorAll("svg")).toHaveLength(1);
   expect(trigger.querySelector('.menu-dot[role="img"]')?.getAttribute("aria-label")).toBe("A newer Codex is available");
   expect(trigger.getAttribute("aria-description")).toBe("A newer Codex is available");

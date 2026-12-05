@@ -13,6 +13,7 @@ import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { scheduleStorageScan } from "../../lib/storage";
+import { UpdateButton } from "./UpdateButton";
 import { ExportStarNotice } from "./ExportStarNotice";
 import { ShortcutsModal } from "./ShortcutsModal";
 import { StartupRecovery } from "./StartupRecovery";
@@ -202,6 +203,7 @@ export function AppShell() {
       <div className="flex-1 min-h-0 flex flex-col">
         <Page />
       </div>
+      {!location.pathname.startsWith("/p/") && <UpdateButton />}
       <ExportStarNotice />
       <ShortcutsModal />
     </div>
