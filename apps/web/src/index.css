@@ -66,7 +66,7 @@ body {
 /* Every time label is set in --font-time; even-width digits keep a running clock from jittering. */
 :where(.composer-aim-time, .monitor-clock, .ruler-major > span, .timeline-clock, .timeline-zoom-level, .timeline-playhead-time,
   .timeline-range-loupe-head b, .other-take-time, .reading-time, .simple-pass-time, .composer-ask-time, .rev-target-time, .edit-row-time,
-  .playback-speed-trigger, .playback-speed-panel output) {
+  .playback-speed-toggle, .playback-speed-trigger, .playback-speed-panel output) {
   font-variant-numeric: tabular-nums;
 }
 
