@@ -3,7 +3,7 @@ import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
 import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
-import { scrubFrameUrl } from "../../components/review/thumbs";
+import { cutFrameUrl, timelineFrameUrl } from "../../components/review/thumbs";
 import { UpdatesDialog } from "../../components/shell/UpdateButton";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
@@ -4006,9 +4006,11 @@ export function Workspace() {
   const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || !!conversation}
     conversations={unified ? {
       rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
-      // An edit at the very end of the video shows its last frame: nothing plays at the end time itself.
-      thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media,
-        cutDuration ? Math.max(0, Math.min(time, cutDuration - 1 / (current.project.settings.fps || 30))) : time),
+      // Sample the full composited video frame (layers, framing, graphics, captions), clamping end-of-video edits to the last frame.
+      thumbnail: time => cutDuration
+        ? timelineFrameUrl(cutFrameUrl(current.project, timeline,
+          Math.max(0, Math.min(time, cutDuration - 1 / (current.project.settings.fps || 30))), true))
+        : undefined,
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
     } : undefined}

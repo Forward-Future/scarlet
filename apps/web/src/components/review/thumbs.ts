@@ -43,10 +43,15 @@ function clipsAt(timeline: Timeline, t: number) {
 
 function visibleClip(hits: ReturnType<typeof clipsAt>, media?: readonly MediaAsset[]) {
   // Tracks composite bottom to top. A solid color can also cover a lower video.
-  return hits.findLast(({ track, clip }) =>
+  const pictures = hits.filter(({ track, clip }) =>
     track.kind === "video" && !track.hidden && clip.enabled !== false &&
     (clip.kind === "color" || (clip.kind === "media" && (!media || isPicture(mediaAtId(media, clip.mediaId)))))
-  )?.clip;
+  );
+  // A transparent graphic overlays the frame rather than replacing it; prefer an opaque layer underneath when one exists.
+  const opaque = media && pictures.findLast(({ clip }) =>
+    clip.kind === "color" || (clip.kind === "media" && !mediaAtId(media, clip.mediaId)?.hasAlpha)
+  );
+  return (opaque ?? pictures.at(-1))?.clip;
 }
 
 function isPicture(asset?: MediaAsset) {

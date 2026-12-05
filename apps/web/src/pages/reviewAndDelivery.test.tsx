@@ -762,6 +762,25 @@ it("resolves cut thumbnails inside the visible source clip, including trims and 
   expect(scrubFrameUrl({ ...source, kind: "audio" }, timeline, [source], 3)).toBeUndefined();
 });
 
+it("prefers the opaque footage beneath a transparent graphic overlay in scrubFrameUrl", () => {
+  const video = { ...data.media[0]!, hasAlpha: false };
+  const graphic = { ...data.media[0]!, id: "med_overlay", kind: "image" as const, hasAlpha: true };
+  const opaqueCard = { ...data.media[0]!, id: "med_full", kind: "image" as const, hasAlpha: false };
+  const baseTrack = { ...data.timeline!.tracks[0]!, id: "v1", clips: [mc("base", video.id, 0, 10, 0)] };
+  const overlayTrack = {
+    ...data.timeline!.tracks[0]!, id: "v2",
+    clips: [mc("gfx", graphic.id, 0, 5, 0), mc("card", opaqueCard.id, 0, 4, 5), mc("solo", graphic.id, 0, 3, 12)],
+  };
+  const timeline = { ...data.timeline!, tracks: [baseTrack, overlayTrack] };
+  const media = [video, graphic, opaqueCard];
+  // Transparent graphic over video -> falls through to the opaque video behind it.
+  expect(scrubFrameUrl(undefined, timeline, media, 2)).toBe(api.frameUrl(video.id, 2, 160));
+  // Opaque upper graphic -> still chosen on top.
+  expect(scrubFrameUrl(undefined, timeline, media, 6)).toBe(api.frameUrl(opaqueCard.id, 0, 160));
+  // Transparent graphic with nothing beneath -> still shown rather than empty.
+  expect(scrubFrameUrl(undefined, timeline, media, 13)).toBe(api.frameUrl(graphic.id, 0, 160));
+});
+
 it("turns the play button only when a seek is slow, and gives its icon back when the frame is ready", async () => {
   function Monitor() {
     const ref = useRef<HTMLDivElement>(null);

@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- Edit thumbnails in the edits list and revising bar now show the entire video frame, including the video behind transparent graphics and overlays.
 - Scarlet compares B-roll timing with the words around each insert and points out when a review covered an earlier cut.
 - Removed the “Project info” tooltip when hovering over the project title above the video.
 - The update progress indicator in the header now has a space between “Updating” and its percentage.
