@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- Connected computer dots and icons now line up vertically with their names in pickers and menus.
 - Rendering on the video player now shows one centered progress bar with real progress instead of three separate loading animations, and pausing to add new edits renders them with the same bar before saying the timeline updated.
 - In Working, Stop and Remove no longer overlap the Open conversation button.
 - Undo after dragging an edge no longer takes back an earlier edit if the drag is still saving or couldn’t be saved.

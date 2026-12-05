@@ -121,7 +121,11 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         e.preventDefault();
         e.stopPropagation();
       }}>
-      <span className="truncate">{options[selected]?.icon}{valueLabel ?? options[selected]?.label ?? value}</span>
+      {options[selected]?.icon ? (
+        <span className="preference-select-value">{options[selected].icon}<span className="truncate">{valueLabel ?? options[selected]?.label ?? value}</span></span>
+      ) : (
+        <span className="truncate">{valueLabel ?? options[selected]?.label ?? value}</span>
+      )}
       <span className={open ? "-rotate-90" : "rotate-90"}><Icon name="chevron" size={12} /></span>
     </button>
     {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options">
@@ -130,7 +134,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         <li id={list + "-" + i} role="option" aria-selected={i === selected} data-detailed={option.detail ? "" : undefined}
           data-active={i === index} onPointerMove={() => setActive(i)} onMouseDown={e => e.preventDefault()} onClick={() => choose(i)}>
           {option.detail ? <span className="preference-option-text"><span>{option.icon}{option.label}</span><span className="preference-option-detail">{option.detail}</span></span>
-            : option.icon ? <span>{option.icon}{option.label}</span> : option.label}
+            : option.icon ? <span className="preference-option-label">{option.icon}<span>{option.label}</span></span> : option.label}
           {option.tag && <span className="preference-option-tag">{option.tag}</span>}
           {i === selected && <Icon name="check" size={14} />}
         </li>

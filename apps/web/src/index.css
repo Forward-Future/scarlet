@@ -409,8 +409,10 @@ input[type="range"] {
 
 .device-filter, .linked-setting-row, .project-move { display: flex; align-items: center; gap: 10px; }
 .device-filter { margin: 4px 0 16px; }
+/* Anchor inline-flex baseline to the computer SVG, not the smaller connected dot before it. */
 .computer-icon { display: inline-flex; align-items: center; gap: 5px; flex: none; vertical-align: -.15em; margin-inline-end: 4px; }
-.computer-connected { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-ok); }
+.computer-icon > svg { align-self: baseline; }
+.computer-connected { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-ok); vertical-align: 0.08em; }
 .device-pill { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; color: var(--color-muted); font-size: 11px; line-height: 1.5; }
 .device-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device-pill-status { flex: none; white-space: pre; }
@@ -474,7 +476,7 @@ input[type="range"] {
 .all-media-total { display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-family: var(--font-time, inherit); }
 .all-media-list { margin: -6px 20px 16px; }
 .all-media-computer + .all-media-computer { margin-top: 14px; }
-.all-media-computer-head { display: flex; align-items: baseline; gap: 8px; padding: 12px 0 6px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.all-media-computer-head { display: flex; align-items: center; gap: 8px; padding: 12px 0 6px; border-top: 1px solid var(--color-seam); font-size: 13px; }
 .all-media-computer-head strong { font-weight: 500; }
 .all-media-computer-head small { display: inline-flex; align-items: center; gap: 5px; color: var(--color-muted); font-size: 12px; }
 .all-media-computer.is-offline { color: var(--color-muted); }
