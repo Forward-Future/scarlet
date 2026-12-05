@@ -77,6 +77,7 @@ import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile, type NoteNoti
 import { savedRewording, saveRewording } from "./rewordingStorage";
 import { savedOpenLists, saveOpenLists, savedSafeEditsSort, saveSafeEditsSort } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
+import { useRevisionMotion } from "./useRevisionMotion";
 import { REVIEW_RAIL_MIN, ReviewRail, sideRailWidth } from "./ReviewRail";
 import { RailStore, ReviewRailContext, type RailRow, type RailSection, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
 import { runNow } from "../../lib/runNow";
@@ -285,6 +286,7 @@ export function Workspace() {
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
   const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
   const [sendingRevision, setSendingRevision] = useState<string>();
+  const captureRevision = useRevisionMotion(sendingRevision);
   const [spotlight, setSpotlight] = useState<{ replyId: string; rows: ReadonlySet<string> }>();
   const spotlightRef = useRef(spotlight);
   spotlightRef.current = spotlight;
@@ -3729,6 +3731,7 @@ export function Workspace() {
           ? rail.view().findForEdit(replyThread.id, { changeId: target.changeId, spot: target.editIndex })
           : target.cutIndex !== undefined ? rail.view().findForCall(replyThread.id, target.cutIndex) : undefined
         : undefined;
+      if (row) captureRevision(row.key);
       setSendingRevision(row?.key);
       if (row) {
         workingFoldedByUser.current = false;
