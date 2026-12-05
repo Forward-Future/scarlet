@@ -511,8 +511,8 @@ it("shows the configured Hold-to-talk shortcut in the tooltip and omits it when 
     await act(async () => useShortcutsStore.getState().setBinding("voiceHold", null));
     expect(el.querySelector("button")!.title).toBe("Talk to Scarlet");
   } finally {
-    resetShortcutsStore();
     await act(async () => host.unmount());
+    resetShortcutsStore();
   }
 });
 
