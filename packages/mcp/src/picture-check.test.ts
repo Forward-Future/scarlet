@@ -41,9 +41,23 @@ describe("pictureFindings", () => {
         reads: [{ from: 303.25, to: 306.13, said: "line and put the disabled ones below the active ones" }] } }),
       stretch(315.9, 319.75, { shownBefore: { from: 312, to: 315.9, showing: ["Single-line rows"], reads: [{ from: 313, to: 315, said: "single line rows place the model label" }] } }),
     ], words);
-    expect(found).toEqual([{ id: "picture-off:screen:camera:1017", kind: "offPicture", from: 303.3, to: 315.9, mediaId: "screen", unchanged: true,
+    expect(found).toEqual([{ id: "picture-off:screen:camera:1017:read:camera:1017", kind: "offPicture", from: 303.3, to: 315.9, mediaId: "screen", unchanged: true,
       showing: ["Disabled below active", "Single-line rows"], said: "line and put the disabled ones",
       reads: [{ from: 303.25, to: 306.13, said: "line and put the disabled ones below the active ones" }, { from: 313, to: 315, said: "single line rows place the model label" }] }]);
+  });
+
+  it("keeps the demo setup gaze and page evidence through the closing check, even across overlapping reports", () => {
+    const look = { mediaId: "camera", at: 1218, area: [30, 15, 65, 50] };
+    const read = { from: 453, to: 458, said: "here is the text below the player", source: [1214, 1219] as [number, number], box: [15, 75, 82, 81] };
+    const gap = { from: 449, to: 461, unchanged: true as const, eyesDown: 0.66, look };
+    const check = (readPage: boolean) => pictureFindings(timeline(), [], [
+      stretch(430, 449, { shownAfter: { from: 449, to: 454, eyesDown: 0 } }),
+      stretch(461, 480, { shownBefore: { ...gap, ...(readPage && { reads: [read] }) } }),
+    ], [{ mediaId: "camera", index: 10, start: 450, end: 450.3 }, { mediaId: "camera", index: 11, start: 453, end: 453.3 }]);
+    expect(check(true)).toMatchObject([{ ...gap, kind: "offPicture", reads: [read] }]);
+    // A keep made before the screen was read must not dismiss the newly matched passage.
+    expect(check(true)[0]!.id).not.toBe(check(false)[0]!.id);
+    expect(check(false)[0]).not.toHaveProperty("stillEverywhere");
   });
 
   // Regression suite modeled on the framing defects observed in project 444 (2026-11-24):

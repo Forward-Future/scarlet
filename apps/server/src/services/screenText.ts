@@ -13,7 +13,7 @@ import { SCREEN_TEXT_MODELS, type ScreenLine } from "../transcribe/screenTextMod
 import { pictureGrid, pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
 
 /** Bump when the reading changes: the models, the sampling or how lines become spans. Kept readings are read again. */
-const SCREEN_TEXT_VERSION = 2;
+const SCREEN_TEXT_VERSION = 3;
 /** Seconds of a recording read and kept together. */
 const SCREEN_TEXT_CHUNK = 60;
 /** Frames a second looked at. Text shown for less than a second can be missed. */

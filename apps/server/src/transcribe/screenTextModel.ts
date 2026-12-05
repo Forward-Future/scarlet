@@ -29,7 +29,23 @@ export interface FoundBox { x0: number; y0: number; x1: number; y1: number }
 
 const FIND_ON = 0.3, FIND_MEAN = 0.6, UNCLIP = 1.5;
 const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
-const LINE_HEIGHT = 48, LINE_MAX_WIDTH = 1600, BATCH = 16;
+const LINE_HEIGHT = 48, REGULAR_WIDTH = 1600, BATCH = 16;
+
+type UnreadLine = { box: ScreenLine["box"]; key: string };
+
+/** Keep long sentences at their natural aspect ratio up to twice the usual width. Read those separately, half
+ * as many at a time, so they neither pad short labels nor increase the largest input tensor. */
+export function lineBatches(lines: UnreadLine[]) {
+  const sorted = lines.map(({ box, key }) => {
+    const width = Math.round((box[2] - box[0]) * LINE_HEIGHT / (box[3] - box[1]));
+    return { box, key, width: Math.max(8, Math.min(2 * REGULAR_WIDTH, width)) };
+  }).sort((a, b) => a.width - b.width);
+  const batches: (typeof sorted)[] = [];
+  const regular = sorted.filter(l => l.width <= REGULAR_WIDTH), long = sorted.slice(regular.length);
+  for (let i = 0; i < regular.length; i += BATCH) batches.push(regular.slice(i, i + BATCH));
+  for (let i = 0; i < long.length; i += BATCH / 2) batches.push(long.slice(i, i + BATCH / 2));
+  return batches;
+}
 
 /**
  * Boxes around the text in the finder's probability map: each connected run of pixels above 0.3 whose mean is at
@@ -144,7 +160,7 @@ export async function runScreenTextWorker(frames: string, width: number, height:
     const boxes = findBoxes(map, fw, fh).map(b => [Math.floor(b.x0), Math.floor(b.y0), Math.min(width, Math.ceil(b.x1)), Math.min(height, Math.ceil(b.y1))] as [number, number, number, number])
       .filter(([x0, y0, x1, y1]) => x1 - x0 > 2 && y1 - y0 > 2);
     const lines: ScreenLine[] = [];
-    const unread: Array<{ box: [number, number, number, number]; key: string; width: number }> = [];
+    const unread: UnreadLine[] = [];
     const before = lastFrames.get(`${width}x${height}`);
     for (const box of boxes) {
       const same = before?.lines.find(l => iou(l.box, box) >= 0.7);
@@ -158,11 +174,10 @@ export async function runScreenTextWorker(frames: string, width: number, height:
         lineMemory.delete(key);
         lineMemory.set(key, known);
         lines.push({ ...known, box });
-      } else unread.push({ box, key, width: Math.max(8, Math.min(LINE_MAX_WIDTH, Math.round((box[2] - box[0]) * LINE_HEIGHT / (box[3] - box[1])))) });
+      } else unread.push({ box, key });
     }
-    unread.sort((a, b) => a.width - b.width);
-    for (let s = 0; s < unread.length; s += BATCH) {
-      const batch = unread.slice(s, s + BATCH), wide = batch.at(-1)!.width;
+    for (const batch of lineBatches(unread)) {
+      const wide = batch.at(-1)!.width;
       const pixels = new Float32Array(batch.length * 3 * LINE_HEIGHT * wide);
       batch.forEach(({ box: [x0, y0, x1, y1], width: lw }, k) => {
         const sx = (x1 - x0) / lw, sy = (y1 - y0) / LINE_HEIGHT;

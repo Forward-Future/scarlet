@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { findBoxes, letterClasses, readLetters, type ScreenLine } from "../transcribe/screenTextModel.js";
+import { findBoxes, letterClasses, lineBatches, readLetters, type ScreenLine } from "../transcribe/screenTextModel.js";
 import { iou } from "../transcribe/faceModel.js";
 import { joinSpans, pictureChanged, sameLine, screenTextMatches, spansFromFrames, type ScreenTextSpan } from "./screenText.js";
 import { pictureGrid } from "./pictureReading.js";
 
 const line = (text: string, box: ScreenLine["box"], confidence = 0.95): ScreenLine => ({ text, confidence, box });
+
+it("preserves the shape of long page lines without growing the largest reader batch", () => {
+  // The reader got no words from a 1097 × 20 sentence squeezed to 1600 × 48.
+  const boxes = [80, ...Array<number>(16).fill(1097), 1900, 50];
+  const batches = lineBatches(boxes.map((width, i) => ({ box: [0, 0, width, 20], key: String(i) })));
+  const lines = batches.flat();
+  expect(lines.map(l => l.key).sort()).toEqual(boxes.map((_, i) => String(i)).sort());
+  expect(lines.filter(l => l.width === 2633)).toHaveLength(16);
+  expect(batches[0]!.map(l => l.width)).toEqual([120, 192]);
+  for (const batch of batches) expect(batch.length * Math.max(...batch.map(l => l.width))).toBeLessThanOrEqual(16 * 1600);
+});
 
 describe("choosing which frames to read", () => {
   const frame = (paint?: (x: number, y: number) => number) => {

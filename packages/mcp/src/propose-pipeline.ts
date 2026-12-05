@@ -60,7 +60,7 @@ import {
   unframedBeside,
   type InsetToLook,
 } from "./clip-framing.js";
-import { BESIDE_MAX, FRAMING_REPORT_NEXT, besideReach as besideReachOf, framingReport, type FramedStretch } from "./framing-report.js";
+import { BESIDE_MAX, FRAMING_REPORT_NEXT, OFF_PICTURE_NEXT, besideReach as besideReachOf, framingReport, type FramedStretch } from "./framing-report.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
@@ -515,6 +515,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(metRecordingCut.length && { metRecordingCut: metRecordingCut.slice(0, 20), metRecordingCutNext: MET_RECORDING_CUT_NEXT }),
       // Named once ahead of the list, as timeline_framing does: among a hundred framings, the few with text under a cover were read past.
       ...(framedNow?.covered.length && { hiddenUnderCover: framedNow.covered.slice(0, 20) }),
+      ...(framedNow?.framed.some(f => f.shownBefore?.following || f.shownAfter?.reads) && { offPictureNext: OFF_PICTURE_NEXT }),
       ...(framedNow?.readOff.length && { readOffPicture: framedNow.readOff.slice(0, 20) }),
       ...(framedNow?.framed.length && { framed: framedNow.framed.slice(0, 40), framedNext: FRAMING_REPORT_NEXT, ...(framedNow.unread.length && { framedTextUnread: framedNow.unread }) }),
       ...(insetNow?.content.length && { insetLook: insetNow.insets.map(i => ({ mediaId: i.mediaId, trackId: i.trackId, clips: i.clips,
