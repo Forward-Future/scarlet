@@ -383,6 +383,12 @@ it("refuses range-only edit flags that do not match an edit's time range, while 
   }));
   expect(atLocal.flagged).toMatchObject({ changeId: local.id, spot: 0 });
 
+  // A short range flag (107..110 s, IoU 0.15 < 0.2) contained inside a local edit (<= 30 s) matches that local edit too.
+  const shortInsideLocal = flagEdit(ctx, project.id, task, FlagEditRequest.parse({
+    check: "Brief glitch inside the local edit", range: { start: 107, end: 110 },
+  }));
+  expect(shortInsideLocal.flagged).toMatchObject({ changeId: local.id, spot: 0 });
+
   // Flagging a short passage inside the 240 s edit still works when changeId and spot are passed explicitly.
   const explicit = flagEdit(ctx, project.id, task, FlagEditRequest.parse({
     changeId: bed.id, spot: 0, range: { start: 50, end: 55 }, check: "Bed feels loud here",

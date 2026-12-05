@@ -40,6 +40,13 @@ it("draws one area of a frame at the width asked for, with the grid over it", as
     expect(gridded.height).toBe(360);
     // The 30 percent line is lighter than the red beside it.
     expect(gridded.at(192, 300)[1]!).toBeGreaterThan(gridded.at(180, 300)[1]! + 40);
+
+    // Full native lossless PNG keeps exact source dimensions and cropped native area dimensions.
+    const fullPng = await extractFrame(file, 0.5, { native: true, format: "png" });
+    expect(fullPng.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    expect([fullPng.readUInt32BE(16), fullPng.readUInt32BE(20)]).toEqual([640, 360]);
+    const cropPng = await extractFrame(file, 0.5, { native: true, format: "png", area: [0.5, 0, 1, 1] });
+    expect([cropPng.readUInt32BE(16), cropPng.readUInt32BE(20)]).toEqual([320, 360]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

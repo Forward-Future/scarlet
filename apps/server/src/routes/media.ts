@@ -623,12 +623,15 @@ export function mediaRoutes(ctx: Ctx) {
     // than 2 s into a still it didn't know the spelling of (.jfif, .heif).
     const still = isStillAsset(media);
     const t = still ? 0 : media.duration && media.duration > 0 ? Math.min(requested, media.duration) : requested;
-    const w = Math.min(3840, Math.max(16, numberParam(c.req.query("w"), "w", 640)));
+    const rawW = c.req.query("w");
+    const native = rawW === "source" || c.req.query("native") === "1";
+    const w = native ? (media.width || 3840) : Math.min(8192, Math.max(16, numberParam(rawW, "w", 640)));
+    const format = c.req.query("format") === "png" ? "png" as const : "jpeg" as const;
     const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
     const source = file ? await stat(file).catch(() => null) : null;
     if (!file || !source) throw notFound("source file");
-    const preview = c.req.query("preview") === "1";
+    const preview = c.req.query("preview") === "1" && !native && format === "jpeg";
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
     const asked = c.req.query("area")?.split(",").map(Number);
     if (asked && !(asked.length === 4 && asked.every(n => Number.isFinite(n) && n >= 0 && n <= 100) && asked[2]! - asked[0]! >= 1 && asked[3]! - asked[1]! >= 1))
@@ -650,7 +653,7 @@ export function mediaRoutes(ctx: Ctx) {
     const lut = lutName ? await fileInDirectoryAsync(ctx.paths.media(media.projectId), lutName)
       ?? resolveLutFile(lutName, ctx.paths.media(media.projectId), ctx.paths.lutRoots) : undefined;
     if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
-    const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, w, preview, area, !!grid, hdr,
+    const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, native ? "source" : w, format, preview, area, !!grid, hdr,
       ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
     const frame = async (signal: AbortSignal, priority: PicturePriority) => {
       if (preview && !area && !grid && media.fps && media.width && media.height) {
@@ -668,7 +671,7 @@ export function mediaRoutes(ctx: Ctx) {
       const indexedMp4 = !!media.previewClock && hasIndexedAvc(media);
       // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
       const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
-      return ctx.render.extractFrame(file, t, { width: w, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, lut, still });
+      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, lut, still });
     };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
     const priority = framePriority(c.req.query("priority"));
@@ -679,8 +682,8 @@ export function mediaRoutes(ctx: Ctx) {
     // An agent's frame that goes to the GPU while the editor looks may run past the lane's slots then.
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
     try {
-      const jpeg = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
-      return new Response(new Uint8Array(jpeg), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" } });
+      const bytes = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
+      return new Response(new Uint8Array(bytes), { headers: { "Content-Type": format === "png" ? "image/png" : "image/jpeg", "Cache-Control": "private, max-age=3600" } });
     } catch (error) {
       if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
       throw error;

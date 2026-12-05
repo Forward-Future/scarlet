@@ -8,6 +8,7 @@ import { errorMessage } from "../util.js";
 import { changeDiff, cutRevisionReference, passToRevise } from "./changes.js";
 import { mimeFor, styleGuidePath } from "./graphics.js";
 import { instructionCheckContext } from "./instructionCheck.js";
+import { watchReviewCheckContext } from "./watchReviewCheck.js";
 import { layerCheckContext } from "./layerCheck.js";
 import { learningCheckContext } from "./learnings.js";
 import { learnEdits } from "./learn.js";
@@ -193,6 +194,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     learnSession,
     learningCheck: isLearningCheck(task) ? learningCheckContext(ctx, task) : undefined,
     instructionCheck: task.kind === "instruction_check" ? instructionCheckContext(ctx, task) : undefined,
+    watchReviewCheck: task.kind === "watch_review_check" ? watchReviewCheckContext(ctx, task) : undefined,
     layerCheck: isLayerCheck(task) ? layerCheckContext(ctx, task) : undefined,
     areaCheck: task.kind === "area_check" ? task.context.areaCheck : undefined,
     listenCheck: isListenCheck(task) ? task.context.listenCheck : undefined,

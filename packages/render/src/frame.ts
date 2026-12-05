@@ -13,8 +13,12 @@ import type { LogConversion } from "./logConversion.js";
 import { drawtextFontArg } from "./fonts.js";
 
 export interface FrameOptions {
-  /** Output width in pixels; height follows the source aspect (default 320). */
+  /** Output width in pixels; height follows the source aspect (default 320). Ignored when `native` is true (unless `grid` is set). */
   width?: number;
+  /** Keep the picture (or cropped `area`) at full native source resolution without scaling. */
+  native?: boolean;
+  /** Image encoding: `"jpeg"` (default) or lossless `"png"`. */
+  format?: "jpeg" | "png";
   /** mjpeg quality 2 (best) .. 31 (worst); default 4. */
   quality?: number;
   /** The input is a previously probed MP4 camera stream or a prepared H.264 preview. */
@@ -103,16 +107,25 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const still = opts.still ?? isImagePath(file);
   const t = still ? 0 : Math.max(0, tSeconds);
   const width = Math.max(2, Math.round(opts.width ?? 320));
-  // An area or a grid is drawn on the CPU, where the picture is in memory.
+  const format = opts.format ?? "jpeg";
+  const native = Boolean(opts.native) && !opts.grid;
+  // An area, native-size frame, lossless PNG or grid is processed on the CPU, where the picture is in memory.
   // So is an HDR picture's tone-mapping, which has no GPU filter in the bundled builds, and a Log picture's conversion.
-  const gpu = opts.decoder === "cuda" && !opts.area && !opts.grid && !opts.hdr && !opts.log && !opts.lut;
-  const toneMap = [...await toneMapFilters(opts.hdr, opts.ffmpegPath), ...logConversionFilters(opts.log),
-    ...opts.lut ? [`lut3d=file=${escapeFilterPath(opts.lut)}`] : []].map(f => "," + f).join("");
+  const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && !opts.log && !opts.lut;
+  const toneFilters = [...await toneMapFilters(opts.hdr, opts.ffmpegPath), ...logConversionFilters(opts.log),
+    ...opts.lut ? [`lut3d=file=${escapeFilterPath(opts.lut)}`] : []];
   const area = opts.area ?? [0, 0, 1, 1];
-  const crop = opts.area ? `crop=iw*${area[2] - area[0]}:ih*${area[3] - area[1]}:iw*${area[0]}:ih*${area[1]},` : "";
   const height = opts.grid ? Math.max(2, Math.round(width * (area[3] - area[1]) * opts.grid.height / ((area[2] - area[0]) * opts.grid.width) / 2) * 2) : -2;
-  const grid = opts.grid ? "," + percentGrid(area, width, height).join(",") : "";
-  const picture = gpu ? `scale_cuda=${width}:-2:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p` : `${crop}scale=${width}:${height}${toneMap}${grid}`;
+  const pictureFilters: string[] = [];
+  if (gpu) {
+    pictureFilters.push(`scale_cuda=${width}:-2:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p`);
+  } else {
+    if (opts.area) pictureFilters.push(`crop=iw*${area[2] - area[0]}:ih*${area[3] - area[1]}:iw*${area[0]}:ih*${area[1]}`);
+    if (!native) pictureFilters.push(`scale=${width}:${height}`);
+    pictureFilters.push(...toneFilters);
+    if (opts.grid) pictureFilters.push(...percentGrid(area, width, height));
+  }
+  const picture = pictureFilters.join(",");
   const input = [
     ...FFMPEG_BASE_ARGS,
     ...(gpu ? CUDA_FRAMES_INPUT : opts.decoder === "videotoolbox" && !still ? ["-hwaccel", "videotoolbox"] : []),
@@ -127,15 +140,23 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const decode = async (inputArgs: string[], lookback?: number) => {
     const from = lookback === undefined ? t : Math.max(0, t - lookback);
     const end = t - from + FRAME_START_SLACK;
-    const filter = lookback === undefined ? picture : `trim=end=${end + lookback * 0.4},select='lte(t,${end})',${picture},reverse`;
+    const filter = lookback === undefined
+      ? picture
+      : [`trim=end=${end + lookback * 0.4}`, `select='lte(t,${end})'`, ...(picture ? [picture] : []), "reverse"].join(",");
     const seek = still || (lookback === undefined && from === 0) ? [] : ["-ss", ffSeconds(from)];
     const source = await seekInput(file, from, opts);
+    const codecArgs = format === "png"
+      ? ["-f", "image2", "-update", "1", "-c:v", "png", "-compression_level", "3", "pipe:1"]
+      : ["-f", "image2", "-update", "1", "-c:v", "mjpeg", "-q:v", String(opts.quality ?? 4), "pipe:1"];
     const { stdout } = await withStreamInfoFallback(source, opts.signal, args => runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...inputArgs, ...seek, ...args,
-      "-map", "0:v:0", "-frames:v", "1", "-vf", filter,
-      "-f", "image2", "-update", "1", "-c:v", "mjpeg", "-q:v", String(opts.quality ?? 4), "pipe:1",
+      "-map", "0:v:0", "-frames:v", "1", ...(filter ? ["-vf", filter] : []),
+      ...codecArgs,
     ], { signal: opts.signal }), error => opts.onFallback?.(indexFallback(error)));
-    if (stdout.length < 4 || stdout[0] !== 0xff || stdout[1] !== 0xd8) {
+    const valid = format === "png"
+      ? stdout.length >= 8 && stdout[0] === 0x89 && stdout[1] === 0x50 && stdout[2] === 0x4e && stdout[3] === 0x47
+      : stdout.length >= 4 && stdout[0] === 0xff && stdout[1] === 0xd8;
+    if (!valid) {
       throw new Error(`no frame decoded at ${tSeconds}s from ${file}`);
     }
     return stdout;

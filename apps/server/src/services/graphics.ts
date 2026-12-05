@@ -37,8 +37,8 @@ import { resolveTimeline } from "./timeline.js";
 
 /** An attachment is a file dropped or pasted into chat: an image, sound, clip, font, or document. */
 export const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
-/** The files a page links to that come with it in one request. */
-const MAX_ASSET_BYTES = 100 * 1024 * 1024;
+/** The files a page links to that come with it in one request (large enough for 8K lossless PNG web captures). */
+const MAX_ASSET_BYTES = 256 * 1024 * 1024;
 const MAX_ASSETS = 64;
 const SAFE_ID = /^[a-zA-Z0-9_-]+$/;
 
@@ -538,13 +538,13 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const valid = instantiated.slots.map(s => s.name).join(", ");
       throw badRequest(
         "unknown_graphic_fields",
-        `Unknown field(s) ${instantiated.unknownFields.map(quote).join(", ")} for "${name}". ${valid ? `Available slots: ${valid}.` : "This template has no named slots; use replacements instead."}`,
+        `Unknown field(s) ${instantiated.unknownFields.map(f => quote(f)).join(", ")} for "${name}". ${valid ? `Available slots: ${valid}.` : "This template has no named slots; use replacements instead."}`,
       );
     }
     if (instantiated.unmatchedReplacements.length) {
       throw badRequest(
         "unmatched_replacements",
-        `Replacement text not found in "${name}": ${instantiated.unmatchedReplacements.map(quote).join(", ")}.` +
+        `Replacement text not found in "${name}": ${instantiated.unmatchedReplacements.map(r => quote(r)).join(", ")}.` +
         (design ? " A saved design's layout and motion are protected. Remove those replacements and fill its fields or replace visible text only." : ""),
       );
     }

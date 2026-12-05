@@ -11,7 +11,7 @@ import { editsDialogue, FINISHED_TASK, pausedWork, saveTask } from "./tasks.js";
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
 /** What a pause of the project's editing holds back: its requests, and the reads of their words, which run on Resume. */
-const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
+const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "instruction_check", "watch_review_check", "layer_check"].map(kind => `'${kind}'`).join(",")})`;
 
 function hostCanRun(host: AgentHost, task: Task): boolean {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);

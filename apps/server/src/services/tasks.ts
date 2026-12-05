@@ -30,6 +30,7 @@ import { describeDialogueRemovals, dialogueReceipt, dialogueRemovals, newId, typ
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
+import { checkWatchReviews } from "./watchReviewCheck.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -512,7 +513,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   const handOff = isHandOff(saved);
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
   // A learning check, layer check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
-  if (saved.kind !== "instruction_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
+  if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isBatchSummary(saved)) logActivity(ctx, {
     projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
@@ -528,6 +529,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
   checkSpokenInstructions(ctx, saved, instructionChanges);
+  checkWatchReviews(ctx, saved);
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.

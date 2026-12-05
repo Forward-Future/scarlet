@@ -93,6 +93,31 @@ export async function deliverWav(
   return [{ type: "text", text: JSON.stringify({ listen: file, ...meta, how }) }];
 }
 
+/** Read pixel dimensions from PNG or JPEG headers without decoding the image. */
+function imageDimensions(buf: Buffer): { width: number; height: number } | undefined {
+  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) break;
+      while (i < buf.length && buf[i] === 0xff) i++;
+      if (i >= buf.length) break;
+      const marker = buf[i++]!;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (i + 2 > buf.length) break;
+      const len = buf.readUInt16BE(i);
+      if (len < 2 || i + len > buf.length) break;
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        if (len >= 7) return { width: buf.readUInt16BE(i + 5), height: buf.readUInt16BE(i + 3) };
+      }
+      i += len;
+    }
+  }
+  return undefined;
+}
+
 export function registerInspectionTools(deps: InspectionToolsDeps) {
   const { tool, client, projectId, taskId, task, caps, fetchImpl, session, errors, scanScopes, waitLeft, readPassage, postEvent, writeArtifact, listener, watcher } = deps;
   const { getProject, getHeader, nextBaseAsk, moveBase, baseTimeline, transcriptWords } = session;
@@ -102,14 +127,21 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const audioOption = createAudioOption(!!listen, defaultAudio);
 
   /**
-   * One frame of a source recording, or of `area` of it in percent, `width` pixels wide. A whole frame comes from the
-   * recording's preview copy when the copy is at least that size, as the editor's own frames do, and from the original
-   * otherwise; a closer look at an area, or a grid, is always drawn from the original. On 2026-11-29 an editor's
-   * 4K 10-bit camera files took over a minute and a half a frame from the original, 133 of 173 frames slow.
+   * Raw bytes of one frame of a source recording, or of `area` of it in percent. With `native`, keeps exact source
+   * resolution (never downscaled, always reading the original); with `format: "png"`, returns lossless PNG.
    */
-  async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string) {
+  async function sourceFrameBytes(
+    mediaId: string,
+    t: number,
+    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string } = {},
+  ): Promise<{ bytes: Buffer<ArrayBuffer>; mimeType: string }> {
+    const { width = 640, native = false, format = "jpeg", area, grid, lut } = opts;
     const res = await client.withResource("media", mediaId, async path => {
-      const url = client.url(`${path}/frame?t=${t}&w=${width}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${area || grid ? "" : "&preview=1"}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`);
+      const wParam = native ? "source" : String(width);
+      const usePreview = !native && format === "jpeg" && !area && !grid;
+      const url = client.url(
+        `${path}/frame?t=${t}&w=${wParam}${format === "png" ? "&format=png" : ""}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${usePreview ? "&preview=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`,
+      );
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
       const response = await fetchImpl(url, { headers });
@@ -119,7 +151,21 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       }
       return response;
     });
-    return { data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType: res.headers.get("content-type")?.split(";")[0] || "image/jpeg" };
+    return {
+      bytes: Buffer.from(await res.arrayBuffer()),
+      mimeType: res.headers.get("content-type")?.split(";")[0] || (format === "png" ? "image/png" : "image/jpeg"),
+    };
+  }
+
+  /**
+   * One frame of a source recording, or of `area` of it in percent, `width` pixels wide. A whole frame comes from the
+   * recording's preview copy when the copy is at least that size, as the editor's own frames do, and from the original
+   * otherwise; a closer look at an area, or a grid, is always drawn from the original. On 2026-11-29 an editor's
+   * 4K 10-bit camera files took over a minute and a half a frame from the original, 133 of 173 frames slow.
+   */
+  async function sourceFrame(mediaId: string, t: number, width: number, area?: readonly number[], grid?: boolean, lut?: string) {
+    const { bytes, mimeType } = await sourceFrameBytes(mediaId, t, { width, area, grid, lut });
+    return { data: bytes.toString("base64"), mimeType };
   }
 
   // -- project & media ------------------------------------------------------
@@ -437,6 +483,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
         ...(!clip.sound && { sound: clip.slow > 1 ? "A slowed clip has no sound." : "This recording has no sound." }),
+        ...(clip.clock === "edit" && { next: "Fix any real problem you spot while watching and verify it, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
         how: "Open this MP4 with your own file viewer to watch it" + (clip.sound ? ", picture and sound." : ".") + (clip.labelled
           ? ` Each picture shows its time on the ${clip.clock === "edit" ? "edit's timeline" : "recording's own clock"} in its top-left corner.`
           : ` The clip starts at ${clip.clock === "edit" ? "timeline" : "source"} second ${from}${clip.slow > 1 ? ` and plays ${clip.slow} times slower: divide the clip's own times by ${clip.slow}, then add that` : ": add that to the clip's own times"}.`) });
@@ -452,7 +499,8 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         : "You can't see pictures or watch video, so ask it whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether a cut feels abrupt, which take reads better. Ask what you need to decide. ") +
       `Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).` +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
-      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch.",
+      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch. " +
+      "Account for every real problem the watcher reports on the edit: fix what you are sure of and verify it, or bring anything left unfixed to the editor in Needs review with `edit_flag` (or a `todo` marker if no edit covers that spot).",
     { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words"),
       again: z.literal(true).optional().describe("Watch afresh instead of returning the answer already given") },
     async ({ mediaId, version, from, to, slow, question, again }) => {
@@ -463,7 +511,15 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
-      if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
+      if (seen.state === "seen") return json({
+        ...(mediaId ? { mediaId } : { version: pinned }),
+        from,
+        to,
+        ...(slow && slow > 1 && { slow }),
+        seenBy: by,
+        seen: seen.answer,
+        ...(!mediaId && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
+      });
       if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);
       if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.`);
       return text(`No model that watches video is available now: ${seen.reason}`);
@@ -613,20 +669,54 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     },
   );
 
+  const canSaveFrames = Boolean(caps.files && writeArtifact);
   tool(
     "media_frame",
-    "Look at a single video frame: the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default, which shows what is in the frame; a screen recording's panes, controls and text take 1280 to 1920 to make out. `area` looks closer at one part of the picture, drawn `width` wide. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing.",
+    "Look at a single video frame: the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
+      (canSaveFrames
+        ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled unless you pass `width`), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
+        : ""),
     {
       mediaId: z.string().describe("Media asset id"),
       t: z.number().min(0).describe("Source time in seconds"),
-      width: z.number().int().min(64).max(1920).optional().describe("Output width in pixels, default 640"),
+      width: z.number().int().min(64).max(8192).optional().describe("Output width in pixels (default 640 when inspecting; omit with `path` to save at full native resolution)"),
       area: percentBox.optional()
         .describe("Only this part of the picture: [left, top, right, bottom] in percent of it"),
       grid: z.boolean().optional().describe("Draw labelled percent lines over the picture"),
+      ...(canSaveFrames ? { path: z.string().trim().min(1).optional().describe("Save the full-resolution frame to this path in the task artifact directory (lossless PNG by default)") } : {}),
     },
-    async ({ mediaId, t, width, area, grid }) => {
-      const w = width ?? 640;
+    async (args) => {
+      const { mediaId, t, width, area, grid } = args;
+      const savePath = canSaveFrames ? (args as { path?: string }).path : undefined;
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
+      if (savePath) {
+        const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;
+        const native = width === undefined && !grid;
+        const { bytes, mimeType } = await sourceFrameBytes(mediaId, t, { width: width ?? 1920, native, format, area, grid });
+        const saved = await writeArtifact!(savePath, bytes);
+        const dims = imageDimensions(bytes);
+        sawFrame(mediaId, t, dims?.width ?? width ?? 1920, area);
+        const meta = {
+          path: saved,
+          mediaId,
+          t,
+          ...(dims && { width: dims.width, height: dims.height }),
+          format,
+          native,
+          ...(area && { area }),
+        };
+        const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify(meta) }];
+        if (caps.images) {
+          if (format === "jpeg" && (!dims || dims.width <= 1280)) {
+            content.push({ type: "image", data: bytes.toString("base64"), mimeType });
+          } else {
+            const preview = await sourceFrame(mediaId, t, 1280, area, grid).catch(() => null);
+            if (preview) content.push({ type: "image", data: preview.data, mimeType: preview.mimeType });
+          }
+        }
+        return { content };
+      }
+      const w = width ?? 640;
       const { data, mimeType } = await sourceFrame(mediaId, t, w, area, grid);
       sawFrame(mediaId, t, w, area);
       return {
@@ -642,6 +732,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     inspect,
     rendersDone,
     sourceFrame,
+    sourceFrameBytes,
     close: () => batches.close(),
   };
 }

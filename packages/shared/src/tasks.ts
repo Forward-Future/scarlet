@@ -58,6 +58,7 @@ export const TaskKind = z.enum([
   "area_check", // look at one frame of a recording and say what of it viewers may see; started when a save needs it
   "listen_check", // hear one passage of a recording and say what it heard, for a request whose model can't hear; started by its `listen` call
   "instruction_check", // verify spoken editing directions against the finished playback
+  "watch_review_check", // verify issues spotted during edit watch-throughs were either fixed on head or surfaced in Needs review
   "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
   "hand_off", // do one kind of work for a request with the model the editor chose for it in Task models; started by its `hand_off` call, its edits join that request
   "batch_summary", // retired 2026-11-30: a run that titled a group of edits, which the edits column no longer groups. Kept so saved tasks still read.
@@ -157,6 +158,10 @@ export const Task = z.object({
       instructionChanges: z.array(Id).optional(),
       /** One fresh look if the edit moved during the spoken instruction check. */
       recheckingInstructions: z.literal(true).optional(),
+      /** Completed edit watch-through task ids reviewed by a watch_review_check. */
+      watchCheckIds: z.array(Id).optional(),
+      /** One fresh look if the edit moved during the watch review check. */
+      recheckingWatchReview: z.literal(true).optional(),
       /**
        * The parts of the video this request changes, as its `layer_check` read its words. Two requests about the whole
        * video run at once when theirs differ. Absent until read, and empty when it couldn't be told.
@@ -478,7 +483,7 @@ export function isBatchSummary(task: Pick<Task, "kind">): boolean {
  * check, an area check, a listen check or a layer check), or a hand-off, whose edits are the request's that handed it the work.
  */
 export function isAsideTask(task: Pick<Task, "kind">): boolean {
-  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || task.kind === "instruction_check" || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task) || isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isBatchSummary(task) || isBrollMake(task) || isHandOff(task);
 }
 
 /**
@@ -490,11 +495,11 @@ export function isAsideTask(task: Pick<Task, "kind">): boolean {
  * rule the editor approved waited behind their edits before it began (90 s on 2026-12-03).
  */
 export function isSideCheck(task: Pick<Task, "kind">): boolean {
-  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || task.kind === "instruction_check" || isHandOff(task) || isSkillEdit(task);
+  return isLearningCheck(task) || isAreaCheck(task) || isListenCheck(task) || isLayerCheck(task) || task.kind === "instruction_check" || task.kind === "watch_review_check" || isHandOff(task) || isSkillEdit(task);
 }
 
 /** The kinds `isSideCheck` names, for the engine's claim query. */
-export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "instruction_check", "layer_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
+export const SIDE_CHECK_KINDS = ["learning_check", "area_check", "listen_check", "instruction_check", "watch_review_check", "layer_check", "hand_off", "skill_edit"] as const satisfies readonly TaskKind[];
 
 /**
  * Side checks a host runs at once per runtime, beside its `maxParallel` requests: twice as many, up to 12. Each looks at

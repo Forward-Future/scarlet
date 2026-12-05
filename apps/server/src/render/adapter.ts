@@ -102,7 +102,7 @@ export interface RenderAdapter {
   extractWaveformFull(path: string, duration: number, pointsPerSecond: number, onProgress?: (fraction: number) => void, signal?: AbortSignal,
     audio?: { audioTrack?: MediaAsset["audioTrack"]; audioStreamCount?: number }): Promise<BinaryWaveformCache | WaveformData>;
   waveformFromCache(cache: WaveformCache, from: number, to: number, points: number): WaveformData;
-  extractFrame(path: string, t: number, opts: { width: number; signal?: AbortSignal; indexedMp4?: boolean; decoder?: "cuda" | "videotoolbox"; fps?: number;
+  extractFrame(path: string, t: number, opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; signal?: AbortSignal; indexedMp4?: boolean; decoder?: "cuda" | "videotoolbox"; fps?: number;
     /** The file's HDR transfer: the frame is tone-mapped to SDR. The fallback adapter leaves it as decoded. */
     hdr?: "hlg" | "pq";
     /** The file's camera Log conversion: the frame is shown in ordinary colour. The fallback adapter leaves it as decoded. */
@@ -237,11 +237,17 @@ function waveformFromCache(cache: WaveformCache, from: number, to: number, point
   return { peaks, rms: cache.rms ? rms : undefined };
 }
 
-async function extractFrame(path: string, t: number, opts: { width: number; signal?: AbortSignal }): Promise<Buffer> {
-  const w = Math.max(16, Math.round(opts.width));
+async function extractFrame(path: string, t: number, opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: [number, number, number, number]; signal?: AbortSignal }): Promise<Buffer> {
+  const filters: string[] = [];
+  if (opts.area) filters.push(`crop=iw*${opts.area[2] - opts.area[0]}:ih*${opts.area[3] - opts.area[1]}:iw*${opts.area[0]}:ih*${opts.area[1]}`);
+  if (!opts.native) filters.push(`scale=${Math.max(16, Math.round(opts.width ?? 640))}:-2`);
+  const codec = opts.format === "png"
+    ? ["-f", "image2pipe", "-c:v", "png", "pipe:1"]
+    : ["-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"];
   return ffmpeg([
-    "-ss", ffmpegPosition(Math.max(0, t)), ...LOCAL_MEDIA_INPUT, "-i", path, "-frames:v", "1", "-vf", `scale=${w}:-2`,
-    "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1",
+    "-ss", ffmpegPosition(Math.max(0, t)), ...LOCAL_MEDIA_INPUT, "-i", path, "-frames:v", "1",
+    ...(filters.length ? ["-vf", filters.join(",")] : []),
+    ...codec,
   ], { signal: opts.signal });
 }
 

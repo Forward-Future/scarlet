@@ -172,7 +172,11 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
       const shared = Math.min(end, e.range.end) - Math.max(start, e.range.start);
       if (shared <= 0) return 0;
       const iou = shared / (Math.max(end, e.range.end) - Math.min(start, e.range.start));
-      return iou >= minSpanIou ? iou : 0;
+      if (iou >= minSpanIou) return iou;
+      // A short flagged passage mostly inside a local edit (<= 30 s) matches that edit too, as a point flag does,
+      // while still refusing to latch onto giant spanning edits like a full-length music bed unless changeId + spot are given.
+      const span = e.range.end - e.range.start;
+      return span <= maxPointSpan && shared / (end - start) >= 0.5 ? 0.1 / (1 + span) : 0;
     };
     const there = edits.map(e => ({ ...e, weight: weigh(e.edit) })).filter(e => e.weight > 0).sort((a, b) => b.weight - a.weight);
     if (!there.length) {

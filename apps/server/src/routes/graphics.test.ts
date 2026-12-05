@@ -321,3 +321,51 @@ describe("what a run may change", () => {
     expect((await send("POST", `/projects/${project.id}/attachments`, {}, form())).status).toBe(201);
   });
 });
+
+describe("template field error messages", () => {
+  it("names every unknown field and unmatched replacement instead of truncating with index", async () => {
+    const sg = await api("POST", "/style-guides", { name: "quote-test" });
+    expect(sg.status).toBe(201);
+    const { styleGuide } = await sg.json() as { styleGuide: { id: string } };
+    const upd = await api("PUT", `/style-guides/${styleGuide.id}`, {
+      graphics: [{
+        id: "gfx_q",
+        name: "Read a page",
+        kind: "graphic",
+        editableText: true,
+        html: "<div>{{headline}}</div>",
+        usageRule: "",
+      }],
+    });
+    expect(upd.status).toBe(200);
+
+    const sendGraphic = async (options: Record<string, unknown>) => {
+      const form = new FormData();
+      form.append("options", JSON.stringify(options));
+      const res = await api("POST", `/projects/${project.id}/graphics`, form);
+      return { status: res.status, body: await res.json() as { error?: { code?: string; message?: string } } };
+    };
+
+    const badFields = await sendGraphic({
+      styleGuideId: styleGuide.id,
+      graphicId: "gfx_q",
+      duration: 3,
+      fields: { headline: "Hi", side: "right", ink: "dark" },
+    });
+    expect(badFields.status).toBe(400);
+    expect(badFields.body.error?.code).toBe("unknown_graphic_fields");
+    expect(badFields.body.error?.message).toContain("“side”, “ink”");
+    expect(badFields.body.error?.message).not.toContain("“…”");
+
+    const badReplace = await sendGraphic({
+      styleGuideId: styleGuide.id,
+      graphicId: "gfx_q",
+      duration: 3,
+      replacements: [{ find: "Not Present", replace: "X" }],
+    });
+    expect(badReplace.status).toBe(400);
+    expect(badReplace.body.error?.code).toBe("unmatched_replacements");
+    expect(badReplace.body.error?.message).toContain("“Not Present”");
+    expect(badReplace.body.error?.message).not.toContain("“…”");
+  });
+});

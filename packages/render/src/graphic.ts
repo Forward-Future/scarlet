@@ -13,7 +13,7 @@
  * Chrome is driven over the DevTools protocol on a pipe (`--remote-debugging-pipe`): no port, no extra dependency.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { rm, writeFile } from "node:fs/promises";
+import { rename, rm, stat, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { inflateSync } from "node:zlib";
@@ -278,8 +278,55 @@ const PREPARE = String.raw`(async () => {
   await document.fonts.ready;
   await Promise.all([...document.images].map(img => img.decode().catch(() => undefined)));
   settleAnimations(freezeIfSeek());
-  window.__scarletFrame = async (ms, waitPaint = true) => {
+  const hasDynamicMedia = () => {
+    if (document.getAnimations().length) return true;
+    if (document.querySelector("canvas, video, audio, iframe, object, embed, marquee, animate, animateTransform, animateMotion, set, input, textarea, select")) return true;
+    for (const img of document.images) {
+      if (/\.(gif|apng)\b|image\/(gif|apng)/i.test(img.currentSrc || img.src || "")) return true;
+    }
+    return false;
+  };
+  const sheetState = () => {
+    let out = "";
+    try {
+      for (const s of document.styleSheets) {
+        for (const r of s.cssRules) {
+          const t = r.cssText;
+          if (/\.(gif|apng)\b|image\/(gif|apng)/i.test(t)) return null;
+          out += t + "\n";
+        }
+      }
+    } catch { return null; }
+    return out;
+  };
+  const scrollState = () => {
+    let out = "";
+    for (const el of document.querySelectorAll("*")) {
+      if (el.shadowRoot) return null;
+      if (el.scrollTop || el.scrollLeft) out += el.tagName + ":" + el.scrollTop + "," + el.scrollLeft + ";";
+    }
+    return out;
+  };
+  let mutObs = null;
+  let pendingRecords = [];
+  const ensureObserver = () => {
+    if (mutObs) return mutObs;
+    mutObs = new MutationObserver(recs => { pendingRecords.push(...recs); });
+    mutObs.observe(document.documentElement, {
+      subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true,
+    });
+    return mutObs;
+  };
+  window.__scarletFrame = async (ms, waitPaint = true, detectChange = false) => {
     const hasSeek = freezeIfSeek();
+    let track = Boolean(detectChange && hasSeek && !hasDynamicMedia());
+    let prevSheets = null, prevScroll = null;
+    if (track) {
+      prevSheets = sheetState();
+      prevScroll = scrollState();
+      if (prevSheets === null || prevScroll === null) track = false;
+      else { ensureObserver().takeRecords(); pendingRecords = []; }
+    }
     if (hasSeek) {
       window.__scarletClock?.beginSeek(ms);
       try { await window.scarletSeek(ms / 1000); }
@@ -290,11 +337,48 @@ const PREPARE = String.raw`(async () => {
       else { a.pause(); a.currentTime = ms; }
     }
     for (const svg of document.querySelectorAll("svg")) if (typeof svg.setCurrentTime === "function") svg.setCurrentTime(ms / 1000);
+    if (track) {
+      const records = pendingRecords.concat(mutObs.takeRecords());
+      pendingRecords = [];
+      let dirty = hasDynamicMedia();
+      if (!dirty) {
+        const attrOld = new Map();
+        const textOld = new Map();
+        for (const r of records) {
+          if (r.type === "childList") { dirty = true; break; }
+          if (r.type === "characterData") {
+            if (!textOld.has(r.target)) textOld.set(r.target, r.oldValue);
+          } else if (r.type === "attributes" && r.attributeName) {
+            let m = attrOld.get(r.target);
+            if (!m) { m = new Map(); attrOld.set(r.target, m); }
+            if (!m.has(r.attributeName)) m.set(r.attributeName, r.oldValue);
+          }
+        }
+        if (!dirty) {
+          for (const [node, old] of textOld) if (node.nodeValue !== old) { dirty = true; break; }
+        }
+        if (!dirty) {
+          for (const [el, attrs] of attrOld) {
+            for (const [name, old] of attrs) {
+              if (el.getAttribute(name) !== old) { dirty = true; break; }
+            }
+            if (dirty) break;
+          }
+        }
+        if (!dirty) {
+          const nextSheets = sheetState();
+          const nextScroll = scrollState();
+          if (nextSheets !== prevSheets || nextScroll !== prevScroll) dirty = true;
+        }
+      }
+      if (!dirty) return false;
+    }
     document.body && document.body.getBoundingClientRect();
     // Wait for Chrome to commit and rasterize the sought frame before Page.captureScreenshot reads the surface:
     // under multi-tab 4K rendering in chrome-headless-shell, capturing right after layout can grab frames before
     // newly transformed layers finish painting, making scrolling background text rows flicker out (2026-12-02).
     if (waitPaint && window.__scarletClock?.waitPaint) await window.__scarletClock.waitPaint();
+    return true;
   };
   const generic = new Set(["serif","sans-serif","monospace","cursive","fantasy","system-ui","ui-serif","ui-sans-serif","ui-monospace","ui-rounded","emoji","math","fangsong","-apple-system","blinkmacsystemfont","inherit","initial","unset"]);
   const asked = new Map();
@@ -352,10 +436,12 @@ const OPAQUE_ROOT = String.raw`(() => {
   const html = document.documentElement;
   const body = document.body;
   if (!html) return false;
+  const animated = new Set();
   for (const a of document.getAnimations()) {
     const t = a.effect && a.effect.target;
-    if (t === html || t === body) return false;
+    if (t) animated.add(t);
   }
+  if (animated.has(html) || (body && animated.has(body))) return false;
   const solidBg = (bg) => {
     if (!bg || bg === "transparent") return false;
     const m = /^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+(?:\s*,\s*([\d.]+))?\s*\)$/.exec(bg);
@@ -365,19 +451,36 @@ const OPAQUE_ROOT = String.raw`(() => {
   const cleanBox = (el) => {
     const s = getComputedStyle(el);
     if (parseFloat(s.opacity) < 1) return false;
+    if (s.visibility !== "visible" || s.display === "none") return false;
     if (s.clipPath !== "none" || s.maskImage !== "none" || (s.webkitMaskImage && s.webkitMaskImage !== "none")) return false;
     if (s.transform !== "none" || s.filter !== "none" || s.mixBlendMode !== "normal") return false;
     if (s.borderRadius !== "0px") return false;
     return s;
+  };
+  const coversViewport = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.left <= 0 && r.top <= 0 && r.right >= window.innerWidth && r.bottom >= window.innerHeight;
   };
   const hs = cleanBox(html);
   if (!hs) return false;
   if (solidBg(hs.backgroundColor)) return true;
   if (!body) return false;
   const bs = cleanBox(body);
-  if (!bs || !solidBg(bs.backgroundColor)) return false;
-  const r = body.getBoundingClientRect();
-  return r.left <= 0 && r.top <= 0 && r.right >= window.innerWidth && r.bottom >= window.innerHeight;
+  if (!bs) return false;
+  if (solidBg(bs.backgroundColor) && coversViewport(body)) return true;
+  // Also recognize a full-viewport opaque backdrop element inside a transparent html/body (e.g. a stage/paper layer)
+  // when neither it nor its ancestors are animated, transformed, masked, clipped, or semi-transparent.
+  for (const el of body.querySelectorAll("*")) {
+    if (animated.has(el)) continue;
+    const s = cleanBox(el);
+    if (!s || !solidBg(s.backgroundColor) || !coversViewport(el)) continue;
+    let ok = true;
+    for (let p = el.parentElement; p && p !== body; p = p.parentElement) {
+      if (animated.has(p) || !cleanBox(p)) { ok = false; break; }
+    }
+    if (ok) return true;
+  }
+  return false;
 })()`;
 
 function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, signal?: AbortSignal): Promise<CdpPage> {
@@ -447,11 +550,21 @@ const IMAGE_SAMPLES = String.raw`(() => {
 
 type CheckImages = (samples: GraphicImageSample[]) => void;
 
+async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChange = false, check?: CheckImages): Promise<boolean> {
+  const seek = `window.__scarletFrame(${fnum(ms, 3)}, true, ${detectChange})`;
+  if (!check) return evaluate<boolean>(browser, page, seek);
+  // Inspect in the same trip as the seek when the frame changes, so even short swaps between preview times are covered.
+  const res = await evaluate<{ changed: boolean; samples?: GraphicImageSample[] }>(
+    browser,
+    page,
+    `${seek}.then(changed => (changed || !${detectChange}) ? { changed, samples: ${IMAGE_SAMPLES} } : { changed })`,
+  );
+  if (res.samples) check(res.samples);
+  return res.changed;
+}
+
 async function frameAt(browser: Browser, page: CdpPage, ms: number, check?: CheckImages): Promise<Buffer> {
-  const seek = `window.__scarletFrame(${fnum(ms, 3)})`;
-  // Inspect in the same trip as the seek so even short swaps between preview times are covered.
-  if (check) check(await evaluate<GraphicImageSample[]>(browser, page, `${seek}.then(() => ${IMAGE_SAMPLES})`));
-  else await evaluate(browser, page, seek);
+  await seekFrame(browser, page, ms, false, check);
   return captureFrame(browser, page);
 }
 
@@ -607,6 +720,118 @@ class OrderedFramePipe {
   }
 }
 
+/**
+ * Streams PNG frames sequentially to an ffmpeg `image2pipe` stdin process with backpressure.
+ * Used for both variable-length animated runs and single-frame ProRes hold chunks.
+ */
+class FrameEncoder {
+  private readonly ffmpeg: ChildProcess;
+  private readonly finished: Promise<void>;
+  private readonly kill: () => void;
+  private closed = false;
+  private ending = false;
+  private exited = false;
+  private failed: unknown;
+
+  constructor(
+    private readonly output: string,
+    private readonly opts: Pick<GraphicRenderOptions, "fps" | "ffmpegPath" | "signal">,
+    codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS,
+  ) {
+    this.ffmpeg = spawn(resolveFfmpeg(opts.ffmpegPath), [
+      ...FFMPEG_BASE_ARGS, "-y",
+      "-f", "image2pipe", "-c:v", "png", "-framerate", fnum(opts.fps), "-i", "pipe:0",
+      ...codecArgs, "-r", fnum(opts.fps), "-an", output,
+    ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+    let ffmpegError = "";
+    this.ffmpeg.stderr!.on("data", (c: Buffer) => { ffmpegError = (ffmpegError + c.toString("utf8")).slice(-4000); });
+    this.ffmpeg.stdin!.on("error", () => undefined);
+    this.finished = new Promise<void>((resolve, reject) => {
+      this.ffmpeg.on("error", err => { this.exited = true; this.failed = err; reject(err); });
+      this.ffmpeg.on("exit", code => {
+        this.exited = true;
+        if (!this.ending && code === 0 && !this.failed) {
+          this.failed = new Error("ffmpeg stopped before the graphic was drawn.");
+        }
+      });
+      this.ffmpeg.on("close", code => {
+        this.exited = true;
+        if (this.failed) return reject(this.failed);
+        if (code === 0 && this.ending) return resolve();
+        const err = code === 0
+          ? new Error("ffmpeg stopped before the graphic was drawn.")
+          : new Error(`ffmpeg couldn't write the graphic (exit ${code}): ${ffmpegError.trim().split("\n").slice(-3).join(" ")}`);
+        this.failed = err;
+        reject(err);
+      });
+    });
+    this.finished.catch(() => undefined);
+    this.kill = () => this.ffmpeg.kill("SIGKILL");
+    opts.signal?.addEventListener("abort", this.kill, { once: true });
+  }
+
+  private waitDrain(): Promise<void> {
+    return new Promise<void>(resolve => {
+      const stdin = this.ffmpeg.stdin!;
+      if (stdin.destroyed || stdin.writableEnded || this.exited || this.opts.signal?.aborted) return resolve();
+      const done = () => {
+        stdin.off("drain", done);
+        stdin.off("close", done);
+        stdin.off("error", done);
+        this.ffmpeg.off("close", done);
+        this.opts.signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      stdin.once("drain", done);
+      stdin.once("close", done);
+      stdin.once("error", done);
+      this.ffmpeg.once("close", done);
+      this.opts.signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  async write(png: Buffer): Promise<void> {
+    this.opts.signal?.throwIfAborted();
+    if (this.failed) throw this.failed;
+    if (this.exited) throw new Error("ffmpeg stopped before the graphic was drawn.");
+    if (!this.ffmpeg.stdin!.write(png)) await this.waitDrain();
+    this.opts.signal?.throwIfAborted();
+    if (this.failed) throw this.failed;
+    if (this.exited) throw new Error("ffmpeg stopped before the graphic was drawn.");
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.opts.signal?.throwIfAborted();
+      if (this.failed) throw this.failed;
+      if (this.exited) throw new Error("ffmpeg stopped before the graphic was drawn.");
+      this.ending = true;
+      this.ffmpeg.stdin!.end();
+      await this.finished;
+      const info = await stat(this.output).catch(() => null);
+      if (!info || info.size === 0) throw new Error("ffmpeg stopped before the graphic was drawn.");
+    } catch (error) {
+      this.kill();
+      await this.finished.catch(() => undefined);
+      await rm(this.output, { force: true });
+      throw error;
+    } finally {
+      this.opts.signal?.removeEventListener("abort", this.kill);
+    }
+  }
+
+  async abort(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.kill();
+    await this.finished.catch(() => undefined);
+    this.opts.signal?.removeEventListener("abort", this.kill);
+    await rm(this.output, { force: true });
+  }
+}
+
 export interface FrameRun {
   /** First frame of the run. */
   start: number;
@@ -622,11 +847,18 @@ export function frameRuns(total: number, count: number): FrameRun[] {
 
 /**
  * Join movie parts written with the same settings into `output`, in order, without encoding them again. Each part's
- * length is stated: an MP4 part's own ends where its last frame starts, and its frames would land early.
+ * length is stated: an MP4 part's own ends where its last frame starts, and its frames would land early. A ProRes
+ * single-frame hold chunk repeats `repeat` times via packet copy (zero re-encoding).
  */
-async function joinParts(parts: Array<{ file: string; seconds: number }>, output: string, opts: { ffmpegPath?: string; signal?: AbortSignal }) {
+async function joinParts(parts: Array<{ file: string; seconds: number; repeat?: number }>, output: string, opts: { ffmpegPath?: string; signal?: AbortSignal }) {
   const list = replaceExt(output, ".parts.txt");
-  await writeFile(list, parts.map(p => `file '${p.file.replace(/'/g, "'\\''")}'\nduration ${p.seconds.toFixed(6)}\n`).join(""), { signal: opts.signal });
+  const lines: string[] = [];
+  for (const p of parts) {
+    const entry = `file '${p.file.replace(/'/g, "'\\''")}'\nduration ${p.seconds.toFixed(9)}\n`;
+    const n = Math.max(1, p.repeat ?? 1);
+    for (let i = 0; i < n; i++) lines.push(entry);
+  }
+  await writeFile(list, lines.join(""), { signal: opts.signal });
   try {
     await runCapture(resolveFfmpeg(opts.ffmpegPath), [
       ...FFMPEG_BASE_ARGS, "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-c", "copy",
@@ -770,51 +1002,149 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       }
     }
 
-    // Each isolated single-tab browser draws one unbroken run of frames into a part of its own, and the parts are
+    // Each isolated single-tab browser draws one unbroken run of frames into parts of its own, and the parts are
     // joined in order. Chrome draws a frame from the state its tab was left in, so tabs taking turns frame by frame
     // drew neighbouring frames from different histories (2026-12-01), and sharing one browser across multiple tabs
     // dropped scrolling compositor layers under load (2026-12-02).
+    // Static holds skip Chrome capture (when `window.scarletSeek` leaves the DOM/styles unchanged) and, for intra-only
+    // ProRes 4444 `.mov`, encode a single frame once and packet-copy it across the hold via concat, turning 4K
+    // multi-second cards from minutes into seconds with identical frames and alpha.
     let reference: Buffer | undefined;
     let identicalFrames = total > 1;
+    const trackIdentical = (buf: Buffer) => {
+      if (!identicalFrames) return;
+      reference ??= buf;
+      if (!reference.equals(buf)) { identicalFrames = false; reference = undefined; }
+    };
     if (held) {
-      const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
-      await pipe.run(() => pipe.writeSequential(held));
+      if (format === "mov" && total >= 4) {
+        const holdFile = replaceExt(targetOutput, ".hold0.mov");
+        const enc = new FrameEncoder(holdFile, opts, codecArgs);
+        try {
+          await enc.write(held);
+          await enc.close();
+          await joinParts([{ file: holdFile, seconds: 1 / opts.fps, repeat: total }], targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+          opts.onProgress?.(1);
+        } finally {
+          await rm(holdFile, { force: true });
+        }
+      } else {
+        const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
+        await pipe.run(() => pipe.writeSequential(held));
+      }
     } else {
       const runs = frameRuns(total, slots.length);
-      const parts = runs.length === 1 ? [targetOutput] : runs.map((_, k) => replaceExt(targetOutput, `.part${k}${path.extname(targetOutput)}`));
+      const ext = path.extname(targetOutput);
       const stop = new AbortController();
       const stopAll = () => stop.abort(opts.signal?.reason);
       opts.signal?.addEventListener("abort", stopAll, { once: true });
       const done = runs.map(() => 0);
-      const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, part: string, k: number) => {
-        const pipe = new OrderedFramePipe(run.end - run.start, 3, {
-          ...opts, output: part, signal: stop.signal,
-          onProgress: f => { done[k] = f * (run.end - run.start); opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total); },
-        }, codecArgs);
-        await pipe.run(async () => {
+      const workerParts: Array<Array<{ file: string; seconds: number; repeat?: number }>> = runs.map(() => []);
+      const tempFiles: string[] = [];
+      const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, k: number) => {
+        const parts = workerParts[k]!;
+        let seq = 0;
+        let encoder: FrameEncoder | undefined;
+        let encoderFile = "";
+        let encoderFrames = 0;
+        let heldPng: Buffer | undefined;
+        let heldCount = 0;
+        let pageSynced = false;
+        const encOpts = { fps: opts.fps, ffmpegPath: opts.ffmpegPath, signal: stop.signal };
+        const nextFile = () => {
+          const f = replaceExt(targetOutput, `.w${k}.s${seq++}${ext}`);
+          tempFiles.push(f);
+          return f;
+        };
+        const closeEncoder = async () => {
+          if (!encoder) return;
+          const active = encoder;
+          encoder = undefined;
+          await active.close();
+          if (encoderFrames > 0) parts.push({ file: encoderFile, seconds: encoderFrames / opts.fps });
+          encoderFrames = 0;
+        };
+        const flushHeld = async () => {
+          if (!heldPng || !heldCount) return;
+          const png = heldPng;
+          const count = heldCount;
+          heldPng = undefined;
+          heldCount = 0;
+          if (format === "mov" && count >= 4) {
+            await closeEncoder();
+            const holdFile = nextFile();
+            const holdEnc = new FrameEncoder(holdFile, encOpts, codecArgs);
+            try {
+              await holdEnc.write(png);
+              await holdEnc.close();
+            } catch (err) {
+              await holdEnc.abort();
+              throw err;
+            }
+            parts.push({ file: holdFile, seconds: 1 / opts.fps, repeat: count });
+          } else {
+            if (!encoder) {
+              encoderFile = nextFile();
+              encoder = new FrameEncoder(encoderFile, encOpts, codecArgs);
+            }
+            for (let r = 0; r < count; r++) {
+              await encoder.write(png);
+              encoderFrames++;
+            }
+          }
+          done[k] = (done[k] ?? 0) + count;
+          opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);
+        };
+        try {
           for (let i = run.start; i < run.end; i++) {
-            await pipe.waitForSlot(i - run.start);
             stop.signal.throwIfAborted();
             const cached = prefetched.get(i);
-            if (cached) prefetched.delete(i);
-            else drawn++;
-            const png = cached ?? await frameAt(slot.browser, slot.page, (i / opts.fps) * 1000, opts.checkImages);
-            if (identicalFrames) {
-              reference ??= png;
-              if (!reference.equals(png)) { identicalFrames = false; reference = undefined; }
+            if (cached) {
+              prefetched.delete(i);
+              trackIdentical(cached);
+              await flushHeld();
+              heldPng = cached;
+              heldCount = 1;
+              continue;
             }
-            pipe.enqueue(i - run.start, png);
+            const changed = await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, pageSynced && heldPng !== undefined, opts.checkImages);
+            pageSynced = true;
+            if (!changed && heldPng !== undefined) {
+              heldCount++;
+              continue;
+            }
+            const png = await captureFrame(slot.browser, slot.page);
+            drawn++;
+            trackIdentical(png);
+            if (heldPng && png.equals(heldPng)) {
+              heldCount++;
+            } else {
+              await flushHeld();
+              heldPng = png;
+              heldCount = 1;
+            }
           }
-        });
+          await flushHeld();
+          await closeEncoder();
+        } catch (error) {
+          if (encoder) await encoder.abort();
+          throw error;
+        }
       };
       try {
-        await Promise.all(runs.map((run, k) => drawRun(slots[k]!, run, parts[k]!, k).catch((error: unknown) => { stop.abort(error); throw error; })));
-        if (parts.length > 1) {
-          await joinParts(parts.map((file, k) => ({ file, seconds: (runs[k]!.end - runs[k]!.start) / opts.fps })), targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+        await Promise.all(runs.map((run, k) => drawRun(slots[k]!, run, k).catch((error: unknown) => { stop.abort(error); throw error; })));
+        const allParts = workerParts.flat();
+        if (allParts.length === 1 && !allParts[0]!.repeat) {
+          await rename(allParts[0]!.file, targetOutput);
+        } else {
+          await joinParts(allParts, targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
         }
+      } catch (error) {
+        await rm(targetOutput, { force: true });
+        throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);
-        if (parts.length > 1) await Promise.all(parts.map(part => rm(part, { force: true })));
+        await Promise.all(tempFiles.map(file => rm(file, { force: true })));
       }
     }
     const problems = [...new Set([...probeProblems, ...slots.flatMap(s => s.page.problems)])].slice(0, 10);

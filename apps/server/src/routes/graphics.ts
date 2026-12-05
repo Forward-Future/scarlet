@@ -117,7 +117,7 @@ export function graphicRoutes(ctx: Ctx) {
     let html: string | undefined;
     const assets = new Map<string, Buffer>();
     try {
-      for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: 100 * 1024 * 1024, maxTotalSize: 110 * 1024 * 1024, maxParts: 80 })) {
+      for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: 256 * 1024 * 1024, maxTotalSize: 320 * 1024 * 1024, maxParts: 80 })) {
         if (part.name === "options" && !part.isFile) {
           try { options = GraphicRenderRequest.parse(JSON.parse(await part.text())); }
           catch (error) { throw badRequest("bad_options", `Invalid graphic options: ${(error as Error).message.slice(0, 400)}`); }
