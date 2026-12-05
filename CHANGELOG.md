@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- The update progress indicator in the header now has a space between “Updating” and its percentage.
 - On a computer set to send its web traffic through a proxy, exports and edits now reach Scarlet directly instead of failing.
 - On Windows, a graphic that stops because one of its pictures is too low-resolution now says so, instead of showing a “resource busy” error.
 - When Claude Code or Codex edits your video, the model that listens or watches for it checks word for word again, so leftover half-words, false starts and other rough edits at a cut get reported.
