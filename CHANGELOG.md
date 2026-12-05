@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- Trash now shows projects deleted from all your linked computers, says which computer each is on, and restores or empties them there.
 - Captions, B-roll and to-dos saved together with cuts no longer land a little early.
 - Opening a gap at a crossfaded cut no longer leaves blips of sound on either side.
 - A long edit such as a music bed no longer pulls unrelated edits elsewhere in the video into one row.
@@ -26,6 +27,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Opening a new project while its footage is still being sent to another computer now shows each file arriving, with Pause and Cancel, and opens the editor once everything is there.
 - After Scarlet zooms, crops or adds a picture, it now checks the edges of the frame for thin lines, like a sliver of black or a recording's own border, so it can fix them.
+
 - The circular arrow in Projects and Settings opens the same Updates window as in the editor, shows progress on hover and turns green when an update is ready.
 - When an update is ready, the green button reads “Update Scarlet” instead of showing a circular arrow.
 

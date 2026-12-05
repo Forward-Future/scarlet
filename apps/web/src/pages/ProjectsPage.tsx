@@ -185,6 +185,10 @@ export function ProjectsPage() {
     })].sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
   },[localList,peers,hasMultipleDevices,peerDevices,devices?.device.id,devices?.state,devices?.error]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
+  // Every computer that answers has its own Trash, holding the projects that lived on it.
+  const trashComputers = useMemo<DeviceIdentity[]>(() => hasMultipleDevices
+    ? peerDevices.filter(p => peerStatus(p) === "online").map(({ id, name, kind }) => ({ id, name, kind })) : [],
+  [hasMultipleDevices, peerDevices]);
   const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peerDevices.filter(p => peerStatus(p) === "online")] : [];
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const sends = useFileSends(hasMultipleDevices, refresh);
@@ -321,7 +325,7 @@ export function ProjectsPage() {
                 <button aria-pressed={!archived} onClick={() => setArchived(false)}>Active</button>
                 <button aria-pressed={archived} onClick={() => setArchived(true)}>Archived</button>
               </div>}
-              <TrashButton />
+              <TrashButton here={hasMultipleDevices ? devices?.device : undefined} others={trashComputers} libraryCount={list.length} onChange={refresh} />
               <span ref={setSelectAllSlot} className="contents" />
               {list.length > 0 && <div className="view-switch" role="group" aria-label="Project layout">
                 <button aria-label="List view" aria-pressed={view === "list"} title="List view" onClick={() => chooseView("list")}><Icon name="diff" size={15} /></button>

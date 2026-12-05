@@ -556,6 +556,26 @@ it("approves a learning from either computer: it is the editor's own call, where
   expect(studio.ctx.repos.learnings.get("lrn_remote")).toMatchObject({ state: "saving", skillId: skill.id });
 });
 
+it("lists, restores and empties the Trash of another computer from this one", async () => {
+  const { studio, laptop } = await paired();
+  const remote = laptop.remote(studio.links);
+  const kept = await studio.client.createProject({ name: "Kept" });
+  const gone = await studio.client.createProject({ name: "Gone" });
+  await remote.deleteProject(kept.project.id);
+  await remote.deleteProject(gone.project.id);
+
+  const { projects } = await remote.trash();
+  expect(projects.map(p => p.name).sort()).toEqual(["Gone", "Kept"]);
+
+  await remote.restoreProject(kept.project.id);
+  const left = (await remote.trash()).projects;
+  expect(left.map(p => p.name)).toEqual(["Gone"]);
+
+  await remote.cleanStorage({ kind: "trash", projects: left.map(({ id, deletedAt }) => ({ id, deletedAt })) });
+  expect((await studio.client.trash()).projects).toEqual([]);
+  expect((await studio.client.projects()).projects.map(p => p.name)).toEqual(["Kept"]);
+});
+
 it("enforces peer boundary hardening: blocks YouTube/global mutations, peer hijack, future-clock wipes, and unsafe project snapshots", async () => {
   const { studio, laptop, account } = await paired();
   const { project } = await studio.client.createProject({ name: "Hardened" });
