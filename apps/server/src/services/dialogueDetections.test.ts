@@ -299,7 +299,8 @@ it("goes on with a running edit's upload when a peer pauses the project, and sto
   await vi.waitFor(() => expect(uploads).toHaveLength(1));
   peer.repos.projects.update(project.id, { mediaPaused: true });
   expect((await unasked).ok).toBe(false);
-  expect(uploads[0]!.signal.aborted).toBe(true);
+  // The engine can stop the page before the upload's own check sees the peer's pause.
+  await vi.waitFor(() => expect(uploads[0]!.signal.aborted).toBe(true));
   // The editor asked for the edit, and pausing the caching isn't stopping it: its page starts while the project is
   // paused, and is still going after the engine has looked at the project several times more.
   const asked = request("detections", 0, task.id);
