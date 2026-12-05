@@ -111,7 +111,7 @@ function LinkedUpdates({ local, others }: UpdateTargets) {
   </aside>;
 }
 
-/** The workspace keeps checking even when the menu is closed. Only actionable updates mark ⋯. */
+/** The editor and Projects keep checking while the updates dialog is closed. */
 export function useUpdateMenu() {
   const local = useAppUpdate();
   const others = useOtherComputersUpdate();
@@ -119,12 +119,30 @@ export function useUpdateMenu() {
   const published = usePublishedUpdate();
   const count = readyCount({ local, others });
   const available = count > 0 || !!published;
-  const warning = local.error || others.error || others.computers.find(c => c.error)?.error
-    || (available ? "Scarlet update available" : undefined);
+  const error = local.error || others.error || others.computers.find(c => c.error)?.error;
+  const warning = error || (available ? "Scarlet update available" : undefined);
   const activity = local.restarting ? "Restarting Scarlet…"
     : local.updating ? `Updating Scarlet · ${local.percent}%`
     : others.asking || others.computers.some(c => c.restarting) ? "Updating Scarlet…" : undefined;
-  return { available, warning, activity, count, refresh: others.visible ? others.refresh : undefined };
+  return { available, warning, activity, count, progress: local.updating ? local.percent : undefined,
+    refresh: others.visible ? others.refresh : undefined };
+}
+
+function UpdateProgressRing({ percent }: { percent: number }) {
+  return <svg className="update-button-ring" viewBox="0 0 14 14" aria-hidden="true">
+    <circle cx="7" cy="7" r="5" />
+    <circle cx="7" cy="7" r="5" strokeDasharray={RING} strokeDashoffset={RING * (1 - percent / 100)} />
+  </svg>;
+}
+
+export function UpdateShortcut({ updates, onClick }: { updates: ReturnType<typeof useUpdateMenu>; onClick: () => void }) {
+  const { available, warning, activity, progress } = updates;
+  const label = available ? "Scarlet update available" : "Scarlet updates";
+  const color = available ? " text-ok" : warning ? " text-warn" : "";
+  return <button type="button" className={`btn-icon shrink-0${color}`} aria-haspopup="dialog"
+    aria-label={label} title={warning || activity || label} onClick={onClick}>
+    {!available && progress != null ? <UpdateProgressRing percent={progress} /> : <Icon name="refresh" size={15} />}
+  </button>;
 }
 
 export function UpdatesDialog({ onClose }: { onClose: () => void }) {
@@ -162,10 +180,7 @@ export function UpdateButton() {
   if (!updating) return !updateSource() && __SCARLET_RELEASE_CHANNEL__ && <ReleaseUpdateNotice channel={__SCARLET_RELEASE_CHANNEL__} />;
   return <aside className="update-control update-corner" aria-label="Scarlet update">
     <span role="status" className="update-button" aria-label={`Updating Scarlet, ${percent}% ${release ? "downloaded" : "built"}`} aria-describedby={hint}>
-      <svg className="update-button-ring" viewBox="0 0 14 14" aria-hidden="true">
-        <circle cx="7" cy="7" r="5" />
-        <circle cx="7" cy="7" r="5" strokeDasharray={RING} strokeDashoffset={RING * (1 - percent / 100)} />
-      </svg>
+      <UpdateProgressRing percent={percent} />
       Updating
       <span className="update-button-figure">{percent}%</span>
     </span>

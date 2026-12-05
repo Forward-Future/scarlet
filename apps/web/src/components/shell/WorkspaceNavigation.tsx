@@ -4,6 +4,7 @@ import { Link, NavLink } from "react-router-dom";
 import { IS_MOCK } from "../../lib/client";
 import { Icon } from "../ui/primitives";
 import { ConnectionStatus } from "./StatusIndicators";
+import { UpdatesDialog, UpdateShortcut, useUpdateMenu } from "./UpdateButton";
 
 /** A menu's rows the keys can land on. */
 const ENABLED_ITEM = '[role="menuitem"]:not(:disabled)';
@@ -135,11 +136,21 @@ export function MenuItem({ onClick, children, to, danger, disabled, title, descr
   );
 }
 
+function ProjectsUpdates() {
+  const updates = useUpdateMenu();
+  const [open, setOpen] = useState(false);
+  return <>
+    <UpdateShortcut updates={updates} onClick={() => { void updates.refresh?.(); setOpen(true); }} />
+    {open && <UpdatesDialog onClose={() => setOpen(false)} />}
+  </>;
+}
+
 export function WindowActions({ inSettings = false }: { inSettings?: boolean }) {
   return <div className="flex shrink-0 items-center gap-1">
       {IS_MOCK && <span className="demo-tag" title="This workspace uses sample projects">Demo</span>}
       <ConnectionStatus />
 
+      {!inSettings && <ProjectsUpdates />}
       {!inSettings && <NavLink to="/settings" aria-label="Settings" title="Settings" className="btn-icon"><Icon name="settings" size={16} /></NavLink>}
   </div>;
 }

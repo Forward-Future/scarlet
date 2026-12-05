@@ -203,7 +203,7 @@ export function AppShell() {
       <div className="flex-1 min-h-0 flex flex-col">
         <Page />
       </div>
-      {!location.pathname.startsWith("/p/") && <UpdateButton />}
+      {!library && !location.pathname.startsWith("/p/") && <UpdateButton />}
       <ExportStarNotice />
       <ShortcutsModal />
     </div>

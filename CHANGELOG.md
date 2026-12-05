@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- On Projects, the circular arrow beside Settings opens the same Updates window as in the editor and turns green when an update is ready.
+
 - Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
 
 - Switching YouTube channels while Scarlet prepares an upload now stops it before it can go to the wrong channel.

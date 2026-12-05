@@ -86,10 +86,6 @@
    over a project. Its room at the window's edge is its own padding, which takes a press as the row does: none reaches
    a project under it. */
 .project-columns, .library-heading:has(.library-select-all) { position: sticky; top: 0; z-index: 4; background: var(--color-bg); }
-/* While the update shows at the window's top right, the heading that stays in view starts under it, as the skill
-   toolbar does, so Settings and New project stay clear of it. The room is taken back out of its margin, so nothing
-   moves while the page is at its top. */
-:root:has(.update-corner) .library-heading:has(.library-select-all) { margin-top: -34px; padding-top: 34px; }
 /* The box that selects every project: beside the layout switch in the grid, in the heading row in the list. */
 .library-select-all { display: grid; place-items: center; width: 32px; height: 32px; cursor: pointer; }
 .library-select-all input, .project-selector input { width: 16px; height: 16px; accent-color: var(--color-hi); cursor: pointer; }

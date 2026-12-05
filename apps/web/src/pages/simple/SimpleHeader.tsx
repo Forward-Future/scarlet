@@ -3,7 +3,7 @@ import { cachedComputer } from "../../lib/linkedDevices";
 import { ComputerIcon } from "../../components/ui/ComputerIcon";
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
-import { useUpdateMenu } from "../../components/shell/UpdateButton";
+import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
 import { ConnectionStatus } from "../../components/shell/StatusIndicators";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { AgentChip } from "../../components/agent/AgentChip";
@@ -106,10 +106,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   </Dropdown>;
 
   return <>
-    {updates.available && <button type="button" className="btn-icon shrink-0 text-ok" aria-haspopup="dialog"
-      aria-label="Scarlet update available" title="Scarlet update available" onClick={openUpdates}>
-      <Icon name="refresh" size={15} />
-    </button>}
+    {updates.available && <UpdateShortcut updates={updates} onClick={openUpdates} />}
     {menu}
   </>;
 }

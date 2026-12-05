@@ -204,9 +204,7 @@ input[type="range"] {
   .kbd {
     @apply inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded border border-current/30 text-[10.5px] font-mono leading-none opacity-80;
   }
-  /* The update: dim while it builds, a quiet button once it can restart. At the window's top right over any page it
-     sits in the margin above the page's content, in line with the content's right edge. The Projects page has it
-     again in its heading's row. */
+  /* Settings keeps the update control in the margin above the page. */
   .update-control { @apply flex h-6 items-center; }
   .update-corner {
     @apply fixed top-[5px] z-20;
