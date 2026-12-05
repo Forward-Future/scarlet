@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, type Task, type Thread } from "@scarlet/shared";
+import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, taskSpotRange, type Task, type Thread } from "@scarlet/shared";
 import { useWorkingProgress } from "../../components/review/RunBundle";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
-import { clock } from "../../lib/format";
+import { clock, parseTimestamp } from "../../lib/format";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
-import { aboutOne, aimOf, threadRuns } from "../../lib/requestRuns";
+import { aboutOne, aimOf, threadRuns, type Run } from "../../lib/requestRuns";
 import type { RailDisplayView, UnifiedRailRow } from "./railStore";
 import "./conversations.css";
 import "./conversationMotion.css";
@@ -33,9 +33,8 @@ export function editConversation(thread: Thread, request?: Task): Thread {
   return title && title !== thread.title ? { ...thread, title } : thread;
 }
 
-// A completed request with no edits is an answer. Use the actual result, so a question
-// that prompted edits and an edit request that prompted an explanation both land correctly.
-// Working already has one row per live request, including queued work.
+// Keep one conversation in review until the editor files it. The individual edits
+// have their own decisions, even when they came with a reply to the same message.
 export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall = false): ConversationRow | undefined {
   if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
   if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
@@ -49,10 +48,11 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
   if ((thread.needs === "decision" && !covered) || thread.needs === "failed") {
     return { thread, section: "you", status: "Review request" };
   }
-  // Work on another cut can run in parallel and finish first or last. It
-  // supersedes requests for that cut only. A plain follow-up continues the chat.
+  // A newer request supersedes earlier ones about the same cut. Different cuts
+  // can finish out of order, so use the last result to arrive for the receipt.
   const targets = new Set<string>();
   const runs = threadRuns(thread);
+  let latest: { run: Run; at: number; saved?: string; replied: boolean } | undefined;
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i]!;
     const task = run.task;
@@ -61,18 +61,30 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
     const target = requestTargetKey(request, thread.changes);
     if (target && targets.has(target)) continue;
     if (target) targets.add(target);
-    if (!typedRequest(request) || !isProjectEditTask(task) || task.retryTaskId || task.state !== "done" ||
-        !(task.reply?.trim() || task.summary?.trim()) ||
-        run.attempts.some(t => t.changeIds.length || thread.changes.some(c => c.taskId === t.id))) {
-      if (!target) break;
-      continue;
+    if (typedRequest(request) && isProjectEditTask(task) && !task.retryTaskId && task.state === "done") {
+      const saved = run.attempts.findLast(t => t.changeIds.length)?.changeIds.at(-1)
+        ?? thread.changes.findLast(c => run.attempts.some(t => t.id === c.taskId))?.id;
+      const replied = !!(task.reply?.trim() || task.summary?.trim());
+      const at = parseTimestamp(task.finishedAt);
+      // With no completion times to distinguish parallel edits, keep a written
+      // answer visible ahead of a silent save on a different edit.
+      const preferReply = target && latest?.at === at && replied && !latest.replied;
+      if ((saved ? !covered : replied) && (!latest || at > latest.at || preferReply)) {
+        latest = { run, at, saved, replied };
+      }
     }
-    const answer = JSON.stringify([task.id, task.finishedAt]);
-    const seen = receipt?.answer === answer;
-    const answerTime = aboutOne(run) && request.context.time !== undefined ? clock(request.context.time) : undefined;
-    return { thread: editConversation(thread, target ? request : undefined), answer, answerRun: run.root,
-      answerTime, section: seen && receipt.done ? "done" : "you", status: seen ? undefined : "New answer" };
+    if (!target) break;
   }
+  if (!latest) return;
+  const { run, saved, replied } = latest;
+  const { task } = run;
+  const request = aimOf(run);
+  const answer = JSON.stringify(saved ? [task.id, task.finishedAt, saved] : [task.id, task.finishedAt]);
+  const seen = receipt?.answer === answer;
+  const time = aboutOne(run) ? request.context.time : taskSpotRange(request)?.start;
+  return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root,
+    answerTime: time === undefined ? undefined : clock(time), section: seen && receipt.done ? "done" : "you",
+    status: seen ? undefined : replied ? "New answer" : "Edit updated" };
 }
 
 function loadReceipts(key: string): Receipts {
