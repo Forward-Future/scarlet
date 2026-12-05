@@ -161,8 +161,19 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const sections = display.sections;
   const conversationRows = (section: "you" | "working" | "done") => conversations?.rows
     .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
-    .map(r => <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answerTime={r.answerTime}
-      selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />) ?? [];
+    .map(r => {
+      // A request with no edit row of its own says what Scarlet is on, as every other row in Working does.
+      const active = section === "working" ? r.thread.active : undefined;
+      const busy = section === "working" && (!active || isWorkingTask(active.state));
+      const work = section === "working" ? <>
+        {busy && <WorkSpin className="review-work-spin" />}
+        <span className="review-work-step">{active && busy
+          ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
+          : busy ? "Working…" : paused ? "Paused" : "Queued"}</span>
+      </> : undefined;
+      return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answer={section === "you" ? r.answer : undefined} replied={r.replied} answerTime={r.answerTime}
+        work={work} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
+    }) ?? [];
   const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");
   const workingConversations = conversationRows("working");
   const working = display.working + workingConversations.length;

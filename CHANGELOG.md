@@ -6,6 +6,13 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- An edit you already kept now says “Kept” on its card instead of offering Keep again.
+- Esc now closes a suggestion, a marked range or a question's highlighted spot that you opened from a conversation before it closes the conversation.
+- A question from Scarlet inside a conversation now shows the time it's about, which you can press to see that spot.
+- A request that couldn't finish now says “Couldn’t finish” instead of “Review request”, and its conversation has Done to clear it from Needs review.
+- A conversation you've already read still says “Answered” or “Edit updated” in Needs review, and after Done the keyboard moves on to the next item.
+- Requests in Working that have no edit yet show the turning ring and what Scarlet is doing, like every other row there.
+- An edit at the very end of the video now shows its picture in the list.
 - Removed the green status dot beside the computer name in the project title bar and its info menu.
 - Adding media from Media or by dropping files into a new project on another computer now shows the full-screen sending view with progress, Pause and Cancel until every file arrives, and stays on it while earlier files begin transcribing.
 - Connected computer dots and icons now line up vertically with their names in pickers and menus.

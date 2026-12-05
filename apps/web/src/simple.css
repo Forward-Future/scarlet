@@ -798,6 +798,8 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .thread-passage.is-call .edit-passage .edit-passage-cut .review-removed { background: none; }
 /* Where the decisions were, on a call that's with Scarlet. */
 .edit-card-status { margin-left: auto; padding: 0 4px; font-size: 12.5px; color: var(--color-muted); white-space: nowrap; }
+/* Where Keep was, once the edit is kept: a quiet word, not a button. */
+.edit-card-kept { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }
 .edit-card-status.is-ask { color: var(--color-warn); }
 /* Scarlet's question on a card while it waits on the editor: their words to read, answered in the chat. */
 .edit-card-ask { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--color-fg); overflow-wrap: anywhere; white-space: pre-wrap; }

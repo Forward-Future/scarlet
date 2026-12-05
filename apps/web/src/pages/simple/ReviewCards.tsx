@@ -193,7 +193,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPlace, flaggedCount, editDid, selectedMoment,
   shownKind, shownMarker, reviewRange, onPlayCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSource, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy, asking }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, onEngineReject, onSentReject, madeBy, asking }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -229,6 +229,8 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
   setCompareHost: (el: HTMLElement | null) => void;
   onRevise(): void;
   onKeep(): void;
+  /** Already kept (or, for a to-do, marked done): Keep has nothing left to do. */
+  kept?: boolean;
   /** A to-do that still waits or was parked has Add: the request it sent. */
   onSentAdd?: (task: Task) => void;
   /** Add was pressed: the card goes on at once, without waiting for the request to arrive. */
@@ -306,7 +308,9 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editPla
         <ReviewActions lead={shownMarker && onSentAdd && rejectTarget && <AddTodo key={`add ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={rejectTarget} ask={reviewingEdit.todo} onPress={onPressAdd} onSent={onSentAdd} onFailed={onFailedAdd} />}
           revise={onRevise}
-          approve={onKeep}
+          // An edit already kept, or a to-do already marked done, has nothing left to keep: the card says so where Keep was.
+          beside={kept && <span className="edit-card-kept"><Icon name="check" size={11} />{shownMarker ? "Done" : "Kept"}</span>}
+          approve={kept ? undefined : onKeep}
           approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"} />
         {/* Reject (X) is a pill after Keep, as on a call's card: it puts back just this edit, also on
             a moment's card, and closes the card to show the timeline without it. A to-do marked for the editor has it too:

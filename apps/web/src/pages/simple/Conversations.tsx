@@ -22,6 +22,10 @@ export type ConversationRow = {
   answer?: string;
   answerTime?: string;
   answerRun?: string;
+  /** Whether the result has words of Scarlet's, or is only an edit it saved. */
+  replied?: boolean;
+  /** A request that stopped and waits on nothing Scarlet can do: Done moves it out of Needs review until it changes. */
+  setback?: string;
 };
 
 const typedRequest = (t: Task) => t.createdBy.type === "human" && !isAddRequest(t) && !isRejectRequest(t);
@@ -40,16 +44,18 @@ export function editConversation(thread: Thread, request?: Task): Thread {
 export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall = false): ConversationRow | undefined {
   if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
   if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
-  if (thread.needs === "interrupted" || thread.needs === "task_failed") {
-    return { thread, section: "you", status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
+  // A request that stopped early, or an edit whose version couldn't be prepared (which has nothing to review), says so
+  // until the editor retries it or moves it to Done. A retry or anything else new in the request brings it back.
+  if (thread.needs === "interrupted" || thread.needs === "task_failed" || thread.needs === "failed") {
+    const setback = JSON.stringify([thread.needs, thread.updatedAt]);
+    if (receipt?.answer === setback && receipt.done) return { thread, section: "done", setback };
+    return { thread, section: "you", setback, status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
   }
   // A staged cut already has a review row. The same request can also leave a
   // separate proposal that still needs its own review.
   const covered = hasReviewCall && thread.needs === "decision" && thread.latest && isDialoguePass(thread.latest)
     && !thread.changes.some(c => !isDialoguePass(c) && waitsToPlay(c, thread));
-  if ((thread.needs === "decision" && !covered) || thread.needs === "failed") {
-    return { thread, section: "you", status: "Review request" };
-  }
+  if (thread.needs === "decision" && !covered) return { thread, section: "you", status: "Review request" };
   // A newer request supersedes earlier ones about the same cut. Different cuts
   // can finish out of order, so use the last result to arrive for the receipt.
   const targets = new Set<string>();
@@ -84,7 +90,7 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
   const answer = JSON.stringify(saved ? [task.id, task.finishedAt, saved] : [task.id, task.finishedAt]);
   const seen = receipt?.answer === answer;
   const time = aboutOne(run) ? request.context.time : taskSpotRange(request)?.start;
-  return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root,
+  return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root, replied,
     answerTime: time === undefined ? undefined : clock(time), section: seen && receipt.done ? "done" : "you",
     status: seen ? undefined : replied ? "New answer" : "Edit updated" };
 }
@@ -239,7 +245,8 @@ export function useConversations(enabled: boolean, scope: readonly [string, ...u
   }, [current, answer, unread, key]);
   return {
     active, focus, threadForRow, select, rows, workingCount, doneCount, unread, markRead,
-    finish: answer && current?.section === "you" ? () => record(current.thread.id, answer, true) : undefined,
+    finish: (answer ?? current?.setback) && current?.section === "you"
+      ? () => record(current.thread.id, (answer ?? current.setback)!, true) : undefined,
   };
 }
 
@@ -301,8 +308,11 @@ export function WorkingStep({ task, thread, callTime }: {
   return <>{words}</>;
 }
 
-export function ConversationButton({ thread, status, answerTime, selected, open }: {
-  thread: Thread; status?: string; answerTime?: string; selected?: string; open(id: string, button: HTMLButtonElement): void;
+export function ConversationButton({ thread, status, answer, replied, answerTime, work, selected, open }: {
+  thread: Thread; status?: string; answer?: string; replied?: boolean; answerTime?: string;
+  /** In Working: what Scarlet is on, under the title, as the edit rows there say it. */
+  work?: ReactNode;
+  selected?: string; open(id: string, button: HTMLButtonElement): void;
 }) {
   const expanded = selected === thread.id;
   return <button type="button" className="conversation-row" title={thread.title}
@@ -310,9 +320,11 @@ export function ConversationButton({ thread, status, answerTime, selected, open 
     <span className="review-poster"><Icon name="chat" size={19} /></span>
     <span className="conversation-label">
       <span>{thread.title}</span>
-      {(status || answerTime) && <small className={status && status !== "Review request" ? "is-need" : undefined}>
+      {work && <small className="review-work-line">{work}</small>}
+      {/* An answer already read says so, with or without a time, so a row left in Needs review says why it's there. */}
+      {!work && (status || answer || answerTime) && <small className={status && status !== "Review request" ? "is-need" : undefined}>
         {thread.question && <span className="composer-ask-dot" aria-hidden="true" />}
-        {answerTime && `${answerTime} · `}{status ?? "Answered"}
+        {answerTime && `${answerTime} · `}{status ?? (replied === false ? "Edit updated" : "Answered")}
       </small>}
     </span>
     <Icon name="chevron" size={12} />
@@ -350,7 +362,12 @@ export function useConversationListRef(selected?: string, rows?: readonly Conver
       ) ?? null;
     } else {
       if (wasOpen.current && list.current && !list.current.hidden) {
-        last.current?.focus({ preventScroll: true });
+        // Done moves the row out of Needs review. Keep the keyboard in the list: on what waits next, else on Done.
+        const origin = last.current && !last.current.isConnected
+          ? list.current.querySelector<HTMLButtonElement>(".review-rail-list :is(.conversation-row, button.with-poster)")
+            ?? [...list.current.querySelectorAll<HTMLButtonElement>("button.review-sec:not(:disabled)")].at(-1) ?? null
+          : last.current;
+        origin?.focus({ preventScroll: true });
         if (motionAllowed()) returnToList(list.current, last.current);
       }
       last.current = null;
@@ -389,11 +406,14 @@ export function useConversationListRef(selected?: string, rows?: readonly Conver
 
 // Keep the real turns mounted even when the panel is closed. They supply the edit
 // list, pending decisions, timeline markers and the same message history as classic chat.
-export function ConversationPanel({ thread, close, finish, cancelReword, children }: {
-  thread?: Thread; close(): void; finish?: () => void; cancelReword?: () => void; children: ReactNode;
+export function ConversationPanel({ thread, close, finish, cancelReword, yieldEscape, children }: {
+  thread?: Thread; close(): void; finish?: () => void; cancelReword?: () => void;
+  /** A card on the timeline or a marked stretch is open: Esc closes that first, and the conversation on the next press. */
+  yieldEscape?: boolean; children: ReactNode;
 }) {
+  const ownsEscape = !!thread && !yieldEscape;
   useEffect(() => {
-    if (!thread) return;
+    if (!ownsEscape) return;
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || useUiStore.getState().speaking ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-escape-owner]:not(#conversation-panel), [data-shortcut-overlay], .composer-skill-pick, .composer-input [aria-expanded="true"]')) return;
@@ -403,9 +423,9 @@ export function ConversationPanel({ thread, close, finish, cancelReword, childre
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, [thread, close, cancelReword]);
+  }, [ownsEscape, close, cancelReword]);
   return <section id="conversation-panel" aria-label="Conversation" hidden={!thread}
-    data-escape-owner={thread ? "" : undefined}>
+    data-escape-owner={ownsEscape ? "" : undefined}>
     {thread && <header className="conversation-heading" data-tauri-drag-region="deep">
       <button type="button" className="conversation-back" title="Back to Edits (Esc)" aria-label="Back to Edits" onClick={close}>
         <Icon name="chevron" size={13} />Edits

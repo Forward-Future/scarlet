@@ -90,6 +90,7 @@
 }
 [data-conversations] .review-work-line .review-poster-time { flex: none; margin: 0 3px 0 0; }
 [data-conversations] .review-work-step { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[data-conversations] .conversation-label small.review-work-line { display: flex; font-family: inherit; }
 /* Reserve a separate column for the fading action so the title and arrow stay put. */
 [data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits {
   grid-template-columns: max-content minmax(0, 1fr) auto; column-gap: 12px;

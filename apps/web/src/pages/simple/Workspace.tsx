@@ -1573,7 +1573,7 @@ export function Workspace() {
   useLayoutEffect(() => registerCutTimeReader(() => versionCutPlaceRef.current()), []);
   // Active timeline highlight from Scarlet's question: holds while the player is on the working cut and this question is still open.
   const activeQuestionSpot = questionSpot && pinnedQuestionTask && !source && !notesMode && !listening && !reviewingEdit && !suggestion
-    && replyThread?.id === questionSpot.threadId
+    && (replyThread?.id === questionSpot.threadId || conversation?.id === questionSpot.threadId)
     ? questionSpot : undefined;
   const onVideo = openCall && conflict ? (heard && callTimeline ? `Current passage at ${clockLabel(heard.start)}` : undefined)
     : openCall && visit?.side === "before" ? `Showing cut at ${visit.label} · Before`
@@ -2336,7 +2336,7 @@ export function Workspace() {
   // Esc closes the Transcript beside the player. A cut, an edit, a highlighted pending edit or a suggestion that's open takes Esc first.
   const escClosesTranscript = workspaceActive && transcript && !reviewingEdit && !activePendingSpot && !(reviewKeysOn && (!!listening || !!suggestion));
   useEscapeCloses(escClosesTranscript, () => setTranscript(false));
-  // Esc with no card or transcript open clears a question timeline highlight and zooms back out to the full video.
+  // Esc with no card or transcript open clears a question timeline highlight. The zoom stays where it is, as on closing an edit.
   const escClearsQuestionSpot = workspaceActive && !!activeQuestionSpot && !activePendingSpot && !transcript && !reviewingEdit && !listening && !suggestion;
   useEscapeCloses(escClearsQuestionSpot, () => { player.pause(); setQuestionSpot(undefined); });
   // Esc with no card open clears a multi-edit chat reply spotlight.
@@ -2511,6 +2511,9 @@ export function Workspace() {
   // in the chat. The card identifies its own revision even when other questions are waiting in the same thread.
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
+  // Keep on an edit that is already Done's only closes the card (`keepShown`), so the card doesn't offer it there.
+  const editAlreadyKept = !!reviewingEdit && !!focusThread && !openMoment
+    && rail.view().findForEdit(focusThread.id, reviewingEdit)?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
         editPlace={editPlace} flaggedCount={flaggedCount} editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
@@ -2521,7 +2524,7 @@ export function Workspace() {
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
-        onKeep={keepShown} madeBy={shownChange.handedOff} asking={editAsks && { run: editAsks, answer: answerEdit }}
+        onKeep={keepShown} kept={editAlreadyKept} madeBy={shownChange.handedOff} asking={editAsks && { run: editAsks, answer: answerEdit }}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.
@@ -2588,6 +2591,12 @@ export function Workspace() {
     ? <SuggestionCard suggestionId={suggestion.id} note={suggestionNote!} stripError={stripError} side={side}
         workspaceActive={workspaceActive} onToggleSide={() => setSide(side === "after" ? "before" : "after")}
         onRevise={reviseReview} applyingShown={applyingShown} deciding={!!deciding} onApply={() => void approveReview(suggestion)} /> : undefined;
+
+  // Esc closes what opened last. A cut or an edit opened from a conversation closes it, and one left open under it comes
+  // back when the conversation closes; a suggestion played from the conversation's lines closes before the conversation.
+  const [underConversation, setUnderConversation] = useState<{ conversation?: string; suggestion?: string }>({});
+  if (underConversation.conversation !== conversation?.id) setUnderConversation({ conversation: conversation?.id, suggestion: suggestion?.id });
+  const suggestionOverConversation = !!conversation && !!suggestCard && suggestion!.id !== underConversation.suggestion;
 
   // The chat is one conversation and stays where it is. A cut or an edit that's open has its words and its controls on
   // its card; the message box is aimed at it.
@@ -2885,11 +2894,12 @@ export function Workspace() {
   const boxTag = aimedAt ? (aimed && cutName(aimed)) ?? tagOf(aimedAt) : replyThread ? activeAskedTask ? "Answer" : "Reply" : undefined;
   const answerIndex = activeAskedTask ? questions.findIndex(t => t.id === activeAskedTask.id) : -1;
   const answerNote = answerIndex >= 0 && questions.length > 1 ? `${answerIndex + 1} of ${questions.length}` : undefined;
-  const askedInfo = useMemo(() => {
-    if (!activeAskedTask || !replyThread) return undefined;
-    const { changeId, cutIndex, editIndex } = activeAskedTask.context;
-    if (pass && (cutIndex !== undefined || activeAskedTask.cutConflict?.range)) {
-      const idx = passIndex(activeAskedTask);
+  /** What a waiting question is about: the call or the edit it names, with its time. */
+  const askedInfoOf = (asked: Task | undefined, thread: Thread | undefined) => {
+    if (!asked || !thread) return undefined;
+    const { changeId, cutIndex, editIndex } = asked.context;
+    if (pass && (cutIndex !== undefined || asked.cutConflict?.range)) {
+      const idx = passIndex(asked);
       const call = idx !== undefined ? allCalls.find(a => a.index === idx) : undefined;
       // Its row goes by the order the call reached the editor in (`callRowKey`), not by its place in the pass.
       if (call) {
@@ -2904,11 +2914,11 @@ export function Workspace() {
       }
     }
     if (changeId && editIndex !== undefined) {
-      const ownPool = focusThread?.id === replyThread.id && threadEdits.length ? threadEdits
-        : rail.info(replyThread.id)?.edits?.length ? rail.info(replyThread.id)!.edits!
-        : threadEditList(replyThread, media, changes);
+      const ownPool = focusThread?.id === thread.id && threadEdits.length ? threadEdits
+        : rail.info(thread.id)?.edits?.length ? rail.info(thread.id)!.edits!
+        : threadEditList(thread, media, changes);
       let edit = ownPool.find(e => matchesEdit(e, { changeId, spot: editIndex }));
-      let owner: Thread = replyThread;
+      let owner: Thread = thread;
       if (!edit) {
         for (const t of threads) {
           const found = rail.info(t.id)?.edits?.find(e => matchesEdit(e, { changeId, spot: editIndex }));
@@ -2929,7 +2939,11 @@ export function Workspace() {
       }
     }
     return undefined;
-  }, [activeAskedTask, replyThread, pass, passThread, changes, tasks, footage, allCalls, callNo, focusThread?.id, threadEdits, media, passEditNo, rail, railVersion, threads]);
+  };
+  const askedDeps = [pass, passThread, changes, tasks, footage, allCalls, callNo, focusThread?.id, threadEdits, media, passEditNo, rail, railVersion, threads];
+  const askedInfo = useMemo(() => askedInfoOf(activeAskedTask, replyThread), [activeAskedTask, replyThread, ...askedDeps]); // eslint-disable-line react-hooks/exhaustive-deps
+  const conversationAskedInfo = useMemo(() => askedInfoOf(conversationQuestion, conversation),
+    [conversationQuestion, conversation, ...askedDeps]); // eslint-disable-line react-hooks/exhaustive-deps
   const aimOnOpen = callCard ? answeringCut ? !aimed && activeAskedTask?.id === rechecking?.id : aimed?.changeId === pass!.id && aimed.cutIndex === listening!.index
     : editOpen ? answeringEdit ? !aimed && activeAskedTask?.id === editRevisionTask?.id : !!aimed && aimed.cutIndex === undefined && (aimed.changeId === reviewingEdit!.changeId || aimed.changeId === shownChange!.id)
       && (aimed.editIndex === undefined || aimed.editIndex === reviewingEdit!.spot)
@@ -3818,84 +3832,90 @@ export function Workspace() {
   // A raw file's notes are dots on its timeline, at their times in the file: a press goes there.
   const noteDots: TimelineDot[] = notesMode ? (fileNotes.get(chosenSource!.id) ?? []).map(n => ({ time: n.time, group: "note",
     title: `Note at ${clockLabel(n.time)}`, summary: n.text, open: () => player.seek(n.time, true) })) : [];
-  const openAskedSubject = askedInfo
-    ? () => {
-        if (askedInfo.kind === "call") {
-          if (pass) listenCall(pass, askedInfo.call);
-        } else if (replyThread && askedInfo.owner.id === replyThread.id) {
-          openEdit(askedInfo.owner, askedInfo.edit);
-        } else if (replyThread && activeAskedTask) {
-          showQuestionRange(replyThread, activeAskedTask.id, askedInfo.edit.range);
+  /** The question's subject and times over the box: each opens what it names. The box in a conversation has them too. */
+  const questionAids = (asked: Task | undefined, thread: Thread | undefined, info: typeof askedInfo) => {
+    const openSubject = info
+      ? () => {
+          if (info.kind === "call") {
+            if (pass) listenCall(pass, info.call);
+          } else if (thread && info.owner.id === thread.id) {
+            openEdit(info.owner, info.edit);
+          } else if (thread && asked) {
+            showQuestionRange(thread, asked.id, info.edit.range);
+          }
         }
-      }
-    : undefined;
-  const askedSubjectActive = askedInfo
-    ? askedInfo.kind === "call"
-      ? !!listening && listening.index === askedInfo.call.index && !activeQuestionSpot
-      : replyThread && askedInfo.owner.id === replyThread.id
-        ? !!reviewingEdit && matchesEdit(reviewingEdit, askedInfo.edit) && !activeQuestionSpot
-        : !!activeQuestionSpot && sameQuestionRange(activeQuestionSpot.range, askedInfo.edit.range)
-    : false;
-  const askedSubject: AskedSubject | undefined = !notesMode && askedInfo ? {
-    ...askedInfo.subject,
-    active: askedSubjectActive,
-    onOpen: openAskedSubject,
-    onHover: askedInfo.hoverTime !== undefined ? on => lightMark(on ? askedInfo.hoverTime : undefined) : undefined,
-  } : undefined;
-  const askedFallback = ((): QuestionTimeline["fallback"] => {
-    if (notesMode || !activeAskedTask || !replyThread) return undefined;
-    const duration = cutDuration ?? 0;
-    const rangeFallback = (range: TimeRange) => {
-      if (!(duration > 0) || range.start > duration) return undefined;
-      const start = Math.max(0, Math.min(duration, range.start));
-      const end = Math.max(start, Math.min(duration, range.end));
-      const clamped = { start, end };
-      return {
-        label: compactClockRange(start, end),
-        active: sameQuestionRange(activeQuestionSpot?.range, clamped),
-        onOpen: () => showQuestionRange(replyThread, activeAskedTask.id, clamped),
-      };
-    };
-    const conflictRange = activeAskedTask.cutConflict?.range;
-    if (conflictRange) {
-      if (pass && openAskedSubject) {
+      : undefined;
+    const subjectActive = info
+      ? info.kind === "call"
+        ? !!listening && listening.index === info.call.index && !activeQuestionSpot
+        : thread && info.owner.id === thread.id
+          ? !!reviewingEdit && matchesEdit(reviewingEdit, info.edit) && !activeQuestionSpot
+          : !!activeQuestionSpot && sameQuestionRange(activeQuestionSpot.range, info.edit.range)
+      : false;
+    const subject: AskedSubject | undefined = !notesMode && info ? {
+      ...info.subject,
+      active: subjectActive,
+      onOpen: openSubject,
+      onHover: info.hoverTime !== undefined ? on => lightMark(on ? info.hoverTime : undefined) : undefined,
+    } : undefined;
+    const fallback = ((): QuestionTimeline["fallback"] => {
+      if (notesMode || !asked || !thread) return undefined;
+      const duration = cutDuration ?? 0;
+      const rangeFallback = (range: TimeRange) => {
+        if (!(duration > 0) || range.start > duration) return undefined;
+        const start = Math.max(0, Math.min(duration, range.start));
+        const end = Math.max(start, Math.min(duration, range.end));
+        const clamped = { start, end };
         return {
-          label: compactClockRange(conflictRange.start, conflictRange.end),
-          active: askedSubjectActive,
-          onOpen: openAskedSubject,
-          onHover: askedSubject?.onHover,
+          label: compactClockRange(start, end),
+          active: sameQuestionRange(activeQuestionSpot?.range, clamped),
+          onOpen: () => showQuestionRange(thread, asked.id, clamped),
         };
+      };
+      const conflictRange = asked.cutConflict?.range;
+      if (conflictRange) {
+        if (pass && openSubject) {
+          return {
+            label: compactClockRange(conflictRange.start, conflictRange.end),
+            active: subjectActive,
+            onOpen: openSubject,
+            onHover: subject?.onHover,
+          };
+        }
+        const fb = rangeFallback(conflictRange);
+        if (fb) return fb;
       }
-      const fb = rangeFallback(conflictRange);
-      if (fb) return fb;
-    }
-    const marked = activeAskedTask.context.markedRange;
-    if (marked && !marked.mediaId) {
-      const fb = rangeFallback({ start: marked.start, end: marked.end });
-      if (fb) return fb;
-    }
-    const dialogueRange = activeAskedTask.context.dialogueRange;
-    if (dialogueRange) {
-      const fb = rangeFallback({ start: dialogueRange.start, end: dialogueRange.end });
-      if (fb) return fb;
-    }
-    const { time, end, mediaId, messageTime } = activeAskedTask.context;
-    if (time !== undefined && !mediaId) {
-      const fb = rangeFallback({ start: time, end: end ?? time });
-      if (fb) return fb;
-    }
-    if (messageTime && !messageTime.mediaId) {
-      const fb = rangeFallback({ start: messageTime.time, end: messageTime.time });
-      if (fb) return fb;
-    }
-    return undefined;
-  })();
-  const askedTimeline: QuestionTimeline | undefined = !notesMode && activeAskedTask && replyThread && (cutDuration || askedFallback) ? {
-    duration: cutDuration ?? 0,
-    activeRange: activeQuestionSpot?.taskId === activeAskedTask.id ? activeQuestionSpot.range : undefined,
-    fallback: askedFallback,
-    onJump: range => showQuestionRange(replyThread, activeAskedTask.id, range),
-  } : undefined;
+      const marked = asked.context.markedRange;
+      if (marked && !marked.mediaId) {
+        const fb = rangeFallback({ start: marked.start, end: marked.end });
+        if (fb) return fb;
+      }
+      const dialogueRange = asked.context.dialogueRange;
+      if (dialogueRange) {
+        const fb = rangeFallback({ start: dialogueRange.start, end: dialogueRange.end });
+        if (fb) return fb;
+      }
+      const { time, end, mediaId, messageTime } = asked.context;
+      if (time !== undefined && !mediaId) {
+        const fb = rangeFallback({ start: time, end: end ?? time });
+        if (fb) return fb;
+      }
+      if (messageTime && !messageTime.mediaId) {
+        const fb = rangeFallback({ start: messageTime.time, end: messageTime.time });
+        if (fb) return fb;
+      }
+      return undefined;
+    })();
+    const timeline: QuestionTimeline | undefined = !notesMode && asked && thread && (cutDuration || fallback) ? {
+      duration: cutDuration ?? 0,
+      activeRange: activeQuestionSpot?.taskId === asked.id ? activeQuestionSpot.range : undefined,
+      fallback,
+      onJump: range => showQuestionRange(thread, asked.id, range),
+    } : undefined;
+    return { askedSubject: subject, askedTimeline: timeline };
+  };
+  const { askedSubject, askedTimeline } = questionAids(activeAskedTask, replyThread, askedInfo);
+  const conversationAids = questionAids(conversationQuestion, conversation, conversationAskedInfo);
   const composer = <WorkspaceComposer newRequestHint={unified ? "Describe an edit or ask a question…" : undefined} key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
@@ -3981,7 +4001,9 @@ export function Workspace() {
   const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || !!conversation}
     conversations={unified ? {
       rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
-      thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
+      // An edit at the very end of the video shows its last frame: nothing plays at the end time itself.
+      thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media,
+        cutDuration ? Math.max(0, Math.min(time, cutDuration - 1 / (current.project.settings.fps || 30))) : time),
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
     } : undefined}
@@ -4022,7 +4044,8 @@ export function Workspace() {
             {unified && reviewList}
             {unified ? <ConversationPanel thread={conversation}
               close={closeConversation} finish={conversations.finish}
-              cancelReword={composerProps.rewording?.onCancel}>
+              cancelReword={composerProps.rewording?.onCancel}
+              yieldEscape={suggestionOverConversation || hasMarkedRange || (!!activeQuestionSpot && activeQuestionSpot.threadId === conversation?.id)}>
               {chatContent}
               {conversation && pendingQuestion && writingFollowUp && !rewordingItem &&
                 <button type="button" className="conversation-pending simple-link" disabled={speaking} title={pendingQuestion.question ?? undefined}
@@ -4032,7 +4055,9 @@ export function Workspace() {
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
-                askedTask={conversationQuestion ?? null} rewording={composerProps.rewording} />}
+                askedTask={conversationQuestion ?? null} rewording={composerProps.rewording}
+                askedSubject={conversationAids.askedSubject} askedTimeline={conversationAids.askedTimeline}
+                onOpenAsked={conversationQuestion?.cutConflict?.range && pass ? () => replyToThread(conversation, conversationQuestion) : undefined} />}
             </ConversationPanel> : chatContent}
             {compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
             {queueByComposer && !notesMode && queueRows}
