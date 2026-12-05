@@ -147,30 +147,38 @@ fn names_scarlet_tool(name: &str) -> bool {
 }
 
 /// Whether an ACP `session/request_permission` request targets a Scarlet MCP tool: its meta names the `scarlet`
-/// server, or its name or tool name is a Scarlet tool's. A title is display text (agy shows the model's own
-/// `toolSummary` there, which a built-in tool's call could fill with a Scarlet tool's name), so it counts only when
-/// the request gives no name at all.
+/// server, or its name or tool name is a Scarlet tool's. Whatever names the call decides it: a call that names another
+/// server, or a tool of its own, isn't Scarlet's whatever else it says. A title is display text (agy shows the model's
+/// own `toolSummary` there, which a built-in tool's call could fill with a Scarlet tool's name), so it counts only when
+/// nothing names the call, and only for a call of no built-in kind: a command, an edit or a read of agy's own, titled
+/// with a Scarlet tool's name, is still agy's, and its paths are checked as any other's.
 pub fn is_scarlet_mcp_permission(params: &Value) -> bool {
     let Some(tc) = params.get("toolCall").and_then(Value::as_object) else {
         return false;
     };
     let meta = tc.get("_meta").and_then(Value::as_object);
-    let server_candidates = [
+    let servers: Vec<&str> = [
         meta.and_then(|m| m.get("mcpServer")),
         meta.and_then(|m| m.get("server")),
         meta.and_then(|m| m.get("serverName")),
         tc.get("mcpServer"),
         tc.get("server"),
         tc.get("serverName"),
-    ];
-    if server_candidates.into_iter().flatten().any(|server| server.as_str().is_some_and(|s| s.eq_ignore_ascii_case("scarlet"))) {
-        return true;
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .filter(|s| !s.trim().is_empty())
+    .collect();
+    if !servers.is_empty() {
+        return servers.into_iter().all(|server| server.trim().eq_ignore_ascii_case("scarlet"));
     }
     let names: Vec<&str> = ["name", "toolName"].iter().filter_map(|key| tc.get(*key).and_then(Value::as_str)).filter(|n| !n.trim().is_empty()).collect();
-    if names.is_empty() {
-        return tc.get("title").and_then(Value::as_str).is_some_and(names_scarlet_tool);
+    if !names.is_empty() {
+        return names.into_iter().all(names_scarlet_tool);
     }
-    names.into_iter().any(names_scarlet_tool)
+    let kind = tc.get("kind").and_then(Value::as_str).map(|k| k.trim().to_ascii_lowercase());
+    kind.as_deref().is_none_or(|k| k.is_empty() || k == "other") && tc.get("title").and_then(Value::as_str).is_some_and(names_scarlet_tool)
 }
 
 /// Whether `v` reads as a path from a root rather than from the task folder: `/…`, `~/…`, a drive's (`C:\…`), and on

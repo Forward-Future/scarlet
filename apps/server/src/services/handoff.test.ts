@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { LOCAL_MEDIA_INPUT, probeMedia, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { expect, it, vi } from "vitest";
 import * as mediaTools from "../render/ffmpeg.js";
@@ -67,6 +67,8 @@ it("reuses imported timecode and audio headers until a linked recording is repla
     const handoff = () => buildHandoff(ctx, project, timeline, join(root, "Transfer"));
     const cold = await handoff();
     expect(read).toHaveBeenCalledTimes(1);
+    // Read as every other read of the editor's media is: local files of the media formats only.
+    expect(read.mock.calls[0]![0]).toEqual(["-print_format", "json", "-show_format", "-show_streams", ...LOCAL_MEDIA_INPUT, file]);
     await probeMedia(file);
     expect(await handoff()).toEqual(cold);
     expect(read).toHaveBeenCalledTimes(1);

@@ -33,7 +33,11 @@ function nameOf(el: Element) {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
     return clip(el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || el.id || "field");
   }
-  return clip(el.getAttribute("aria-label") || el.getAttribute("title") || (el as HTMLElement).innerText || el.textContent || "");
+  const label = el.getAttribute("aria-label"), title = el.getAttribute("title");
+  // A control named after what it acts on ("Remove interview.mov", its hover "Remove") goes by its own short name, so
+  // the names of the editor's files stay out of the log as their words do.
+  if (label && title && label.length > title.length && label.startsWith(title)) return clip(title);
+  return clip(label || title || (el as HTMLElement).innerText || el.textContent || "");
 }
 
 function placeName(el: Element) {
@@ -211,7 +215,8 @@ export function startUiLog() {
     const original = console[level];
     console[level] = (...args: unknown[]) => {
       original.apply(console, args);
-      const message = clip(args.map(text).join(" "), 600);
+      // An address can carry the engine's token (`?token=`): none goes in the log, as on-screen errors keep none.
+      const message = clip(withoutAddresses(args.map(text).join(" ")), 600);
       appLog("error", `console.${level}`, { message }, { key: `console:${message.slice(0, 120)}`, level: level === "error" ? "error" : "warn" });
     };
     undo.push(() => { console[level] = original; });
