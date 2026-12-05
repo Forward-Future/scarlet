@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- On Windows, a graphic that stops because one of its pictures is too low-resolution now says so, instead of showing a “resource busy” error.
 - When Claude Code or Codex edits your video, the model that listens or watches for it checks word for word again, so leftover half-words, false starts and other rough edits at a cut get reported.
 - HDR footage with a color look or grade now keeps the colors you approved when you export at Original quality or watch the HDR preview.
 - If the HDR preview fails or plays choppily, Scarlet now stays in SDR for the rest of the session instead of trying HDR again after every edit.

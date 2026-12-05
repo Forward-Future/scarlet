@@ -721,6 +721,9 @@ class OrderedFramePipe {
   }
 }
 
+/** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
+const WORKERS_STOP_MS = 5_000;
+
 /**
  * Streams PNG frames sequentially to an ffmpeg `image2pipe` stdin process with backpressure.
  * Used for both variable-length animated runs and single-frame ProRes hold chunks.
@@ -1133,7 +1136,21 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         }
       };
       try {
-        await Promise.all(runs.map((run, k) => drawRun(slots[k]!, run, k).catch((error: unknown) => { stop.abort(error); throw error; })));
+        // The first page to fail stops the others, whose encoders are shut before the parts are removed below: on Windows
+        // a part ffmpeg still holds can't be removed. A page still busy in Chrome holds that failure back only briefly.
+        let failure: { error: unknown } | undefined;
+        let failed = () => {};
+        const stopped = new Promise<void>(resolve => { failed = resolve; });
+        const settled = Promise.allSettled(runs.map((run, k) => drawRun(slots[k]!, run, k).catch((error: unknown) => {
+          failure ??= { error };
+          stop.abort(error);
+          failed();
+          throw error;
+        })));
+        let grace: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([settled, stopped.then(() => Promise.race([settled, new Promise<void>(resolve => { grace = setTimeout(resolve, WORKERS_STOP_MS); })]))]);
+        clearTimeout(grace);
+        if (failure) throw failure.error;
         const allParts = workerParts.flat();
         if (allParts.length === 1 && !allParts[0]!.repeat) {
           await rename(allParts[0]!.file, targetOutput);
@@ -1145,7 +1162,9 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         throw error;
       } finally {
         opts.signal?.removeEventListener("abort", stopAll);
-        await Promise.all(tempFiles.map(file => rm(file, { force: true })));
+        // A part left behind is only a temporary file: it never takes the place of the drawing's own result or error.
+        await Promise.all(tempFiles.map(file => rm(file, { force: true, maxRetries: 5, retryDelay: 100 })
+          .catch((error: unknown) => logRender(() => `[graphics] couldn't remove ${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}`))));
       }
     }
     const problems = [...new Set([...probeProblems, ...slots.flatMap(s => s.page.problems)])].slice(0, 10);
