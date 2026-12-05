@@ -7,6 +7,9 @@ import type { VideoEncoder } from "./encoder.js";
 import type { RenderOptions } from "./render.js";
 import { isMovingAsset, probeMedia } from "./probe.js";
 
+// Earlier HDR pictures could pass masks and rounded corners through an 8-bit alpha merge.
+const HDR_PICTURE_REVISION = "-v2";
+
 /** Decide once for the entire video, including any SDR-only sections. Unused files and audio-only clips don't count. */
 export async function hdrEncoder(project: Project, timeline: Timeline, opts: RenderOptions, range?: TimeRange): Promise<VideoEncoder | undefined> {
   const preview = opts.hdrPreview && opts.quality === "preview" && opts.exportHeight === undefined;
@@ -47,7 +50,7 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
       // VideoToolbox can omit the transfer tag even with -color_trc. Write it into the HEVC stream as well.
       const metadata = "hevc_metadata=colour_primaries=9:transfer_characteristics=" + (hdr === "hlg" ? 18 : 16) + ":matrix_coefficients=9";
       const args = ["-profile:v", "main10", "-b:v", "6M", "-tag:v", "hvc1", "-bsf:v", metadata, ...tags];
-      return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-preview-" + hdr + "-v1" };
+      return { name, args, hdr, pixelFormat: "p010le", cacheKey: name + "-preview-" + hdr + HDR_PICTURE_REVISION };
     }
   }
   // Check the actual encoder before starting. Some FFmpeg builds silently substitute 8 bits for an unsupported format.
@@ -59,7 +62,7 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
   if (preview) {
     if (!hevc) throw new MissingFilterError("10-bit HEVC", "This computer can’t make an HDR preview.");
     const args = ["-preset", "ultrafast", "-crf", "22", "-profile:v", "main10", "-tag:v", "hvc1", "-x265-params", "log-level=error:pools=2:frame-threads=2", ...tags];
-    return { name: "libx265", args, hdr, pixelFormat: "yuv420p10le", cacheKey: "libx265-preview-" + hdr + "-v1" };
+    return { name: "libx265", args, hdr, pixelFormat: "yuv420p10le", cacheKey: "libx265-preview-" + hdr + HDR_PICTURE_REVISION };
   }
   const name = hevc ? "libx265" : await supports10Bit("libx264") ? "libx264" : undefined;
   if (!name) throw new MissingFilterError("10-bit encoder", "This FFmpeg can’t export 10-bit HDR. Install FFmpeg with 10-bit x265 or choose High for an SDR export.");
@@ -67,5 +70,5 @@ export async function hdrEncoder(project: Project, timeline: Timeline, opts: Ren
     ? ["-preset", "medium", "-crf", "14", "-profile:v", "main10", "-tag:v", "hvc1", "-x265-params", "log-level=error:pools=4"]
     : ["-preset", "slow", "-crf", "10", "-profile:v", "high10"];
   args.push(...tags);
-  return { name, args, hdr, pixelFormat: "yuv420p10le", cacheKey: name + "-10bit-" + hdr + "-v1" };
+  return { name, args, hdr, pixelFormat: "yuv420p10le", cacheKey: name + "-10bit-" + hdr + HDR_PICTURE_REVISION };
 }
