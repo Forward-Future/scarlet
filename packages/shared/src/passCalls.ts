@@ -25,19 +25,34 @@ export function callNumbers(pass: Pick<Change, "cutAssessments" | "cutChoices">,
   return new Map(calls.map((call, i) => [call.index, i + 1]));
 }
 
+/** Follow both manual edge saves and requested revisions back to the run that staged the other cuts. */
+export function stagingTask(pass: Change, changes: readonly Change[], tasks: readonly Task[]): Task | undefined {
+  const seen = new Set<string>();
+  function makerOf(part: Change | undefined): Task | undefined {
+    while (part?.adjustedCut && !seen.has(part.id)) {
+      seen.add(part.id);
+      const prior: string = part.adjustedCut.changeId;
+      part = changes.find(c => c.id === prior);
+    }
+    return part && tasks.find(t => t.id === part.taskId);
+  }
+  let task = makerOf(pass);
+  while (task?.context.cutIndex !== undefined && task.context.changeId && !seen.has(task.id)) {
+    seen.add(task.id);
+    const before = makerOf(changes.find(c => c.id === task!.context.changeId));
+    if (!before) break;
+    task = before;
+  }
+  return task;
+}
+
 /**
  * The run that staged a pass is over: it finished, or stopped before it did. Revising one cut replaces the pass under
  * the revision's own request, so the run is found back through the passes each revision replaced, and then at its
  * latest attempt.
  */
 export function passRunOver(pass: Change, changes: readonly Change[], tasks: readonly Task[]): boolean {
-  let run = tasks.find(t => t.id === pass.taskId);
-  for (let hops = 0; run?.context.cutIndex !== undefined && run.context.changeId && hops < 50; hops++) {
-    const replaced = changes.find(c => c.id === run!.context.changeId);
-    const before = replaced && replaced.taskId !== run.id ? tasks.find(t => t.id === replaced.taskId) : undefined;
-    if (!before) break;
-    run = before;
-  }
+  let run = stagingTask(pass, changes, tasks);
   for (let hops = 0; run?.retryTaskId && hops < 50; hops++) {
     const next = tasks.find(t => t.id === run!.retryTaskId);
     if (!next) break;

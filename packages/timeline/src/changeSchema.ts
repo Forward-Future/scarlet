@@ -113,6 +113,8 @@ export const Change = z.object({
     unheard: z.literal(true).optional() })).optional(),
   /** Second-pass recommendations on the immutable chronological cut-review plan. */
   cutAssessments: z.array(CutAssessment).optional(),
+  /** A manual edge adjustment replaces the pass but keeps its cut indices, even when the new edges no longer overlap. */
+  adjustedCut: z.object({ changeId: Id, index: z.number().int().nonnegative() }).optional(),
   /** A call rechecked against newer footage. Its index still identifies the same call in the original pass. */
   cutEdits: z.array(z.object({ index: z.number().int().nonnegative(), version: Id, range: TimeRange, previewVersion: Id.optional() })).optional(),
   /** The editor's calls on staged cuts, saved as they make them so a reload or the pass's next part keeps them. */

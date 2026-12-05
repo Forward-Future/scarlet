@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } fro
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
 import { clipEnd, createProject, CUT_LEAD_SECONDS, CUT_TAIL_SECONDS, isPlayableMedia, cutPlaybackWindow, LEFT_OUT_READING, planPlaybackSegments, sha256, spanningSections, timelineDuration, timelineFromKeepRanges, Transform, type Change, type Clip, type Project } from "@scarlet/timeline";
-import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
+import { buildThreads, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, isThreadDone, queueOrder, queueWait, taskPlan, taskRecoveryAction, threadRevision, waitingCalls, type Render, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
 import { BUNDLED_SKILLS } from "./bundledSkills.js";
 import { seedSkillList } from "./services/skills.js";
@@ -5601,6 +5601,31 @@ it("keeps a click that arrives after another part shifts and renumbers its cut, 
   expect(live.cutChoices).toEqual([{ index: 1, start: 7, end: 9, choice: "keep" }, { index: 2, start: 11, end: 13, choice: "keep" }]);
   expect(live.applyWhenDone).toBeUndefined();
   expect(ctx.repos.projects.get(project.id)!.head).toBe(next.fromVersion);
+});
+
+it.each([1, 2])("keeps a manual trim and any unchecked siblings waiting for a decision (%i cuts)", async count => {
+  const { task, base, staged, submit, choose } = dialoguePassInParts();
+  const { review } = await submit(base, [staged(6, 7), staged(12, 13)].slice(0, count));
+  expect((await api("POST", `/tasks/${task.id}/complete`, { state: "done" })).status).toBe(200);
+  expect(review.cutAssessments ?? []).toEqual([]);
+  const result = await api("POST", `/changes/${review.id}/staged-cuts/0`, { start: 5.8, end: 7, reason: "Trim the retake." });
+  expect(result.status).toBe(201);
+  const { change } = await result.json() as { change: Change };
+  expect(change).toMatchObject({
+    state: "ready", threadId: review.threadId, adjustedCut: { changeId: review.id, index: 0 },
+    cutAssessments: [{ index: 0, start: 5.8, end: 7, verdict: "ask" }],
+  });
+  expect(change.cutChoices ?? []).toEqual([]);
+  expect(change.applyWhenDone).toBeUndefined();
+  const original = workspace.ctx.repos.changes.get(review.id)!;
+  const finished = workspace.ctx.repos.tasks.get(task.id)!;
+  expect(waitingCalls(change, { changes: [original, change], tasks: [finished] })).toBe(count);
+  expect(workspace.ctx.repos.projects.header(project.id)!.head).toBe(base);
+  const decided = await choose(change, [{ index: 0, choice: "cut" }]);
+  expect(decided.status).toBe(200);
+  const saved = (await decided.json()).change as Change;
+  expect(saved.cutChoices).toEqual([{ index: 0, start: 5.8, end: 7, choice: "cut" }]);
+  expect(waitingCalls(saved, { changes: [original, saved], tasks: [finished] })).toBe(count - 1);
 });
 
 it("leaves a revised boundary open when an approval of the old boundary arrives late", async () => {

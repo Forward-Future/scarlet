@@ -10204,6 +10204,43 @@ it("tells the message box to leave focus where it is when ← or → steps a mar
   }
 });
 
+it("keeps an unchecked cut open across manual edge saves until Done, even when the live update arrives first", async () => {
+  const { save } = runningPass([STAGED[1]!]);
+  await event(d => ({ ...d, tasks: d.tasks.map(t => t.id === "task_done" ? { ...t, state: "done" } : t),
+    changes: d.changes.map(c => c.id === "chg_ready" ? { ...c, cutAssessments: undefined, threadId: "task_done" } : c) }));
+  const approve = vi.fn().mockResolvedValue({ outcome: "applied" });
+  useProjectStore.setState({ approve });
+  let finish!: () => void;
+  const revise = vi.spyOn(api, "reviseStagedCut").mockImplementation(async (id, index, body) => {
+    const current = useProjectStore.getState().current!;
+    const old = current.changes.find(c => c.id === id)!;
+    const cuts = [{ start: body.start, end: body.end, reason: body.reason }];
+    const change: typeof old = { ...old, id: id + "_moved", toVersion: old.toVersion + "_moved", taskId: undefined,
+      adjustedCut: { changeId: id, index }, cutReasons: cuts, cutAssessments: askAll(cuts), createdAt: new Date().toISOString() };
+    useProjectStore.setState({ current: { ...current, changes: [...current.changes, change] } });
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { change, index };
+  });
+  await show();
+  await openCall(STAGED[1]!.reason);
+  await pauses();
+  for (const [edge, key] of [["start", "ArrowLeft"], ["end", "ArrowRight"]] as const) {
+    const handle = container.querySelector<HTMLElement>(`[data-cut-handle="${edge}"]`)!;
+    await act(async () => { handle.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true })); });
+    expect(call()).not.toBeNull();
+    await act(async () => finish());
+    expect(buttonIn(call(), "Done")).toBeDefined();
+    expect(passRows()).toHaveLength(1);
+    expect(approve).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  }
+  expect(revise.mock.calls.map(([id]) => id)).toEqual(["chg_ready", "chg_ready_moved"]);
+  await click(buttonIn(call(), "Done")!);
+  expect(save).toHaveBeenCalledWith("chg_ready_moved_moved", expect.objectContaining({ choices: [{ index: 0, choice: "cut" }] }));
+  expect(approve).toHaveBeenCalledOnce();
+  expect(call()).toBeNull();
+});
+
 it("keeps a call's timeline and its pictures while a dragged edge's revision comes back", async () => {
   appliedPart();
   // Calls keep the order they reached the editor in across a revision, which carries the open call onto it.

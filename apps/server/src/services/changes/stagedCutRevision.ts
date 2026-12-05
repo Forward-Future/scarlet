@@ -217,10 +217,14 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
       }
       cutEdits.push({ ...edit, previewVersion });
     }
-    const carried = { ...(cutChoices.length && { cutChoices }), ...(cutEdits.length && { cutEdits }) };
+    // A drag has no task of its own. Keep it in the same request and explicitly ask for a decision even
+    // when the original run ended without checking any cuts. Otherwise the replacement can auto-apply.
+    const manual = !taskId && revised.author.type === "human" && !placement.keep;
+    const carried = { ...(cutChoices.length && { cutChoices }), ...(cutEdits.length && { cutEdits }),
+      ...(manual && { threadId: change.threadId ?? change.id, adjustedCut: { changeId: change.id, index } }) };
     const updatedTask = scoped && task?.cutConflict && ctx.repos.tasks.get(task.id);
     if (updatedTask) saveTask(ctx, { ...updatedTask, cutConflict: undefined });
-    if (!change.cutAssessments?.length && !placement.keep) return receipt(Object.keys(carried).length ? saveChange(ctx, { ...revised, ...carried }) : revised, target);
+    if (!manual && !change.cutAssessments?.length && !placement.keep) return receipt(Object.keys(carried).length ? saveChange(ctx, { ...revised, ...carried }) : revised, target);
     const verdict: CutAssessment["verdict"] = keepsForEditor ? "ask" : placement.keep ? "keep" : approved ? "cut" : "ask";
     const sentBack = scoped || was?.revised;
     // Moving an unchecked candidate invalidates its assessment. Only a recommendation on the new footage publishes it.
