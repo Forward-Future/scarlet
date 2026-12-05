@@ -406,8 +406,10 @@
 :is(.simple-media, .simple-more) .progress-line { left: 4px; right: 4px; bottom: 2px; }
 .simple-menu-project { padding: 5px 10px 4px; font-size: 11.5px; font-weight: 500; color: var(--color-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.simple-menu-device { margin-top: -3px; padding: 0 10px 4px; font-size: 11px; color: var(--color-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.simple-menu-device { display: flex; align-items: center; gap: 4px; margin-top: -3px; padding: 0 10px 4px; font-size: 11px; color: var(--color-muted);
+  white-space: nowrap; min-width: 0; }
+.simple-menu-device > .computer-icon { margin: 0; vertical-align: 0; }
+.simple-menu-device > .computer-connected { margin-inline-start: 2px; }
 .progress-line { position: absolute; left: 8px; right: 8px; bottom: 1px; height: 2px; border-radius: 1px; overflow: hidden;
   background: var(--color-line); pointer-events: none; }
 .progress-line > span { display: block; height: 100%; border-radius: 1px; background: var(--color-muted); transition: width 1s linear; }

@@ -73,6 +73,7 @@ it("shows the remote device label instead of Show in folder when exported on ano
   useUiStore.setState({
     exportNotice: { path: "/Users/me/Movies/Remote.mp4", format: "mp4", device: "Mac Studio" },
     exportStarNotice: "seen",
+    wsStatus: "open",
   });
   await act(async () => root.render(<ExportStarNotice />));
 
@@ -80,4 +81,7 @@ it("shows the remote device label instead of Show in folder when exported on ano
   expect(aside).not.toBeNull();
   expect(aside!.textContent).toContain("Mac Studio");
   expect(aside!.querySelector(".export-notice-action")).toBeNull();
+  const deviceLabel = aside!.querySelector(".computer-connected")!.parentElement!;
+  expect(deviceLabel.firstElementChild?.textContent).toBe("Mac Studio");
+  expect(deviceLabel.lastElementChild?.classList.contains("computer-connected")).toBe(true);
 });

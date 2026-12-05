@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import baseCss from "../../index.css?inline";
-import { ComputerIcon, computerChoice } from "./ComputerIcon";
+import { ComputerIcon, ConnectedDot, computerChoice } from "./ComputerIcon";
 import { PreferenceSelect } from "./PreferenceSelect";
 
 let el: HTMLDivElement;
@@ -139,7 +139,7 @@ it("aligns computer icons, labels, detail lines, and connected dots cleanly acro
 
   await act(async () => root.render(<>
     <PreferenceSelect label="Work from" options={choices} value="studio" onChange={() => undefined} />
-    <div id="inline-move"><span>Move to <ComputerIcon device={studio} connected />{studio.name}…</span></div>
+    <div id="inline-move"><span>Move to <ComputerIcon device={studio} />{studio.name} <ConnectedDot /></span></div>
   </>));
   const field = el.querySelector<HTMLButtonElement>('[role="combobox"]')!;
   await act(async () => field.click());
@@ -225,10 +225,11 @@ it("aligns computer icons, labels, detail lines, and connected dots cleanly acro
   expect(Math.abs(m.detailedLocal!.textLeft - m.detailedConnected!.textLeft), "detailed rows: label column left").toBeLessThanOrEqual(0.5);
   expect(Math.abs(m.detailedConnected!.detailLeft! - m.detailedConnected!.textLeft), "detailed row: detail aligns with label").toBeLessThanOrEqual(0.5);
 
-  // Connected dot sits after the computer name in triggers and dropdown rows, never pushing the icon right.
+  // Connected dot sits after the computer name in triggers, dropdown rows, and inline labels, never pushing the icon right.
   expect(m.trigger!.dotLeft!).toBeGreaterThan(m.trigger!.textRight);
   expect(m.connected!.dotLeft!).toBeGreaterThan(m.connected!.textRight);
   expect(m.detailedConnected!.dotLeft!).toBeGreaterThan(m.detailedConnected!.textRight);
+  expect(m.inline!.dotLeft!).toBeGreaterThan(m.inline!.textRight);
 
   // Vertical alignment across trigger, options, detailed options, and inline computer labels.
   for (const [name, row] of Object.entries(m)) {

@@ -228,8 +228,9 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
         {projectFacts(p).map((fact, i) => <span key={i} className="project-fact">{i > 0 && <span className="dot-sep" aria-hidden="true">·</span>}{fact}</span>)}
       </p>
       {device && <span className="device-pill" title={device.name + deviceStatus}>
-        <ComputerIcon device={device} size={12} connected={!!p.device && !unavailable} />
+        <ComputerIcon device={device} size={12} />
         <span className="device-pill-name">{device.name}</span>
+        {!!p.device && !unavailable && <ConnectedDot />}
         {deviceStatus && <span className="device-pill-status">{deviceStatus}</span>}
       </span>}
       <ProjectActivityLine p={p} />

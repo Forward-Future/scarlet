@@ -17,11 +17,10 @@ export function ConnectedDot() {
   return <span className="computer-connected" role="img" aria-label="Connected" title="Connected" />;
 }
 
-export function ComputerIcon({ device, size = 14, connected }: { device: Computer; size?: number; connected?: boolean }) {
+export function ComputerIcon({ device, size = 14 }: { device: Computer; size?: number }) {
   const kind = device.kind ?? computerKindFromName(device.name);
   const icon = kind && icons[kind];
   return <span className="computer-icon" title={icon?.label ?? "Computer"}>
-    {connected && <ConnectedDot />}
     <Icon name={icon?.name ?? "computer-chip"} size={size} />
   </span>;
 }
