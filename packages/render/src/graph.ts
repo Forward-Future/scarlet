@@ -23,6 +23,7 @@ import {
   speedAt,
   speedRampSlices,
   type BlendMode,
+  type Clip,
   type ColorClip,
   type Effect,
   type MediaAsset,
@@ -45,7 +46,7 @@ import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
-import { adjacentPictureReads, collectCanvasCovers, directExportPicture, hasIndexedClock } from "./graphOptimize.js";
+import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, hasIndexedClock, onCanvasClock, overlayWindow } from "./graphOptimize.js";
 import {
   FRAME_CLOCKED,
   FRAME_SLACK,
@@ -95,6 +96,8 @@ export {
 export interface GraphOptions extends FontOptions {
   /** Fixed for every segment of a 10-bit Original quality export. */
   outputHdr?: HdrTransfer;
+  /** Only a caller that checks coversComplete after decoding may omit layers behind untimed recordings. */
+  verifyCoverEdges?: boolean;
   decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda";
   /** Look for an original picture the delivery encoder can read directly. */
   directPicture?: boolean;
@@ -142,6 +145,8 @@ export interface GraphOptions extends FontOptions {
 }
 
 export interface FilterGraph {
+  /** If any cover ended early, render again without verifyCoverEdges before publishing this output. */
+  coversComplete?: () => Promise<boolean>;
   /** A candidate for direct encoding. The encoder must verify its decoded frame clock before publishing. */
   directPicture?: { file: string; start: number; frames: number };
   /** ffmpeg argv after the binary: inputs, the filter script option and output maps. */
@@ -396,7 +401,7 @@ async function writeFilterGraph(
     const moved = motionOffsets(moves, W, H);
     const x = moved.x ? (pos.x === "0" ? moved.x : `${pos.x}+${moved.x}`) : pos.x;
     const y = moved.y ? (pos.y === "0" ? moved.y : `${pos.y}+${moved.y}`) : pos.y;
-    const enable = `between(t,${fnum(p.pos - FRAME_SLACK)},${fnum(p.pos + p.vis - (filled ? FRAME_SLACK : 0))})`;
+    const { enable } = overlayWindow(p, filled);
     const out = label("s");
     if (blendMode && blendMode !== "normal") {
       const ffMode = BLEND_MODE_FFMPEG[blendMode];
@@ -574,7 +579,11 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    if (filled && !smooth && !(ramped && !opts.singleFrame)) chain.push(onFrames);
+    if (filled && !smooth && !(ramped && !opts.singleFrame)) {
+      chain.push(onFrames);
+      const check = coverChecks.get(clip);
+      if (check) chain.push(check.filter);
+    }
     const rawLbl = label("v");
     lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
     // Prepare any luma matte pack masks needed by incoming clips on this layer.
@@ -738,11 +747,26 @@ async function writeFilterGraph(
   let zscale: Promise<boolean> | undefined;
   let perspectiveOk: Promise<boolean> | undefined;
   const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
+  const coverChecks = new Map<MediaClip, ReturnType<typeof checkCoverEdges>>();
   const covers = opts.audioOnly
     ? []
-    : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe, frameAspect);
-  const covered = (trackIndex: number, p: Placement) =>
-    covers.some(c => c.track > trackIndex && c.start <= p.pos + 1e-6 && c.end >= p.pos + p.vis - 1e-6);
+    : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe, frameAspect,
+      opts.verifyCoverEdges && !opts.singleFrame && !opts.pictureSource);
+  const covered = (trackIndex: number, p: Placement, clip?: Clip) =>
+    covers.some(c => {
+      if (c.track <= trackIndex || c.start > p.pos + 1e-6 || c.end < p.pos + p.vis - 1e-6) return false;
+      if (!c.check) return true;
+      // Both layers must use the same enabled frame window, including the rounding at each cut.
+      if (clip?.kind !== "media" || motionsOf(clip.id).length || timeline.tracks[trackIndex]!.effects?.length ||
+          !onCanvasClock(clip, media.get(clip.mediaId), fps) ||
+          overlayWindow(p, true).enable !== overlayWindow(c.check.placement, true).enable) return false;
+      const top = c.check.clip;
+      if (!coverChecks.has(top)) {
+        const file = path.join(tmp, `cover-${coverChecks.size}.txt`);
+        coverChecks.set(top, checkCoverEdges(c.check.placement, fps, W, H, file));
+      }
+      return true;
+    });
 
   // The high-core Mac policy uses software for AVC and hardware for HEVC.
   // Nearby AVC cuts can still share their source read under that policy.
@@ -759,7 +783,7 @@ async function writeFilterGraph(
       const heard = !opts.pictureOnly && clip.kind === "media" ? samplePlacement(clip, mixRange, SR) : undefined;
       const p = picture ?? heard;
       if (!p) continue;
-      const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p);
+      const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p, clip);
 
       if (clip.kind === "color") {
         if (showVideo) videoForColor(clip, p, track.effects);
@@ -1087,7 +1111,11 @@ async function writeFilterGraph(
   const flag = (major ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
 
   return {
-    directPicture: hasCaptionLayer ? undefined : directPicture,
+    directPicture: hasCaptionLayer || coverChecks.size ? undefined : directPicture,
+    coversComplete: coverChecks.size ? async () => {
+      for (const check of coverChecks.values()) if (!await check.complete()) return false;
+      return true;
+    } : undefined,
     args: [...inputArgs, flag, scriptPath, ...(opts.audioOnly ? [] : ["-map", "[vout]"]), ...(includeAudio ? ["-map", "[aout]"] : [])],
     inputs,
     warnings,

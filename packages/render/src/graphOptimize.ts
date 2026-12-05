@@ -2,10 +2,12 @@
  * Filter-graph optimization analyzers: occlusion culling, shared adjacent AVC
  * reads, and direct-picture pass-through eligibility.
  */
+import fs from "node:fs/promises";
 import { Transform as TransformSchema, parseColor } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@scarlet/timeline";
-import { effectKind } from "./effects.js";
-import { clipPlacement, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
+import { effectKind, escapeFilterPath } from "./effects.js";
+import { fnum } from "./exec.js";
+import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
 import { hasIndexedAvc, matchesCanvasFormat, sampleAspectRatio, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
 
@@ -82,6 +84,7 @@ function coversCanvas(
   picture?: ProbeResult,
   trackEffects?: readonly Effect[],
   frameAspect?: FrameAspect,
+  checkFrames = false,
 ): boolean {
   if (clip.kind !== "media" && clip.kind !== "color") return false;
   if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return false;
@@ -104,13 +107,57 @@ function coversCanvas(
   if (asset.kind === "video") {
     const sourceStart = clip.sourceIn + p.local0 * clip.speed;
     const sourceEnd = sourceStart + p.vis * clip.speed;
-    if (picture?.videoStart === undefined || !picture.videoDuration || !asset.duration ||
-        sourceStart < picture.videoStart - 1e-6 || sourceEnd > Math.min(asset.duration, picture.videoStart + picture.videoDuration) + 1e-6) return false;
+    if (picture?.videoStart === undefined || !asset.duration || sourceStart < picture.videoStart - 1e-6 ||
+        sourceEnd > asset.duration + 1e-6) return false;
+    if (picture.videoDuration ? sourceEnd > picture.videoStart + picture.videoDuration + 1e-6 : !checkFrames) return false;
   }
   // A still renders with square pixels (`setsar=1`), as image viewers show it.
   const sar = asset.kind === "image" ? 1 : sampleAspectRatio(picture);
   const { w, h } = fittedLayerSize(asset.width * sar, asset.height, W, H, tf.scale, frameAspect);
   return w >= W && h >= H;
+}
+
+/** Keep the exact same rounded window in the compositor and its coverage check. */
+export function overlayWindow(p: Placement, filled: boolean) {
+  const start = fnum(p.pos - FRAME_SLACK), end = fnum(p.pos + p.vis - (filled ? FRAME_SLACK : 0));
+  return { start, end, enable: `between(t,${start},${end})` };
+}
+
+/** A plain moving layer whose final filter is fps, on the canvas clock from the start of its placement. */
+export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: number): clip is MediaClip {
+  return clip.kind === "media" && asset?.kind === "video" && asset.previewClock?.videoStart === 0 && clip.sourceIn >= 0 &&
+    clip.speed === 1 && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length && !clip.keyframes?.length &&
+    !clip.transform && !clip.mask && !clip.videoFadeIn && !clip.videoFadeOut && !clip.effects.length &&
+    (!clip.blendMode || clip.blendMode === "normal") && fillsFrames(clip, asset, fps);
+}
+
+/**
+ * A recording (often Matroska) may have no picture duration. Even a long recording can end a frame early
+ * after a fractional seek. Check the actual pictures before accepting a render without the layer below.
+ * The final fps filter emits consecutive ticks of the canvas clock. Each band is strictly narrower than
+ * one tick (allow for FFmpeg rounding the requested rate), so it can contain only the first or last enabled
+ * frame respectively. Two distinct timestamps prove the entire window. Write at most two short records.
+ */
+export function checkCoverEdges(p: Placement, fps: number, width: number, height: number, file: string) {
+  const { start, end, enable } = overlayWindow(p, true);
+  const edge = fnum(0.995 / fps);
+  const when = `${enable}*gte(w,${width})*gte(h,${height})*(lt(t-(${start}),${edge})+lt(${end}-t,${edge}))`;
+  const key = "scarlet.cover";
+  return {
+    filter: `metadata=add:key=${key}:value=1,metadata=print:key=${key}:file=${escapeFilterPath(file)}:enable='${when}',metadata=delete:key=${key}`,
+    async complete() {
+      const log = await fs.readFile(file, "utf8").catch(() => "");
+      const ticks = [...log.matchAll(/^frame:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:/gm)];
+      return ticks.length === 2 && ticks[0]![1] !== ticks[1]![1];
+    },
+  };
+}
+
+interface CanvasCover {
+  track: number;
+  start: number;
+  end: number;
+  check?: { clip: MediaClip; placement: Placement };
 }
 
 /** Collect every opaque full-canvas clip interval on tracks above 0 so lower layers can skip video decode. */
@@ -124,8 +171,9 @@ export async function collectCanvasCovers(
   motionsOf: (id: string) => TransitionMotion[],
   verifiedProbe: (asset: MediaAsset) => Promise<ProbeResult | undefined>,
   frameAspect?: FrameAspect,
-): Promise<Array<{ track: number; start: number; end: number }>> {
-  const covers: Array<{ track: number; start: number; end: number }> = [];
+  verifyEdges = false,
+): Promise<CanvasCover[]> {
+  const covers: CanvasCover[] = [];
   for (const [trackIndex, track] of timeline.tracks.entries()) {
     if (trackIndex === 0 || track.kind !== "video" || track.hidden) continue;
     for (const clip of track.clips) {
@@ -134,7 +182,16 @@ export async function collectCanvasCovers(
       if (!p) continue;
       const asset = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
       const picture = asset?.kind === "video" && asset.hasAlpha === false ? await verifiedProbe(asset) : undefined;
-      if (coversCanvas(clip, p, media, W, H, picture, track.effects, frameAspect)) covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis });
+      // Only extend the usual duration check for a verified, unrotated, opaque stream on the canvas clock.
+      const check = verifyEdges && !picture?.videoDuration && picture?.videoStart === 0 && picture.videoStreamCount === 1 &&
+        (picture.videoCodec === "h264" || picture.videoCodec === "hevc") && !picture.hasAlpha && picture.pixFmt === "yuv420p" &&
+        !picture.rotation && !picture.displayMatrix &&
+        picture.width === asset?.width && picture.height === asset?.height && !track.effects?.length &&
+        fps >= 1 && fps <= 240 && p.vis >= 2 / fps && onCanvasClock(clip, asset, fps)
+        ? { clip, placement: p } : undefined;
+      if (coversCanvas(clip, p, media, W, H, picture, track.effects, frameAspect, !!check)) {
+        covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis, check });
+      }
     }
   }
   return covers;
