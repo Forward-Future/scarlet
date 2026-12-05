@@ -24,6 +24,7 @@ import {
   wholeVideo,
 } from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
+import { shareAudio, type SharedAudio } from "./sharedAudio.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
 import { concatFile, exportSegments, fileHasContent, publishRenderFile, renderBatch, segmentTimelines, withStagedFile, withTempDir } from "./segmentUtils.js";
 
@@ -374,42 +375,6 @@ async function applyLevels(project: Project, timeline: Timeline, activeRange: Ti
   return nextTimeline;
 }
 
-interface SharedAudio<T> {
-  controller: AbortController;
-  waiting: number;
-  result: Promise<T>;
-}
-
-/** One writer per file. A viewer can leave independently, but the last waits for encoder cleanup. */
-async function shareAudio<T>(jobs: Map<string, SharedAudio<T>>, file: string, signal: AbortSignal | undefined,
-  write: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  signal?.throwIfAborted();
-  let job = jobs.get(file);
-  if (!job || job.controller.signal.aborted) {
-    const controller = new AbortController();
-    const result = write(controller.signal).finally(() => {
-      if (jobs.get(file)?.controller === controller) jobs.delete(file);
-    });
-    jobs.set(file, job = { controller, waiting: 0, result });
-  }
-  job.waiting++;
-  let abort: (() => void) | undefined;
-  try {
-    if (!signal) return await job.result;
-    const cancelled = new Promise<never>((_, reject) => {
-      abort = () => reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-    });
-    return await Promise.race([job.result, cancelled]);
-  } finally {
-    if (abort) signal?.removeEventListener("abort", abort);
-    if (--job.waiting === 0 && signal?.aborted) {
-      job.controller.abort(signal.reason);
-      await job.result.catch(() => undefined);
-    }
-  }
-}
-
 const measuring = new Map<string, SharedAudio<number>>();
 
 function measurement(project: Project, timeline: Timeline, cacheDir: string, range = wholeVideo(project, timeline)) {
@@ -419,8 +384,8 @@ function measurement(project: Project, timeline: Timeline, cacheDir: string, ran
   const { sampleRate, audioChannels } = project.settings;
   const effects = masterSoundEffects(timeline);
   const clock = effects.length && delayedMixClock(audible, range, media);
-  // Long measurements use section mixes, whose clip filters now carry history across joins.
-  const key = sha256(stableStringify([countClips(audible) > 16 ? "loudness-2" : "loudness-1", sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
+  // Measurements depend on the same sample placement and source decoding as the mix.
+  const key = sha256(stableStringify([`loudness-mix-${DELIVERY_AUDIO_REVISION}`, countClips(audible) > 16, sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
     soundInputs(project, audible, range, media), effects, ...(clock ? [clock] : [])]));
   const file = path.join(cacheDir, `loudness-${key}.json`);
   return { file, audible, range, duration, effects, media };

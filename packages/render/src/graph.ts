@@ -34,12 +34,13 @@ import {
   type TimeRange,
   type TransitionPlan,
 } from "@scarlet/timeline";
+import { planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
-import { clipSoundContext, masterSoundEffects, sectionMixSpan } from "./masterSound.js";
+import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
@@ -635,6 +636,7 @@ async function writeFilterGraph(
     p: Placement,
     skip: number,
     track: ResolvedAudioTrack,
+    inputFilters: string[] | undefined,
     explicitTrack: boolean,
     clipEffects: Effect[],
     srcDur: number,
@@ -654,6 +656,7 @@ async function writeFilterGraph(
       lines.push(audioMixStreamsFilter(idx, track.count, {
         sampleRate: SR,
         channelLayout: layout,
+        inputFilters,
         outLabel: mixed,
         prefix: `as_${labelN++}_`,
       }));
@@ -661,6 +664,7 @@ async function writeFilterGraph(
     } else {
       srcPad = track.stream === 0 && !explicitTrack ? `[${idx}:a]` : `[${idx}:a:${track.stream}]`;
     }
+    const clock = track.mode === "single" && inputFilters ? inputFilters[0] + "," + SOURCE_AUDIO_CLOCK : SOURCE_AUDIO_CLOCK;
 
     const postChain: string[] = [];
     // The late effect is given the clip's sound and that much more to play it out. A clip played backwards or in one
@@ -686,7 +690,7 @@ async function writeFilterGraph(
 
     if (ramped && rampSlices && rampSlices.length > 1) {
       const ordered = label("aro");
-      const prep: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS"];
+      const prep: string[] = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS"];
       if (reversed) prep.push("areverse", "asetpts=PTS-STARTPTS");
       lines.push(`${srcPad}${prep.join(",")}${ordered}`);
       const splitOuts = rampSlices.map(() => label("ars"));
@@ -706,7 +710,7 @@ async function writeFilterGraph(
     } else {
       const effectiveSpeed = ramped && rampSlices?.length === 1 ? rampSlices[0]!.speed : speed;
       const trimDur = reversed || ramped ? srcDur : (p.vis + late) * speed;
-      const chain: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum(trimDur)}`, "asetpts=PTS-STARTPTS"];
+      const chain: string[] = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(trimDur)}`, "asetpts=PTS-STARTPTS"];
       if (reversed) chain.push("areverse", "asetpts=PTS-STARTPTS");
       for (const f of atempoFactors(effectiveSpeed)) chain.push(`atempo=${fnum(f)}`);
       chain.push(...postChain);
@@ -752,7 +756,7 @@ async function writeFilterGraph(
       if (clip.enabled === false) continue;
       // Half a sample places a clip, so the sound of a sliver at the range's edge stays. Its picture needs a frame to be on.
       const picture = clipPlacement(clip, range, 0.5 / SR);
-      const heard = mixRange === range ? picture : clipPlacement(clip, mixRange, 0.5 / SR);
+      const heard = !opts.pictureOnly && clip.kind === "media" ? samplePlacement(clip, mixRange, SR) : undefined;
       const p = picture ?? heard;
       if (!p) continue;
       const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p);
@@ -901,18 +905,22 @@ async function writeFilterGraph(
         const endSpeed = ramped ? speedAt(clip, audio.local0 + audio.vis) : speed;
         const lateSrc = late * endSpeed;
         const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sound.start;
-        const skip = audioSeek < firstPicture ? audioSeek : 0;
+        const audioTrack = resolveAudioTrack(selectedTrack, streamCount);
+        const input = await planAudioSeek(file, audioTrack, audioSeek, firstPicture, opts);
         const readAudioDur = reversed
           ? sound.end - audioSeek
           : ramped
             ? sound.duration + lateSrc
             : (audio.vis + late) * speed;
+        // Read past a rounded final packet too. The graph trims the exact source span after restoring its clock.
+        const inputDuration = readAudioDur + (audioSeek - input.start) + (input.filters ? 0.1 : 0);
         audioForMedia(
           clip,
-          open(file, audioSeek - skip, true, readAudioDur + skip),
+          open(file, input.start, true, inputDuration),
           audio,
-          skip,
-          resolveAudioTrack(selectedTrack, streamCount),
+          input.skip,
+          audioTrack,
+          input.filters,
           selectedTrack !== undefined,
           clipEffects,
           readAudioDur,

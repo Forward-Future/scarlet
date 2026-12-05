@@ -26,6 +26,7 @@ import {
   usesRevisedProxyClock,
   type CaptionFace,
   type CaptionFonts,
+  type PreviousMix,
 } from "@scarlet/render";
 import type { Render, RenderKind } from "@scarlet/shared";
 import {
@@ -136,14 +137,14 @@ export function isVideoExport(input: Pick<Render, "kind" | "quality">): boolean 
 
 // An assembly can expire independently of its encoded picture sections.
 export function assemblyRevision(input: Pick<Render, "kind" | "quality">): string {
-  if (isVideoExport(input) || input.kind === "full" || ((input.kind === "segment" || input.kind === "playback") && input.quality === "preview")) {
+  if (input.kind === "export" || input.kind === "full" || input.kind === "segment" || input.kind === "playback") {
     return `-mix${DELIVERY_AUDIO_REVISION}`;
   }
   return "";
 }
 
 export function withoutOldMix(key: string): string {
-  return key.replace(/(?:-mix[34]|-pts1)(?=-clock\d+$|$)/, "");
+  return key.replace(/(?:-mix[345]|-pts1)(?=-clock\d+$|$)/, "");
 }
 
 // Old assemblies can be rebuilt against the same sources after a delivery mix or proxy clock upgrade.
@@ -351,7 +352,7 @@ export function computeRenderContentKey(
   mode?: "local" | "export",
   legacyTransitions = false,
   sources?: SourceStats,
-  previousMix = false,
+  previousMix?: PreviousMix,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
@@ -366,9 +367,9 @@ export function computeRenderContentKey(
   const settings = ctx.settings().render;
   const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
     encoder: (output?.hwaccel ?? settings.hwaccel) + (input.hdrPreview ? "-hdr" : "") };
-  const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix);
+  const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix === 4);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
-  const { timeline, sourceIds } = previousMix && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
+  const { timeline, sourceIds } = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
   const captions = captionInputs(ctx, project, window.timeline, range);
   // The section content as that renderer draws it.
   const drawn = { ...format, previousMix, ...(captions && { captionRenderer: captions.renderer }) };

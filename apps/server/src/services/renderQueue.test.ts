@@ -1055,7 +1055,7 @@ it("reconstructs the actual previous engine fingerprint for a partial preview wi
   }]]);
   const input = { ...section(), projectId: saved.id, version: "v", quality: "preview" as const };
   const output = { height: 540, hwaccel: "none" as const };
-  const old = computeRenderContentKey(ctx, versions, saved, input, output, undefined, false, undefined, true);
+  const old = computeRenderContentKey(ctx, versions, saved, input, output, undefined, false, undefined, 4);
   expect(old?.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix4")).toBe("range-v2-cd5c24d3352f165194397db8ad6d130181a029f8ae24f21069308eefe4be225a-mix4");
   expect(computeRenderContentKey(ctx, versions, saved, input, output)).not.toBe(old);
 });
@@ -1070,7 +1070,7 @@ it.each([false, true])("rechecks the older, wider set of sources before upgradin
   const input = { ...section(), version: v, quality: "preview" as const };
   const current = ctx.renders.request(input);
   await settle();
-  const previous = computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, input, current, undefined, false, undefined, true)!;
+  const previous = computeRenderContentKey(ctx, new Map(), ctx.repos.projects.get(project.id)!, input, current, undefined, false, undefined, 4)!;
   expect(previous).not.toBe(current.previewContentKey);
   const earlier = (key: string) => key.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix4");
   ctx.repos.renders.put({ ...current, state: "queued", queuePid: undefined, key: earlier(current.key), previewContentKey: earlier(previous) });
@@ -1083,4 +1083,71 @@ it.each([false, true])("rechecks the older, wider set of sources before upgradin
   expect(ctx.repos.renders.get(current.id)).toMatchObject(changed
     ? { state: "failed", error: expect.stringContaining("source changed") }
     : { state: "done", key: current.key, previewContentKey: current.previewContentKey });
+});
+
+it("retires unversioned delivery sections after a sound change", async () => {
+  const { ctx } = workspace;
+  const first = ctx.renders.request(section());
+  await settle();
+  expect(first.key).toMatch(new RegExp(`-mix${DELIVERY_AUDIO_REVISION}$`));
+  const old = ctx.repos.renders.get(first.id)!;
+  ctx.repos.renders.put({ ...old, key: old.key.replace(/-mix\d+$/, "") });
+  expect(ctx.renders.request(section()).id).not.toBe(first.id);
+  await settle();
+});
+
+it("reconstructs both mix5 fingerprints for fractional sound entering a playback section", () => {
+  // Recorded before and after the delayed sound clock fix, on 5c2e2c617 and 1a45b8f22.
+  const { ctx } = workspace;
+  const saved = { ...createProject("Renders", { fps: 30000 / 1001 }), id: "previous", media: ["camera", "later"].map(id => ({
+    id, kind: "video" as const, name: id, path: id + ".mp4", duration: 30, hasAudio: true,
+  })) };
+  const timeline = timelineFromKeepRanges(saved.id, "camera", [{ start: 0, end: 10 }]);
+  timeline.audioEffects = [{ type: "limiter", enabled: true, params: {} }];
+  timeline.tracks[0]!.effects = [{ type: "loudnorm", enabled: true, params: {} }];
+  timeline.tracks[1]!.clips.push(makeMediaClip("camera", 0.142857, 1.333337, 1.111119), makeMediaClip("later", 0, 5, 20));
+  const versions = new Map([[JSON.stringify([saved.id, "v"]), {
+    timeline, duration: 25, sourceIds: new Set(["camera", "later"]), hasLut: false, hasTransitions: false, fullKeys: new Map(), windows: new Map(),
+  }]]);
+  const range = { start: 31 / saved.settings.fps, end: 91 / saved.settings.fps };
+  const input = { projectId: saved.id, version: "v", kind: "playback", quality: "preview", range } as const;
+  const output = { height: 540, hwaccel: "none" as const };
+  const prior = (mix: 5 | "5-before-clock") => computeRenderContentKey(ctx, versions, saved, input, output, undefined, false, undefined, mix)
+    ?.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix5");
+  expect(prior("5-before-clock")).toBe("range-v2-5e4309221d69b5df0b6fac286ce1984284ba982a7226b68e88448a1a0592eee8-mix5");
+  expect(prior(5)).toBe("range-v2-6247104aa46726546ff5dd6bc3c660c0215c3236572f01cb74805fcbe9458276-mix5");
+});
+
+it.each([
+  ["playback", 5, "same"], ["playback", "5-before-clock", "same"], ["playback", 5, "changed"],
+  ["playback", 5, "missing stamp"], ["export", "5-before-clock", "same"], ["export", 5, "changed"],
+] as const)("verifies the original mix5 sources before rebuilding %s (%s, %s)", async (kind, mix, state) => {
+  const { ctx } = workspace;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }]);
+  timeline.audioEffects = [{ type: "limiter", enabled: true, params: {} }];
+  timeline.tracks[1]!.clips.push(makeMediaClip("camera", 0.142857, 1.333337, 1.111119));
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const encode = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => { writeFileSync(file, "movie"); });
+  const input = { ...section(), version: v, kind, quality: kind === "playback" ? "preview" as const : "delivery" as const };
+  const job = ctx.renders.request(input);
+  await settle();
+  const current = ctx.repos.renders.get(job.id)!;
+  const saved = ctx.repos.projects.get(project.id)!;
+  const previous = computeRenderContentKey(ctx, new Map(), saved, input, current, undefined, false, undefined, mix)!;
+  expect(previous).not.toBe(current.previewContentKey);
+  const earlier = (key: string) => key.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix5");
+  const old = { ...current, key: earlier(current.key), previewContentKey: state === "missing stamp" ? undefined : earlier(previous) };
+  expect(ctx.renders.isCurrent(old, saved)).toBe(false);
+  ctx.repos.renders.put({ ...old, state: "queued", queuePid: undefined });
+  if (state === "changed") {
+    ctx.paths.ensureProject(project.id);
+    writeFileSync(join(ctx.paths.media(project.id), "camera.mp4"), "new source bytes");
+  }
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)).toMatchObject(state === "same"
+    ? { state: "done", key: current.key, previewContentKey: current.previewContentKey }
+    : { state: "failed", error: expect.stringMatching(/source changed|couldn’t be verified/) });
+  expect(kind === "playback" ? draw : encode).toHaveBeenCalledTimes(state === "same" ? 2 : 1);
 });

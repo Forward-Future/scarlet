@@ -46,6 +46,8 @@ import {
 } from "./segmentUtils.js";
 import { planTransitions } from "./transitions.js";
 
+export type { PreviousMix } from "./segmentKey.js";
+
 export {
   CAPTION_RENDER_REVISION,
   DELIVERY_AUDIO_REVISION,

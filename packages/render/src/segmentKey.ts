@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
-import { clipSoundContext, delayedMixClock, sectionSoundKey } from "./masterSound.js";
+import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -21,7 +21,9 @@ import { motionsIn, planTransitions, type TransitionMotion } from "./transitions
 
 export const RENDER_REVISION = 5;
 export const PROXY_CLOCK_REVISION = 3;
-export const DELIVERY_AUDIO_REVISION = 5;
+export const DELIVERY_AUDIO_REVISION = 6;
+/** Historical source fingerprints used only to verify interrupted jobs before rendering them again. */
+export type PreviousMix = 4 | 5 | "5-before-clock";
 export const TRANSITION_RENDER_REVISION = 3;
 export const SMOOTH_TRANSFORM_REVISION = 1;
 export const CAPTION_RENDER_REVISION = 1;
@@ -34,7 +36,7 @@ export interface SegmentKeyOptions {
   encoder?: string;
   pictureOnly?: boolean;
   /** Reconstruct the source fingerprint of a job interrupted before the section mix upgrade. Never used to reuse bytes. */
-  previousMix?: boolean;
+  previousMix?: PreviousMix;
   /** Keep proxy-eligible previews separate from renders which require original pictures. */
   allowProxy?: boolean;
   /** Caption renderer used for caption tracks in this segment. */
@@ -93,8 +95,11 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
  * separately: adelay rounds to samples before formatting its argument. */
 function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset>, settings: Project["settings"], track: Pick<Track, "kind" | "hidden" | "muted" | "effects">, format: SegmentKeyOptions,
   motions?: readonly TransitionMotion[], chromeCaptions = false) {
-  const p = clipPlacement(clip, range, 0.5 / settings.sampleRate);
+  const samples = clip.kind === "media" && !format.pictureOnly && !format.previousMix
+    ? samplePlacement(clip, range, settings.sampleRate) : undefined;
+  const p = clipPlacement(clip, range, 0.5 / settings.sampleRate) ?? samples;
   if (!p) return undefined;
+  const audio = format.previousMix ? p : samples;
   // A transition's movement in this section, on the section's own clock. Absent for every clip none moves, so their
   // part of the key is as it was.
   // Two movements were drawn wrong, and saying so on them sets just their sections apart from the ones cached then,
@@ -110,10 +115,11 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const still = !!source && isStillAsset(source);
   const freeze = clip.kind === "media" && Boolean(clip.freezeFrame);
   const win = clip.kind === "media" ? mediaSourceWindow(clip, p.local0, p.vis) : undefined;
+  const audioWin = clip.kind === "media" && audio ? mediaSourceWindow(clip, audio.local0, audio.vis) : undefined;
   // As the graph places it: a clip is in a section for a frame of its picture or, with less than that, for a sample
   // of sound that is heard, from a file that has some.
   const heard = clip.kind === "media" && !freeze && !format.pictureOnly && !track.muted && clip.volume > 0 && !!source && !still &&
-    (source.kind === "audio" || source.hasAudio !== false) && holdsSample(win!.duration, settings.sampleRate);
+    (source.kind === "audio" || source.hasAudio !== false) && !!audioWin && holdsSample(audioWin.duration, settings.sampleRate);
   if (track.kind !== "audio" && !holdsFrame(p, settings.fps, still || freeze) && !heard) return undefined;
   const { id: _id, label: _label, timelineIn, ...rest } = clip;
   const placement = { start: fnum(p.pos), end: fnum(p.pos + p.vis), duration: fnum(p.vis) };
@@ -141,7 +147,17 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // a ramped speed it then ran that much past its clip's end, so those sections are set apart once more.
   const lateTail = heard && audioEffectDelay(mergedEffects) > 0 ? (rest.reverse || rest.speedKeyframes?.length ? 2 : true) : undefined;
   // A limiter and a pan (`hasRevisedSound`), on the clip or its track.
-  const soundContext = heard && !format.previousMix ? clipSoundContext(p, mergedEffects, settings.sampleRate) : undefined;
+  const soundContext = heard && audio && format.previousMix !== 4 ? clipSoundContext(audio, mergedEffects, settings.sampleRate) : undefined;
+  // Moving a clip and its window together can still change their relative position by one sample.
+  // Keep the picture reusable and distinguish just the samples that are actually played.
+  const moved = audio && (Math.abs(audio.local0 - p.local0) > 1e-9 || Math.abs(audio.pos - p.pos) > 1e-9 ||
+    Math.abs(audio.vis - p.vis) > 1e-9 || (rest.audioFadeOut && Math.abs(audio.clipDur - p.clipDur) > 1e-9));
+  const sampleWindow = heard && moved && audio && audioWin ? {
+    start: fnum(audioWin.start), length: Math.round(audio.vis * settings.sampleRate),
+    delay: Math.round(audio.pos * settings.sampleRate),
+    local: rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length || rest.speedKeyframes?.length ? fnum(audio.local0) : undefined,
+    duration: rest.audioFadeOut ? fnum(audio.clipDur) : undefined,
+  } : undefined;
   const revisedSound = (heard && hasRevisedSound(mergedEffects)) || undefined;
   // A track's blur, grain or sharpening was drawn on a preview's small copy of the footage, several times too strong.
   // Previews that may read a copy are set apart from the ones cached then; the footage itself is read for them now.
@@ -174,13 +190,13 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   const fromLog = conversion && { ...conversion, revision: LOG_CONVERSION_REVISION };
   if (!asset?.hash || mergedEffects.some(effect => effect.enabled && effect.type === "lut")) {
     // Pending/legacy sources and external LUTs retain the old placement-sensitive identity.
-    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lastFrame, lateTail, revisedSound, soundContext, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    return { ...rest, timelineIn, range, media: mediaFingerprint(asset, format), frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
   }
   const { sourceIn, sourceOut: _out, ...input } = rest;
   const audioStart = rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length ? p.local0 : 0;
   // Two parts of a ramp can cover the same source span at different speeds along the way.
   // Both picture and sound use the speed curve on the clip's own clock.
-  const rampStart = !format.previousMix && !freeze && rest.speedKeyframes?.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined;
+  const rampStart = format.previousMix !== 4 && !freeze && rest.speedKeyframes?.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
     return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps ? fnum(start) : undefined;
@@ -188,7 +204,7 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   return { ...input, placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
     videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
-    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, soundContext, fullPicture, frameClock, motion, smoothTransform, fromLog };
+    videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, lateTail, revisedSound, soundContext, sampleWindow, fullPicture, frameClock, motion, smoothTransform, fromLog };
 }
 
 /** Fingerprint the rendered window independently of its absolute timeline position. */
@@ -244,7 +260,7 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     settings: o.pictureOnly ? { width: project.settings.width, height: project.settings.height, fps: project.settings.fps } : project.settings,
     background: timeline.background,
     captionStyle: timeline.captionStyle ?? null,
-    ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects, mixClock: o.previousMix ? undefined : delayedMixClock(timeline, range, media) } : {}),
+    ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects, mixClock: o.previousMix && o.previousMix !== 5 ? undefined : delayedMixClock(timeline, range, media) } : {}),
     // A limiter on the whole mix opened every section with a gap as long as its attack (`hasRevisedSound`).
     ...(hasRevisedSound(masterAudioEffects) ? { revisedSound: true } : {}),
     quality: o.quality,

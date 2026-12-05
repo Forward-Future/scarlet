@@ -30,7 +30,7 @@ export function resolveAudioTrack(
 export function audioMixStreamsFilter(
   inputIndex: number,
   count: number,
-  opts: { sampleRate?: number; channelLayout?: string; outLabel?: string; prefix?: string } = {},
+  opts: { sampleRate?: number; channelLayout?: string; outLabel?: string; prefix?: string; inputFilters?: readonly string[] } = {},
 ): string {
   const outLabel = opts.outLabel ?? "amix_out";
   const prefix = opts.prefix ?? `asrc${inputIndex}_`;
@@ -46,7 +46,8 @@ export function audioMixStreamsFilter(
   const labels: string[] = [];
   for (let i = 0; i < count; i++) {
     const lbl = `[${prefix}${i}]`;
-    parts.push(`[${inputIndex}:a:${i}]${norm}${lbl}`);
+    const chain = [opts.inputFilters?.[i], norm].filter(Boolean).join(",");
+    parts.push(`[${inputIndex}:a:${i}]${chain}${lbl}`);
     labels.push(lbl);
   }
   parts.push(`${labels.join("")}amix=inputs=${count}:normalize=0:duration=longest:dropout_transition=0[${outLabel}]`);
