@@ -481,6 +481,14 @@ export async function relinkMedia(
       }
       throw conflict("media_relinked", "The file’s location changed while Scarlet was checking it. Open Media to see its current location.");
     }
+    // A second Locate can also start after the first saved the path but before it finished reading the file.
+    if (deferHash && current.status === "ingesting" && current.path === resolved && current.storage === "linked") {
+      const owner = ctx.db.prepare("SELECT ingest_pid FROM media WHERE id = ?").get(mediaId) as { ingest_pid: number | null };
+      if (owner.ingest_pid !== null && engineIsAlive(ctx, owner.ingest_pid)) {
+        alreadyLocated = true;
+        return current;
+      }
+    }
     const { projectId: _p, status: _s, error: _e, addedAt: _a, missing: _m, ...rest } = current;
     const streamCount = probe.audioStreams?.length ?? 1;
     const audioTrack = typeof current.audioTrack === "number" && current.audioTrack >= streamCount ? undefined : current.audioTrack;
@@ -505,6 +513,8 @@ export async function relinkMedia(
       audioTrack,
     };
     const saved = ctx.repos.projects.putMedia(projectId, updatedAsset, deferHash ? "ingesting" : "ready");
+    // Updating an existing file normally preserves its worker. Locate starts a new read of the chosen path.
+    if (deferHash) ctx.db.prepare("UPDATE media SET ingest_pid = ? WHERE id = ?").run(process.pid, mediaId);
     ctx.bus.publish({ type: "media.updated", projectId, media: saved });
     logActivity(ctx, { projectId, actor: actorFor(by), type: "media.relinked", summary: `${by.name} located ${quote(current.name)}`, data: { mediaId } });
     return saved;
@@ -533,12 +543,13 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
   const publish = ctx.db.transaction((status: MediaWithStatus["status"], preparation?: MediaAsset["preparation"], error?: string) => {
     // A manual transcription can finish while the proxy is being built, and the recording's voice roles, audio track or graphic page can be saved.
     const current = ctx.repos.projects.getMedia(asset.id);
-    // If the file was relinked to a different path while this job ran, leave the newer record intact.
-    if (current && (current.path !== asset.path || current.storage !== asset.storage)) return current;
-    const media = ctx.repos.projects.putMedia(projectId, { ...asset, transcriptId: current?.transcriptId,
-      lastTranscription: current?.lastTranscription, voiceRoles: current?.voiceRoles,
-      graphic: current?.graphic ?? asset.graphic,
-      audioTrack: current?.audioTrack, audioStreams: current?.audioStreams ?? asset.audioStreams, preparation }, status, error);
+    // A new Locate or another engine can take over while this read is still finishing.
+    if (!current || current.path !== asset.path || current.storage !== asset.storage || current.status !== "ingesting" ||
+        !ctx.db.prepare("SELECT 1 FROM media WHERE id = ? AND ingest_pid = ?").get(asset.id, process.pid)) return;
+    const media = ctx.repos.projects.putMedia(projectId, { ...asset, transcriptId: current.transcriptId,
+      lastTranscription: current.lastTranscription, voiceRoles: current.voiceRoles,
+      graphic: current.graphic ?? asset.graphic,
+      audioTrack: current.audioTrack, audioStreams: current.audioStreams ?? asset.audioStreams, preparation }, status, error);
     ctx.bus.publish({ type: "media.updated", projectId, media });
     return media;
   }, "immediate");
@@ -600,7 +611,9 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
       previewTrack = heard;
     }
     signal.throwIfAborted();
-    asset = publish("ready");
+    const ready = publish("ready");
+    if (!ready) return;
+    asset = ready;
     // Picked while the preview was made, another track's preview is made once the recording is ready.
     if (previewTrack && !hearsSameTrack(previewTrack, asset)) void ctx.track(remakeTrackPreview(ctx, { ...asset, status: "ready", projectId }), projectId);
     if (asset.kind === "video") prepareSourceProxies(ctx, [asset.id]);
@@ -608,13 +621,14 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     if (asset.transcriptId) return;
   } catch (e) {
     if (signal.aborted) {
-      ctx.db.prepare("UPDATE media SET ingest_pid = NULL WHERE id = ? AND status = 'ingesting' AND ingest_pid = ?").run(asset.id, process.pid);
+      ctx.db.prepare("UPDATE media SET ingest_pid = NULL WHERE id = ? AND status = 'ingesting' AND ingest_pid = ? AND json_extract(json, '$.path') = ?")
+        .run(asset.id, process.pid, asset.path);
       ctx.log(`[ingest] ${logId(asset.id)} preparation stopped at ${preparation?.stage ?? "start"} and stays unfinished until its project's media work goes on`);
       return;
     }
     const message = errorMessage(e);
     ctx.log(`[ingest] ${asset.id} failed: ${message}`);
-    publish("failed", preparation, message);
+    if (!publish("failed", preparation, message)) return;
     logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.failed", summary: `${quote(asset.name)} couldn’t be read: ${message.slice(0, 160)}`, data: { mediaId: asset.id } });
     return;
   }
