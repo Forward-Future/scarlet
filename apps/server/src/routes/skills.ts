@@ -1,13 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, EditSkillRequest, OfferStyleChangeRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
+import { refuseRunWrite, requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
 import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
-import { approveLearning, declineLearning, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
+import { approveLearning, declineLearning, offerStyleChange, openLearnings, requireApprovedLearningEdit, reviseLearning, suggestLearning } from "../services/learnings.js";
 import { actorFor, agentName, logActivity, quote } from "../services/activity.js";
 import { jsonBody, requireProjectHeader, requireScoped } from "./util.js";
 
@@ -15,6 +15,12 @@ export function skillRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
   const requireSkill = (skillId: string): Skill => requireScoped(ctx.repos.skills, "skill", skillId);
+  /** A request offers a rule for a skill in Learnings, and only the editor changes one (`refuseRunWrite`). */
+  const editorsSkills = (c: { req: { raw: Request } }) =>
+    refuseRunWrite(c.req.raw, "Skills change only with the editor's approval: offer a rule for one with learning_suggest, and it waits for them in Learnings.");
+  /** Only the editor approves, rewords or declines what waits in Learnings. */
+  const editorsLearnings = (c: { req: { raw: Request } }) =>
+    refuseRunWrite(c.req.raw, "Only the editor approves, rewords or declines what waits in Learnings.");
 
   r.get("/skills", (c) => {
     const projectId = c.req.query("projectId");
@@ -32,6 +38,7 @@ export function skillRoutes(ctx: Ctx) {
   });
 
   r.post("/skills", async (c) => {
+    editorsSkills(c);
     const body = await jsonBody(c, UpsertSkillRequest);
     return c.json({ skill: ctx.db.transaction(() => createSkill(ctx, c.var.user, body), "immediate")() }, 201);
   });
@@ -42,6 +49,7 @@ export function skillRoutes(ctx: Ctx) {
   });
 
   r.put("/skills/:skillId", async (c) => {
+    editorsSkills(c);
     requireSkill(c.req.param("skillId"));
     const body = await jsonBody(c, UpsertSkillRequest.partial());
     // Reread after the body arrives: an overlapping save would otherwise be overwritten and reuse its version number.
@@ -49,11 +57,13 @@ export function skillRoutes(ctx: Ctx) {
   });
 
   r.post("/skills/:skillId/conflict", async (c) => {
+    editorsSkills(c);
     const body = await jsonBody(c, SettleSkillConflictRequest);
     return c.json({ skill: ctx.db.transaction(() => settleConflict(ctx, c.var.user, requireSkill(c.req.param("skillId")), body), "immediate")() });
   });
 
   r.delete("/skills/:skillId", (c) => {
+    editorsSkills(c);
     // The activity entry and the rows go together, so a failed removal doesn't log a deletion.
     ctx.db.transaction(() => deleteSkill(ctx, requireSkill(c.req.param("skillId")), c.var.user), "immediate")();
     return c.json({});
@@ -62,6 +72,7 @@ export function skillRoutes(ctx: Ctx) {
   // The editor describes a change and an agent rewrites the skill. Agent runs belong to a project, so this one
   // borrows the project worked on last. It reads and changes nothing there, and stays out of its conversation and queue.
   r.post("/skills/:skillId/edit", async (c) => {
+    editorsSkills(c);
     const body = await jsonBody(c, EditSkillRequest);
     const user = c.var.user;
     const task = ctx.db.transaction(() => {
@@ -144,12 +155,27 @@ export function skillRoutes(ctx: Ctx) {
       if (!task || task.projectId !== projectId) throw notFound("task in this project");
       requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
       const { learning, skill, ...reported } = suggestLearning(ctx, task, body);
-      return { learning, skill: { id: skill.id, name: skill.name }, ...reported };
+      return { learning, ...(skill && { skill: { id: skill.id, name: skill.name } }), ...reported };
     }, "immediate")();
     return c.json(result, 201);
   });
 
+  // A request offers a change to one of the editor's styles. It waits in Learnings until they approve it.
+  r.post("/projects/:id/tasks/:taskId/style-offers", async (c) => {
+    const body = await jsonBody(c, OfferStyleChangeRequest);
+    const projectId = c.req.param("id");
+    requireProjectHeader(ctx, projectId);
+    const learning = ctx.db.transaction(() => {
+      const task = ctx.repos.tasks.get(c.req.param("taskId"));
+      if (!task || task.projectId !== projectId) throw notFound("task in this project");
+      requireActiveAttempt(ctx, requestAttempt(c.req.raw), projectId, task.id);
+      return offerStyleChange(ctx, task, body);
+    }, "immediate")();
+    return c.json({ learning }, 201);
+  });
+
   r.patch("/projects/:id/learnings/:learningId", async (c) => {
+    editorsLearnings(c);
     const body = await jsonBody(c, ReviseLearningRequest);
     const learning = ctx.db.transaction(() =>
       reviseLearning(ctx, requireLearning(c.req.param("id"), c.req.param("learningId")), c.var.user, body), "immediate")();
@@ -157,6 +183,7 @@ export function skillRoutes(ctx: Ctx) {
   });
 
   r.post("/projects/:id/learnings/:learningId/approve", async (c) => {
+    editorsLearnings(c);
     const body = await jsonBody(c, ApproveLearningRequest);
     const learning = ctx.db.transaction(() =>
       approveLearning(ctx, requireLearning(c.req.param("id"), c.req.param("learningId")), c.var.user, body), "immediate")();
@@ -164,12 +191,14 @@ export function skillRoutes(ctx: Ctx) {
   });
 
   r.post("/projects/:id/learnings/:learningId/decline", (c) => {
+    editorsLearnings(c);
     const learning = ctx.db.transaction(() =>
       declineLearning(ctx, requireLearning(c.req.param("id"), c.req.param("learningId")), c.var.user), "immediate")();
     return c.json({ learning });
   });
 
   r.post("/skills/from-change", async (c) => {
+    editorsSkills(c);
     const body = await jsonBody(c, z.object({ changeId: z.string(), name: SkillSlug, agent: AgentId.optional() }));
     const change = ctx.repos.changes.get(body.changeId);
     if (!change) throw notFound(`change ${body.changeId}`);

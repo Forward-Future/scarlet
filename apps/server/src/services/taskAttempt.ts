@@ -8,6 +8,17 @@ export function requestAttempt(request: Request): TaskAttempt | undefined {
   return taskId === null && startedAt === null ? undefined : { taskId: taskId ?? "", startedAt: startedAt ?? undefined };
 }
 
+/**
+ * The editor's skills, styles, Talking to you and the rules waiting in Learnings change only by their own hand: a
+ * request offers a change in Learnings and saves nothing there itself (2026-12-05), so what it reads (a web page, a
+ * transcript, a file) can't change how Scarlet works on every later video. A call a run's tools make carries its
+ * run's header and is refused; the editor's own presses, and a session of Scarlet's tools they opened themselves, don't
+ * carry one.
+ */
+export function refuseRunWrite(request: Request, why: string): void {
+  if (requestAttempt(request)) throw forbidden(why);
+}
+
 /** Check inside the transaction that publishes the write. A requeued task retains its previous start until reclaimed. */
 export function requireActiveAttempt(ctx: Ctx, attempt: TaskAttempt | undefined, projectId: string, taskId?: string) {
   if (!attempt && !taskId) return;

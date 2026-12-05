@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useInRouterContext, useLocation, useNavigate } from "react-router-dom";
 import {
   fullRenderContext,
   ScarletApiError,
   type YouTubeChaptersResponse,
+  type YouTubeDraft,
   type YouTubeUploadJob,
   type YouTubeVisibility,
 } from "@scarlet/shared";
@@ -59,7 +60,8 @@ function SettingsLinkButton({ className, children, onBeforeNavigate }: { classNa
   return <RouterSettingsButton className={className} onBeforeNavigate={onBeforeNavigate}>{children}</RouterSettingsButton>;
 }
 
-export function useYouTubePublish(current: ProjectData, active: boolean, hasCut: boolean, duration: number) {
+/** `draft`: an upload Scarlet prepared in a request, which fills in the title, description and visibility to check. */
+export function useYouTubePublish(current: ProjectData, active: boolean, hasCut: boolean, duration: number, draft?: YouTubeDraft) {
   const { project } = current;
   const context = fullRenderContext(project);
   const status = useYouTubeStore(s => s.status);
@@ -73,8 +75,9 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const [chapterResult, setChapterResult] = useState<{
     projectId: string; version: string; response?: YouTubeChaptersResponse; error?: string;
   }>();
-  const [editedDescription, setEditedDescription] = useState<{ projectId: string; text: string }>();
-  const [title, setTitle] = useState(() => project.name.trim().slice(0, 100));
+  const [editedDescription, setEditedDescription] = useState<{ projectId: string; text: string } | undefined>(
+    () => draft ? { projectId: current.id, text: draft.description } : undefined);
+  const [title, setTitle] = useState(() => (draft?.title ?? project.name).trim().slice(0, 100));
   const forVersion = chapterResult?.projectId === current.id && chapterResult.version === project.head ? chapterResult : undefined;
   const chapters = forVersion?.response?.chapters ?? [];
   const chaptersText = forVersion?.response?.chaptersText ?? "";
@@ -82,7 +85,16 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
   const description = editedDescription?.projectId === current.id ? editedDescription.text : chaptersText;
   const loadChapters = active && hasCut && duration > 0 && !!project.head && !forVersion?.response;
   const loadingChapters = loadChapters && !chaptersError;
-  const [visibility, setVisibility] = useState<YouTubeVisibility>("private");
+  const [visibility, setVisibility] = useState<YouTubeVisibility>(draft?.visibility ?? "private");
+  // Another prepared upload opened while the sheet is open fills the tab in again, once nothing is uploading.
+  const placedDraft = useRef(draft);
+  useEffect(() => {
+    if (!draft || placedDraft.current === draft || isYouTubeUploadActive(upload?.phase)) return;
+    placedDraft.current = draft;
+    setTitle(draft.title.trim().slice(0, 100));
+    setEditedDescription({ projectId: current.id, text: draft.description });
+    setVisibility(draft.visibility);
+  }, [draft, current.id, upload?.phase]);
   const [connectBusy, setConnectBusy] = useState(false);
   const [submitBusy, setSubmitBusy] = useState(false);
   const [submitError, setSubmitError] = useState("");

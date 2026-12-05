@@ -23,7 +23,7 @@ import type { AgentHost, RunChoice } from "./agents.js";
 import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
 import { KEPT_EDITS_PER_REQUEST } from "./reviewLimits.js";
-import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
+import type { ApproveLearningRequest, ReviseLearningRequest, Learning, OfferStyleChangeRequest, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
@@ -1165,8 +1165,13 @@ export class ScarletClient extends ClientTransport {
   suggestLearning(projectId: string, taskId: string, body: SuggestLearningRequest) {
     // What the offer reports beside it: how many rules the request had already offered, and earlier rules for the skill
     // that come from some of the same decisions (`shared` of the `of` this rule cites).
-    return this.post<{ learning: Learning; skill: Pick<Skill, "id" | "name">; alsoOffered?: number;
+    // `skill` is the skill it's for; a rule for Talking to you has none.
+    return this.post<{ learning: Learning; skill?: Pick<Skill, "id" | "name">; alsoOffered?: number;
       overlaps?: Array<{ rule: string; state: Learning["state"]; shared: number; of: number }> }>(`/projects/${projectId}/tasks/${taskId}/learnings`, body);
+  }
+  /** A request offers a change to one of the editor's styles. It waits in Learnings, and nothing is saved until they approve it. */
+  offerStyleChange(projectId: string, taskId: string, body: OfferStyleChangeRequest) {
+    return this.post<{ learning: Learning }>(`/projects/${projectId}/tasks/${taskId}/style-offers`, body);
   }
   approveLearning(projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
     return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/approve`, body);

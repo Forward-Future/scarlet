@@ -759,12 +759,13 @@ it("keeps a request sent from another computer off the YouTube channel connected
   const { task: retried } = await studio.client.retryTask(sent.id);
   expect((await publish(retried.id)).status).toBe(403);
 
+  // A request made here doesn't upload either: it prepares the upload in Export, and only the editor's press sends it.
   const { task: own } = await studio.client.createTask(project.id, ask);
-  expect((await publish(own.id)).status).not.toBe(403);
+  expect(await publish(own.id)).toMatchObject({ status: 403, text: expect.stringContaining("only the editor's Publish to YouTube sends it") });
   // Words added to it from the other computer count as that computer's.
   studio.ctx.repos.tasks.put({ ...studio.ctx.repos.tasks.get(own.id)!, state: "waiting_for_user", question: "Public?" });
   await away.answerTask(own.id, "Yes, public");
-  expect((await publish(own.id)).status).toBe(403);
+  expect(await publish(own.id)).toMatchObject({ status: 403, text: expect.stringContaining("came from another computer") });
 }, 60000);
 
 it("survives a malformed link token and a reply with no end", async () => {

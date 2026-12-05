@@ -3969,6 +3969,49 @@ describe("the workspace and its column of edits", () => {
     expect(document.querySelector("dialog[open]")).toBeNull();
   });
 
+  it("ends the reply to a YouTube request with Review YouTube upload, which opens Export's YouTube tab filled in", async () => {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const ytTask = Task.parse({
+      id: "task_youtube", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Put it on YouTube as unlisted",
+      state: "done", createdBy: { type: "human", name: "Editor" }, context: { threadId: "thr_youtube" }, changeIds: [],
+      summary: "Press Review YouTube upload, check the details and publish.",
+      createdAt: "2026-12-01T10:00:00.000Z", finishedAt: "2026-12-01T10:00:08.000Z",
+    });
+    const data: ProjectData = {
+      id: PRJ, project, timeline: structuredClone(db.timelines[project.head!]!), media: project.media, changes: [], notes: [],
+      renders: db.renders, tasks: [ytTask],
+      taskEvents: { task_youtube: [{ id: "ev_offer_yt", taskId: "task_youtube", at: "2026-12-01T10:00:05.000Z", type: "log",
+        text: "Export's YouTube tab has the upload ready for you to check and publish.",
+        data: { kind: "editor_progress", offer: "export", youtube: { title: "The finished cut", description: "0:00 Intro", visibility: "unlisted" } } }] },
+      versions: db.versions[PRJ]!,
+      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
+    };
+    useProjectStore.setState({ current: data, status: "ready" });
+    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
+    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
+    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
+    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    const publish = vi.spyOn(api, "youtubePublish");
+
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+
+    const turn = container.querySelector<HTMLElement>('.simple-turn[data-thread="thr_youtube"]')!;
+    const pill = turn.querySelector<HTMLButtonElement>(".reply-export-pill")!;
+    expect(pill.textContent).toBe("Review YouTube upload");
+    await act(async () => pill.click());
+    await act(async () => {});
+    expect(document.querySelector('dialog[open] [role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("YouTube");
+    expect(document.querySelector<HTMLInputElement>("dialog[open] #yt-title")?.value).toBe("The finished cut");
+    expect(document.querySelector<HTMLTextAreaElement>("dialog[open] #yt-description")?.value).toBe("0:00 Intro");
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it("closes the old open edit, keeps the submitted range highlighted on the timeline and in Working, and leaves the composer clean when submitting a new highlighted spot edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;

@@ -445,12 +445,20 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   tool(
     "learning_suggest",
-    "Offer the editor a standing rule for one of their skills. It goes on a list they review when they choose, with what they said; nothing in the skill changes unless they approve it. Give the rule as one short, direct plain sentence that scans at a glance and reads well in the skill, and the skill it belongs in, by id or exact name. Each offer is one more rule the editor reviews, so put closely related points for the same skill in one concise sentence. In replaces, scan the entire skill (including headings, overview lines, and secondary mentions) and quote each passage of that skill the rule contradicts or overrides, word for word and one stretch of text each; the editor can inspect them before deciding, and approving the rule updates them all at once. Leave replaces out when nothing in the skill says otherwise. When the rule comes from what the editor decided, give from: the ids of the decisions it comes from, as your prompt lists them, and what they were in a few words as they read after their count (\"cuts you rejected\", \"laughs you kept\"); the editor sees those decisions in place of words they said. The result says how many rules this request had already offered (alsoOffered) and which rules for the skill come from some of the same decisions (overlaps: shared of the decisions you cited).",
-    SuggestLearningRequest.shape,
-    async ({ rule, skill, replaces, from }) => {
+    "Offer the editor a standing rule for one of their skills, or a line for Talking to you. It goes on a list they review in Learnings, with what they said; nothing changes unless they approve it. Give the rule as one short, direct plain sentence that scans at a glance and reads well in the skill, and the skill it belongs in, by id or exact name. For how Scarlet writes to the editor in the chat and on its cards, give talkingToYou: true in place of skill, and quote in replaces what Talking to you already says that the line changes (scarlet_status sections [\"settings\"] reads it); approved, the line goes in place of those passages, or after what it says. Each offer is one more rule the editor reviews, so put closely related points for the same skill in one concise sentence. In replaces, scan the entire skill (including headings, overview lines, and secondary mentions) and quote each passage of that skill the rule contradicts or overrides, word for word and one stretch of text each; the editor can inspect them before deciding, and approving the rule updates them all at once. Leave replaces out when nothing in the skill says otherwise. When the rule comes from what the editor decided, give from: the ids of the decisions it comes from, as your prompt lists them, and what they were in a few words as they read after their count (\"cuts you rejected\", \"laughs you kept\"); the editor sees those decisions in place of words they said. The result says how many rules this request had already offered (alsoOffered) and which rules for the skill come from some of the same decisions (overlaps: shared of the decisions you cited).",
+    {
+      ...SuggestLearningRequest.shape,
+      // Gemini's tool help writes a pattern out as raw JSON schema, which reads untyped: Scarlet checks the rule is one line.
+      rule: z.string().trim().min(1).max(280),
+      from: z.object({ decisions: z.array(z.string().trim().min(1).max(200)).min(1).max(40), what: z.string().trim().min(1).max(60) }).optional(),
+    },
+    async ({ rule, skill, talkingToYou, replaces, from }) => {
       if (!taskId) return text("Not running as a Scarlet task, so there is no list to add this to.");
-      const { learning, skill: saved, alsoOffered, overlaps } = await client.suggestLearning(projectId, taskId, { rule, skill, ...(replaces?.length && { replaces }), ...(from && { from }) });
-      return json({ learningId: learning.id, skill: saved.name, state: learning.state, ...(learning.replaces && { replaces: learning.replaces.length }),
+      if (/[\r\n]/.test(rule)) return errorText("Give the rule as one sentence on one line.");
+      if (!skill && !talkingToYou) return errorText("Name the skill the rule belongs in, or give talkingToYou: true for how Scarlet writes to the editor.");
+      const { learning, skill: saved, alsoOffered, overlaps } = await client.suggestLearning(projectId, taskId, { rule, ...(skill && { skill }),
+        ...(talkingToYou && { talkingToYou: true }), ...(replaces?.length && { replaces }), ...(from && { from }) });
+      return json({ learningId: learning.id, ...(saved ? { skill: saved.name } : { for: "Talking to you" }), state: learning.state, ...(learning.replaces && { replaces: learning.replaces.length }),
         ...(learning.learnedFrom && { from: learning.learnedFrom.decisions.length }), ...(alsoOffered && { alsoOffered }), ...(overlaps?.length && { overlaps }) });
     },
   );

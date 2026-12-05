@@ -7,6 +7,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden, notFound } from "../errors.js";
+import { requestAttempt } from "../services/taskAttempt.js";
 import { resolveTimeline } from "../services/timeline.js";
 import {
   cancelYouTubeConnect,
@@ -68,6 +69,9 @@ export function youtubeRoutes(ctx: Ctx) {
 
   r.post("/projects/:id/youtube/publish", async (c) => {
     requireHere();
+    // What goes to YouTube in the editor's name is theirs to send: a run prepares an upload in Export (`youtube_prepare`)
+    // and the editor's Publish to YouTube sends it, so an upload a run's tools ask for is refused.
+    if (requestAttempt(c.req.raw)) throw forbidden("Scarlet prepares an upload in Export's YouTube tab, and only the editor's Publish to YouTube sends it.");
     const body = await jsonBody(c, YouTubePublishRequest);
     const projectId = c.req.param("id");
     // The export it asks for is named by its source files, looked up first without holding the engine.

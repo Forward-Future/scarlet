@@ -51,3 +51,12 @@ it("keeps the sample's rules until the editor approves or declines them, and sav
   expect((await answer(api.learnings(PRJ))).learnings).toEqual([]);
   expect((await answer(api.skills())).skills.find(s => s.id === first!.skillId)!.version).toBe(before + 1);
 });
+
+it("saves a rule the editor sends to Talking to you at once, and leaves its skill as it was", async () => {
+  const [, second] = (await answer(api.learnings(PRJ))).learnings;
+  const before = (await answer(api.skills())).skills.find(s => s.id === second!.skillId)!.version;
+  const saved = (await answer(api.approveLearning(PRJ, second!.id, { talkingToYou: true }))).learning;
+  expect(saved).toMatchObject({ state: "saved", talkingToYou: true, skillId: undefined, replaces: undefined });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect((await answer(api.skills())).skills.find(s => s.id === second!.skillId)!.version).toBe(before);
+});

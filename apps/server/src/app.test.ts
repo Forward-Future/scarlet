@@ -889,8 +889,18 @@ describe("scarlet server", () => {
     expect(offered.json.learning).toMatchObject({ taskId: asked.id, said, state: "suggested" });
     expect((await api<{ systemPrompt: string }>("GET", `/tasks/${laterCheck.id}/prompt`)).json.systemPrompt)
       .toContain("“Go full screen on the camera when talking to the lens.” (offered for checked-style)");
-    // The run that edits has no rule to offer.
-    expect((await api("POST", `/projects/${project.id}/tasks/${later.id}/learnings`, { body: { rule: "Caption everything.", skill: "checked-style" } })).status).toBe(409);
+    // A request offers a rule too, when the editor asks it to save one: it is that request's, with their words.
+    const requested = await api<{ learning: Learning }>("POST", `/projects/${project.id}/tasks/${later.id}/learnings`, { body: { rule: "Caption everything.", skill: "checked-style" } });
+    expect(requested.status).toBe(201);
+    expect(requested.json.learning).toMatchObject({ taskId: later.id, said: "Now add captions.", state: "suggested" });
+    // Only the editor settles what waits in Learnings: a run's call to approve, reword or decline it is refused.
+    const asRun = { "X-Scarlet-Task": later.id, "X-Scarlet-Task-Started-At": scarlet.ctx.repos.tasks.get(later.id)!.startedAt! };
+    for (const [method, path, body] of [["POST", "approve", {}], ["PATCH", "", { rule: "Caption it all." }], ["POST", "decline", undefined]] as const) {
+      const refused = await api<{ error: { code: string; message: string } }>(method, `/projects/${project.id}/learnings/${requested.json.learning.id}${path && `/${path}`}`, { body, headers: asRun });
+      expect([refused.status, refused.json.error.message]).toEqual([403, "Only the editor approves, rewords or declines what waits in Learnings."]);
+    }
+    expect(scarlet.ctx.repos.learnings.get(requested.json.learning.id)).toMatchObject({ rule: "Caption everything.", state: "suggested" });
+    await api("POST", `/projects/${project.id}/learnings/${requested.json.learning.id}/decline`);
     // Finishing says nothing in the project's activity, and no notification.
     const done = (await api<{ task: Task }>("POST", `/tasks/${check!.id}/complete`, { body: { state: "done", summary: "Offered one rule." } })).json.task;
     expect(done.state).toBe("done");

@@ -5540,14 +5540,14 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
     .toEqual([["Approve", "btn-primary"], ["Decline", "edit-card-icon"]]);
   await click(buttonIn(rows[0]!, "Approve")!);
   // It is saved by the model chosen now, whichever one the request ran on.
-  expect(approveLearning).toHaveBeenCalledWith("lrn_a", "skl_dialogue", { agent: "claude", model: "opus" });
+  expect(approveLearning).toHaveBeenCalledWith("lrn_a", { skillId: "skl_dialogue" }, { agent: "claude", model: "opus" });
   await click(rows[1]!.querySelector('[aria-label="Decline"]')!);
   expect(declineLearning).toHaveBeenCalledWith("lrn_b");
   // The editor can send a rule to another skill.
   await click(rows[1]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
   await click(buttonIn(rows[1]!, "Approve")!);
-  expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", "skl_dialogue", { agent: "claude", model: "opus" });
+  expect(approveLearning).toHaveBeenLastCalledWith("lrn_b", { skillId: "skl_dialogue" }, { agent: "claude", model: "opus" });
   // Those passages are in the skill the rule was offered for. Sent to another, it replaces none of them.
   await click(rows[0]!.querySelector('[role="combobox"]')!);
   await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "frame-screen")!);
@@ -5560,6 +5560,58 @@ it("marks the menu while a rule waits in Learnings, and lists each with its skil
   // Esc closes the list and leaves the rest as it was.
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(container.querySelector('[role="dialog"][aria-label="Learnings"]')).toBeNull();
+});
+
+it("offers Talking to you beside the skills, and shows a request's change to a style with what it changes, approved as made", async () => {
+  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
+  const approveLearning = vi.fn().mockResolvedValue(undefined);
+  const reviseLearning = vi.fn().mockResolvedValue(undefined);
+  data = { ...data, learnings: [
+    learning("lrn_talk", { rule: "Keep your replies to one sentence.", said: "Keep your replies shorter.", skillId: undefined, talkingToYou: true,
+      replaces: ["Explain each edit in detail."] }),
+    learning("lrn_style", { rule: "Add the transition ‘Whip’ and add to its written rules", said: "Save this transition in @brand", skillId: undefined,
+      style: { styleGuideId: "sg_brand", name: "brand", change: {}, parts: [{ line: "Add the transition ‘Whip’" },
+        { line: "Add to its written rules", text: "Whip between topics." }] } }),
+  ] };
+  useProjectStore.setState({ current: data, approveLearning, reviseLearning });
+  await show();
+  // The chat names where each goes, as it names a rule's skill.
+  expect([...container.querySelectorAll<HTMLElement>(".simple-learned")].map(l => l.textContent)).toEqual([
+    "Learned for Talking to you “Keep your replies to one sentence.” Review Decline",
+    "Learned for @brand “Add the transition ‘Whip’ and add to its written rules” Review Decline"]);
+  await openMenu();
+  await click(menuRow("Learnings"));
+  const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
+  const [talk, style] = [...panel.querySelectorAll<HTMLElement>(".learn-item")];
+  // A line for Talking to you is chosen in the same picker as a skill, after the skills.
+  expect(talk!.querySelector('[role="combobox"]')!.textContent).toBe("Talking to you");
+  expect(talk!.querySelector("button.learn-from")!.textContent).toBe("Replaces 1 line");
+  await click(talk!.querySelector('[role="combobox"]')!);
+  expect([...document.querySelectorAll<HTMLElement>('[role="option"]')].map(o => o.textContent)).toEqual(["dialogue-pass", "Talking to you"]);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "Talking to you")!);
+  await click(buttonIn(talk!, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith("lrn_talk", { talkingToYou: true }, { agent: "claude", model: "opus" });
+  // Sent to a skill instead, it replaces nothing that Talking to you says.
+  await click(talk!.querySelector('[role="combobox"]')!);
+  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(o => o.textContent === "dialogue-pass")!);
+  expect(talk!.querySelector("button.learn-from")!.textContent).toBe("Details");
+  await click(buttonIn(talk!, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith("lrn_talk", { skillId: "skl_dialogue" }, { agent: "claude", model: "opus" });
+  // A style's change goes to its style: the style's name is where the picker is, its words aren't reworded, and what
+  // it changes is under Details, with the words it writes in full.
+  expect(style!.querySelector('[role="combobox"]')).toBeNull();
+  expect(style!.querySelector(".learn-target")?.textContent).toBe("@brand");
+  const rule = style!.querySelector<HTMLElement>(".learn-rule")!;
+  expect(rule.getAttribute("role")).toBeNull();
+  await click(rule);
+  expect(style!.querySelector("textarea")).toBeNull();
+  await click(style!.querySelector<HTMLButtonElement>("button.learn-from")!);
+  expect([...style!.querySelectorAll(".learn-part")].map(p => p.textContent))
+    .toEqual(["Add the transition ‘Whip’", "Add to its written rules “Whip between topics.”"]);
+  expect(style!.querySelector(".learn-said")?.textContent).toBe("You said: “Save this transition in @brand”");
+  await click(buttonIn(style!, "Approve")!);
+  expect(approveLearning).toHaveBeenLastCalledWith("lrn_style", undefined, { agent: "claude", model: "opus" });
+  expect(reviseLearning).not.toHaveBeenCalled();
 });
 
 it("shows a rule learned from the editor's decisions as one line that unfolds into them, each time opening its edit", async () => {
@@ -5805,10 +5857,11 @@ it("leaves a rule's skill list open, with the keyboard on its picker, when the w
     const picker = panel()!.querySelector<HTMLButtonElement>('[role="combobox"]')!;
     await click(picker);
     const pickerOpen = () => [document.querySelectorAll('[role="listbox"] [role="option"]').length, picker.getAttribute("aria-expanded"), document.activeElement === picker];
-    expect(pickerOpen()).toEqual([2, "true", true]);
+    // The two skills, then Talking to you.
+    expect(pickerOpen()).toEqual([3, "true", true]);
     // Scarlet works on, or a file transcribes or caches: each of the engine's events draws the workspace again.
     await event(d => ({ ...d, tasks: [...d.tasks] }));
-    expect(pickerOpen()).toEqual([2, "true", true]);
+    expect(pickerOpen()).toEqual([3, "true", true]);
     // Esc still closes the skill list first, and then Learnings.
     await act(async () => { picker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect([document.querySelector('[role="listbox"]'), panel() !== null]).toEqual([null, true]);

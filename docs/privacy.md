@@ -9,7 +9,7 @@ If you press **Connect YouTube**, Scarlet asks Google for permission to:
 - **upload videos** to your channel (`youtube.upload`), and
 - **read your channel's basic details** (`youtube.readonly`), so it can show which channel is connected.
 
-Scarlet uses that access only when you ask it to publish a video, and it talks to YouTube directly from your computer. The sign-in keys Google returns are stored encrypted on your computer, readable only by your user account, and are never sent to Scarlet's makers or anyone else. Scarlet doesn't read, change or delete your existing videos, comments, subscribers or other channel data.
+Scarlet uses that access only when you press **Publish to YouTube** in Export (Scarlet can fill in the title and description for you, but only your press uploads), and it talks to YouTube directly from your computer. The sign-in keys Google returns are stored encrypted on your computer, readable only by your user account, and are never sent to Scarlet's makers or anyone else. Scarlet doesn't read, change or delete your existing videos, comments, subscribers or other channel data.
 
 Press **Disconnect** in Settings to delete the stored keys and revoke Scarlet's access with Google. You can also remove access at any time at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 

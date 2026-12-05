@@ -118,7 +118,7 @@ const NOT_FEATURES = new Set([
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
   "POST /speech/warm",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",
-  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/style-guide-edit",
+  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/style-offers", "POST /projects/:x/tasks/:x/style-guide-edit",
   "POST /projects/:x/tasks/:x/style-guide-preview-backdrop",
   "POST /projects/:x/tasks/:x/learn-draft", "POST /projects/:x/tasks/:x/learn-watch", "POST /projects/:x/tasks/:x/learn-listen",
   "POST /projects/:x/tasks/:x/repeat-audit", "POST /projects/:x/tasks/:x/tool-diagnostic",

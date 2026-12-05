@@ -594,6 +594,11 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .learn-meta > .preference-select.compact > span:last-child { color: inherit; }
 .learn-meta > .preference-select.compact:enabled:hover,
 .learn-meta > .preference-select.compact[aria-expanded="true"] { background: rgb(255 255 255 / 5%); color: var(--color-fg); }
+/* A style's change goes to that style: its name sits where the picker is, quiet and fixed. */
+.learn-target { min-width: 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-dim); font-size: 12px; }
+.learn-parts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.48; color: var(--color-dim); overflow-wrap: anywhere; }
+/* The words a style's change writes, whole, so the editor reads exactly what goes in. */
+.learn-part-text { display: block; max-height: 9em; overflow: auto; white-space: pre-wrap; color: var(--color-muted); }
 .learn-decide { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
 .learn-saving { font-size: 12px; }
 /* A rule opened from its line in the chat is the one the editor came for: a faint band says which. */

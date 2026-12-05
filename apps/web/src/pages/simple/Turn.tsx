@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
-import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, exportOfferYouTube, isAddRequest, isProjectEditTask, isRejectRequest, learningTargetName, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useAgentAvailability } from "../../components/agent/AgentChip";
 import { MessageAttachments } from "../../components/agent/ComposerAttachments";
 import { ImagePreviewModal } from "../../components/ui/ImagePreviewModal";
@@ -37,9 +37,12 @@ import { ReportLink } from "../../components/shell/ReportLink";
 /** What the chat says of how a run ended that a request's block doesn't read out: its heading says it stopped or couldn't finish. */
 const UNSAID = /^(?:Edit stopped\.|Edit resumed\.|Scarlet couldn’t finish this edit\.)$/;
 
-/** "Learned for <skill>". What the rule came from ("from 3 cuts you rejected") is said in Learnings, not in the chat. */
-function learnedLead(skill: string | undefined): string {
-  return skill ? `Learned for ${skill}` : "Learned";
+/**
+ * "Learned for <skill>", or for Talking to you, or for the @style a request's change waits to go in. What the rule came
+ * from ("from 3 cuts you rejected") is said in Learnings, not in the chat.
+ */
+function learnedLead(target: string | undefined): string {
+  return target ? `Learned for ${target}` : "Learned";
 }
 
 /**
@@ -49,7 +52,7 @@ function learnedLead(skill: string | undefined): string {
  * rule, Review, Decline); the stylesheet places them. It goes once the editor decides, here or in Learnings.
  */
 function LearnedLine({ learning, onReview }: { learning: Learning; onReview?(id: string): void }) {
-  const skill = useSkillsStore(s => s.skills.find(k => k.id === learning.skillId)?.name);
+  const skill = useSkillsStore(s => learningTargetName(learning, id => s.skills.find(k => k.id === id)?.name));
   // The line names the skill, so the library is read once if nothing has read it yet. A read that failed isn't asked
   // again from here: the line says "Learned:" without the name, and Learnings tries again as it opens.
   const loadSkills = useSkillsStore(s => s.load);
@@ -546,8 +549,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       ? run.attempts.flatMap(t => events[t.id] ?? []).filter(offersExport).at(-1)
       : undefined;
     const exportRange = exportOffer ? exportOfferRange(exportOffer) : undefined;
+    // A YouTube upload Scarlet prepared: the pill opens Export's YouTube tab with it, for the editor to publish.
+    const exportYouTube = exportOffer ? exportOfferYouTube(exportOffer) : undefined;
     const exportPill: ReactNode = exportOffer
-      ? <OpenExportPill range={exportRange} onClick={() => actions.openExport!(exportRange)} /> : null;
+      ? <OpenExportPill range={exportRange} youtube={exportYouTube} onClick={() => actions.openExport!(exportRange, exportYouTube)} /> : null;
     const jumpPill: ReactNode = editPill && exportPill ? <>{editPill}{exportPill}</> : editPill || exportPill;
     const closingEntries = entries.flatMap((e, i) => closingReply(e) && ids.has(e.replyTo!) ? [{ e, i }] : []);
     let lastInlineAgentIdx = -1;

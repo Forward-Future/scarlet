@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- When you ask Scarlet to put your video on YouTube, it fills in Export's YouTube tab for you to check, and nothing uploads until you press Publish to YouTube.
+- When you ask Scarlet to save something to a skill, a style or Talking to you, it now waits in Learnings for your approval, and Learnings can send any rule to Talking to you.
 - Scarlet compares B-roll timing with the words around each insert and points out when a review covered an earlier cut.
 - Removed the “Project info” tooltip when hovering over the project title above the video.
 - The update progress indicator in the header now has a space between “Updating” and its percentage.
