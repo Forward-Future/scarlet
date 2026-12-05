@@ -1,5 +1,5 @@
 import { interactiveFrameUrl } from "../review/thumbs";
-import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { errorName, logPath } from "../../lib/appLog";
 import { player } from "../../lib/player";
@@ -153,11 +153,24 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
   const clockRef = useRef(displayClock);
   const repaint = useRef<() => void>(undefined);
   useLayoutEffect(() => { pinned.current = pin; clockRef.current = displayClock; repaint.current?.(); }, [pin, displayClock]);
+  // The pointer a drag is held with. It outlives the bubble being set up again mid-drag, as it is when the view pages
+  // or the frame-by-frame close-up opens and closes: the drag is still on, and its bubble goes on following it.
+  const dragging = useRef<number>(undefined);
+  // While the close-up has the drag, nothing here hears it end: let go then, and the drag is over.
+  useEffect(() => {
+    if (!suspended) return;
+    const finish = (event: PointerEvent) => { if (event.pointerId === dragging.current) dragging.current = undefined; };
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    return () => {
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+  }, [suspended]);
   useLayoutEffect(() => {
     if (suspended || !(duration > 0 && Number.isFinite(duration))) return;
     const track = bar.current!, tip = bubble.current!, canvas = picture.current!, stamp = label.current!;
     let x = 0;
-    let dragId: number | undefined;
     let time: number | undefined;
     let wanted: string | undefined;
     let pending: { url: string; controller: AbortController } | undefined;
@@ -201,7 +214,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
         image.src = objectUrl;
         phase = "decode";
         await image.decode();
-        if (request.signal.aborted || (dragId !== undefined && wanted !== url)) return;
+        if (request.signal.aborted || (dragging.current !== undefined && wanted !== url)) return;
         draw(image);
         displayed = url;
       } catch (error) {
@@ -225,7 +238,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
     }
     function sample() {
       if (time === undefined) return;
-      const url = interactiveFrameUrl(frameSource.current(time, dragId !== undefined), WIDTH * 2);
+      const url = interactiveFrameUrl(frameSource.current(time, dragging.current !== undefined), WIDTH * 2);
       if (!url) {
         canvas.hidden = true;
         displayed = undefined;
@@ -299,23 +312,23 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       const rect = track.getBoundingClientRect();
       if (!rect.width) return;
       const offset = Math.max(0, Math.min(rect.width, x - rect.left));
-      time = dragId === undefined && pinned.current !== undefined ? pinned.current : start + duration * (offset / rect.width);
+      time = dragging.current === undefined && pinned.current !== undefined ? pinned.current : start + duration * (offset / rect.width);
       const text = formatDisplayTime(time, clockRef.current);
       if (stamp.textContent !== text) stamp.textContent = text;
-      if (hint.current) hint.current.hidden = dragId === undefined;
+      if (hint.current) hint.current.hidden = dragging.current === undefined;
       tip.hidden = false;
       const width = tip.offsetWidth;
       const left = Math.max(0, Math.min(rect.width - width, offset - width / 2));
       tip.style.transform = `translateX(${left}px)`;
-      if (dragId === undefined ? movie?.show(time) : followMonitor()) return;
+      if (dragging.current === undefined ? movie?.show(time) : followMonitor()) return;
       sample();
     }
     function move(event: PointerEvent) {
-      if (dragId === undefined && event.target instanceof Element && event.target.closest("[data-no-scrub-preview]")) {
+      if (dragging.current === undefined && event.target instanceof Element && event.target.closest("[data-no-scrub-preview]")) {
         hide();
         return;
       }
-      if (dragId !== undefined ? event.pointerId !== dragId : event.pointerType === "touch" || event.buttons) return;
+      if (dragging.current !== undefined ? event.pointerId !== dragging.current : event.pointerType === "touch" || event.buttons) return;
       x = event.clientX;
       if (!paint) paint = requestAnimationFrame(update);
     }
@@ -338,15 +351,15 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       if (!event.isPrimary || event.button !== 0) return;
       if (event.target instanceof Element && event.target.closest("[data-no-scrub-preview]")) return;
       hide();
-      dragId = event.pointerId;
+      dragging.current = event.pointerId;
       move(event);
     }
-    function leave() { if (dragId === undefined) hide(); }
+    function leave() { if (dragging.current === undefined) hide(); }
     // Only while the bubble is up: a pin that comes or goes then shows at once.
     repaint.current = () => { if (!tip.hidden && !paint) paint = requestAnimationFrame(update); };
     function finish(event: PointerEvent) {
-      if (event.pointerId !== dragId) return;
-      dragId = undefined;
+      if (event.pointerId !== dragging.current) return;
+      dragging.current = undefined;
       hide();
     }
     track.addEventListener("pointermove", move);

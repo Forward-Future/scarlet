@@ -373,6 +373,33 @@ it("keeps a drag's bubble through the page handing it a new way to ask for frame
   expect(bubble().hidden).toBe(true);
 });
 
+it("keeps a drag's bubble after the frame-by-frame close-up closes and after the view pages", async () => {
+  const render = (start: number, suspended: boolean) => act(async () => root.render(
+    <ScrubPreview start={start} duration={100} suspended={suspended} frameAt={frameAt}><div className="track" /></ScrubPreview>));
+  const bar = await show(100, 0, undefined, undefined, false);
+  await pointer(bar, "pointerdown", 500, { buttons: 1 });
+  await pointer(bar, "pointermove", 520, { buttons: 1 });
+  expect(bubble().hidden).toBe(false);
+  // Dragged up into the close-up and back down: the bubble is set up again, and the drag goes on.
+  await render(0, true);
+  await render(0, false);
+  await pointer(bar, "pointermove", 600, { buttons: 1 });
+  expect([bubble().hidden, stamp()]).toEqual([false, "1:00.000"]);
+  // Dragged past the end of a zoomed view, which turns to the next page.
+  await render(40, false);
+  await pointer(bar, "pointermove", 300, { buttons: 1 });
+  expect([bubble().hidden, stamp()]).toEqual([false, "1:10.000"]);
+  await pointer(bar, "pointerup", 300);
+  expect(bubble().hidden).toBe(true);
+  // Let go while the close-up had the drag: the next hover with a button held isn't a drag.
+  await pointer(bar, "pointerdown", 500, { buttons: 1 });
+  await render(40, true);
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 })); });
+  await render(40, false);
+  await pointer(bar, "pointermove", 500, { buttons: 1 });
+  expect(bubble().hidden).toBe(true);
+});
+
 it("holds the last drawn hover still while the pointer moves into another sample", async () => {
   const bar = await show();
   await pointer(bar, "pointerenter", 100);
