@@ -89,6 +89,12 @@ function exportJobSummary(job: ExportJob, width: number, height: number, fps: nu
   return [dims, `${Number(fps.toFixed(3))} fps`, QUALITY[quality].label, rangeText].filter(Boolean).join(" · ");
 }
 
+/** The part of `range` inside a video `duration` long, or nothing when it holds none of it. */
+function fitRange(range: TimeRange, duration: number): TimeRange | undefined {
+  const start = Math.max(0, range.start), end = Math.min(range.end, duration);
+  return end > start ? { start, end } : undefined;
+}
+
 export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
   const current = useProjectStore(s => s.current);
   return current && <ExportForm key={current.id} current={current} hasCut={hasCut} initialRange={initialRange} onClose={onClose} />;
@@ -143,11 +149,9 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
     if (!captionTrackChoices.some(t => t.id === trackId)) setTrackId(captionTrackChoices[0]?.id ?? "");
   }, [captionTrackChoices, trackId]);
 
-  const seededRange = !busy && initialRange
-    ? (duration > 0 && initialRange.start < duration
-      ? { start: Math.max(0, initialRange.start), end: Math.min(initialRange.end, duration) }
-      : initialRange)
-    : previous?.video.range;
+  // A range Scarlet asked for, kept to the video: one that holds none of it leaves the whole video. Until the video's
+  // length is known it is shown as asked, and kept to the video once it is.
+  const seededRange = !busy && initialRange ? (duration > 0 ? fitRange(initialRange, duration) : initialRange) : previous?.video.range;
   const [customRange, setCustomRange] = useState(!!seededRange);
   const [start, setStart] = useState(() => playbackClock(seededRange?.start ?? 0));
   const [end, setEnd] = useState(() => playbackClock(seededRange?.end ?? duration));
@@ -157,6 +161,18 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
     setStart(playbackClock(0));
     setEnd(playbackClock(duration));
   }, [duration]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Another Open Export pressed while the sheet is open brings its own range, once no export is under way. A sheet
+  // opened during an export keeps that export's range, as before.
+  const placedRange = useRef(initialRange && (busy || duration > 0) ? initialRange : undefined);
+  useEffect(() => {
+    if (busy || !initialRange || duration <= 0 || placedRange.current === initialRange) return;
+    placedRange.current = initialRange;
+    const range = fitRange(initialRange, duration);
+    if (!youtubeCtrl.uploading) setTab("video");
+    setCustomRange(!!range);
+    setStart(playbackClock(range?.start ?? 0));
+    setEnd(playbackClock(range?.end ?? duration));
+  }, [initialRange, duration, busy, youtubeCtrl.uploading]);
 
   const [targetHeight, setTargetHeight] = useState(previous?.video.exportOptions?.height ?? 0);
   const [saveOn,setSaveOn]=useState("here");

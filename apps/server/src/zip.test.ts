@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { fileEntry, openZip, textEntry, writeZip } from "./zip.js";
+import { checkZipFits, fileEntry, openZip, textEntry, writeZip, type ZipEntry } from "./zip.js";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "scarlet-zip-")); });
@@ -43,4 +43,24 @@ it("refuses a file that isn't an archive, or one cut short", async () => {
   const whole = await made();
   writeFileSync(file, (await import("node:fs")).readFileSync(whole).subarray(0, 500));
   await expect(openZip(file)).rejects.toThrow(/isn’t a kit/);
+});
+
+// Sizes as a kit of large files would have them, without writing gigabytes: nothing here reads a file.
+const big = (name: string, size: number): ZipEntry => ({ name, size, crc: 0, sha256: "", file: join(dir, "never-read.bin") });
+
+it("refuses a kit past what a zip can hold before any of it is written", async () => {
+  // Together past 4 GB, though each file is under it.
+  const over = [big("files/a.mov", 3 * 2 ** 30), big("files/b.mov", 2 ** 30 + 1)];
+  expect(() => checkZipFits(over)).toThrow(expect.objectContaining({ status: 413, code: "kit_too_large", message: expect.stringMatching(/up to 4 GB/) }));
+  // One file past 4 GB on its own.
+  expect(() => checkZipFits([big("files/c.mov", 2 ** 32)])).toThrow(expect.objectContaining({ status: 413, code: "kit_too_large" }));
+  // More files than a zip's count can say.
+  const many = Array.from({ length: 0xffff }, (_, i) => ({ ...textEntry(`files/${i}.txt`, ""), packed: Buffer.alloc(0) }));
+  expect(() => checkZipFits(many)).toThrow(expect.objectContaining({ status: 413, code: "kit_too_large" }));
+  expect(() => checkZipFits(many.slice(1))).not.toThrow();
+  expect(() => checkZipFits([big("files/d.mov", 2 ** 31)])).not.toThrow();
+
+  // The writer says so too, before its first byte, rather than failing part-way through.
+  const chunks = writeZip(over);
+  await expect(chunks.next()).rejects.toMatchObject({ status: 413, code: "kit_too_large" });
 });

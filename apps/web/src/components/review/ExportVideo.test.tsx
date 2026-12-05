@@ -3,9 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fullRenderContext } from "@scarlet/shared";
+import { snapToFrame, timelineDuration } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { exportFile, useExports } from "../../lib/exportJobs";
+import { playbackClock } from "../../lib/format";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { forgetOnScreenErrors } from "../../lib/problemReportStore";
 import { useProjectStore, type ProjectData } from "../../stores/project";
@@ -117,4 +119,30 @@ it("pre-fills Video Custom range from initialRange and clamps an end slightly pa
   await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 4.473, end: 9999 }} onClose={() => {}} />));
   expect(container.querySelector<HTMLInputElement>("#export-start")?.value).toBe("0:04.473");
   expect(container.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
+});
+
+it("takes a new range Scarlet asks for while Export is already open, kept to the video", async () => {
+  // The sheet is a modal, drawn outside the container.
+  const page = container.ownerDocument;
+  const range = () => [page.querySelector<HTMLInputElement>("#export-start")?.value, page.querySelector<HTMLInputElement>("#export-end")?.value];
+  const chosen = () => page.querySelector('#export-range [aria-pressed="true"]')?.textContent;
+  const end = playbackClock(snapToFrame(timelineDuration(data.timeline!), data.project.settings.fps));
+  await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 1, end: 3 }} onClose={() => {}} />));
+  expect(range()).toEqual(["0:01.000", "0:03.000"]);
+
+  // Another reply's Open Export, pressed with the sheet still open, its end past the video's.
+  await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 4.473, end: 99_999 }} onClose={() => {}} />));
+  expect(range()).toEqual(["0:04.473", end]);
+  expect(page.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
+
+  // One that starts at or past the video's end holds none of it: the sheet offers the whole video.
+  await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 90_000, end: 99_999 }} onClose={() => {}} />));
+  expect(chosen()).toBe("Whole video");
+  expect(page.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
+});
+
+it("opens on the whole video when the range asked for starts past the video's end", async () => {
+  await act(async () => root.render(<ExportSheet hasCut initialRange={{ start: 90_000, end: 99_999 }} onClose={() => {}} />));
+  expect(container.ownerDocument.querySelector('#export-range [aria-pressed="true"]')?.textContent).toBe("Whole video");
+  expect(container.ownerDocument.querySelector('[type="submit"]')?.hasAttribute("disabled")).toBe(false);
 });

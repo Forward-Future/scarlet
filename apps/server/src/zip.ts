@@ -10,6 +10,7 @@ import { badRequest, HttpError } from "./errors.js";
 export interface ZipEntry { name: string; size: number; crc: number; sha256: string; packed?: Buffer; file?: string }
 
 const MAX_BYTES = 0xffffffff;
+const MAX_ENTRIES = 0xffff;
 const notKit = () => badRequest("not_a_kit", "That file isn’t a kit Scarlet can read.");
 
 export function textEntry(name: string, text: string): ZipEntry {
@@ -28,7 +29,23 @@ export async function fileEntry(name: string, file: string): Promise<ZipEntry> {
   return { name, size, crc, sha256: hash.digest("hex"), file };
 }
 
+/**
+ * Refuse, before any of it is sent, a zip larger than one without ZIP64 can say: up to 4 GB in all and 65,534 files.
+ * Its sizes, offsets and count are read from the entries, so a download never starts on a kit that can't be written.
+ */
+export function checkZipFits(entries: readonly ZipEntry[]): void {
+  if (entries.length >= MAX_ENTRIES) throw new HttpError(413, "kit_too_large", "A kit can hold up to 65,534 files. Leave out some of the styles.");
+  // Each file's local header, name and bytes, its line in the list, then the end record.
+  let total = 22;
+  for (const entry of entries) {
+    const name = Buffer.byteLength(entry.name);
+    total += 30 + name + (entry.packed?.length ?? entry.size) + 46 + name;
+  }
+  if (total > MAX_BYTES || entries.some(entry => entry.size > MAX_BYTES)) throw new HttpError(413, "kit_too_large", "A kit can be up to 4 GB. Leave out some of the larger files.");
+}
+
 export async function* writeZip(entries: readonly ZipEntry[]): AsyncGenerator<Buffer> {
+  checkZipFits(entries);
   const directory: Buffer[] = [];
   let offset = 0;
   for (const entry of entries) {
@@ -60,7 +77,6 @@ export async function* writeZip(entries: readonly ZipEntry[]): AsyncGenerator<Bu
     offset += 30 + name.length + stored;
   }
   const list = Buffer.concat(directory);
-  if (offset + list.length > MAX_BYTES) throw new HttpError(413, "kit_too_large", "A kit can be up to 4 GB. Leave out some of the larger files.");
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
   end.writeUInt16LE(entries.length, 8);

@@ -660,6 +660,25 @@ mod tests {
     }
 
     #[test]
+    fn windows_installer_stops_only_scarlets_own_programs_at_their_full_paths() {
+        let hooks = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("windows/hooks.nsh")).unwrap();
+        let command = hooks.lines().find(|line| line.trim_start().starts_with("nsExec::ExecToLog")).unwrap();
+        // The app and every helper the in-app update stops, each where the package puts it.
+        assert!(command.contains("'${MAINBINARYNAME}.exe'"));
+        for helper in WINDOWS_UPDATE_HELPER_EXES {
+            assert!(command.contains(&format!("'{helper}'")) || command.contains(&format!("\\{helper}'")), "{helper}");
+        }
+        assert!(command.contains(r"'whisper-gpu\whisper-cli.exe'"));
+        assert!(command.contains(r"'chrome-headless-shell\chrome-headless-shell.exe'"));
+        // Never every program under the install folder: the editor may install into one other programs share.
+        assert!(!command.contains("StartsWith") && command.contains("$$own -contains $$_.Path"));
+        // NSIS strings end at 1024 characters, so a longer command would be cut short and stop nothing.
+        let expanded = command.split('`').nth(1).unwrap().replace("$$", "$").replace("${MAINBINARYNAME}", "scarlet-desktop")
+            .replace("\"$1\"", r#""C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe""#);
+        assert!(expanded.len() < 1000, "{} characters", expanded.len());
+    }
+
+    #[test]
     fn repeated_periodic_update_messages_are_deduplicated_until_status_changes() {
         let mut inner = Inner::default();
         assert!(remember_note(&mut inner, "release update: check failed: timeout".into()));

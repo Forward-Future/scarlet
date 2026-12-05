@@ -342,7 +342,15 @@ async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl
         .send().await.map_err(|e| e.without_url().to_string())?;
     transfer.stage = "headers";
     transfer.status = res.status().as_u16();
-    if !res.status().is_success() { return Err(format!("The engine could not deliver the file ({})", res.status())); }
+    if !res.status().is_success() {
+        let status = res.status();
+        // A file the engine won't make, such as a kit past 4 GB, is refused before any of it is sent, in words for the
+        // editor: they are what the editor reads, not the status.
+        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            if let Some(reason) = engine_refusal(&mut res).await { return Err(reason); }
+        }
+        return Err(format!("The engine could not deliver the file ({status})"));
+    }
     loop {
         transfer.stage = "read";
         let Some(chunk) = res.chunk().await.map_err(|e| {
@@ -353,6 +361,18 @@ async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// The engine's own sentence for a refusal (`{ "error": { "message" } }`), read from the first 64 KB of its answer.
+async fn engine_refusal(res: &mut reqwest::Response) -> Option<String> {
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = res.chunk().await {
+        body.extend_from_slice(&chunk);
+        if body.len() > 64 * 1024 { return None; }
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let reason = answer["error"]["message"].as_str()?.trim();
+    (!reason.is_empty()).then(|| reason.to_owned())
 }
 
 async fn save_engine_file(app: &AppHandle, state: &AppState, url: &str, path: &Path, temp: tempfile::NamedTempFile, transfer: &mut ExportTransfer) -> Result<String, String> {
@@ -1028,6 +1048,29 @@ mod tests {
         let retried = window.lines().find(|line| line.starts_with("const ENGINE_WENT")).unwrap();
         assert!(retried.contains(&regex::escape(EXPORT_STOPPED_ARRIVING)), "{retried}");
         assert_eq!((body.len(), transfer.bytes, transfer.stage, transfer.status), (4096, 4096, "read", 200));
+    }
+
+    #[tokio::test]
+    async fn a_file_the_engine_refuses_as_too_large_says_why_in_its_own_words() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/kits/export?name=Matt", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut req, mut len) = ([0u8; 1024], 0);
+            while !req[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut req[len..]).await.unwrap();
+                if n == 0 { break; }
+                len += n;
+            }
+            let body = r#"{"error":{"code":"kit_too_large","message":"A kit can be up to 4 GB. Leave out some of the larger files."}}"#;
+            socket.write_all(format!("HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+
+        let (saved, body, transfer) = download_export(&url, Duration::from_secs(2)).await;
+        server.await.unwrap();
+        assert_eq!(saved, Err("A kit can be up to 4 GB. Leave out some of the larger files.".into()));
+        assert_eq!((body.len(), transfer.status), (0, 413));
     }
 
     #[tokio::test]
