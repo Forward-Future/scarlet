@@ -107,7 +107,7 @@
 [data-conversations] .review-rail .review-sec-body .simple-edits > li:has(> .edit-conversation) > button.with-poster {
   padding-right: 0;
 }
-[data-conversations] .review-rail .simple-edits > li > .edit-conversation {
+[data-conversations] .review-rail .simple-pass-list.simple-edits > li > .edit-conversation {
   grid-row: 1; grid-column: -2 / -1; place-self: center end; position: relative;
 }
 [data-conversations] .edit-conversation button {

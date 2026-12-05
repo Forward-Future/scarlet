@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ThreadEdit } from "@scarlet/shared";
+import { buildThreads, type ThreadEdit } from "@scarlet/shared";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { RailStore, type RailRow } from "./railStore";
@@ -120,12 +120,13 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
   store.dispose();
 });
 
-it("keeps Working timestamps and trailing status visible and places Stop/Remove in the trailing subgrid column so it cannot overlap the title", async () => {
+it("keeps Working timestamps and status visible and gives Stop and Remove their own space beside Open conversation", async () => {
   const { readFileSync } = await import("node:fs");
+  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
   const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
   const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
   const styleEl = document.createElement("style");
-  styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${workspaceCss}`;
+  styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${conversationsCss}\n${simpleCss}\n${workspaceCss}`;
   document.head.appendChild(styleEl);
 
   const store = new RailStore();
@@ -178,6 +179,20 @@ it("keeps Working timestamps and trailing status visible and places Stop/Remove 
     expect(getComputedStyle(queuedStop).position).not.toBe("absolute");
     expect(getComputedStyle(queuedStop).gridColumn).toBe("-2 / -1");
     expect(getComputedStyle(queuedStop).gridRow).toMatch(/^1\b/);
+
+    const thread = buildThreads(buildDb())[0]!;
+    await act(async () => root.render(
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()}
+          conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => undefined, threadForRow: () => thread }} />
+      </div>,
+    ));
+    const working = container.querySelectorAll('.review-sec-body[aria-label="Working"] li.has-stop');
+    expect(working).toHaveLength(2);
+    for (const row of working) {
+      expect(getComputedStyle(row.querySelector(".simple-row-stop")!).gridColumn).toBe("-3 / -2");
+      expect(getComputedStyle(row.querySelector(".edit-conversation")!).gridColumn).toBe("-2 / -1");
+    }
   } finally {
     store.dispose();
     styleEl.remove();
