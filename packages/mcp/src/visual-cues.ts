@@ -6,6 +6,22 @@ import { timelineWords, type TimelineWord } from "./timeline-perception.js";
 type Span = { from: number; to: number };
 const reach = 6;
 
+function spread<T>(items: T[], limit: number): T[] {
+  return items.length <= limit ? items : Array.from({ length: limit }, (_, i) =>
+    items[Math.round(i * (items.length - 1) / (limit - 1))]!);
+}
+
+/** A demo's midpoint misses a stray shot at the start or end. Keep the batch within timelinePictures' limit. */
+export function insertFrames<T extends Span & { kind: MediaAsset["kind"] }>(inserts: T[]) {
+  const middles = spread(inserts, 6).map(cue => ({ cue, at: (cue.from + cue.to) / 2 }));
+  const edges = middles.flatMap(({ cue }) => {
+    if (cue.kind !== "video") return [];
+    const inside = Math.min(.1, (cue.to - cue.from) / 4);
+    return [{ cue, at: cue.from + inside }, { cue, at: cue.to - inside }];
+  });
+  return [...middles, ...edges.slice(0, 6 - middles.length)].sort((a, b) => a.at - b.at);
+}
+
 /** Read existing transcripts only, once per audible recording. A visual check never starts a transcription. */
 export async function visualWords(tl: Timeline, spans: Span[], read: MediaSession["transcriptWords"]) {
   if (!spans.length) return [];
@@ -70,7 +86,7 @@ export function changedInserts(before: Timeline | null, after: Timeline, media: 
       const prev = old.get(c.id);
       if (prev && prev.mediaId === c.mediaId && prev.sourceIn === c.sourceIn && prev.sourceOut === c.sourceOut &&
           prev.timelineIn === c.timelineIn && prev.speed === c.speed && clipEnd(prev) === clipEnd(c)) return [];
-      return [{ clip: c.id, name: m.name, from: c.timelineIn, to: clipEnd(c) }];
+      return [{ clip: c.id, kind: m.kind, name: m.name, from: c.timelineIn, to: clipEnd(c) }];
     });
   }).sort((a, b) => a.from - b.from);
 }
@@ -79,7 +95,7 @@ export function changedInserts(before: Timeline | null, after: Timeline, media: 
 export async function insertCues(before: Timeline | null, saved: Timeline, media: MediaAsset[], read: MediaSession["transcriptWords"]) {
   const all = changedInserts(before, saved, media);
   if (!all.length) return;
-  const shown = all.slice(0, 20);
+  const shown = spread(all, 20);
   const words = await visualWords(saved, shown, read);
   if (!words.length) return;
   // A synced screen is often parked at zero opacity under the finished insert. Give its real
@@ -92,7 +108,7 @@ export async function insertCues(before: Timeline | null, saved: Timeline, media
     inserts: shown.map(s => {
       const at = (s.from + s.to) / 2;
       const other = parked.find(c => c.timelineIn <= at && clipEnd(c) > at);
-      return { clip: s.clip, name: s.name, from: round3(s.from), to: round3(s.to), ...cueWords(words, s),
+      return { clip: s.clip, kind: s.kind, name: s.name, from: round3(s.from), to: round3(s.to), ...cueWords(words, s),
         ...(other && { hiddenRecording: { mediaId: other.mediaId, sourceTime: round3(timelineToSource(other, at)) } }) };
     }),
     ...(all.length > shown.length && { more: all.length - shown.length }),
