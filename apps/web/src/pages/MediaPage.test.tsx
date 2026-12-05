@@ -854,7 +854,7 @@ it("says why a file couldn't be located, not an earlier error still on the line"
   });
 });
 
-it("groups Raw files and Images, lets the whole row open Notes mode without stealing inner buttons, and switches back via Your edit", async () => {
+it("groups Raw files and Images, omits the Your edit strip, and lets the whole row open Notes mode without stealing inner buttons", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -870,26 +870,22 @@ it("groups Raw files and Images, lets the whole row open Notes mode without stea
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
   vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [{ mediaId: "v1", state: "ready" }] });
   const transcribe = vi.spyOn(api, "transcribe").mockResolvedValue({ task: db.tasks[0]! });
-  const onPlay = vi.fn(), onBackToEdit = vi.fn();
+  const onPlay = vi.fn();
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter>
-      <MediaDrawer openId="v1" hasCut cutDuration={16} onBackToEdit={onBackToEdit} onPlay={onPlay} onClose={vi.fn()}
+      <MediaDrawer openId="v1" onPlay={onPlay} onClose={vi.fn()}
         uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} />
     </MemoryRouter>));
     await act(async () => { await vi.dynamicImportSettled(); });
 
     // Add files sits in the Media drawer header alongside Close.
     expect(container.querySelector(".drawer-head")?.textContent).toContain("Add files");
-    // Sections separate Raw files from Images.
+    // Sections separate Raw files from Images, with no Your edit switcher strip above them.
+    expect(container.querySelector(".media-edit-row")).toBeNull();
+    expect(container.textContent).not.toContain("Your edit");
     expect([...container.querySelectorAll(".media-section-head")].map(h => h.textContent)).toEqual(["Raw files2", "Images1"]);
-    // Your edit sits at the top and clicking it switches back from Notes mode.
-    const editRow = container.querySelector<HTMLButtonElement>(".media-edit-row")!;
-    expect(editRow.textContent).toContain("Your edit");
-    expect(editRow.textContent).toContain("Back to your edit");
-    await act(async () => editRow.click());
-    expect(onBackToEdit).toHaveBeenCalledTimes(1);
 
     // The open file is marked Watching, keeps its note count visible, and tucks finished Cached/Transcribed words away.
     const clipRows = [...container.querySelectorAll(".media-section:first-of-type .media-row")];

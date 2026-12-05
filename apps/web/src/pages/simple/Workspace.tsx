@@ -4074,7 +4074,6 @@ export function Workspace() {
       </div>
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
-      hasCut={hasCut} cutDuration={cutDuration ?? 0} onBackToEdit={() => { backToVideo(); setPanel(null); }}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
     {panel === "updates" && <UpdatesDialog onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}

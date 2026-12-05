@@ -149,13 +149,10 @@ function isInteractiveTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest("button, a, input, select, [role='listbox'], [role='option']"));
 }
 
-export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, onBackToEdit, headerSlot, inDrawer = false, onPlay }: {
+export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPlay }: {
   uploads: ReturnType<typeof useUploader>;
   /** The file open in Notes mode now: its row highlights and says Watching. */
   openId?: string;
-  hasCut?: boolean;
-  cutDuration?: number;
-  onBackToEdit?(): void;
   /** Drawer header slot where Add files and Pause/Resume sit beside Close. */
   headerSlot?: HTMLElement | null;
   inDrawer?: boolean;
@@ -226,8 +223,6 @@ export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, on
   const notable = (m: MediaAsset) => (m.kind === "video" || m.kind === "audio") && canPreviewMedia(m) && !m.missing && m.status !== "failed";
   const clips = media.filter(m => m.kind === "video" || m.kind === "audio");
   const stills = media.filter(m => m.kind !== "video" && m.kind !== "audio");
-  const watchingEdit = !openId;
-  const editSummary = hasCut ? clock(cutDuration) : "Nothing edited yet";
 
   const processingControl = processing.available ? (
     <div className="media-proc-inline">
@@ -439,22 +434,6 @@ export function MediaPage({ uploads, openId, hasCut = false, cutDuration = 0, on
         } /></div>
       ) : (
         <div className="media-sections">
-          {onBackToEdit && (
-            <button type="button" className={`media-row media-edit-row${watchingEdit ? " is-active-edit" : " is-clickable"}`}
-              aria-current={watchingEdit ? "true" : undefined}
-              onClick={() => { if (!watchingEdit) onBackToEdit(); }}>
-              <div className="media-edit-glyph"><Icon name="film" size={14} /></div>
-              <div className="media-edit-text">
-                <span className="media-name font-medium">Your edit</span>
-                <span className="media-meta"><span className="media-time">{editSummary}</span></span>
-              </div>
-              <div className="media-row-end">
-                {watchingEdit
-                  ? <span className="media-watching-chip"><span className="media-watching-dot" aria-hidden="true" />Watching</span>
-                  : <span className="media-return-action"><span className="rotate-180 inline-flex"><Icon name="chevron" size={11} /></span>Back to your edit</span>}
-              </div>
-            </button>
-          )}
           {clips.length > 0 && (
             <section className="media-section">
               <header className="media-section-head">
