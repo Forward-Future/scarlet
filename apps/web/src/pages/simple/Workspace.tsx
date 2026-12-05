@@ -1264,17 +1264,6 @@ export function Workspace() {
         state: sentBack(a.index) ? "revising" : passChoices[a.index] === undefined ? "open" : passChoices[a.index] === approves(a) ? "approved" : "skipped" };
     }),
     openCall: index => { const call = allCalls.find(a => a.index === index); if (call) listenCall(pass, call); },
-    unkeepCall: index => {
-      if (deciding === pass.id) return;
-      const choices = choicesOf(pass);
-      const was = choices[index];
-      if (was === undefined) return;
-      const { [index]: _decided, ...rest } = choices;
-      recordUndo({ kind: "call", word: "Unkeep", projectId: current.id, branch: activeBranch, branchId: current.project.branchId, changeId: pass.id, index, was,
-        name: cutName({ changeId: pass.id, cutIndex: index }) });
-      appLog("action", "unkeep-call", { change: pass.id, index });
-      void saveChoices(pass, rest, false);
-    },
     apply: () => void (passRunning ? saveChoices(pass, choicesOf(pass), true) : approveReview(pass)),
   } : undefined;
   const actions: ChatActions = {
@@ -2114,10 +2103,10 @@ export function Workspace() {
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
-    // Already-kept edits opened from Done have nothing left to keep; close the card cleanly.
-    const unified = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (unified?.section === "done") { closeEdit(); return; }
-    const kept = unified;
+    // Already-kept edits (and safe edits already in Done in Edits and conversations) have nothing left to keep.
+    const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
+    if (railRow?.section === "done" || (unified && (railRow?.section === "low" || !!openMoment))) { closeEdit(); return; }
+    const kept = railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
     appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
     // A combined row across requests keeps all of its underlying edits together.
@@ -2512,9 +2501,17 @@ export function Workspace() {
   // in the chat. The card identifies its own revision even when other questions are waiting in the same thread.
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
-  // Keep on an edit that is already Done's only closes the card (`keepShown`), so the card doesn't offer it there.
-  const editAlreadyKept = !!reviewingEdit && !!focusThread && !openMoment
-    && rail.view().findForEdit(focusThread.id, reviewingEdit)?.section === "done";
+  const openEditRow = reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined;
+  // In Edits and conversations, safe edits are already applied in Done — they never offer Keep (or Unkeep).
+  const editAppliedInDone = unified && !!reviewingEdit && !!focusThread && (
+    openEditRow ? openEditRow.section === "low" || (openEditRow.section === "done" && !!openEditRow.safeEdit)
+      : hereStop?.place === "optional" || (!reviewingEdit.check && !reviewingEdit.marker
+        && !decidedCallEditKeys.has(editKey(reviewingEdit))
+        && !(shownChange && (shownChange.appliedReview || shownChange.approvedSpots)))
+  );
+  // Keep on an edit that is already Done's has nothing left to keep, so the card doesn't offer it there.
+  const editAlreadyKept = !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
+    && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
         editPlace={editPlace} flaggedCount={flaggedCount} editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
@@ -2525,7 +2522,7 @@ export function Workspace() {
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
-        onKeep={keepShown} kept={editAlreadyKept} madeBy={shownChange.handedOff} asking={editAsks && { run: editAsks, answer: answerEdit }}
+        onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} madeBy={shownChange.handedOff} asking={editAsks && { run: editAsks, answer: answerEdit }}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.
@@ -3297,7 +3294,6 @@ export function Workspace() {
         open: range ? () => openPendingSpotRef.current(task.id, range) : undefined,
         showInChat: () => showRequestInChat(rootOf(task)),
         members: [],
-        hadCheck: false,
         nests: [],
       };
     });

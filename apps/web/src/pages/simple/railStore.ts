@@ -20,7 +20,6 @@ export type SafeEditsSort = "time" | "request";
 export interface RailEditMember {
   threadId: string;
   edit: Omit<ThreadEdit, "at">;
-  canUnkeep: boolean;
 }
 
 /** One individual edit under an unfolded pass moment row. */
@@ -43,8 +42,6 @@ export interface RailSubRow {
   mark?: number;
   hover?: HoveredReviewRow;
   open?: () => void;
-  unkeep?: () => void;
-  unkeepTip?: string;
   nests?: readonly Nest[];
 }
 
@@ -131,12 +128,10 @@ export interface RailRow {
   open?: () => void;
   /** Shows the row's request in the chat, for a row with no edit to open. ↑ and ↓ don't stop on it. */
   showInChat?: () => void;
-  /** Every applied edit this row represents, used for Keep, Unkeep, and Keep all. */
+  /** Every applied edit this row represents, used for Keep and Keep all. */
   members: readonly RailEditMember[];
-  /** Custom unkeep handler for waiting pass calls. */
-  unkeepCall?: () => void;
-  unkeepTip?: string;
-  hadCheck?: boolean;
+  /** True when every edit backing this row was auto-applied as safe (not flagged, a call, a marker, or approved from review). */
+  safeEdit?: boolean;
   nests: readonly Nest[];
   /** Pass moment expansion within a single thread. */
   moment?: {
@@ -472,7 +467,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     spent: lead.spent ?? [...group].reverse().find(r => r.spent)?.spent,
     tipMeta: brollTipMeta ?? lead.tipMeta ?? [...group].reverse().find(r => r.tipMeta)?.tipMeta,
     tipDetail: brollTipDetail ?? lead.tipDetail ?? [...group].reverse().find(r => r.tipDetail)?.tipDetail,
-    hadCheck: group.some(r => r.hadCheck),
+    safeEdit: group.every(r => !!r.safeEdit),
     members,
     nests: group.flatMap(r => r.nests),
   };
@@ -726,16 +721,16 @@ function rowSignature(row: RailRow): string {
     row.decided, row.rejected, row.skipped, row.countsAsNeed, row.hasNeedNest,
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,
     row.spent ?? null, row.tipText ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
-    row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.unkeepCall, row.unkeepTip ?? null, !!row.hadCheck,
+    row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.safeEdit,
     row.callIndex ?? null, row.conversationCut ?? null,
-    row.members.map(m => [m.threadId, editKey(m.edit), m.canUnkeep]),
+    row.members.map(m => [m.threadId, editKey(m.edit)]),
     row.nests.map(n => [n.key, !!n.needs, n.version ?? ""]),
     row.moment ? [
       row.moment.key, row.moment.more, row.moment.unfolded,
       row.moment.subRows.map(s => [
         s.key, s.label, s.title ?? null, s.tipMeta ?? null, s.tipDetail ?? null, s.value ?? null, s.word ?? null,
         s.decided, s.needs, s.asks, s.busy, s.revised, s.version, s.spent ?? null,
-        s.on, s.mark ?? null, !!s.open, !!s.unkeep, s.unkeepTip ?? null,
+        s.on, s.mark ?? null, !!s.open,
         s.nests?.map(n => [n.key, !!n.needs, n.version ?? ""]) ?? null,
       ]),
     ] : null,
@@ -1019,22 +1014,20 @@ export class RailStore {
   private reachingRow(threadId: string, row: RailRow): RailRow {
     const fresh = () => this.latestRow(threadId, row.key);
     const freshSub = (key: string) => fresh()?.moment?.subRows.find(s => s.key === key);
-    const { open, unkeepCall, moment } = row;
+    const { open, moment } = row;
     return {
       ...row,
       ...(open && { open: () => (fresh()?.open ?? open)() }),
-      ...(unkeepCall && { unkeepCall: () => (fresh()?.unkeepCall ?? unkeepCall)() }),
       nests: reachingNests(row.nests, () => fresh()?.nests),
       ...(moment && {
         moment: {
           ...moment,
           toggle: () => (fresh()?.moment?.toggle ?? moment.toggle)(),
           subRows: moment.subRows.map(sub => {
-            const { open: subOpen, unkeep: subUnkeep } = sub;
+            const { open: subOpen } = sub;
             return {
               ...sub,
               ...(subOpen && { open: () => (freshSub(sub.key)?.open ?? subOpen)() }),
-              ...(subUnkeep && { unkeep: () => (freshSub(sub.key)?.unkeep ?? subUnkeep)() }),
               ...(sub.nests && { nests: reachingNests(sub.nests, () => freshSub(sub.key)?.nests) }),
             };
           }),

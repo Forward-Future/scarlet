@@ -173,7 +173,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   /** Standalone jump pill shown here when the request finished with edits but no reply text from Scarlet. */
   fallbackPill?: ReactNode }) {
   const facts = usePassFacts({ projectId, thread, edits, rejected, keptCalls, actions, listedNeed, working });
-  const { canUnkeep, pass, decidedCallEditKeys, need, moments, fold, single, empty, waiting } = facts;
+  const { pass, decidedCallEditKeys, need, moments, fold, single, empty, waiting } = facts;
   const [open, setOpen] = listState;
   // The column of edits beside the chat, where the rows are drawn.
   const rail = useReviewRailReporter()!;
@@ -181,6 +181,10 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const media = useProjectStore(s => s.current?.media);
   const fps = useProjectStore(s => s.current?.project.settings.fps);
   const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
+  const decidedPassChanges = useMemo(
+    () => new Set(thread.changes.filter(c => c.state === "approved" && (c.appliedReview || c.approvedSpots)).map(c => c.id)),
+    [thread.changes],
+  );
   const clipsBySpot = useMemo(() => editClipIdsBySpot(threadChanges, edits, timeline), [threadChanges, edits, timeline]);
   const brollSections = useMemo(() => timeline ? continuousBrollSections(timeline, media) : undefined, [timeline, media]);
   const editByKey = useMemo(() => new Map([...edits, ...rejected].map(e => [editKey(e), e])), [edits, rejected]);
@@ -233,7 +237,6 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const railMembers: RailEditMember[] = rowEdits.map(e => ({
       threadId: thread.id,
       edit: e,
-      canUnkeep: !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(editKey(e))),
     }));
     const spotClips = singleEdit ? clipsBySpot.get(editKey(singleEdit)) : undefined;
     const brollSection = singleEdit?.kind === "broll" && brollSections
@@ -251,9 +254,13 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
     const subRows: RailSubRow[] | undefined = more && momentKey && entryMembers ? entryMembers.map(m => ({
       key: m.key, label: m.label, title: m.title, tipMeta: m.tip?.meta, tipDetail: m.tip?.detail, value: m.value, word: m.word, decided: m.decided, needs: m.needs,
       asks: m.asks, busy: m.busy, revised: m.revised, version: m.version, spent: spent.get(m.key), on: m.on,
-      mark: m.mark, hover: m.hover, open: m.open, unkeep: m.unkeep, unkeepTip: m.unkeepTip,
+      mark: m.mark, hover: m.hover, open: m.open,
       nests: nests.filter(nest => nest.key === m.key && m.key !== row.key),
     })) : undefined;
+    const hadCheck = rowEdits.some(e => !!e.check);
+    const fromPassReview = isCall || row.onlyForYou
+      || rowEdits.some(e => decidedCallEditKeys.has(editKey(e)) || (!e.recheck && !e.reviewRef && decidedPassChanges.has(e.changeId)));
+    const safeEdit = !row.rejected && !singleEdit?.marker && !hadCheck && !fromPassReview && rowEdits.length > 0;
     return {
       key: row.key,
       was: row.was,
@@ -305,9 +312,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       logLabel: momentKey ? "Moment" : "Pass item",
       open: row.open,
       members: railMembers,
-      unkeepCall: isCall ? row.unkeep : undefined,
-      unkeepTip: row.unkeepTip,
-      hadCheck: rowEdits.some(e => !!e.check),
+      safeEdit,
       nests: rowNests,
       ...(subRows && momentKey && more && { moment: { key: momentKey, more, unfolded: !!momentOpen, toggle: () => fold(momentKey), subRows } }),
       callIndex: row.callIndex,
@@ -372,13 +377,17 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
     return own ? [[t.id, own] as const] : [];
   }))));
   const taskById = useMemo(() => new Map(thread.tasks.map(t => [t.id, t])), [thread.tasks]);
-  const { reviewed, canUnkeep, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
+  const { reviewed, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections } = facts;
   const [open, setOpen] = list;
   const rail = useReviewRailReporter()!;
   const { timeline } = useShownCut();
   const media = useProjectStore(s => s.current?.media);
   const fps = useProjectStore(s => s.current?.project.settings.fps);
   const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
+  const decidedPassChanges = useMemo(
+    () => new Set(thread.changes.filter(c => c.state === "approved" && (c.appliedReview || c.approvedSpots)).map(c => c.id)),
+    [thread.changes],
+  );
   const clipsBySpot = useMemo(() => editClipIdsBySpot(threadChanges, edits, timeline), [threadChanges, edits, timeline]);
   const tab = tabShown(open);
   // Each row's list. Working and Done are right below, so a decided or sent-back edit moves there at once.
@@ -484,7 +493,6 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
       const railMembers: RailEditMember[] = rowEdits.map(e => ({
         threadId: thread.id,
         edit: e,
-        canUnkeep: !e.marker && canUnkeep(e),
       }));
       const shownChange = changeForEdit(thread, shown.changeId);
       const rowTip = editRowTooltip(shown, {
@@ -557,7 +565,7 @@ export function ThreadResult({ projectId, thread, threadOrder = 0, edits, reject
         logLabel: "Edit",
         open: () => actions.openEdit(thread, shown),
         members: railMembers,
-        hadCheck: rowEdits.some(e => !!e.check),
+        safeEdit: !rowEdits.some(e => !!e.marker || !!e.check || (!e.recheck && !e.reviewRef && decidedPassChanges.has(e.changeId))),
         nests: rowNests,
         editRef: shown,
       };

@@ -6,16 +6,15 @@ import { continuousBrollSections, editVersion, isAddRequest, isRejectRequest, ma
 import { useShallow } from "zustand/react/shallow";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
-import { asksEditor, editGroups, revisionWord, useAdding, useCanUnkeep, useRejecting, useReviewed, useRevising, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
+import { asksEditor, editGroups, revisionWord, useAdding, useRejecting, useReviewed, useRevising, waitingPassRows, waitingRows } from "../../components/review/threadEditState";
 import { editKindWord, editRowTitle, editRowWord } from "../../lib/editKind";
 import { listMoments, type Moment } from "../../lib/editMoments";
 import { callRowTooltip, changeForEdit, cutRemovedSeconds, decidedCallRowTooltip, editRowTooltip, momentRowTooltip, type RowTooltipContext, type RowTooltipInfo } from "../../lib/editRowTooltip";
-import { editKey, unkeepEdits } from "../../lib/keptEdits";
+import { editKey } from "../../lib/keptEdits";
 import { decidedPassCalls, rejectedCallRef } from "../../lib/passCalls";
 import { rowPlace, type RowPlace } from "../../lib/reviewTabs";
 import { runNow } from "../../lib/runNow";
 import { isRecheck, type Thread } from "../../lib/threads";
-import { recordUndo } from "../../lib/undo";
 import { useHandedOffModel, useWorkingModel } from "../../lib/workingModel";
 import { callRowKey, isWorking, letGo, listedBefore, noRejected, type ChatActions, type HoveredReviewRow, type Nest, type PassList } from "./types";
 import type { RefObject } from "react";
@@ -77,9 +76,6 @@ export interface PassRow {
   title?: string;
   on: boolean;
   open?: () => void;
-  /** Take back Keep on this row from its hover control. */
-  unkeep?: () => void;
-  unkeepTip?: string;
   fresh: boolean;
   /** Structured hover tooltip content for the edits column. */
   tip?: RowTooltipInfo;
@@ -109,7 +105,6 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   listedNeed: RefObject<Set<string>>; working?: boolean; keptCalls?: KeptCallRanges;
 }) {
   const reviewed = useReviewed(projectId, thread);
-  const canUnkeep = useCanUnkeep(projectId, thread);
   const revising = useRevising(thread);
   const rejecting = useRejecting(thread);
   const adding = useAdding(thread);
@@ -160,7 +155,7 @@ export function usePassFacts({ projectId, thread, edits, rejected, keptCalls, ac
   // is nothing to schedule: its calls haven't arrived. Only its calls hold it: a cut it already applied that asks for a
   // look is kept on its own card, and waits there whether or not the rest of the pass has gone in.
   const waiting = pass && !quiet && !openCalls && !pass.scheduled && !pass.revising && !pass.unchecked;
-  return { reviewed, canUnkeep, revising, rejecting, adding, modelAt, handedOffAt, activeTaskEvents, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected,
+  return { reviewed, revising, rejecting, adding, modelAt, handedOffAt, activeTaskEvents, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected,
     need, hasForYou, fresh, moments, totalRows, unfolded, fold, single, empty, count, quiet, waiting };
 }
 
@@ -175,8 +170,8 @@ interface PassRowOptions {
  * A pass's rows, each by its time: its edits, calls, rejected edits and calls decided before it applied, then the
  * entries a list draws, with edits that play as one change folded into one row, a moment, each placed under one section.
  */
-export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, actions, nests }: RequestEdits & { nests: readonly Nest[] }, opts: PassRowOptions = {}) {
-  const { reviewed, canUnkeep, revising, rejecting, adding, modelAt, handedOffAt, activeTaskEvents, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected, fresh, moments, unfolded } = f;
+export function passEntries(f: PassFacts, { thread, edits, rejected, actions, nests }: RequestEdits & { nests: readonly Nest[] }, opts: PassRowOptions = {}) {
+  const { reviewed, revising, rejecting, adding, modelAt, handedOffAt, activeTaskEvents, pass, decidedCallEditKeys, decidedCallRows, isForYouEdit, isForYouRejected, fresh, moments, unfolded } = f;
   const { rail } = opts;
   const taskById = new Map(thread.tasks.map(t => [t.id, t]));
   const liveStepOf = (taskId?: string) => {
@@ -207,7 +202,6 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
       const word = sent ? revisionWord(sent, { rejecting: rejecting(e), adding: adding(e), nextQueuedId: actions.nextQueuedId, queuedWord: actions.queuedWord }) : undefined;
       const at = (e as ThreadEdit).at ?? e.range.start;
       const displayAt = (!seen && !sent ? e.reviewRange?.start : undefined) ?? at;
-      const unkeepable = decided && !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(key));
       const label = editRowTitle(e);
       const version = editVersion(e);
       const editChange = rail ? changeForEdit(thread, e.changeId) : undefined;
@@ -232,14 +226,6 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
         busy, pending: !!sent, needs, asks, sentBack, decided,
         version, title: revised || e.reason ? undefined : e.check,
         on: !!showing && matchesEdit(showing, e), open: () => actions.openEdit(thread, e),
-        ...(unkeepable && {
-          unkeep: () => {
-            actions.lightMark();
-            unkeepEdits(projectId, thread.id, [e]);
-            recordUndo({ kind: "unkeep", word: "Unkeep", projectId, threadId: thread.id, refs: [e], name: label });
-          },
-          unkeepTip: "Move back to Needs review",
-        }),
         fresh: fresh.has(e.changeId), tip, removedSeconds: removed }];
     }),
     // A call goes by its time, as on its card and in the box's tag.
@@ -266,10 +252,6 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
         version: c.version > 1 ? c.version : 0, title: c.earlier && `v${c.version - 1}: ${c.earlier.reason ?? "Scarlet’s earlier version."}${c.earlier.note ? `\nYou: “${c.earlier.note}”` : ""}`,
         on: listening?.changeId === pass!.change.id && listening.index === c.index, word: undefined, revised: false, rejected: false,
         forYou: true, onlyForYou: false, fresh: false, tip, removedSeconds: rail && c.tag === "Cut" ? c.length : undefined,
-        ...(c.state === "approved" && !pass!.deciding && pass!.unkeepCall && {
-          unkeep: () => { actions.lightMark(); pass!.unkeepCall!(c.index); },
-          unkeepTip: "Move back to Needs review",
-        }),
         open: () => pass!.openCall(c.index) };
     }),
     // An edit the editor rejected is out of the video. Its row stays in Done, with a × and "Rejected".
@@ -328,19 +310,12 @@ export function passEntries(f: PassFacts, { projectId, thread, edits, rejected, 
     const sent = members.find(m => m.asks) ?? members.find(m => m.busy) ?? members.find(m => m.word === "Up next") ?? members.find(m => m.pending);
     const more = others.length === 1 ? `+ ${(others[0]!.beforeCut ? "cut" : editKindWord(others[0] as ThreadEdit)?.toLowerCase()) ?? "1 edit"}` : `+ ${others.length} edits`;
     const allDecided = members.every(m => m.decided);
-    const unkeepMembers = allDecided ? moment.edits.filter(e => !e.marker && canUnkeep(e) && !(!e.check && decidedCallEditKeys.has(editKey(e)))) : [];
     const momentTip = rail ? momentRowTooltip(main.label, members.map(m => ({ label: m.label, value: m.value, kind: m.tip?.meta })),
       { start: Math.min(...moment.edits.map(e => e.range.start)), end: Math.max(...moment.edits.map(e => e.range.end)) },
       sent?.word ?? (allDecided ? main.decision ?? "Kept" : undefined)) : undefined;
     entries.push({ key: main.key, row: { ...main, displayAt: Math.min(...members.map(m => m.displayAt)), on: main.on && !actions.showingSingle,
       decided: allDecided, decision: allDecided ? main.decision ?? "Kept" : undefined, word: sent?.word ?? main.word, asks: !!sent?.asks, busy: !sent?.asks && members.some(m => m.busy),
       revised: !sent && members.some(m => m.revised), pending: members.some(m => m.pending),
-      unkeep: unkeepMembers.length > 0 ? () => {
-        actions.lightMark();
-        unkeepEdits(projectId, thread.id, unkeepMembers);
-        recordUndo({ kind: "unkeep", word: "Unkeep", projectId, threadId: thread.id, refs: unkeepMembers, name: main.label });
-      } : undefined,
-      unkeepTip: unkeepMembers.length > 0 ? "Move back to Needs review" : undefined,
       was: members.flatMap(m => m.was ?? []), title: members.map(m => m.label).join("\n"), tip: momentTip }, members, more, moment: moment.key,
       unfolded: unfolded.has(moment.key) || members.some(m => m.on),
       place: members.some(m => asks.has(m.key)) ? "you" : rowPlace(members, { waits: m => m.needs || m.asks, sent: m => m.pending, kept: m => m.decided }),
@@ -359,7 +334,6 @@ export const nestsUnder = (nests: readonly Nest[], { row, members, unfolded: mom
 /** What any other request's block knows before it places a row. */
 export function useThreadFacts({ projectId, thread, edits, rejected, actions }: Omit<RequestEdits, "rejected"> & { rejected?: Edit[] }) {
   const reviewed = useReviewed(projectId, thread);
-  const canUnkeep = useCanUnkeep(projectId, thread);
   const revising = useRevising(thread);
   const rejecting = useRejecting(thread);
   const adding = useAdding(thread);
@@ -377,7 +351,7 @@ export function useThreadFacts({ projectId, thread, edits, rejected, actions }: 
   // The edit open, rejected or not, by its row's first version.
   const openEdit = showing && (shownEdit ?? gone.find(e => matchesEdit(showing, e) || matchesEdit(e as ThreadEdit, showing)));
   const openId = openEdit ? editKey(openEdit.previous[0] ?? openEdit) : undefined;
-  return { reviewed, canUnkeep, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections };
+  return { reviewed, revising, rejecting, adding, gone, showing, shownEdit, groups, need, openEdit, openId, brollSections };
 }
 
 /**

@@ -42,7 +42,7 @@ function graphic(spot: number, at: number, label: string, over: Partial<RailRow>
     key: `chg/${spot}`, threadId: "t1", threadOrder: 0, at, displayAt: at, place: "optional", label, rawLabel: label, editKind: "graphic", stretch: edit.range,
     combinable: true, value: "Graphic", needs: false, asks: false, isAskingCurrent: false, pending: false, busy: false, revised: false, decided: false,
     rejected: false, skipped: false, countsAsNeed: false, hasNeedNest: false, on: false, version: 0, logControl: "open-edit", logLabel: "Edit",
-    members: [{ threadId: "t1", edit, canUnkeep: false }], nests: [], open: vi.fn(), ...over,
+    members: [{ threadId: "t1", edit }], nests: [], open: vi.fn(), ...over,
   };
 }
 const titles = ["Haiku title", "Sonnet title", "Hydrogen title"];
@@ -354,6 +354,42 @@ it("shows Applied and Kept in one chronological Done list regardless of the othe
     expect(last).toHaveBeenCalledOnce();
     expect(first).not.toHaveBeenCalled();
     expect(onOpen).toHaveBeenCalledTimes(1);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async () => {
+  const store = new RailStore();
+  try {
+    const safeEdit: Omit<ThreadEdit, "at"> = { changeId: "chg", spot: 0, label: "Sync count", range: { start: 0, end: 44 }, previous: [], kind: "cut" };
+    const flaggedEdit: Omit<ThreadEdit, "at"> = { changeId: "chg", spot: 1, label: "Tighten pause", range: { start: 10, end: 12 }, previous: [], kind: "cut", check: "Check the join." };
+    store.report("t1", {
+      you: 0, optional: 0, working: 0, done: 2, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 0, "Sync count", {
+          place: "done", decided: true, decision: "Kept", safeEdit: true,
+          tipMeta: "Cut 0:00 – 0:44 · 44 s · Kept",
+          members: [{ threadId: "t1", edit: safeEdit }],
+        }),
+        graphic(1, 10, "Tighten pause", {
+          place: "done", decided: true, decision: "Kept", safeEdit: false,
+          tipMeta: "Cut 0:10 – 0:12 · 2 s · Kept",
+          members: [{ threadId: "t1", edit: flaggedEdit }],
+        }),
+      ],
+    });
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
+        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => undefined, threadForRow: () => undefined }} />,
+    ));
+    const items = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Done"] ol > li')];
+    expect(items).toHaveLength(2);
+    expect(items.map(li => li.querySelector(".review-poster-meta")?.textContent)).toEqual(["0:00 · Applied", "0:10 · Kept"]);
+    expect(items.map(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-meta")))
+      .toEqual(["Cut 0:00 – 0:44 · 44 s", "Cut 0:10 – 0:12 · 2 s · Kept"]);
+    expect(container.querySelector(".simple-unkeep")).toBeNull();
+    expect(items[0]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:00: Sync count, applied");
   } finally {
     store.dispose();
   }

@@ -1,6 +1,5 @@
 import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ThreadEdit } from "@scarlet/shared";
 import { showRequestInChat } from "../../components/review/TimelineWorking";
 import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -9,8 +8,6 @@ import { ChatRail } from "../../components/shell/ChatRail";
 import { Icon } from "../../components/ui/primitives";
 import { clock as clockLabel } from "../../lib/format";
 import { keyboardFocused } from "../../lib/focusRing";
-import { editKey, unkeepEdits } from "../../lib/keptEdits";
-import { recordUndo } from "../../lib/undo";
 import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
@@ -371,34 +368,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     };
   }, [tip, tipId]);
 
-  const unkeepRow = (row: UnifiedRailRow) => {
-    onHover?.();
-    if (row.unkeepCall) { row.unkeepCall(); return; }
-    const byThread = new Map<string, Omit<ThreadEdit, "at">[]>();
-    for (const member of row.members) {
-      if (!member.canUnkeep) continue;
-      const list = byThread.get(member.threadId);
-      if (list) {
-        if (!list.some(e => editKey(e) === editKey(member.edit))) list.push(member.edit);
-      } else {
-        byThread.set(member.threadId, [member.edit]);
-      }
-    }
-    const parts = [...byThread.entries()].map(([threadId, refs]) => ({ threadId, refs }));
-    if (!parts.length) return;
-    for (const part of parts) unkeepEdits(projectId, part.threadId, part.refs);
-    const [first, ...rest] = parts;
-    recordUndo({
-      kind: "unkeep",
-      word: "Unkeep",
-      projectId,
-      threadId: first!.threadId,
-      refs: first!.refs,
-      ...(rest.length > 0 && { extraParts: rest }),
-      name: row.label,
-    });
-  };
-
   const renderSectionList = (key: RailSection) => {
     const rows = combined && key === "done" ? doneInTimelineOrder(sections) : sections[key];
     if (!rows.length) return null;
@@ -421,31 +390,32 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           : undefined;
         const workingState = row.pending && !row.asks ? (row.busy ? "busy" : "pending") : undefined;
         const spinning = workingState === "busy" || (lingerKind === "working" && workingState === "pending" && !paused);
-        const canUnkeepRow = key === "done" && !leaving && !row.pending && !row.rejected && !row.skipped && !row.isMarker
-          && (!!row.unkeepCall || row.members.some(m => m.canUnkeep));
+        const applied = combined && key === "done" && !row.pending && !row.rejected && !row.skipped && !row.isMarker
+          && (row.place === "optional" || !!row.safeEdit);
         const canStopRow = key === "working" && !leaving && !!onStopWorking && !!row.workingTaskIds?.length;
         const value = row.decision ?? row.value;
         const rowTime = row.placeLabel ?? clockLabel(row.displayAt);
         const needTime = row.needs || row.asks;
         const lead = <span className={needTime ? "edit-row-time simple-pass-time is-need" : "edit-row-time simple-pass-time"}>{rowTime}</span>;
         const tipText = row.tipText ?? row.label;
-        const tipMeta = row.tipMeta && row.tipMeta !== tipText ? row.tipMeta : undefined;
+        const rawTipMeta = applied && row.tipMeta
+          ? (row.tipMeta === "Kept" ? undefined : row.tipMeta.replace(/ · Kept$/, ""))
+          : row.tipMeta;
+        const tipMeta = rawTipMeta && rawTipMeta !== tipText ? rawTipMeta : undefined;
         const tipDetail = row.tipDetail && row.tipDetail !== tipText && row.tipDetail !== tipMeta ? row.tipDetail : undefined;
         const moment = row.moment;
-        const applied = combined && key === "done" && row.place === "optional";
-        const unkeepTip = combined && !row.hadCheck && !row.isCall ? "Undo Keep" : row.unkeepTip ?? "Move back to Needs review";
         const statusWord = key === "working" ? (row.workingStatus ?? row.word) : row.word;
         const ariaLabel = row.ariaLabel ?? (moment
           ? `${rowTime} ${row.label}, ${moment.more.replace("+ ", "and ")}`
           : row.rejected ? `${rowTime} ${row.label}, rejected`
-          : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
+          : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : !applied && row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const inlineWork = !!conversations && key === "working";
         const thread = conversations?.threadForRow(row);
         const notice = row.nests.find(n => n.interruption)?.interruption;
         const request = inlineWork && !row.open ? thread : undefined;
         const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations?.selected ? !conversations.selectedRow && request?.id === conversations.selected : row.on;
-        const kept = row.decided && !row.skipped && !row.rejected && !row.needs;
+        const kept = !applied && row.decided && !row.skipped && !row.rejected && !row.needs;
         const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
         // Folded lists can contain hundreds of edits. Only the open edit still needs a picture in the composer.
@@ -453,7 +423,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           ? conversations.thumbnail(row.displayAt) : undefined;
         const poster = conversations && <ReviewPoster src={picture} chat={request && request.tasks.length > 1}
           kept={kept && lingerKind === "done"} />;
-        const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canUnkeepRow && "has-unkeep", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
+        const itemClass = [leaving && "is-leaving", arriving && "is-arriving", canStopRow && "has-stop"].filter(Boolean).join(" ") || undefined;
         const spotlight = !spotlightRows ? undefined : spotlightRows.has(row.key) ? "match" : "dim";
         return <Fragment key={row.key}>
           {showRequestSep && <li className="review-request-sep" role="presentation"><span title={requestHeading}>{requestHeading}</span></li>}
@@ -465,7 +435,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             data-paused={workingState === "pending" && paused ? "" : undefined}
             data-spotlight={spotlight}>
           <button type="button"
-            className={["simple-edit", poster && "with-poster", current && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && row.decided && "is-decided"].filter(Boolean).join(" ")}
+            className={["simple-edit", poster && "with-poster", current && !(quietWorking && row.section === "working" && pressedInWorking !== row.key) && "is-on", row.rejected && "is-rejected", row.asks && "is-asking", row.isAskingCurrent && "is-asking-current", !row.on && !row.rejected && !applied && row.decided && "is-decided"].filter(Boolean).join(" ")}
             aria-current={current || undefined}
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
@@ -541,24 +511,22 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
                 if (ids?.length) onStopWorking!(ids, !row.busy);
               })}>{row.busy ? "Stop" : "Remove"}</button>
           </span>}
-          {canUnkeepRow && <span className="simple-row-unkeep"
-            onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
-            <button type="button" className="simple-unkeep" data-log-control="unkeep-edit"
-              aria-label={`Unkeep ${row.label}`} title={unkeepTip}
-              onClick={letGo(() => { const fresh = freshRow(row.key); if (fresh) unkeepRow(fresh); })}>Unkeep</button>
-          </span>}
           <AimRow on={row.on}>{poster}{lead}<AimWords text={row.label} />{row.version > 0 && <EditVersion n={row.version} />}</AimRow>
           {row.nests.map(nest => nest.node)}
           {moment?.unfolded && <ol className="simple-pass-list is-moment" aria-label="Edits in this moment">
-            {moment.subRows.map(m => <li key={m.key} className={m.unkeep ? "has-unkeep" : undefined} data-working={m.busy && !m.asks ? "busy" : undefined}>
-              <button type="button" className={m.on ? "is-on" : m.decided ? "is-decided" : undefined} aria-current={m.on || undefined}
+            {moment.subRows.map(m => {
+              const subTipMeta = applied && m.tipMeta
+                ? (m.tipMeta === "Kept" ? undefined : m.tipMeta.replace(/ · Kept$/, ""))
+                : m.tipMeta;
+              return <li key={m.key} data-working={m.busy && !m.asks ? "busy" : undefined}>
+              <button type="button" className={m.on ? "is-on" : !applied && m.decided ? "is-decided" : undefined} aria-current={m.on || undefined}
                 data-log-control="open-pass-item" data-log-label="Edit in a moment" disabled={!m.open}
-                data-row-tip={m.label} data-row-meta={m.tipMeta}
+                data-row-tip={m.label} data-row-meta={subTipMeta}
                 data-row-detail={m.tipDetail ?? (m.title && m.title !== m.label ? m.title : undefined)}
                 onClick={letGo(() => { const fresh = freshRow(row.key)?.moment?.subRows.find(s => s.key === m.key); fresh?.open?.(); })}
                 onPointerEnter={() => onHover?.(m.mark, m.hover)} onPointerLeave={() => onHover?.()}>
                 <span className="simple-pass-label">
-                  {m.decided && !m.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
+                  {!applied && m.decided && !m.needs && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
                   {m.busy && !m.asks && <WorkSpin className="simple-pass-spin" />}
                   <span className="simple-pass-words simple-edit-words">{m.label}</span>
                   {m.version > 0 && <EditVersion n={m.version} hover={m.spent} />}
@@ -566,14 +534,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
                 {m.value && !m.word && <span className={m.busy ? "simple-pass-value working-text" : "simple-pass-value"} title={m.spent}>{m.value}</span>}
                 {m.word && <span className={`simple-pass-check${m.revised || m.asks ? "" : " is-kept"}${m.busy ? " working-text" : ""}`} title={m.spent}>{m.word}</span>}
               </button>
-              {m.unkeep && <span className="simple-row-unkeep"
-                onPointerEnter={() => onHover?.(m.mark, m.hover)} onPointerLeave={() => onHover?.()}>
-                <button type="button" className="simple-unkeep" data-log-control="unkeep-edit"
-                  aria-label={`Unkeep ${m.label}`} title={m.unkeepTip ?? "Unkeep"}
-                  onClick={letGo(() => { const fresh = freshRow(row.key)?.moment?.subRows.find(s => s.key === m.key); fresh?.unkeep?.(); })}>Unkeep</button>
-              </span>}
               {m.nests?.map(nest => nest.node)}
-            </li>)}
+            </li>;
+            })}
           </ol>}
         </li>
         </Fragment>;
