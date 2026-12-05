@@ -34,7 +34,7 @@ export function playbackLoader(projectId: string, version: string): Load {
 
 /** One native media clock for the entire cut, including seeks into unrendered sections. */
 export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], start: number, load: Load, fail: (error: unknown) => void, loop?: TimeRange,
-  parkedAt?: () => number | undefined) {
+  parkedAt?: () => number | undefined, reviewBufferEnd?: () => number | undefined) {
   // Keep the engine's canonical segment boundaries so review and full playback share the cache.
   const ranges = loop ? segments.filter(range => range.end > loop.start && range.start < loop.end) : segments;
   const duration = Math.min(ranges.at(-1)?.end ?? 0, loop?.end ?? Infinity);
@@ -64,6 +64,12 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   const ends = ranges.map(range => range.end);
   const indexAt = (time: number) => Math.min(ends.length - 1, firstIndex(ends, end => time < end));
   const position = () => seekState === "landed" && video.readyState >= 1 ? video.currentTime : wanted;
+  // Save the workers for the next edit instead of fetching past the review's stop.
+  // Only limit lookahead. A manual seek beyond it still plays on normally.
+  const limitAhead = (time: number, last: number) => {
+    const end = reviewBufferEnd?.();
+    return end !== undefined && time <= end ? Math.min(last, indexAt(end)) : last;
+  };
   /** How many of the sections from `first` to `last` the buffer holds. */
   const readyIn = (first: number, last: number) => {
     let done = 0;
@@ -108,9 +114,10 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     }
   }
 
+  const haveOrLoading = (index: number) => ready.has(index) || index === appended || staged.has(index) || recent.has(index) || loading.has(index);
+
   function request(index: number, current: number, neededThrough: number) {
-    if (ready.has(index) || index === appended || staged.has(index) || recent.has(index) || loading.has(index) ||
-        (failedSections.has(index) && (index < current || index > neededThrough))) return;
+    if (haveOrLoading(index) || (failedSections.has(index) && (index < current || index > neededThrough))) return;
     const abort = new AbortController();
     loading.set(index, abort);
     const asked = performance.now();
@@ -171,15 +178,15 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       if (parked !== undefined) {
         if (playing) last = Math.min(current + ahead, indexAt(parked));
       } else if (playing) {
-        // Queue the seek target first, then its neighbor while the first encoder is busy.
-        // Waiting for the first frame here leaves only a partial section to play.
-        last += ready.has(current) ? ahead : 1;
+        // Keep both workers fed even when the second fragment arrives before the first.
+        // Appends still wait for the playhead, and the usual lookahead bounds the work.
+        last += ahead;
       } else if (ready.has(current) && current + 1 < ranges.length && !document.hidden && !video.closest("[hidden]")) {
         if (settledAt === current) last++;
         else idleTimer ??= setTimeout(() => { idleTimer = undefined; settledAt = current; pump(); }, 450);
       }
       const neededThrough = Math.max(landingSection, preroll?.last ?? current);
-      last = Math.max(neededThrough, Math.min(last, ranges.length - 1));
+      last = Math.max(neededThrough, Math.min(limitAhead(time, last), ranges.length - 1));
       // Encoders may finish out of order. Keep native appends ordered and let fetching
       // overlap both the previous append and eviction after a long jump.
       for (let i = current; i <= last && loading.size < 2; i++) request(i, current, neededThrough);
@@ -268,8 +275,15 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     idleTimer = undefined;
     settledAt = -1;
     if (video.readyState < 1) video.currentTime = time;
+    // A small jump through a cold cut often needs exactly the fragments already rendering.
+    // Keep the contiguous run only. A missing destination or gap always gets a slot first.
+    let keepThrough = target;
+    if (parkedAt?.() === undefined) {
+      const last = limitAhead(time, target + (video.paused ? 1 : ahead));
+      while (keepThrough < last && haveOrLoading(keepThrough)) keepThrough++;
+    }
     for (const [index, abort] of loading) {
-      if (index === target || (index === target + 1 && ready.has(target) && parkedAt?.() === undefined)) continue;
+      if (index >= target && index <= keepThrough) continue;
       abort.abort();
       loading.delete(index);
     }

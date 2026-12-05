@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type ThreadEdit } from "@scarlet/shared";
-import { cutPlaybackWindow, firstIndex, mergeRanges, CUT_LEAD_SECONDS, snapToFrame, timelineDuration, type Change, type CutAssessment, type CutReview, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { cutPlaybackWindow, firstIndex, mergeRanges, CUT_LEAD_SECONDS, planPlaybackSegments, snapToFrame, timelineDuration, type Change, type CutAssessment, type CutReview, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { appliedCutClock, appliedCutSource } from "../../lib/appliedCutPlayback";
 import { api, IS_MOCK } from "../../lib/client";
 import { readTimeline } from "../../lib/timelineCache";
@@ -9,7 +9,7 @@ import { besides, removedSince } from "../../lib/removedSince";
 import { rebaseCut } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
-import type { ReviewTarget } from "./reviewPlayback";
+import { beforeBatches, type PlaybackBatch, type ReviewTarget } from "./reviewPlayback";
 import { singleCutDraft, type SingleCutDrafts } from "./useCutReview";
 
 type Version = Timeline | string;
@@ -92,6 +92,7 @@ export interface PreparedCut {
 }
 
 interface PreparedMedia {
+  sections(timeline: Timeline): TimeRange[];
   timelines: Map<string, Timeline>;
   /** A lookup still on its way is shared by the decisions prepared beside it. */
   files: Map<string, { checked: number; url?: string; lookup?: Promise<string | undefined> }>;
@@ -206,11 +207,19 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
   const prepareBefore = async () => {
     const original = cutAudition(cut, "before", duration, { whole: target.applied });
     if (await prepareWindow("before", original.end, beforeDuration)) return;
+    if (media && !cutPlaybackWindow(original.start, original.end, beforeDuration, fps)) {
+      const [head, ...rest] = beforeBatches(before.version, media.sections(before), original, cut);
+      if (head) {
+        await api.preparePlayback(projectId, before.version, head.times, signal);
+        return rest;
+      }
+    }
     const times = [original.start, cut.end, cut.start].filter(t => t < beforeDuration);
     if (times.length) await api.preparePlayback(projectId, before.version, times, signal);
   };
-  await Promise.all([prepareAfter(), prepareBefore()]);
+  const [, rest] = await Promise.all([prepareAfter(), prepareBefore()]);
   signal.throwIfAborted();
+  return rest;
 }
 
 /** Decisions prepared at once. The engine renders two files at a time. */
@@ -229,8 +238,8 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
   const queue = useMemo(() => targets.map(target => ({ target, key: "times" in target ? target.key : JSON.stringify([target.key, idOf(target.before), target.after && idOf(target.after.version),
     target.cut.start, target.cut.end, target.single, target.nearby]) })), [targets]);
   const order = useMemo(() => JSON.stringify(queue.map(entry => entry.key)), [queue]);
-  const latest = useRef({ queue, openCut });
-  latest.current = { queue, openCut };
+  const latest = useRef({ queue, openCut, project });
+  latest.current = { queue, openCut, project };
   const reconcile = useRef<() => void>(undefined);
   const [parked, setParked] = useState<{ key: string; context: string; plan: PreparedCut }>();
   const [, refreshOpen] = useState(0);
@@ -251,7 +260,30 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
     const prepared = new Set<string>();
     const failures = new Map<string, number>();
     // Several calls often use the same Before/After versions. Reuse those reads across their preparations.
-    const media: PreparedMedia = { timelines: new Map(), files: new Map(), windows: new Map() };
+    const tails = new Map<string, PlaybackBatch[]>();
+    const sections = new WeakMap<Timeline, TimeRange[]>();
+    const media: PreparedMedia = {
+      timelines: new Map(), files: new Map(), windows: new Map(),
+      sections(timeline) {
+        const cached = sections.get(timeline);
+        if (cached) return cached;
+        const ranges = planPlaybackSegments(latest.current.project, timeline);
+        sections.set(timeline, ranges);
+        return ranges;
+      },
+    };
+    // Keep one batch going for an open long cut without blocking the next decision.
+    // For all the other cuts, give every row a start before filling the middles.
+    function* candidates(queue: typeof latest.current.queue) {
+      const open = latest.current.openCut?.key;
+      const active = open && queue.find(entry => entry.target.key === open);
+      const batch = active && tails.get(active.key)?.find(t => !prepared.has(t.key));
+      if (batch) yield { key: batch.key, target: batch };
+      yield* queue;
+      for (const entry of queue) {
+        for (const target of tails.get(entry.key) ?? []) yield { key: target.key, target };
+      }
+    }
     const schedule = () => {
       if (closed) return;
       const { queue, openCut } = latest.current;
@@ -268,19 +300,20 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
 
       // The same cut under another key waits for the first: it then reuses that one's files.
       const wanted: typeof queue = [];
-      for (const entry of available ? queue : []) {
+      for (const entry of available ? candidates(queue) : []) {
         if (wanted.length >= PREPARING_AT_ONCE) break;
         if (!prepared.has(entry.key) && !wanted.some(other => sameTarget(other.target, entry.target))) wanted.push(entry);
       }
       for (const [key, { controller, target }] of running) {
         if (wanted.some(entry => entry.key === key)) continue;
-        // A cold Play can take ownership of these same sections. Leave them with the engine
-        // while the player connects. Its queue yields unrelated work to the viewer.
-        if ("times" in target && !available && !document.hidden && queue.some(entry => entry.key === key)) continue;
-        running.delete(key);
         // The engine and source time map can disagree by a fraction of a frame on a moved call.
         const sameCut = !("times" in target) && (openCut?.key && target.key ? openCut.key === target.key : openCut && idOf(target.before) === openCut.version &&
           target.cut.start === openCut.removed.start && target.cut.end === openCut.removed.end);
+        // A cold Play can take ownership of these same sections. Leave them with the engine
+        // while the player connects. Its queue yields unrelated work to the viewer.
+        if (!available && !document.hidden && ("times" in target || sameCut) &&
+          queue.some(entry => entry.key === key || tails.get(entry.key)?.some(batch => batch.key === key))) continue;
+        running.delete(key);
         // Give the foreground stream time to acquire its own owner on an in-flight render.
         if (sameCut && !document.hidden && !queue.some(entry => entry.key === key)) {
           finishHandoff();
@@ -308,8 +341,9 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
       const work = "times" in target
         ? api.preparePlayback(id, target.version, target.times, controller.signal)
         : prepareCut(id, fps, target, controller.signal, drafts, onPlan, media);
-      void work.then(() => true, () => false).then(done => {
+      void work.then(rest => rest ?? true, () => false).then(done => {
         if (running.get(key)?.controller !== controller || closed) return;
+        if (Array.isArray(done) && done.length) tails.set(key, done);
         prepared.add(key);
         // A preparation that failed, say on a moment's engine error, is tried again a little later, twice at most.
         const tries = done ? 0 : (failures.get(key) ?? 0) + 1;

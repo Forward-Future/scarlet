@@ -302,3 +302,16 @@ it("cancels superseded posters and releases the last one on returning to Project
   await act(async () => root.render(null));
   expect(requests.every(r => r.aborted)).toBe(true);
 });
+
+it("releases a slow poster request as soon as the video can show a frame", async () => {
+  streams();
+  const fetchFrame = vi.fn<typeof fetch>(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetchFrame);
+  await show();
+  await act(async () => player.play());
+  const signal = fetchFrame.mock.calls[0]![1]!.signal!;
+  expect(signal.aborted).toBe(false);
+  await act(async () => { video().dispatchEvent(new Event("loadeddata")); });
+  expect(signal.aborted).toBe(true);
+  expect(fetchFrame).toHaveBeenCalledOnce();
+});

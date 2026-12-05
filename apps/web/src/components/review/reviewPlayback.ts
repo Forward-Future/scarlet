@@ -3,7 +3,26 @@ import type { ThreadEdit } from "@scarlet/shared";
 import { editPlaybackRange } from "../../lib/editPlaybackRange";
 import type { CutToPrepare } from "./usePrepareNextCut";
 
-export type ReviewTarget = CutToPrepare | { key: string; version: string; times: number[] };
+export interface PlaybackBatch { key: string; version: string; times: number[] }
+export type ReviewTarget = CutToPrepare | PlaybackBatch;
+
+function playbackBatch(version: string, times: number[]): PlaybackBatch {
+  return { key: JSON.stringify(["passage", version, times]), version, times };
+}
+
+/** A long Before is seekable throughout, even when its default audition skips the middle.
+ * Keep both ends in the first request, then fill each intervening player section once. */
+export function beforeBatches(version: string, sections: readonly TimeRange[], range: TimeRange, cut: TimeRange) {
+  const first = firstIndexBy(sections, section => section.end > range.start);
+  const end = firstIndexBy(sections, section => section.start >= range.end);
+  const indices = new Set([first, firstIndexBy(sections, section => section.end > cut.end),
+    firstIndexBy(sections, section => section.end > cut.start)]);
+  for (let i = first; i < end; i++) indices.add(i);
+  const times = Array.from(indices).filter(i => i < end).map(i => sections[i]!.start);
+  const batches: PlaybackBatch[] = [];
+  for (let i = 0; i < times.length; i += 3) batches.push(playbackBatch(version, times.slice(i, i + 3)));
+  return batches;
+}
 
 /** Ordinary edits play the working timeline, including the lead-in and tail used by the player. */
 export function reviewPassage(edit: ThreadEdit, duration: number, range = edit.range, check?: TimeRange) {
@@ -26,8 +45,8 @@ export function reviewPlaybackQueue(version: string, sections: readonly TimeRang
       times.push(sections[i]!.start);
     }
     if (!times.length) return;
-    const key = JSON.stringify(["passage", version, times]);
-    targets.set(key, { key, version, times });
+    const target = playbackBatch(version, times);
+    targets.set(target.key, target);
   }
   return {
     addCut(key: string, target: CutToPrepare) {

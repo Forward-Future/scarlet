@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, timelineFromKeepRanges, type Change, type CutAssessment, type CutReview, type TimeRange } from "@scarlet/timeline";
+import { createProject, planPlaybackSegments, timelineFromKeepRanges, type Change, type CutAssessment, type CutReview, type TimeRange } from "@scarlet/timeline";
 import type { Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { player } from "../../lib/player";
@@ -199,7 +199,48 @@ it("keeps long Before listens on the timeline stream and clips a file to the act
   expect(window.mock.calls.map(([, version, range]) => [version, range])).toEqual([
     [edit.version, { start: 1126 / 30, end: 41 }],
   ]);
-  expect(vi.mocked(api.preparePlayback).mock.calls.map(([, version]) => version)).toEqual([original.version]);
+  expect(vi.mocked(api.preparePlayback).mock.calls.map(([, version, times]) => [version, times])).toEqual([
+    [original.version, [36, 56, 40]], [original.version, [44, 48, 52]],
+  ]);
+});
+
+it("warms the middle of a 78-second Before once on the actual player grid, even on a staged cut", async () => {
+  const before = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 3.7, end: 1673.56 }]), version: "earlier" };
+  const cut = { start: 518.518, end: 596.162 };
+  await act(() => root.render(<Review upcoming={[{ key: "seekable", cut, before }]} />));
+  const batches = vi.mocked(api.preparePlayback).mock.calls.map(([, , times]) => times);
+  const sections = planPlaybackSegments(project, before).filter(s => s.end > cut.start - 2 && s.start < cut.end + 2);
+  expect(batches.every(times => times.length <= 3)).toBe(true);
+  expect(batches.flat().sort((a, b) => a - b)).toEqual(sections.map(s => s.start));
+  expect(batches[0]).toContain(sections.find(s => s.end > cut.end)!.start);
+  expect(batches[1]).toContain(sections.find(s => s.end > 530.155)!.start);
+});
+
+it("keeps an open cut's work through cold Play, fills it beside other decisions and cancels stale batches", async () => {
+  const long = { key: "long", cut: { start: 3, end: 54 }, before: original, applied: true };
+  const opened = { key: long.key, removed: long.cut, version: original.version };
+  const next = { key: "next", version: "edited", times: [20] };
+  const later = { key: "later", version: "edited", times: [24] };
+  const waiting: (() => void)[] = [];
+  const calls = vi.mocked(api.preparePlayback).mockImplementation(() => new Promise<void>(done => { waiting.push(done); }));
+  await act(() => root.render(<Review upcoming={[long, next, later, { key: "last", version: "edited", times: [28] }]} opened={opened} />));
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => usePlayerStore.setState({ playing: true, playbackReady: false }));
+  expect(calls.mock.calls.every(call => !call[3].aborted)).toBe(true);
+  await act(async () => { for (const done of waiting.splice(0)) done(); });
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => usePlayerStore.setState({ playbackReady: true }));
+  expect(calls.mock.calls.slice(2).map(([, version, times]) => [version, times])).toEqual([
+    [original.version, [8, 12, 16]], ["edited", later.times],
+  ]);
+  await act(async () => usePlayerStore.setState({ playbackReady: false }));
+  expect(calls.mock.calls[2]![3].aborted).toBe(false);
+  await act(() => root.render(<Review upcoming={[later]} />));
+  expect(calls.mock.calls[2]![3].aborted).toBe(true);
+  expect(calls.mock.calls[3]![3].aborted).toBe(false);
+  await act(async () => { for (const done of waiting.splice(0)) done(); });
+  await act(async () => usePlayerStore.setState({ playbackReady: true }));
+  expect(calls).toHaveBeenCalledTimes(4);
 });
 
 it("retains the next review candidate while the currently open cut gets its own file, dropping a superseded response", async () => {

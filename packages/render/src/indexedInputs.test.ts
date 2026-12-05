@@ -135,14 +135,14 @@ it("shares nearby frame-aligned picture reads without changing decoded frames or
     let calls = 0;
     const separate = await pictures(false, 4);
     expect(await pictures(true, 1, async () => { calls++; return undefined; })).toEqual(separate);
-    expect(calls).toBe(3); // the shot with a picture effect needs the original
+    expect(calls).toBe(4); // saturation can also use a preview copy
     calls = 0;
     const mixed = await buildFilterGraph(project, cut, range, {
       mediaRoot: dir, pictureOnly: true, indexedInputs: true,
       pictureSource: async () => ++calls === 2 ? { file: "ready.mp4", start: 0 } : undefined,
     });
     try {
-      expect(calls).toBe(3);
+      expect(calls).toBe(4);
       expect(mixed.args.filter(arg => arg === "ready.mp4")).toHaveLength(1);
       expect(mixed.args.filter(arg => arg === file)).toHaveLength(2);
     } finally { await mixed.cleanup(); }

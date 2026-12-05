@@ -749,6 +749,13 @@ export const player = {
     playbackLog("transport joins", { el: logId(el), removed: joins?.removed.map(r => [r.start, r.end]), duration: joins?.duration });
     usePlayerStore.getState().setDuration(mediaDuration(el));
   },
+  /** Stop fetching at a review's last frame. Include the next frame so a stop on a
+   * section boundary can land, and release the limit when playback continues. */
+  reviewBufferEnd(el: HTMLVideoElement) {
+    const review = audition ?? passage;
+    if (!review || through || el !== video) return;
+    return this.mediaTime(review.end) + 1 / review.fps;
+  },
   /** Where the attached media should be for transport time `t`. */
   mediaTime(t: number) {
     return clock ? clock.toMedia(t) : t;

@@ -76,39 +76,44 @@ export async function adjacentPictureReads(
   return reads;
 }
 
-/**
- * True only when every output pixel of the clip's visible window is an opaque
- * pixel of this clip: no alpha source, fade, opacity, keyframe, visual effect,
- * crop, rotation or offset, and a picture that fills the canvas.
- */
+/** Rule out an inset, fade, or transparent overlay before opening a potentially large original
+ * just to check coverage. Its picture may already be entirely available from a preview copy. */
+function coverScale(clip: Clip, p: Placement, trackEffects?: readonly Effect[]) {
+  if (clip.kind !== "media" && clip.kind !== "color") return;
+  if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return;
+  if (trackEffects?.some(effect => effect.enabled !== false && effectKind(effect.type) !== "audio")) return;
+  if (clip.kind === "media") {
+    if (clip.keyframes?.length || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) return;
+    if (clip.effects.some(effect => effect.enabled && effectKind(effect.type) !== "audio")) return;
+    if (clip.videoFadeIn > p.local0 + 1e-9) return;
+    if (clip.videoFadeOut > 0 && p.local0 + p.vis > p.clipDur - clip.videoFadeOut - 1e-9) return;
+  }
+  const tf = TransformSchema.parse(clip.transform ?? {});
+  if (tf.scale < 1 || tf.rotation || tf.cropLeft || tf.cropRight || tf.cropTop || tf.cropBottom ||
+      tf.cornerRadius || tf.borderWidth || tf.shadow || tf.x || tf.y) return;
+  return tf.scale;
+}
+
+/** The opaque layer must also cover the full duration and fitted canvas. */
 function coversCanvas(
   clip: Clip,
   p: Placement,
-  media: Map<string, MediaAsset>,
+  asset: MediaAsset | undefined,
   W: number,
   H: number,
+  scale: number,
   picture?: ProbeResult,
-  trackEffects?: readonly Effect[],
   frameAspect?: FrameAspect,
   checkFrames = false,
 ): boolean {
-  if (clip.kind !== "media" && clip.kind !== "color") return false;
-  if (clip.opacity < 1 || clip.mask || (clip.blendMode && clip.blendMode !== "normal")) return false;
-  if (clip.kind === "media" && (clip.keyframes?.length || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length)) return false;
-  if (trackEffects?.some(effect => effect.enabled !== false && effectKind(effect.type) !== "audio")) return false;
-  const tf = TransformSchema.parse(clip.transform ?? {});
-  if (tf.rotation || tf.cropLeft || tf.cropRight || tf.cropTop || tf.cropBottom || tf.cornerRadius || tf.borderWidth || tf.shadow || tf.x || tf.y) return false;
   if (clip.kind === "color") {
     const color = parseColor(clip.color);
     if (!color || color.alpha < 1) return false;
-    const { w, h } = fittedLayerSize(W, H, W, H, tf.scale);
+    const { w, h } = fittedLayerSize(W, H, W, H, scale);
     return w >= W && h >= H;
   }
-  if (clip.effects.some(effect => effect.enabled && effectKind(effect.type) !== "audio")) return false;
-  if (clip.videoFadeIn > p.local0 + 1e-9) return false;
-  if (clip.videoFadeOut > 0 && p.local0 + p.vis > p.clipDur - clip.videoFadeOut - 1e-9) return false;
-  const asset = media.get(clip.mediaId);
-  if (!asset || (asset.kind !== "video" && asset.kind !== "image") || asset.hasAlpha !== false || !asset.width || !asset.height) return false;
+  if (clip.kind !== "media" || !asset || (asset.kind !== "video" && asset.kind !== "image") ||
+      asset.hasAlpha !== false || !asset.width || !asset.height) return false;
   // Overlay passes the lower layers through once a source runs out of pictures.
   if (asset.kind === "video") {
     const sourceStart = clip.sourceIn + p.local0 * clip.speed;
@@ -119,7 +124,7 @@ function coversCanvas(
   }
   // A still renders with square pixels (`setsar=1`), as image viewers show it.
   const sar = asset.kind === "image" ? 1 : sampleAspectRatio(picture);
-  const { w, h } = fittedLayerSize(asset.width * sar, asset.height, W, H, tf.scale, frameAspect);
+  const { w, h } = fittedLayerSize(asset.width * sar, asset.height, W, H, scale, frameAspect);
   return w >= W && h >= H;
 }
 
@@ -215,6 +220,8 @@ export async function collectCanvasCovers(
       if (clip.enabled === false || motionsOf(clip.id).length) continue;
       const p = clipPlacement(clip, range, 0.5 / fps);
       if (!p) continue;
+      const scale = coverScale(clip, p, track.effects);
+      if (scale === undefined) continue;
       const asset = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
       const picture = asset?.kind === "video" && asset.hasAlpha === false ? await verifiedProbe(asset) : undefined;
       // Only extend the usual duration check for a verified, unrotated, opaque stream on the canvas clock.
@@ -224,7 +231,7 @@ export async function collectCanvasCovers(
         picture.width === asset?.width && picture.height === asset?.height && !track.effects?.length &&
         p.vis >= 2 / fps && onCanvasClock(clip, asset, fps)
         ? { clip, placement: p } : undefined;
-      if (coversCanvas(clip, p, media, W, H, picture, track.effects, frameAspect, !!check)) {
+      if (coversCanvas(clip, p, asset, W, H, scale, picture, frameAspect, !!check)) {
         covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis, check });
       }
     }

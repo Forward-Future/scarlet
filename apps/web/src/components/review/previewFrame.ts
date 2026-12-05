@@ -5,12 +5,41 @@ import { useEffect, useState } from "react";
  * held every connection for 66 seconds on the way back to Projects. Own the request so leaving
  * the editor or replacing a frame gives its connection back immediately.
  */
-export async function fetchFrame(src: string, signal: AbortSignal) {
+async function readFrame(src: string, signal: AbortSignal) {
   const response = await fetch(src, { signal });
   if (!response.ok) throw new Error("Unavailable preview frame");
   const blob = await response.blob();
   signal.throwIfAborted();
   return blob;
+}
+
+// The monitor poster and its loading overlay can ask for the same composite at once.
+// Share only the in-flight bytes. Each reader still owns its URL and its cancellation.
+const pending = new Map<string, { controller: AbortController; result: Promise<Blob>; readers: number }>();
+
+export async function fetchFrame(src: string, signal: AbortSignal): Promise<Blob> {
+  signal.throwIfAborted();
+  let shared = pending.get(src);
+  if (!shared) {
+    const controller = new AbortController();
+    const result = readFrame(src, controller.signal).finally(() => {
+      if (!controller.signal.aborted) pending.delete(src);
+    });
+    shared = { controller, result, readers: 0 };
+    pending.set(src, shared);
+  }
+  shared.readers++;
+  return new Promise<Blob>((resolve, reject) => {
+    const abort = () => {
+      if (--shared.readers === 0 && pending.get(src) === shared) {
+        pending.delete(src);
+        shared.controller.abort();
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    void shared.result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 /** A cut frame for an image element. Other sources (including the demo's pictures) load normally. */

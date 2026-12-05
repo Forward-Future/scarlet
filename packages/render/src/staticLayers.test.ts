@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet/timeline";
+import { createProject, emptyTimeline, makeMediaClip, makeTrack, Transform } from "@scarlet/timeline";
 import * as captions from "./chromeCaptions.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph, type FilterGraph } from "./graph.js";
@@ -164,4 +164,18 @@ it("holds a frosted caption's single PNG for its entire window, including a late
   expect(rate).toBeGreaterThanOrEqual(0);
   before.splice(rate, 0, "-loop", "1", "-t", String(range.end - range.start));
   expect(await frames(graph.args)).toEqual(await frames(before));
+});
+
+it("blurs only the changing alpha of black shadows, keeping the exact pixels on every frame", async () => {
+  const { clip, render } = fixture();
+  clip.transform = Transform.parse({ scale: 0.56, shadow: true, borderWidth: 8, cornerRadius: 0.1 });
+  const graph = await render();
+  expect(graph.graph).toContain(":planes=8");
+  // With parallel slice rounding even two runs of the original differ by one level at some edges.
+  const args = ["-filter_complex_threads", "1", ...graph.args];
+  const fast = await frames(args);
+  await fs.writeFile(graph.scriptPath, graph.graph.replace(":planes=8", ""));
+  expect(await frames(args)).toEqual(fast);
+  clip.transform.shadow = { color: "#334455" };
+  expect((await render()).graph).not.toContain(":planes=8");
 });

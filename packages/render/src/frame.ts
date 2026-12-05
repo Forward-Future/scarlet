@@ -4,6 +4,7 @@
 import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { FFMPEG_BASE_ARGS, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, failureReason, ffSeconds, requireDrawtext, resolveFfmpeg, runCapture, withStreamInfoFallback } from "./exec.js";
+import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { isImagePath, withDecoderFallback } from "./probe.js";
 import { toneMapFilters, type HdrTransfer } from "./hdr.js";
@@ -128,11 +129,12 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     const end = t - from + FRAME_START_SLACK;
     const filter = lookback === undefined ? picture : `trim=end=${end + lookback * 0.4},select='lte(t,${end})',${picture},reverse`;
     const seek = still || (lookback === undefined && from === 0) ? [] : ["-ss", ffSeconds(from)];
-    const { stdout } = await runCapture(resolveFfmpeg(opts.ffmpegPath), [
-      ...inputArgs, ...seek, ...LOCAL_MEDIA_INPUT, "-i", file,
+    const source = await seekInput(file, from, opts);
+    const { stdout } = await withStreamInfoFallback(source, opts.signal, args => runCapture(resolveFfmpeg(opts.ffmpegPath), [
+      ...inputArgs, ...seek, ...args,
       "-map", "0:v:0", "-frames:v", "1", "-vf", filter,
       "-f", "image2", "-update", "1", "-c:v", "mjpeg", "-q:v", String(opts.quality ?? 4), "pipe:1",
-    ], { signal: opts.signal });
+    ], { signal: opts.signal }), error => opts.onFallback?.(indexFallback(error)));
     if (stdout.length < 4 || stdout[0] !== 0xff || stdout[1] !== 0xd8) {
       throw new Error(`no frame decoded at ${tSeconds}s from ${file}`);
     }
