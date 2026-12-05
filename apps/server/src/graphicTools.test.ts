@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, ScarletClient, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { createScarletMcpServer } from "@scarlet/mcp";
-import { findChrome, hasChrome } from "@scarlet/render";
+import { findChrome, hasChrome, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { accessToken } from "./auth.js";
 import { createApp, type ScarletApp } from "./app.js";
 
@@ -134,6 +134,67 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(checks[0].box).toBeTruthy();
   });
 
+  it("protects motion and checks the visible screenshot crop before adding a saved design", async () => {
+    const work = await mkdtemp(join(dir, "screen-"));
+    const file = join(work, "page.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360", "-frames:v", "1", file]);
+    const { styleGuide } = await api.createStyleGuide({ name: "page-capture", instructions: "Use the saved entrance." });
+    const html = `<!doctype html><body style="margin:0">
+      <div id="tile" data-source="{{source}}" data-highlight="{{highlight}}" style="width:240px;height:120px;overflow:hidden">
+        <img src="{{image}}" style="width:{{size}}px;max-width:none">
+      </div><script>window.scarletSeek = t => { tile.style.transform = "translateY(" + (10 * t) + "px)"; };</script>`;
+    await api.updateStyleGuide(styleGuide.id, { graphics: [{
+      id: "gfx_page", name: "Page", kind: "graphic", editableText: true, duration: 0.6, width: 320, height: 180, html,
+    }] });
+    const call = await session(agentCapabilities("claude"), undefined, work);
+    const request = { styleGuideId: styleGuide.id, graphicId: "gfx_page", fps: 2 };
+    const fields = { image: { path: file }, size: 2560, highlight: "", source: "" };
+    const replacements = [{ find: "10 * t", replace: "0" }];
+    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
+    const frozen = await call("graphic_render", { ...request, fields, replacements });
+    expect(frozen.isError).toBe(true);
+    expect(textOf(frozen)).toContain("motion");
+    const soft = await call("graphic_render", { ...request, fields });
+    expect(soft.isError, textOf(soft)).toBe(true);
+    expect(textOf(soft)).toContain("60×30 source pixels in view for 240×120 video pixels");
+    expect(textOf(soft)).toContain("web_capture");
+    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
+
+    const good = await call("graphic_render", { ...request, fields: { ...fields, size: 640 } });
+    expect(good.isError, textOf(good)).toBeFalsy();
+    const result = JSON.parse(textOf(good));
+    expect(result).toMatchObject({ fps: 10, problems: [expect.stringContaining("10 fps"), expect.stringContaining("source label and highlights")] });
+    expect(result.checks.at(-1).box.top).toBeGreaterThan(result.checks[0].box.top);
+    const revision = await call("graphic_render", { basedOn: result.mediaId, replacements });
+    expect(revision.isError).toBe(true);
+    expect(textOf(revision)).toContain("motion");
+    const rewrite = await call("graphic_render", { basedOn: result.mediaId, html: "<p>Still</p>" });
+    expect(rewrite.isError).toBe(true);
+    expect(textOf(rewrite)).toContain("saved design");
+  });
+
+  it("checks a linked picture after a swap at the final video size, ignoring a decorative image", async () => {
+    const folder = await mkdtemp(join(workspace.ctx.paths.project(projectId), "source-"));
+    const file = join(folder, "page capture.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=80x60", "-frames:v", "1", file]);
+    const logo = join(folder, "logo.png");
+    await copyFile(file, logo);
+    const { styleGuide } = await api.createStyleGuide({ name: "swap-captures", instructions: "Swap images." });
+    const html = `<!doctype html><body style="margin:0;background:black">
+      <img style="position:absolute;width:140px" src="{{logo}}">
+      <img id="second" src="{{image2}}" style="position:absolute;width:120px;height:80px;object-fit:cover">
+      <script>window.scarletSeek = t => { second.style.visibility = t === .2 ? "visible" : "hidden" };</script>`;
+    await api.updateStyleGuide(styleGuide.id, { graphics: [{
+      id: "gfx_swap", name: "After a swap", kind: "graphic", duration: .6, width: 160, height: 90, html,
+    }] });
+    const call = await session(agentCapabilities("claude"));
+    const result = await call("graphic_render", {
+      styleGuideId: styleGuide.id, graphicId: "gfx_swap", fields: { image2: file, logo }, checkTimes: [0],
+    });
+    expect(result.isError, textOf(result)).toBe(true);
+    expect(textOf(result)).toContain("80×53 source pixels in view for 240×160 video pixels");
+  });
+
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
     const STEPPED_CLIP = "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);";
     const ARTICLE_TEMPLATE = `<!doctype html><html><head><title>Article</title><style>
@@ -184,6 +245,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const firstOut = JSON.parse(textOf(first));
     expect(firstOut).toMatchObject({ mediaId: expect.stringMatching(/^med_/), duration: expect.closeTo(0.6, 1) });
     expect(firstOut.reused).toBeUndefined();
+    expect(firstOut.problems).toContainEqual(expect.stringContaining("Every rendered frame was identical"));
     const savedHtml = await readFile(firstOut.source, "utf8");
     expect(savedHtml).toContain(STEPPED_CLIP);
     expect(savedHtml).toContain("CIRG.ORG");
@@ -203,6 +265,7 @@ describe.skipIf(!hasChrome())("graphics", () => {
     const secondOut = JSON.parse(textOf(second));
     expect(secondOut.mediaId).toBe(firstOut.mediaId);
     expect(secondOut.reused).toBe(true);
+    expect(secondOut.problems).toEqual(firstOut.problems);
     expect(secondOut.renderSeconds).toBe(0);
 
     // Revising via basedOn + fields updates the page without resending html.

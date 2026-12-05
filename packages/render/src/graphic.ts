@@ -403,8 +403,55 @@ async function captureFrame(browser: Browser, page: CdpPage): Promise<Buffer> {
   return Buffer.from(data, "base64");
 }
 
-async function frameAt(browser: Browser, page: CdpPage, ms: number): Promise<Buffer> {
-  await evaluate(browser, page, `window.__scarletFrame(${fnum(ms, 3)})`);
+/** A visible piece of a raster image, in original pixels and page pixels, before output scaling. */
+export interface GraphicImageSample {
+  path: string;
+  sourceWidth: number;
+  sourceHeight: number;
+  width: number;
+  height: number;
+}
+
+// Read the image after the page has positioned it. In particular, an overflow-hidden tile can
+// show a tiny part of a much larger screenshot. The image's scale survives that clipping.
+const IMAGE_SAMPLES = String.raw`(() => {
+  const samples = [];
+  for (const img of document.images) {
+    const url = img.currentSrc || img.src;
+    if (!url || url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(url)) continue;
+    const style = getComputedStyle(img);
+    if (style.visibility !== "visible" || style.imageRendering === "pixelated" || !img.naturalWidth || !img.naturalHeight) continue;
+    const box = img.getBoundingClientRect();
+    let left = Math.max(0, box.left), top = Math.max(0, box.top);
+    let right = Math.min(innerWidth, box.right), bottom = Math.min(innerHeight, box.bottom);
+    for (let p = img.parentElement; p; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (s.opacity === "0") { right = left; break; }
+      if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+      const clip = p.getBoundingClientRect();
+      if (s.overflowX !== "visible") { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
+      if (s.overflowY !== "visible") { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
+    }
+    if (style.opacity === "0" || right <= left || bottom <= top) continue;
+    let x = box.width / img.naturalWidth, y = box.height / img.naturalHeight;
+    if (style.objectFit === "contain") x = y = Math.min(x, y);
+    if (style.objectFit === "cover") x = y = Math.max(x, y);
+    if (style.objectFit === "none") x = y = 1;
+    if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
+    const width = Math.min(right - left, img.naturalWidth * x);
+    const height = Math.min(bottom - top, img.naturalHeight * y);
+    samples.push({ path: new URL(url).pathname, width, height, sourceWidth: width / x, sourceHeight: height / y });
+  }
+  return samples;
+})()`;
+
+type CheckImages = (samples: GraphicImageSample[]) => void;
+
+async function frameAt(browser: Browser, page: CdpPage, ms: number, check?: CheckImages): Promise<Buffer> {
+  const seek = `window.__scarletFrame(${fnum(ms, 3)})`;
+  // Inspect in the same trip as the seek so even short swaps between preview times are covered.
+  if (check) check(await evaluate<GraphicImageSample[]>(browser, page, `${seek}.then(() => ${IMAGE_SAMPLES})`));
+  else await evaluate(browser, page, seek);
   return captureFrame(browser, page);
 }
 
@@ -434,6 +481,8 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
    * Default 1.
    */
   scale?: number;
+  /** Inspect placed pictures on the actual render, without seeking a worker out of order. */
+  checkImages?: CheckImages;
   onProgress?: (fraction: number) => void;
 }
 
@@ -446,6 +495,8 @@ export interface GraphicRenderResult {
   installedFonts: string[];
   /** Script errors and files the page couldn't load, as Chrome reported them. */
   problems: string[];
+  /** The drawn frames were byte-identical before encoding, even with a running page clock. */
+  identicalFrames?: boolean;
   /** Frames Chrome drew. A page that doesn't change is drawn at its first and last frame, and the first is held. */
   drawn: number;
   /** Milliseconds spent. */
@@ -626,7 +677,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     const maybeStill = (total > 2 || (opts.autoFormat && total >= 1)) &&
       await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(() => false);
     if (maybeStill) {
-      const first = await frameAt(firstBrowser, slots[0]!.page, 0);
+      const first = await frameAt(firstBrowser, slots[0]!.page, 0, opts.checkImages);
       drawn = 1;
       page0Dirty = true;
       if (total === 1) {
@@ -665,6 +716,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       let rootOpaque = await evaluate<boolean>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(0); return ${OPAQUE_ROOT}; })()`).catch(() => false);
       page0Dirty = true;
       if (rootOpaque && !prefetched.has(0)) {
+        if (opts.checkImages) opts.checkImages(await evaluate<GraphicImageSample[]>(firstBrowser, slots[0]!.page, IMAGE_SAMPLES));
         prefetched.set(0, await captureFrame(firstBrowser, slots[0]!.page));
         drawn++;
       }
@@ -722,6 +774,8 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     // joined in order. Chrome draws a frame from the state its tab was left in, so tabs taking turns frame by frame
     // drew neighbouring frames from different histories (2026-12-01), and sharing one browser across multiple tabs
     // dropped scrolling compositor layers under load (2026-12-02).
+    let reference: Buffer | undefined;
+    let identicalFrames = total > 1;
     if (held) {
       const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
       await pipe.run(() => pipe.writeSequential(held));
@@ -744,7 +798,12 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
             const cached = prefetched.get(i);
             if (cached) prefetched.delete(i);
             else drawn++;
-            pipe.enqueue(i - run.start, cached ?? await frameAt(slot.browser, slot.page, (i / opts.fps) * 1000));
+            const png = cached ?? await frameAt(slot.browser, slot.page, (i / opts.fps) * 1000, opts.checkImages);
+            if (identicalFrames) {
+              reference ??= png;
+              if (!reference.equals(png)) { identicalFrames = false; reference = undefined; }
+            }
+            pipe.enqueue(i - run.start, png);
           }
         });
       };
@@ -763,7 +822,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       `${held ? "one still picture held" : `${drawn} drawn on ${slots.length} page${slots.length === 1 ? "" : "s"}`}` +
       `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
     return {
-      output: targetOutput, format, frames: total, missingFonts, installedFonts,
+      output: targetOutput, format, frames: total, missingFonts, installedFonts, identicalFrames,
       problems,
       drawn, elapsedMs: Math.round(performance.now() - started),
     };

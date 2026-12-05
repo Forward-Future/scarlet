@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame } from "@scarlet/render";
+import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame, type GraphicImageSample } from "@scarlet/render";
 import {
   extractGraphicSlots,
   instantiateGraphicTemplate,
@@ -219,8 +219,7 @@ function linkedFiles(link: string): string[] {
  * font, another graphic's picture) into its folder, and link them there. A graphic keeps working when the attachment
  * or the project it came from is gone.
  */
-export async function adoptLinkedFiles(html: string, folder: string, roots: string[]): Promise<string> {
-  const copies = new Map<string, string>();
+export async function adoptLinkedFiles(html: string, folder: string, roots: string[], copies = new Map<string, string>()): Promise<string> {
   for (const match of html.matchAll(LINKS)) {
     const link = (match[2] ?? match[3] ?? match[4] ?? "").trim();
     if (!link || copies.has(link)) continue;
@@ -377,10 +376,11 @@ function resolveStyleGuideHtmlGraphic(
 async function computeGraphicRenderHash(
   folder: string,
   html: string,
-  params: { width: number; height: number; scale: number; fps: number; duration: number },
+  params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  hash.update("scarlet-graphic-v1\0");
+  // Earlier renders predate the source-resolution check.
+  hash.update("scarlet-graphic-v2\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -393,6 +393,38 @@ async function computeGraphicRenderHash(
   }
   return hash.digest("hex");
 }
+
+/** Keep the source pictures separate from logos, icons and textures in the same design. */
+function captureFields(fields: NonNullable<GraphicRenderRequest["fields"]>, applied: string[], notices: string[]) {
+  const slots = new Set(applied);
+  const pictures: string[] = [];
+  for (const key of slots) {
+    const suffix = /^(?:image|picture|screenshot|capture)(\d*)$/i.exec(key)?.[1];
+    const value = fields[key];
+    if (suffix === undefined || typeof value !== "string" || !value) continue;
+    pictures.push(value);
+    // The credit may already be in the picture. Report disabled treatments without inventing attribution.
+    const source = "source" + suffix, highlight = "highlight" + suffix;
+    if (slots.has(source) && slots.has(highlight) && !String(fields[source]).trim() && !String(fields[highlight]).trim()) {
+      notices.push(`The ${key} field has both its source label and highlights turned off. Check attribution and any passage being read against the saved design.`);
+    }
+  }
+  return pictures;
+}
+
+/** Check the capture at its placed size. A high-DPI render can draw the design larger still, but a
+ * crop must supply at least one pixel per layout pixel (or output pixel for a smaller project). */
+function checkSourcePictures(paths: string[], outputScale: number, samples: GraphicImageSample[]) {
+  const minimum = Math.min(1, outputScale);
+  const short = samples.filter(s => paths.some(path => s.path.endsWith("/" + path)) &&
+    (Math.round(s.width * minimum) > Math.round(s.sourceWidth) || Math.round(s.height * minimum) > Math.round(s.sourceHeight)));
+  if (!short.length) return;
+  const sizes = short.slice(0, 6).map(s =>
+    `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`);
+  throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
+}
+
+const NO_MOTION = "Every rendered frame was identical. Check the saved design's entrance, timed highlights and image swaps if this should move.";
 
 /** Measure coverage and optional preview check pictures over the edit for a rendered graphic artifact. */
 async function collectGraphicChecks(
@@ -465,7 +497,15 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
   const based = o.basedOn ? graphicMedia(ctx, project.id, o.basedOn) : undefined;
   const fromStyle = hasStyleRef ? resolveStyleGuideHtmlGraphic(ctx, o.styleGuideId!, o.graphicId!) : undefined;
 
-  const fps = o.fps ?? project.settings.fps;
+  const previous = based?.media.graphic;
+  const design = fromStyle ? { styleGuideId: fromStyle.guide.id, graphicId: fromStyle.graphic.id }
+    : previous?.styleGuideId && previous.graphicId ? { styleGuideId: previous.styleGuideId, graphicId: previous.graphicId } : undefined;
+  if (design && input.html !== undefined) {
+    throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
+  }
+  const fps = design ? project.settings.fps : o.fps ?? project.settings.fps;
+  const notices = design && o.fps !== undefined && o.fps !== fps
+    ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`] : [];
   // A revision or style template is laid out at its own page size unless asked otherwise: the page was written for it.
   const basedPage = based && (based.media.graphic?.page ?? (based.media.width && based.media.height ? { width: based.media.width, height: based.media.height } : undefined));
   const templatePage = fromStyle?.graphic.width && fromStyle?.graphic.height
@@ -475,39 +515,22 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
   const height = o.height ?? templatePage?.height ?? basedPage?.height ?? project.settings.height;
   // The page is drawn at the video's resolution, however many pixels it is laid out in: a page laid out at 1920×1080
   // in a 4K project is drawn at 3840×2160, as a browser draws it on a sharper screen, rather than enlarged after.
-  const scale = Math.max(1, Math.min(project.settings.width / width, project.settings.height / height));
+  const outputScale = Math.min(project.settings.width / width, project.settings.height / height);
+  const scale = Math.max(1, outputScale);
   const duration = o.duration ?? fromStyle?.graphic.duration ?? based?.media.duration ?? based?.media.graphic?.duration;
   if (!duration) throw badRequest("missing_duration", "Say how many seconds the graphic lasts.");
 
   let resolvedHtml: string;
-  if (fromStyle) {
-    const instantiated = instantiateGraphicTemplate(fromStyle.graphic.html!, {
-      fields: o.fields,
-      replacements: o.replacements,
-      duration,
-      title: o.name,
-    });
-    if (instantiated.unknownFields.length) {
-      const valid = instantiated.slots.map(s => s.name).join(", ");
-      throw badRequest(
-        "unknown_graphic_fields",
-        `Unknown field(s) ${instantiated.unknownFields.map(quote).join(", ")} for "${fromStyle.graphic.name}". ${valid ? `Available slots: ${valid}.` : "This template has no named slots; use replacements instead."}`,
-      );
-    }
-    if (instantiated.unmatchedReplacements.length) {
-      throw badRequest(
-        "unmatched_replacements",
-        `Replacement text not found in "${fromStyle.graphic.name}": ${instantiated.unmatchedReplacements.map(quote).join(", ")}.`,
-      );
-    }
-    resolvedHtml = instantiated.html;
-  } else if (input.html !== undefined) {
+  let captures: string[] = [];
+  if (input.html !== undefined) {
     resolvedHtml = input.html;
-  } else if (based && (o.fields || o.replacements)) {
-    const baseHtml = await readFile(based.page, "utf8").catch(() => { throw notFound("graphic page"); });
-    const instantiated = instantiateGraphicTemplate(baseHtml, {
+  } else if (fromStyle || (based && (o.fields || o.replacements))) {
+    const template = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
+    const name = fromStyle ? fromStyle.graphic.name : based!.media.name;
+    const instantiated = instantiateGraphicTemplate(template, {
       fields: o.fields,
       replacements: o.replacements,
+      textOnlyReplacements: !!design,
       duration,
       title: o.name,
     });
@@ -515,15 +538,17 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const valid = instantiated.slots.map(s => s.name).join(", ");
       throw badRequest(
         "unknown_graphic_fields",
-        `Unknown field(s) ${instantiated.unknownFields.map(quote).join(", ")} for "${based.media.name}". ${valid ? `Available slots: ${valid}.` : "This graphic has no named slots; use replacements or html instead."}`,
+        `Unknown field(s) ${instantiated.unknownFields.map(quote).join(", ")} for "${name}". ${valid ? `Available slots: ${valid}.` : "This template has no named slots; use replacements instead."}`,
       );
     }
     if (instantiated.unmatchedReplacements.length) {
       throw badRequest(
         "unmatched_replacements",
-        `Replacement text not found in "${based.media.name}": ${instantiated.unmatchedReplacements.map(quote).join(", ")}.`,
+        `Replacement text not found in "${name}": ${instantiated.unmatchedReplacements.map(quote).join(", ")}.` +
+        (design ? " A saved design's layout and motion are protected. Remove those replacements and fill its fields or replace visible text only." : ""),
       );
     }
+    if (design && o.fields) captures = captureFields(o.fields, instantiated.appliedFields, notices);
     resolvedHtml = instantiated.html;
   } else {
     throw badRequest("missing_page", "Send the graphic's page as html, or pass styleGuideId and graphicId to instantiate a saved style graphic.");
@@ -543,8 +568,15 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
     try {
       if (based) await copyFiles(dirname(based.page), folder);
       await writeAssets(folder, input.assets);
-      const html = await adoptLinkedFiles(resolvedHtml, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary]);
-      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration }) : undefined;
+      const copies = new Map<string, string>();
+      const html = await adoptLinkedFiles(resolvedHtml, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary], copies);
+      const sources = new Set(previous?.sourcePictures);
+      for (const value of captures) {
+        const path = copies.get(value) ?? value;
+        if (copies.has(value) || input.assets.has(path)) sources.add(path);
+      }
+      const sourcePictures = [...sources].sort();
+      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, outputScale, sourcePictures }) : undefined;
 
       // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
       if (renderHash) {
@@ -563,7 +595,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
-              problems: [],
+              problems: existing.graphic.identicalFrames ? [...notices, NO_MOTION] : notices,
               checks,
               ...(checkAt !== undefined && { checkAt }),
               width, height, fps, duration,
@@ -579,11 +611,16 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const page = join(folder, "index.html");
       await writeFile(page, html);
 
-      const drawn = await renderGraphic({ htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal });
+      const drawn = await renderGraphic({
+        htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
+        ...(sourcePictures.length && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(sourcePictures, outputScale, samples) }),
+      });
+      const identicalFrames = design && drawn.identicalFrames && drawn.format !== "png";
+      if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
       const { checkTimes, coverage, checkAt, checks } = await collectGraphicChecks(ctx, project, artifact, o, { width, height, fps, duration }, input.taskId, signal);
-      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: drawn.problems, checks, ...(checkAt !== undefined && { checkAt }),
+      const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...drawn.problems], checks, ...(checkAt !== undefined && { checkAt }),
         width, height, fps, duration, renderMs: drawn.elapsedMs };
       const drawnLine = `task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} ${duration}s ${width}x${height}${scale !== 1 ? ` drawn-at=${Math.round(width * scale)}x${Math.round(height * scale)}` : ""}@${fps} format=${format} drawn in ${humanDuration(drawn.elapsedMs)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}${drawn.problems.length ? ` problems=${drawn.problems.length}` : ""}`;
       if (drawn.missingFonts.length) {
@@ -653,7 +690,9 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const graphic = {
         source,
         ...(renderHash && { renderHash }),
-        ...(fromStyle && { styleGuideId: fromStyle.guide.id, graphicId: fromStyle.graphic.id }),
+        ...design,
+        ...(sourcePictures.length && { sourcePictures }),
+        ...(identicalFrames && { identicalFrames: true }),
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),

@@ -209,6 +209,22 @@ describe("graphicTemplate", () => {
     expect(filled.html).toContain('const x="{{Ignored}}";');
   });
 
+  it("only replaces copy in saved designs, even when the same text occurs in the animation and markup", () => {
+    const page = '<style>.Blue { color: blue }</style><p class="Blue">Blue</p><p>Blue</p><script>move(Blue)</script>';
+    const result = instantiateGraphicTemplate(page, {
+      textOnlyReplacements: true,
+      replacements: [
+        { find: "move(Blue)", replace: "stop()" }, { find: "color: blue", replace: "display:none" },
+        { find: 'class="Blue"', replace: 'hidden' }, { find: "Blue</p>", replace: "Red" },
+        { find: "Blue", replace: "<b>Red</b>", all: false },
+      ],
+    });
+    expect(result.unmatchedReplacements).toEqual(["move(Blue)", "color: blue", 'class="Blue"', "Blue</p>"]);
+    expect(result.html).toBe(page.replace(">Blue<", ">&lt;b&gt;Red&lt;/b&gt;<"));
+    // A custom page can still be revised, including its script.
+    expect(instantiateGraphicTemplate(page, { replacements: [{ find: "move(Blue)", replace: "stop()" }] }).html).toContain("<script>stop()</script>");
+  });
+
   it("flags unknown non-empty fields and unmatched replacements while ignoring empty absent optional fields", () => {
     const res = instantiateGraphicTemplate(DECLARATIVE_TWEET, {
       fields: {

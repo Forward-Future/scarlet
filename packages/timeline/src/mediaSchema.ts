@@ -177,6 +177,10 @@ export const MediaAsset = z.object({
     /** Saved style guide and graphic entry id when instantiated from a style-guide HTML template. */
     styleGuideId: Id.optional(),
     graphicId: Id.optional(),
+    /** Local capture paths to recheck when the page is revised, after placeholders have been filled. */
+    sourcePictures: z.array(z.string()).optional(),
+    /** A scripted graphic drew the same pixels on every frame. */
+    identicalFrames: z.boolean().optional(),
     /** Content hash of resolved page + assets + dimensions + fps + duration, for instant deduplication. */
     renderHash: z.string().optional(),
     /** Earlier builds filled graphics from saved templates. Kept so those projects still open. */
