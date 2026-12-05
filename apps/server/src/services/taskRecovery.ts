@@ -1,5 +1,5 @@
 import os from "node:os";
-import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type RunChoice, type Task } from "@scarlet/shared";
+import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type FailureReason, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, notFound } from "../errors.js";
@@ -28,10 +28,25 @@ const readyResumeFailures = new WeakMap<Ctx, Map<string, number>>();
 /** How long a run whose connection to its model dropped waits before each try of its own. After the last, the editor has Retry. */
 const CONNECTION_RETRY_MS = [10_000, 60_000, 180_000];
 /**
- * agy (Gemini) says its model couldn't be reached as a last line of the model's own words, and ends the turn as if the
- * work were done (2026-12-03: three edits read as finished with nothing saved).
+ * The failures a run is tried again for: its model couldn't be reached, or answered that it was too busy. A request
+ * the provider refused as sent (`request_rejected`) would be refused again, and a limit or a sign-in waits on the editor.
  */
-const AGY_DROPPED = /(?:^|\n)\s*⚠\uFE0F?\s*((?:There was a network issue connecting to the server|Our servers are experiencing high traffic|The model API is currently overloaded|Agent execution terminated due to error)[^\n]*)\s*$/;
+const DROPPED_REASONS: ReadonlySet<FailureReason> = new Set(["network", "provider_error"]);
+/** agy's (Gemini's) own words when its model couldn't be reached. */
+const AGY_DROP = /(?:There was a network issue connecting to the server|Our servers are experiencing high traffic|The model API is currently overloaded|Agent execution terminated due to error)[^\n]*/;
+/**
+ * agy says them as a last line of the model's own words and ends the turn as if the work were done (2026-12-03: three
+ * edits read as finished with nothing saved). A host that reads them there reports the run failed with them instead.
+ */
+const AGY_DROPPED = new RegExp(String.raw`(?:^|\n)\s*⚠\uFE0F?\s*(${AGY_DROP.source})\s*$`);
+const AGY_FAILED = new RegExp(String.raw`^\s*(?:⚠\uFE0F?\s*)?${AGY_DROP.source}\s*$`);
+
+/** What agy said when a Gemini run ended because its model couldn't be reached, however the host reported the run. */
+function agyDropped(task: Task, body: CompleteTaskRequest): string | undefined {
+  if (task.agent !== "gemini") return;
+  if (body.state === "done") return AGY_DROPPED.exec(body.summary ?? "")?.[1];
+  if (body.state === "failed" && AGY_FAILED.test(body.error ?? "")) return body.error!.trim();
+}
 
 function completedTranscriptAfter(ctx: Ctx, projectId: string, mediaId: string, since: string) {
   return ctx.repos.transcripts.select(
@@ -100,13 +115,13 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
-  const notice = body.state === "done" && task.agent === "gemini" ? AGY_DROPPED.exec(body.summary ?? "")?.[1] : undefined;
-  if (notice) body = { ...body, state: "failed", error: notice, summary: undefined };
+  const notice = agyDropped(task, body);
+  if (notice && body.state === "done") body = { ...body, state: "failed", error: notice, summary: undefined };
   const dropped = body.state === "failed" && !body.interrupted
-    && (!!notice || ["network", "provider_error"].includes(taskFailureReason({ kind: task.kind, error: body.error })));
+    && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error })));
   if (!dropped || !editsDialogue(task.kind) || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
-  const attempts = runAttempts(task.projectId, runRoot(task));
-  const drops = ctx.repos.tasks.count(`${attempts.where} AND json_extract(json, '$.connectionLost') = 1`, attempts.params);
+  // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
+  const drops = task.reconnects ?? 0;
   const wait = CONNECTION_RETRY_MS[drops];
   if (wait !== undefined) {
     try {
@@ -116,7 +131,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task
         if (settled.state !== "failed") return settled;
         dropWaitingLooks(ctx, settled);
         const next = resumeTask(ctx, saveTask(ctx, { ...settled, connectionLost: true, error: body.error }), {});
-        saveTask(ctx, { ...next, retryAfter: new Date(Date.now() + wait).toISOString() });
+        saveTask(ctx, { ...next, retryAfter: new Date(Date.now() + wait).toISOString(), reconnects: drops + 1 });
         ctx.log(`[task] ${task.id} lost its connection; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
         return ctx.repos.tasks.get(task.id)!;
@@ -432,9 +447,12 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   // Scarlet's own resume after a quit or a pause keeps them, and an engine that starts finishes a check left waiting in
   // line that way (`settleClosingChecks`).
   const audit = task.repeatAudit && (byEditor ? { ...task.repeatAudit, returns: 0, totalReturns: undefined, queuedAt: undefined, failed: undefined } : task.repeatAudit);
+  // Scarlet's own resume keeps count of the tries made by itself after a dropped connection, so a quit between them
+  // doesn't start them over. The editor's own Retry or Resume does.
+  const reconnects = byEditor ? undefined : task.reconnects;
   // A request the editor started ahead of their calls was at work: it isn't put behind those calls again.
-  if (task.startsBeforeCalls || audit || task.reply) {
-    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply });
+  if (task.startsBeforeCalls || audit || task.reply || reconnects) {
+    retry = saveTask(ctx, { ...retry, startsBeforeCalls: task.startsBeforeCalls, repeatAudit: audit, reply: task.reply, reconnects });
   }
   const proposal = task.kind === "revise" && task.context.changeId && ctx.repos.changes.get(task.context.changeId);
   // The revision begins again on the proposal it names while that one stands. A pass a later revision has replaced stays

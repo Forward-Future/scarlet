@@ -267,8 +267,16 @@ export const Task = z.object({
   lostWorker: z.boolean().optional(),
   /** The model's connection dropped and ended this attempt. Scarlet tries the run again by itself a few times, then the editor has Retry. */
   connectionLost: z.boolean().optional(),
-  /** This attempt picks up a run whose connection dropped (`connectionLost`). No host claims it before this time. */
+  /**
+   * This attempt picks up a run whose connection dropped (`connectionLost`). No host claims it before this time, and
+   * the claim clears it: once under way the attempt isn't reconnecting, whatever it waits for later.
+   */
   retryAfter: z.string().datetime().optional(),
+  /**
+   * How many times in a row Scarlet has tried the run again by itself after its connection dropped, this attempt
+   * included. Scarlet's own resumes carry the count on; the editor's Retry or Resume starts it afresh.
+   */
+  reconnects: z.number().int().positive().optional(),
   /**
    * A finished run waited for these recordings' transcripts or dialogue analysis and ended before they were ready,
    * so it saved only what it could do without them. Scarlet measures this from the run's waits; it can be resumed.

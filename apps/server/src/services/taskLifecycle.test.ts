@@ -615,9 +615,11 @@ it("does not give a waiting host another edit on a sign-in that failed during th
   expect(get(next.id).state).toBe("queued");
 });
 
+/** The host's report that a run ended. */
+const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });
+
 it("tries a request again by itself when its connection drops, then leaves it to the editor's Retry", async () => {
   const notice = "There was a network issue connecting to the server, please try again.";
-  const end = (task: Task, body: object) => api<{ task: Task }>("POST", `/tasks/${task.id}/complete`, { ifStartedAt: task.startedAt, ...body });
   let task = await request("Show the price dropping", "gemini");
   for (let drop = 0; drop < 3; drop++) {
     saveTask(app.ctx, { ...get(task.id), session: { agent: "gemini", id: "session-1" } });
@@ -633,19 +635,72 @@ it("tries a request again by itself when its connection drops, then leaves it to
     expect(await claim(next.id)).toBeNull();
     saveTask(app.ctx, { ...next, retryAfter: new Date(Date.now() - 1000).toISOString() });
     task = (await claim(next.id))!;
+    // Under way again, it no longer waits to reconnect.
+    expect(task.retryAfter).toBeUndefined();
     expect((await prompt(task.id)).instruction).toMatch(/^Your connection dropped/);
   }
   // Still no connection: it has failed, and the editor can retry it.
-  const failed = (await end(task, { state: "failed", error: "Couldn’t reach Gemini: check your internet connection, then try again." })).body.task;
+  const lost = "Couldn’t reach Gemini: check your internet connection, then try again.";
+  const failed = (await end(task, { state: "failed", error: lost })).body.task;
   expect(failed).toMatchObject({ state: "failed", connectionLost: true });
   expect(failed.retryTaskId).toBeUndefined();
   const retried = (await api<{ task: Task }>("POST", `/tasks/${failed.id}/retry`, {})).body.task;
   expect(retried.retryAfter).toBeUndefined();
-  await end((await claim(retried.id))!, { state: "done", summary: "Added the chart." });
+  // The editor's Retry starts the tries afresh: a drop after it is tried again by itself, after the first wait.
+  const droppedAgain = (await end((await claim(retried.id))!, { state: "failed", error: lost })).body.task;
+  expect(droppedAgain).toMatchObject({ state: "failed", connectionLost: true });
+  const again = get(droppedAgain.retryTaskId!);
+  expect(Date.parse(again.retryAfter!) - Date.now()).toBeLessThanOrEqual(10_000);
+  saveTask(app.ctx, { ...again, retryAfter: new Date(Date.now() - 1000).toISOString() });
+  await end((await claim(again.id))!, { state: "done", summary: "Added the chart." });
 
   // Words about a network issue are only words, and a failure that trying again wouldn't fix isn't tried again.
   const done = await request("Trim the outro", "gemini");
   expect((await end(done, { state: "done", summary: "Cut the part about a network issue." })).body.task.state).toBe("done");
   const signedOut = await request("Trim the intro", "gemini");
   expect((await end(signedOut, { state: "failed", error: "Not signed in to Gemini." })).body.task.retryTaskId).toBeUndefined();
+});
+
+it("doesn't try again by itself a request its model's provider refused as sent, which it would refuse the same way again", async () => {
+  for (const error of [
+    "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 215204 tokens > 200000 maximum\"},\"request_id\":\"req_011CVx3Lw4\"}",
+    "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.41.content.1.image.source.base64: image exceeds 5 MB maximum: 7340032 bytes > 5242880 bytes\"}}",
+    "API Error: 413 {\"type\":\"error\",\"error\":{\"type\":\"request_too_large\",\"message\":\"Request exceeds the maximum size\"}}",
+  ]) {
+    const ended = (await end(await request(), { state: "failed", error })).body.task;
+    expect(ended).toMatchObject({ state: "failed", error });
+    expect(ended.retryTaskId).toBeUndefined();
+    expect(ended.connectionLost).toBeUndefined();
+  }
+  // A provider too busy to answer is tried again.
+  const overloaded = "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}";
+  const busy = (await end(await request(), { state: "failed", error: overloaded })).body.task;
+  expect(busy).toMatchObject({ state: "failed", connectionLost: true });
+  expect(get(busy.retryTaskId!).retryAfter).toBeDefined();
+});
+
+it("tries a Gemini request again by itself when agy says its model couldn't be reached and the host reports the run failed", async () => {
+  for (const error of ["Our servers are experiencing high traffic right now, please try again in a minute.", "Agent execution terminated due to error."]) {
+    const ended = (await end(await request("Show the price dropping", "gemini"), { state: "failed", error })).body.task;
+    expect(ended).toMatchObject({ state: "failed", connectionLost: true, error });
+    expect(get(ended.retryTaskId!).retryAfter).toBeDefined();
+    await api("POST", `/tasks/${ended.retryTaskId}/cancel`);
+  }
+  // Another agent saying the same is only words.
+  const claude = (await end(await request(), { state: "failed", error: "Agent execution terminated due to error." })).body.task;
+  expect(claude.retryTaskId).toBeUndefined();
+});
+
+it("no longer says a run is reconnecting once it is back, so its question's answer puts it in line as any answer does", async () => {
+  const first = await request("Show the price dropping", "gemini");
+  saveTask(app.ctx, { ...get(first.id), session: { agent: "gemini", id: "session-1" } });
+  const dropped = (await end(first, { state: "failed", error: "There was a network issue connecting to the server, please try again." })).body.task;
+  saveTask(app.ctx, { ...get(dropped.retryTaskId!), retryAfter: new Date(Date.now() - 1000).toISOString() });
+  const task = (await claim(dropped.retryTaskId!))!;
+  await api("POST", `/tasks/${task.id}/question`, { startedAt: task.startedAt, text: "Which price?" });
+  expect((await api("POST", `/tasks/${task.id}/answer`, { text: "The second." })).status).toBe(200);
+  const answered = get(task.id);
+  expect(answered.state).toBe("queued");
+  expect(answered.retryAfter).toBeUndefined();
+  expect((await prompt((await claim(task.id))!.id)).instruction).toMatch(/^The editor answered: "The second\."/);
 });
