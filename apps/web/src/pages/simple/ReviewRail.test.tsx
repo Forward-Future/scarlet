@@ -59,6 +59,7 @@ it("lists every safe edit as a row of its own, each at its own time, and the hea
   expect(rows.map(r => [r.querySelector(".simple-pass-time")?.textContent, r.querySelector(".simple-pass-words")?.textContent]))
     .toEqual([["0:10", "Haiku title"], ["0:30", "Sonnet title"], ["0:50", "Hydrogen title"]]);
   expect(container.querySelector(".review-tier-label")?.textContent).toBe("Safe edits (3)");
+  expect(container.textContent).not.toContain("That’s everything for now");
   store.dispose();
 });
 
@@ -95,6 +96,7 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
   await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={() => {}} onStopWorking={onStopWorking} />));
 
   expect(container.textContent).not.toContain("Stop all");
+  expect(container.textContent).not.toContain("That’s everything for now");
   const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
   expect(rows.map(li => [
     li.dataset.run,
@@ -356,13 +358,16 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
     update(false);
     await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
       conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: () => "/frame", threadForRun: () => undefined }} />));
+    expect(container.textContent).not.toContain("That’s everything for now");
     await act(async () => update(true));
     const row = container.querySelector('.review-rail-list li[data-lingering="done"]')!;
     expect(row.querySelector(".review-poster .review-poster-kept")).toBeTruthy();
+    expect(container.textContent).not.toContain("That’s everything for now");
     expect(row.querySelector(".simple-pass-tick")).toBeNull();
     expect(row.querySelector(".review-poster-time")?.textContent).toBe("0:10");
     await act(async () => { vi.advanceTimersByTime(4000); });
     expect(container.querySelector(".review-poster-kept")).toBeNull();
+    expect(container.querySelector(".review-rail-list")?.textContent).toBe("That’s everything for now");
     expect(container.querySelector(".review-rail-foot .review-poster img")).toBeTruthy();
     expect(container.querySelector(".review-rail-foot .review-poster-meta")?.textContent).toBe("0:10 · Kept");
   } finally {

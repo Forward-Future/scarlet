@@ -618,8 +618,11 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
         {reviewQuestions}
         {renderSectionList("you")}
         {!combined && safeList}
-        {!hasYouRows && (combined || !showConfident) && <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>}
-        {(hasYouRows || (!combined && showConfident)) && <p className="review-rail-end" aria-hidden="true">That’s everything for now</p>}
+        {!hasYouRows && (combined || !showConfident) && (
+          working > 0 || nothing
+            ? <p className="simple-review-empty">{nothing ? "Edits Scarlet makes show up here." : "Nothing waits on you."}</p>
+            : <p className="review-rail-end">That’s everything for now</p>
+        )}
       </div>
     </div>
     <div className="review-rail-foot">
