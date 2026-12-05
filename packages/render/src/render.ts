@@ -278,7 +278,8 @@ export async function renderRange(
       return await retryWith({ pictureSource: undefined },
         `A preview copy could not be read for this range (${failureReason(e)}); rendered from the original files.`);
     }
-    if (graph.coversComplete && !opts.signal?.aborted && e instanceof FfmpegError && /no such filter: ['"]?metadata|Parsed_metadata_\d+|cover-\d+\.txt/i.test(e.stderr)) {
+    if (graph.coversComplete && !opts.signal?.aborted && e instanceof FfmpegError &&
+        /no such filter: ['"]?(metadata|select|nullsink)|Parsed_(metadata|select|nullsink)_\d+|cover-\d+\.txt/i.test(e.stderr)) {
       return await retryWith({ verifyCoverEdges: false }, `Could not verify the upper picture (${failureReason(e)}). Rendered all layers.`);
     }
     // The graph is the thing you need to debug a failed render; keep it with the error.

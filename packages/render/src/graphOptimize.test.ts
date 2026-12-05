@@ -61,6 +61,40 @@ it("skips the matching hidden picture, checks just the two edges and preserves e
   } finally { await full.cleanup(); await fast.cleanup(); }
 });
 
+it("checks the top camera once when it hides two matching layers", async () => {
+  const timeline = edit();
+  timeline.tracks.splice(1, 0, {
+    id: "middle", kind: "video", name: "middle", muted: false, hidden: false,
+    clips: [makeMediaClip("under", 0.25, 2.25, 0)],
+  });
+  const fast = await graph(timeline);
+  try {
+    expect(fast.inputs).toEqual([file("over")]);
+    await ffmpeg(...fast.args, ...raw);
+    expect(await fast.coversComplete!()).toBe(true);
+  } finally { await fast.cleanup(); }
+});
+
+it("checks exact enabled ticks even when an edge lies almost a full frame from its picture", async () => {
+  // At 4 fps the last enabled frame is 0.75, just under a whole frame before the window ends at 0.999.
+  // At 25 fps a cut just past the first frame (including the compositor's slack) starts on frame 1.
+  for (const [rate, start] of [[4, 0], [25, 0.00101]] as const) {
+    const timeline = edit();
+    for (const track of timeline.tracks) track.clips = [makeMediaClip(track.id, 0, 1 - start, start)];
+    const build = (verifyCoverEdges: boolean) => buildFilterGraph(project, timeline, { start: 0, end: 1 }, {
+      mediaRoot: dir, pictureOnly: true, fps: rate, verifyCoverEdges,
+    });
+    const full = await build(false);
+    const fast = await build(true);
+    try {
+      expect(fast.inputs).toEqual([file("over")]);
+      const expected = await ffmpeg(...full.args, ...raw);
+      expect((await ffmpeg(...fast.args, ...raw)).equals(expected)).toBe(true);
+      expect(await fast.coversComplete!()).toBe(true);
+    } finally { await full.cleanup(); await fast.cleanup(); }
+  }
+});
+
 it("matches the full graph across a fractional join between two independently checked pairs", async () => {
   const timeline = edit();
   for (const track of timeline.tracks) {

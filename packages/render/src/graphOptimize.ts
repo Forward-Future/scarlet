@@ -134,17 +134,18 @@ export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: nu
 /**
  * A recording (often Matroska) may have no picture duration. Even a long recording can end a frame early
  * after a fractional seek. Check the actual pictures before accepting a render without the layer below.
- * The final fps filter emits consecutive ticks of the canvas clock. Each band is strictly narrower than
- * one tick (allow for FFmpeg rounding the requested rate), so it can contain only the first or last enabled
- * frame respectively. Two distinct timestamps prove the entire window. Write at most two short records.
+ * The final fps filter emits consecutive ticks of the canvas clock. On a separate branch, select just
+ * the enabled ticks whose previous or next tick falls outside the same inclusive window as the overlay.
+ * Using FFmpeg's own time base (TB) handles fractional cuts and rates exactly as it draws them. Seeing
+ * both ends proves the whole window. The branch writes at most two records and discards its frames.
  */
-export function checkCoverEdges(p: Placement, fps: number, width: number, height: number, file: string) {
+export function checkCoverEdges(p: Placement, width: number, height: number, file: string) {
   const { start, end, enable } = overlayWindow(p, true);
-  const edge = fnum(0.995 / fps);
-  const when = `${enable}*gte(w,${width})*gte(h,${height})*(lt(t-(${start}),${edge})+lt(${end}-t,${edge}))`;
+  const edges = `${enable}*(lt((pts-1)*TB,${start})+gt((pts+1)*TB,${end}))`;
   const key = "scarlet.cover";
   return {
-    filter: `metadata=add:key=${key}:value=1,metadata=print:key=${key}:file=${escapeFilterPath(file)}:enable='${when}',metadata=delete:key=${key}`,
+    filter: `select='${edges}',metadata=add:key=${key}:value=1,` +
+      `metadata=print:key=${key}:file=${escapeFilterPath(file)}:enable='gte(w,${width})*gte(h,${height})',nullsink`,
     async complete() {
       const log = await fs.readFile(file, "utf8").catch(() => "");
       const ticks = [...log.matchAll(/^frame:\s*\d+\s+pts:\s*(-?\d+)\s+pts_time:/gm)];
@@ -187,14 +188,16 @@ export async function collectCanvasCovers(
         (picture.videoCodec === "h264" || picture.videoCodec === "hevc") && !picture.hasAlpha && picture.pixFmt === "yuv420p" &&
         !picture.rotation && !picture.displayMatrix &&
         picture.width === asset?.width && picture.height === asset?.height && !track.effects?.length &&
-        fps >= 1 && fps <= 240 && p.vis >= 2 / fps && onCanvasClock(clip, asset, fps)
+        p.vis >= 2 / fps && onCanvasClock(clip, asset, fps)
         ? { clip, placement: p } : undefined;
       if (coversCanvas(clip, p, media, W, H, picture, track.effects, frameAspect, !!check)) {
         covers.push({ track: trackIndex, start: p.pos, end: p.pos + p.vis, check });
       }
     }
   }
-  return covers;
+  // Check the highest layer first. With three matching cameras the middle one is itself skipped,
+  // so it cannot supply proof for the bottom one.
+  return covers.reverse();
 }
 
 /** A single opaque original can bypass the compositor when its unmodified frames occupy the entire section. */

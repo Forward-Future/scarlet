@@ -579,13 +579,16 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    if (filled && !smooth && !(ramped && !opts.singleFrame)) {
-      chain.push(onFrames);
-      const check = coverChecks.get(clip);
-      if (check) chain.push(check.filter);
-    }
+    const onCanvasFrames = filled && !smooth && !(ramped && !opts.singleFrame);
+    if (onCanvasFrames) chain.push(onFrames);
+    const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
-    lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+    if (check) {
+      const edges = label("edges");
+      lines.push(`[${idx}:v]${chain.join(",")},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
+    } else {
+      lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+    }
     // Prepare any luma matte pack masks needed by incoming clips on this layer.
     const lumaMasks = new Map<TransitionMotion, string>();
     for (const m of moves) {
@@ -763,7 +766,7 @@ async function writeFilterGraph(
       const top = c.check.clip;
       if (!coverChecks.has(top)) {
         const file = path.join(tmp, `cover-${coverChecks.size}.txt`);
-        coverChecks.set(top, checkCoverEdges(c.check.placement, fps, W, H, file));
+        coverChecks.set(top, checkCoverEdges(c.check.placement, W, H, file));
       }
       return true;
     });
