@@ -112,9 +112,12 @@ export async function planAudioSeek(file: string, track: ResolvedAudioTrack, see
   const selected = track.mode === "single" ? [track.stream] : Array.from({ length: track.count }, (_, i) => i);
   const inputs = [];
   for (const stream of selected) inputs.push(await readClock(file, stream, bin, info, signal));
-  if (!inputs.some(input => input.clock)) return normal;
+  // Even with exact packet timestamps, a seek between source samples resets the resampler at
+  // the nearest source sample. Start on a tick shared with the output and trim after resampling.
+  const outputRate = opts.sampleRate ?? 48000;
+  if (!inputs.some(input => input.clock || input.rate !== outputRate)) return normal;
   // A tenth is half a sample off at 11,025 Hz. A fifth is exact there and at all standard AAC rates.
-  const rates = [opts.sampleRate ?? 48000, ...inputs.map(input => input.rate)];
+  const rates = [outputRate, ...inputs.map(input => input.rate)];
   const grid = rates.every(rate => rate % 10 === 0) ? 10 : 5;
   if (!rates.every(rate => rate % grid === 0)) return normal;
   const start = (Math.floor(seek * grid) - 2) / grid;

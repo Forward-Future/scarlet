@@ -888,6 +888,8 @@ describe("render", () => {
 
   it("uses the probed playback codec for hardware decoding older imports", async () => {
     const { project, timeline } = fixture();
+    // Match the camera's sample rate so its picture and sound can share the same seek.
+    project.settings.sampleRate = 44100;
     const asset = project.media[0]!;
     for (const [codec, accelerated] of [["avc1", true], ["hvc1", true], ["av01", false]] as const) {
       asset.originalPlaybackType = `video/mp4; codecs="${codec},mp4a.40.2"`;
@@ -1152,7 +1154,8 @@ describe("render", () => {
     const { project, timeline } = fixture();
     const graph = await buildFilterGraph(project, timeline, { start: 0.5, end: 1.5 }, { mediaRoot: dir });
     try {
-      expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-")).length).toBe(1); // only c1 is visible in 0.5..1.5
+      // Only c1 is visible. Its 44.1 kHz sound starts reading earlier to resample onto the 48 kHz project clock.
+      expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-"))).toEqual([src, src]);
       // ffmpeg 7+ reads the graph file with -/filter_complex; older builds (Ubuntu's 6.x) need the script flag.
       expect(graph.args.some((a) => a === "-/filter_complex" || a === "-filter_complex_script")).toBe(true);
       if (hasChrome()) {

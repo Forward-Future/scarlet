@@ -42,9 +42,9 @@ it("leaves accurate clocks alone and shares one bounded probe across seeks", asy
   await expect(planAudioSeek(file, first, 1, 0, { signal: abort.signal })).rejects.toBe(abort.signal.reason);
 });
 
-it("does not change other codecs or require a local file for a virtual input", async () => {
+it("keeps a same-rate PCM read shared and does not require a local file for a virtual input", async () => {
   const wave = join(dir, "raw.wav");
-  await runFfmpeg(["-f", "lavfi", "-i", "sine=duration=1", wave]);
+  await runFfmpeg(["-f", "lavfi", "-i", "sine=duration=1:r=48000", wave]);
   await probeMedia(wave);
   const before = spawnStats.ffprobe;
   for (const input of [wave, join(dir, "virtual")]) {
@@ -132,6 +132,15 @@ it("also anchors the direct seek on ordinary PCM without a packet correction", a
   await runFfmpeg(["-f", "lavfi", "-i", "sine=f=701:r=48000:d=4", file]);
   const { read } = await decodedSection(file, 1.0000104);
   const split = rate + 3;
+  expectAligned((await read(0)).samples, (await read(split)).samples, split);
+});
+
+it.each(["wav", "mp4"])("keeps the resampling phase across an off-grid seek with exact %s timestamps", async ext => {
+  // The cut falls between 44.1 kHz samples and must be trimmed at 48 kHz.
+  const file = join(dir, `exact-clock.${ext}`);
+  await runFfmpeg(["-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*(560*t+40*t*t)):s=44100:d=3", file]);
+  const { read } = await decodedSection(file, 0);
+  const split = 43293;
   expectAligned((await read(0)).samples, (await read(split)).samples, split);
 });
 
