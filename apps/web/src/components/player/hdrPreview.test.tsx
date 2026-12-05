@@ -111,3 +111,43 @@ it("ignores isolated drops, fast playback and seeks, then falls back for sustain
   expect(fallback).toHaveBeenCalledTimes(1);
   stop?.();
 });
+
+it("keeps the edit's preview in SDR for the session once HDR failed or stuttered, until settings change or the editor tries again", async () => {
+  const film = createProject("film");
+  const timeline = timelineFromKeepRanges(film.id, source.id, [{ start: 0, end: 2 }]);
+  vi.spyOn(api, "renders").mockResolvedValue({ renders: [], fullRenderKeys: {} } as never);
+  const requested = vi.spyOn(api, "requestRender");
+  function Edit({ version, settingsRevision = 0, project = film }: { version: string; settingsRevision?: number; project?: typeof film }) {
+    const { hdr } = useMonitorCache(project, [source], { ...timeline, version }, { version, automatic: false, settingsRevision });
+    if (hdr) fail = hdr.fail;
+    return <><PreviewRange hdr={hdr} showing={!!hdr?.url} comparison={false} /><output>{hdr?.enabled ? "hdr" : hdr?.fallback ?? "sdr"}</output></>;
+  }
+  const edit = (props: Parameters<typeof Edit>[0]) => act(async () => root.render(<Edit {...props} />));
+  const state = () => host.querySelector("output")!.textContent;
+  await edit({ version: "v1" });
+  expect(state()).toBe("hdr");
+  await act(async () => fail("slow"));
+  expect(state()).toBe("slow");
+  // A new version of the edit would only stutter again.
+  await edit({ version: "v2" });
+  expect(state()).toBe("slow");
+  // Changed render settings try HDR again.
+  await edit({ version: "v2", settingsRevision: 1 });
+  expect(state()).toBe("hdr");
+  await act(async () => fail("error"));
+  await edit({ version: "v3", settingsRevision: 1 });
+  expect(state()).toBe("error");
+  // The player opening again doesn't start another HDR render that would fail.
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await edit({ version: "v4", settingsRevision: 1 });
+  expect(state()).toBe("error");
+  // Another project tries HDR on its own.
+  await edit({ version: "v4", settingsRevision: 1, project: createProject("other") });
+  expect(state()).toBe("hdr");
+  await edit({ version: "v4", settingsRevision: 1 });
+  expect(state()).toBe("error");
+  await click();
+  expect(state()).toBe("hdr");
+  expect(requested).not.toHaveBeenCalled();
+});

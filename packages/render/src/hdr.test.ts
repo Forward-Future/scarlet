@@ -187,3 +187,86 @@ describe("portrait HDR playback and export", () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 60_000);
 });
+
+describe("Original quality HDR with a colour grade", () => {
+  // An inverting look: wherever it runs, its result depends on the values it is given.
+  const invert = ["LUT_3D_SIZE 2", ...[0, 1].flatMap(b => [0, 1].flatMap(g => [0, 1].map(r => `${1 - r} ${1 - g} ${1 - b}`)))].join("\n") + "\n";
+  const fixture = async (dir: string) => {
+    const ffmpeg = resolveFfmpeg();
+    const file = join(dir, "hlg.mkv");
+    await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=128x32:r=10:d=1,format=yuv420p10le,geq=lum='64+X*876/127':cb='512+X':cr='640-X'",
+      "-vf", "setparams=range=tv:color_primaries=bt2020:colorspace=bt2020nc:color_trc=arib-std-b67",
+      "-c:v", "ffv1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", file]);
+    await writeFile(join(dir, "invert.cube"), invert);
+    const project = createProject("HDR grade", { width: 128, height: 32, fps: 10 });
+    project.media.push({ id: "cam", name: "cam", kind: "video", path: file, ...probeToAssetFields(await probeMedia(file)) });
+    const timeline = timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 1 }]);
+    const clip = timeline.tracks[0]!.clips[0]!;
+    if (clip.kind !== "media") throw new Error("expected a media clip");
+    return { project, timeline, clip, range: { start: 0, end: 0.5 } };
+  };
+  const clipChain = (graph: string) => graph.split("\n").find(line => line.startsWith("[0:v]"))!;
+
+  it("tone-maps a graded HDR clip to SDR before its look, then converts it to HDR as an SDR clip is", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-hdr-grade-"));
+    try {
+      const { project, timeline, clip, range } = await fixture(dir);
+      const toneMap = toneMapChain("hlg", await canZscale()).join(",");
+      const toHdr = convertTransfer("sdr", "hlg", true).join(",");
+      for (const effects of [
+        [{ type: "lut", params: { file: "invert.cube" }, enabled: true }],
+        [{ type: "color", params: { saturation: 1.4, warmth: 0.3 }, enabled: true }],
+        [{ type: "blur", params: { sigma: 2 }, enabled: true }, { type: "lut", params: { file: "invert.cube" }, enabled: true }],
+      ]) {
+        clip.effects = effects;
+        const built = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, outputHdr: "hlg" });
+        await built.cleanup();
+        const chain = clipChain(built.graph);
+        const grade = effects.at(-1)!.type === "lut" ? chain.indexOf("invert.cube") : chain.indexOf("eq=");
+        expect(chain.indexOf(toneMap)).toBeGreaterThanOrEqual(0);
+        expect(chain.indexOf(toneMap)).toBeLessThan(grade);
+        expect(chain.indexOf(toHdr)).toBeGreaterThan(grade);
+      }
+      // A grade the SDR version tone-maps to sees the same picture in the HDR one.
+      clip.effects = [{ type: "lut", params: { file: "invert.cube" }, enabled: true }];
+      const frame = async (outputHdr?: "hlg", after = "") => {
+        const built = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, outputHdr,
+          pictureFilter: `${after}crop=128:2:0:16,format=yuv420p10le` });
+        try {
+          const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", ...built.args, "-frames:v", "1", "-f", "rawvideo", "-"]);
+          return Array.from({ length: 128 }, (_, x) => stdout.readUInt16LE(x * 2));
+        } finally { await built.cleanup(); }
+      };
+      const hdr = await frame("hlg");
+      const sdrToHdr = await frame(undefined, convertTransfer("sdr", "hlg").join(",") + ",");
+      for (const x of [0, 32, 64, 96, 127]) expect(Math.abs(hdr[x]! - sdrToHdr[x]!)).toBeLessThan(12);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it("keeps the full HDR signal of a clip with no grade, or with only a disabled one or an effect of another kind", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "scarlet-hdr-grade-"));
+    try {
+      const { project, timeline, clip, range } = await fixture(dir);
+      const toneMap = toneMapChain("hlg", await canZscale()).join(",");
+      for (const effects of [
+        [],
+        [{ type: "lut", params: { file: "invert.cube" }, enabled: false }],
+        [{ type: "blur", params: { sigma: 2 }, enabled: true }, { type: "grain", params: { amount: 0.2 }, enabled: true }],
+      ]) {
+        clip.effects = effects;
+        const built = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, outputHdr: "hlg" });
+        await built.cleanup();
+        const chain = clipChain(built.graph);
+        expect(chain).not.toContain(toneMap);
+        expect(chain).not.toContain("sdr-hlg");
+        expect(chain).not.toContain("invert.cube");
+      }
+      // In PQ output the HLG picture is converted, as it was, without going through SDR.
+      clip.effects = [{ type: "blur", params: { sigma: 2 }, enabled: true }];
+      const pq = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, outputHdr: "pq" });
+      await pq.cleanup();
+      expect(clipChain(pq.graph)).toContain("hlg-pq");
+      expect(clipChain(pq.graph)).not.toContain(toneMap);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 60_000);
+});

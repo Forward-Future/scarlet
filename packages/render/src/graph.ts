@@ -39,7 +39,7 @@ import { planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
-import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, logConversionFilters } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, hasSdrGrade, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
@@ -591,7 +591,8 @@ async function writeFilterGraph(
         clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
       if (!fittedOnce) chain.push(...clipTime);
-      // Standard outputs work in SDR. Original quality keeps the source's HDR signal through the transform.
+      // Standard outputs work in SDR. Original quality keeps the source's HDR signal through the transform, unless the
+      // clip has a grade (`sdrGraded` below).
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
@@ -898,6 +899,10 @@ async function writeFilterGraph(
         warn(`clip ${clip.id}: fromLog with a curve or gamut Scarlet doesn't know, or on a file that names none, ignored`);
       }
       const pictureEffects = ownLog ? clipEffects.filter(e => e.type !== "fromLog") : clipEffects;
+      // An HDR output keeps an HDR clip's own signal, except under a grade or a look (`hasSdrGrade`): those were made on,
+      // and approved in, the SDR picture every preview and other export shows, and on HDR values they come out another
+      // colour. Such a clip is tone-mapped first, as there, and goes into the HDR output as an SDR clip does.
+      const sdrGraded = !!hdrOutput && !!hdr && hasSdrGrade(pictureEffects);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
       const shared = sharedReads?.get(clip);
@@ -984,8 +989,8 @@ async function writeFilterGraph(
           // A preview copy is an MP4, on a fine clock whatever its original's.
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
-          sourceHdr: hdr,
-          toneMap: [...(proxy || hdrOutput ? [] : await toneMapFor(hdr)), ...logConversionFilters(logConversion)],
+          sourceHdr: sdrGraded ? undefined : hdr,
+          toneMap: [...(proxy || (hdrOutput && !sdrGraded) ? [] : await toneMapFor(hdr)), ...logConversionFilters(logConversion)],
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
