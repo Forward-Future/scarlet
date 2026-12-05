@@ -88,7 +88,7 @@ function TelemetrySwitch() {
   }
   return <>
     {state ? <div className="about-telemetry-toggle">
-      <span>Send usage reports</span>
+      <span className="whitespace-nowrap">Send usage reports</span>
       <Toggle label="Send usage reports" checked={!state.unavailable && state.enabled} disabled={saving || !!state.unavailable} onChange={change} />
     </div> : !error && <Loading label="Loading telemetry setting…" />}
     {state?.unavailable === "environment" && <p>Usage reports are turned off on this computer.</p>}

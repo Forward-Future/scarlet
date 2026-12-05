@@ -562,6 +562,15 @@ export function RangeLoupe({
       <i className="timeline-range-loupe-now" />
     </span>
     {below}
-    {hint && <span className="timeline-range-loupe-hint">{hint}</span>}
+    {hint && (hint.includes(" · ") ? (
+      <span className="timeline-range-loupe-hint dot-list">
+        {hint.split(" · ").map((part, i) => (
+          <span key={i} className="dot-item">
+            {i > 0 && <span className="dot-sep" aria-hidden="true"> · </span>}
+            {part}
+          </span>
+        ))}
+      </span>
+    ) : <span className="timeline-range-loupe-hint">{hint}</span>)}
   </span>;
 }

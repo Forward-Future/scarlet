@@ -559,11 +559,11 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
                 : <button type="button" className="simple-link" disabled={working} onClick={() => restore(picked)}>Restore v{picked.version}</button>}
               <button type="button" className="simple-link" onClick={() => setViewVersion("current")}>Done</button>
             </> : conflict ? <span className="skill-kept" role="status">
-              Also changed on {conflict.computer}, in the same place.
+              <span className="skill-kept-text">Also changed on {conflict.computer}, in the same place.</span>
               <button type="button" className="simple-link is-warn" onClick={() => setViewVersion("other")}>Compare</button>
             </span> : kept[0] && loaded && <span className="skill-kept" role="status">
               {/* Edits set aside when others were brought back were made on the version that is saved now. */}
-              {kept[0].version === loaded.skill.version ? "You have unsaved changes set aside." : `You have unsaved changes from before v${loaded.skill.version}.`}
+              <span className="skill-kept-text">{kept[0].version === loaded.skill.version ? "You have unsaved changes set aside." : `You have unsaved changes from before v${loaded.skill.version}.`}</span>
               <button type="button" className="simple-link" disabled={working} onClick={bringBack}>Bring them back</button>
               <button type="button" className="simple-link" onClick={discardKept}>Discard</button>
             </span>}

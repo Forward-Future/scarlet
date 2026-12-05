@@ -785,7 +785,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
               </div>}
             </div>;
           })}
-          {!paired && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 text-sm text-muted" role="status">
+          {!paired && (openingJoin || (draftVersion && !draft && !fullVideoUrl && !joined) ? <div className="absolute inset-0 grid place-content-center gap-2 p-4 text-center text-sm text-muted" role="status">
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
           </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
@@ -816,10 +816,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
           {/* ⌘Z says on the picture that it is taking a step back, and then that it has. */}
           {!source && <UndoNotice projectId={current.id} />}
           {simple.notice}
-          {cutLoadError && <div className="cut-load-error absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-black/75 p-2 text-sm">
+          {cutLoadError && <div className="cut-load-error absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 bg-black/75 p-2 text-center text-sm">
             {/* Why, on hover, only when it reads as a sentence: a command, a path or a code says nothing to the editor. */}
-            <span role="alert" title={cutLoadError.reason && failureReason(cutLoadError.reason)}>{cutLoadError.message}</span>
-            {cutLoadError.retry && <button type="button" className="btn-quiet" onClick={cutLoadError.retry}>Retry</button>}
+            <span role="alert" className="min-w-0 [overflow-wrap:anywhere]" title={cutLoadError.reason && failureReason(cutLoadError.reason)}>{cutLoadError.message}</span>
+            {cutLoadError.retry && <button type="button" className="btn-quiet shrink-0" onClick={cutLoadError.retry}>Retry</button>}
           </div>}
           {playingBefore && originalChange && selectedPassage ? <EditBeforePreview key={threadView?.request}
             change={originalChange} original={original} passage={selectedPassage} active={active}

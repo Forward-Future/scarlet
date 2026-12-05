@@ -117,16 +117,16 @@ export function NotePopover() {
         }}
         aria-label="Note text"
       />
-      <div className="flex items-center gap-2 mt-2">
+      <div className="flex flex-wrap items-center gap-2 mt-2">
         <MicButton onResult={submitVoice} disabled={busy} />
         {busy && <Spinner className="size-3" />}
         <div className="flex-1" />
-        <label className="inline-flex items-center gap-2 text-[12px] text-muted" title={none ? unavailableReason : undefined}>
+        <label className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-[12px] text-muted" title={none ? unavailableReason : undefined}>
           <Toggle checked={assign && !none} onChange={onAssign} label="Send to Scarlet" disabled={none} />
           {assign && !none ? "Send to" : "Just a note"}
         </label>
         {assign && !none && <AgentChip />}
-        <button className="btn-primary" onClick={() => void submit()} disabled={busy || !text.trim()}>
+        <button className="btn-primary shrink-0" onClick={() => void submit()} disabled={busy || !text.trim()}>
           {assign && !none ? "Send" : "Save"}
         </button>
       </div>

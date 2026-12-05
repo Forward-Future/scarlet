@@ -35,7 +35,10 @@ export function NotesModeHeader({ name, notes, onBack }: { name: string; notes: 
         <span>Scarlet reads your notes when you ask for an edit.</span>
       </span>
     </span>
-    <span className="notes-mode-file" title={name}>{name}{notes ? <span className="notes-mode-count"> · {countNotes(notes)}</span> : null}</span>
+    <span className="notes-mode-file" title={name}>
+      <span className="notes-mode-file-name">{name}</span>
+      {notes ? <span className="notes-mode-count"> · {countNotes(notes)}</span> : null}
+    </span>
     <button type="button" className="notes-mode-back" title="Back to your edit (Esc)" onClick={onBack}>
       <span className="rotate-180 inline-flex"><Icon name="chevron" size={12} /></span>Back to your edit<kbd>Esc</kbd>
     </button>
@@ -73,7 +76,10 @@ export function NotesList({ name, notes, onSeek, onRemove }: {
       <span className="notes-banner-icon" aria-hidden="true"><Icon name="note" size={16} /></span>
       <div className="notes-banner-text">
         <b>You’re in Notes mode</b>
-        <span className="notes-banner-file" title={name}>Watching {name}{notes.length ? ` · ${plural(notes.length, "note")}` : ""}</span>
+        <span className="notes-banner-file" title={name}>
+          <span className="notes-banner-file-name">Watching {name}</span>
+          {notes.length ? <span className="notes-banner-file-count"> · {plural(notes.length, "note")}</span> : null}
+        </span>
         <p>What you say or type is saved as a note on this file. Nothing gets edited now: Scarlet reads your notes when you ask for an edit.</p>
       </div>
     </div>
@@ -123,16 +129,18 @@ export function NoteSavedNotice({ saved, boxBusy, onEditInstead, onBackToEdit, o
   if (!saved) return null;
   if (saved.kind === "sent") {
     return <div className="note-saved-notice" role="status" data-leaving={leaving || undefined}>
-      <Icon name="check" size={12} />Sent to Scarlet at {clock(saved.time)}
-      {onBackToEdit && <><span aria-hidden="true">·</span>
+      <Icon name="check" size={12} />
+      <span className="note-saved-text">Sent to Scarlet at {clock(saved.time)}</span>
+      {onBackToEdit && <><span className="note-saved-sep" aria-hidden="true">·</span>
         <button type="button" onClick={onBackToEdit}>Back to your edit</button></>}
     </div>;
   }
   return <div className="note-saved-notice" role="status" data-leaving={leaving || undefined}>
-    <Icon name="check" size={12} />Saved as a note at {clock(saved.note.time)}
-    <span aria-hidden="true">·</span>
+    <Icon name="check" size={12} />
+    <span className="note-saved-text">Saved as a note at {clock(saved.note.time)}</span>
+    <span className="note-saved-sep" aria-hidden="true">·</span>
     <button type="button" disabled={saved.sending || boxBusy} title={boxBusy ? "Finish your current message first" : undefined}
       onClick={() => onEditInstead(saved)}>Edit now instead</button>
-    {saved.error && <span role="alert">{saved.error}</span>}
+    {saved.error && <span className="note-saved-error" role="alert" title={saved.error}>{saved.error}</span>}
   </div>;
 }

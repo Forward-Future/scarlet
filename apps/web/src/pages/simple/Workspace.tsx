@@ -3959,8 +3959,8 @@ export function Workspace() {
       : activeBranch !== "main" ? (
         <div className="simple-version-empty">
           <div className="simple-version-empty-head">
-            <AspectGlyph aspect={current.project.settings.aspect} size={14} />
-            <span>{versionDisplayName(activeBranch)}</span>
+            <span className="shrink-0 inline-flex"><AspectGlyph aspect={current.project.settings.aspect} size={14} /></span>
+            <span className="simple-version-empty-name" title={versionDisplayName(activeBranch)}>{versionDisplayName(activeBranch)}</span>
             <span className="simple-version-empty-meta tnum">
               {current.project.settings.aspect} · {current.project.settings.width}×{current.project.settings.height}
             </span>

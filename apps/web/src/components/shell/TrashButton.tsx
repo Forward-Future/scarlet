@@ -5,7 +5,7 @@ import { trashedLine } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { desktop } from "../../lib/desktop";
 import { freedSpace, invalidateStorageScan } from "../../lib/storage";
-import { ConfirmDialog, Icon, Modal, Spinner, InlineError } from "../ui/primitives";
+import { ConfirmDialog, DotList, Icon, Modal, Spinner, InlineError } from "../ui/primitives";
 
 /** A project in the Trash, and the computer whose Trash it is in (none: this one). */
 type TrashItem = TrashedProject & { device?: DeviceIdentity };
@@ -97,7 +97,10 @@ export function TrashButton({ here, others = [], libraryCount = 0, onChange }: {
               <div className="min-w-0 flex-1">
                 <div className="truncate">{p.name}</div>
                 <div className="text-[11px] text-dim">
-                  {trashedLine(p.deletedAt, p.purgeAt)}{here && ` · ${(p.device ?? here).name}`}
+                  <DotList items={[
+                    ...trashedLine(p.deletedAt, p.purgeAt).split(" · "),
+                    here && <span key="device" className="whitespace-normal [overflow-wrap:anywhere]">{(p.device ?? here).name}</span>,
+                  ]} />
                 </div>
               </div>
               <button

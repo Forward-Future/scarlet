@@ -9,8 +9,8 @@
   flex: 1; margin: 0; font-size: 20px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 [data-conversations] .conversation-heading button {
-  display: inline-flex; gap: 6px; align-items: center; border-radius: 6px; padding: 6px 8px;
-  color: var(--color-muted); font-size: 13px;
+  flex: none; display: inline-flex; gap: 6px; align-items: center; border-radius: 6px; padding: 6px 8px;
+  color: var(--color-muted); font-size: 13px; white-space: nowrap;
 }
 [data-conversations] .conversation-heading button:hover { color: var(--color-fg); background: #303030; }
 [data-conversations] .conversation-heading .conversation-back { margin-left: -8px; }
@@ -76,9 +76,12 @@
 [data-conversations] .conversation-label small, [data-conversations] .review-poster-meta {
   display: block; color: var(--color-muted); font-weight: 400; font-size: 12px; line-height: 18px;
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+[data-conversations] .conversation-label small .composer-ask-dot {
+  display: inline-block; vertical-align: middle; margin: -2px 5px 0 0;
 }
 [data-conversations] .conversation-label small.is-need { color: var(--color-warn); }
-[data-conversations] .review-poster-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-conversations] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
 /* Reserve room for mm:ss (hh:mm:ss on longer timelines) before every edit label. */
 [data-conversations] .review-poster-meta .review-poster-time { display: inline-block; min-width: 4.5ch; }

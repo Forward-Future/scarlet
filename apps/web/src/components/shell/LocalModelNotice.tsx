@@ -80,11 +80,11 @@ export function LocalModelNotice({ model, status }: { model: LocalTranscriptionM
   return <div className="transcription-status">
     <div role="status" className="flex min-w-0 items-baseline gap-2">
       <span aria-hidden className={`size-1.5 shrink-0 self-start mt-[6px] rounded-full ${tone}`} />
-      <div>
+      <div className="min-w-0">
         {fallback ? <>
           <p className="font-medium">{ready ? "Using bundled Whisper" : "Bundled Whisper fallback"}</p>
-          <p className="mt-0.5 text-muted">{ready ? "CrisperWhisper takes over after setup." : text}</p>
-        </> : <p>{status?.reason ?? text}</p>}
+          <p className="mt-0.5 text-muted [overflow-wrap:anywhere]">{ready ? "CrisperWhisper takes over after setup." : text}</p>
+        </> : <p className="[overflow-wrap:anywhere]">{status?.reason ?? text}</p>}
       </div>
     </div>
     <span className="transcription-privacy">

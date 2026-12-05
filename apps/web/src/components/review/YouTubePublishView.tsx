@@ -16,7 +16,7 @@ import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ReportLink } from "../shell/ReportLink";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
-import { ActivityProgress, Icon, InlineError, Spinner } from "../ui/primitives";
+import { ActivityProgress, DotList, Icon, InlineError, Spinner } from "../ui/primitives";
 
 export function isYouTubeUploadActive(phase?: YouTubeUploadJob["phase"]): boolean {
   return phase === "queued" || phase === "rendering" || phase === "uploading";
@@ -255,24 +255,24 @@ export function YouTubePublishView({
     visibility, setVisibility, connectBusy, submitError, copiedChapters, upload, uploading, doneCurrent, failed,
   } = ctrl;
 
-  const progressLabel = () => {
-    if (!upload) return "";
+  const progressContent = () => {
+    if (!upload) return null;
     if (upload.phase === "queued") return "Preparing upload…";
     if (upload.phase === "rendering") {
       const percent = Math.round(upload.progress * 100);
       if (percent > 0 && percent < 97) {
         const remaining = upload.remainingSeconds !== undefined ? remainingTimeLabel(upload.remainingSeconds) : "";
-        return `Exporting… · ${pct(upload.progress)}${remaining ? ` · ${remaining}` : ""}`;
+        return <DotList items={["Exporting…", pct(upload.progress), remaining || undefined]} />;
       }
       return "Exporting…";
     }
     if (upload.phase === "uploading") {
       const bytes = upload.bytesTotal
-        ? ` · ${fmtBytes(upload.bytesUploaded ?? 0)} / ${fmtBytes(upload.bytesTotal)}`
-        : "";
-      return `Uploading to YouTube… · ${pct(upload.progress)}${bytes}`;
+        ? `${fmtBytes(upload.bytesUploaded ?? 0)} / ${fmtBytes(upload.bytesTotal)}`
+        : undefined;
+      return <DotList items={["Uploading to YouTube…", pct(upload.progress), bytes]} />;
     }
-    return "";
+    return null;
   };
 
   return (
@@ -341,9 +341,9 @@ export function YouTubePublishView({
         <fieldset disabled={uploading} className="min-w-0 space-y-3">
           {/* Title */}
           <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="label mb-0" htmlFor="yt-title">Title</label>
-              <span className="text-[11px] text-dim tnum">{title.length} / 100</span>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="label mb-0 whitespace-nowrap" htmlFor="yt-title">Title</label>
+              <span className="shrink-0 whitespace-nowrap text-[11px] text-dim tnum">{title.length} / 100</span>
             </div>
             <input
               id="yt-title"
@@ -357,20 +357,20 @@ export function YouTubePublishView({
 
           {/* Description with the video's chapters */}
           <div>
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <div className="flex items-center gap-2">
-                <label className="label mb-0" htmlFor="yt-description">Description</label>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mb-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <label className="label mb-0 whitespace-nowrap" htmlFor="yt-description">Description</label>
                 {loadingChapters ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-dim">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] text-dim">
                     <Spinner className="size-3" /> Loading chapters…
                   </span>
                 ) : chapters.length > 0 ? (
-                  <span className="text-[11px] text-dim">
+                  <span className="whitespace-nowrap text-[11px] text-dim">
                     {chapters.length} {chapters.length === 1 ? "chapter" : "chapters"} from the video
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="ml-auto flex shrink-0 items-center gap-2">
                 {chapters.length > 0 && (
                   <button
                     type="button"
@@ -380,7 +380,7 @@ export function YouTubePublishView({
                     {copiedChapters ? "Copied" : "Copy chapters"}
                   </button>
                 )}
-                <span className="text-[11px] text-dim tnum">{description.length} / 5,000</span>
+                <span className="shrink-0 whitespace-nowrap text-[11px] text-dim tnum">{description.length} / 5,000</span>
               </div>
             </div>
             <textarea
@@ -423,7 +423,7 @@ export function YouTubePublishView({
             label={`YouTube upload progress for ${upload.title}`}
             value={upload.phase === "queued" ? undefined : upload.progress}
           >
-            {progressLabel()}
+            {progressContent()}
           </ActivityProgress>
           {upload.reusedRender && upload.phase === "uploading" && (
             <p className="mt-1 text-[11px] text-dim">Reused your last export.</p>

@@ -82,18 +82,18 @@ export function LinkedDevicesSettings() {
       <div className="linked-setting-row">
         <div className="flex items-center gap-3 min-w-0">
           <span className={`size-2 rounded-full shrink-0 ${view.state === "on" ? "bg-ok" : "bg-dim"}`} aria-hidden />
-          <span className="min-w-0"><strong><ComputerIcon device={view.device} size={16} />{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
+          <span className="min-w-0"><strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={view.device} size={16} />{view.device.name}</strong><small>{view.state === "on" ? "Connected" : "Not connected"} · This computer</small></span>
         </div>
       </div>
       {view.peers.map(peer => {
         const peerState = peerStatus(peer);
         const peerDot = peerState === "online" ? "bg-ok" : peerState === "reconnecting" ? "bg-warn pulse" : "bg-bad";
         return <div key={peer.id} className={`linked-setting-row${peerState === "offline" ? " is-offline" : ""}`}>
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <span className={`size-2 rounded-full shrink-0 ${peerDot}`} aria-hidden />
-            <span className="min-w-0"><strong><ComputerIcon device={peer} size={16} />{peer.name}</strong><small>{computerLine(peer)}</small></span>
+            <span className="min-w-0"><strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={peer} size={16} />{peer.name}</strong><small>{computerLine(peer)}</small></span>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full">
             {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}
             <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
           </div>

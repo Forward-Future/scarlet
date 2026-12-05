@@ -51,9 +51,9 @@ export function ImportProgress({ localImport, upload, preparing }: {
     held = paused;
   }
   return <>
-    <div className="flex items-baseline justify-between gap-3 text-[13px]">
-      <span className="min-w-0 truncate font-medium" title={name}>{name ?? "Adding footage"}</span>
-      {localImport && <span className="shrink-0 text-xs text-muted tnum">File {localImport.position} of {localImport.total}</span>}
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-[13px]">
+      <span className="min-w-0 flex-1 truncate font-medium" title={name}>{name ?? "Adding footage"}</span>
+      {localImport && <span className="shrink-0 whitespace-nowrap text-xs text-muted tnum">File {localImport.position} of {localImport.total}</span>}
       {localImport?.cancelDownload && <button type="button" className="btn-quiet shrink-0 px-1 py-0.5" onClick={localImport.cancelDownload}>
         Cancel download
       </button>}

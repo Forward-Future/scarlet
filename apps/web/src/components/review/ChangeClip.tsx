@@ -39,8 +39,8 @@ function Overlay({ render, label, loading, error, retry }: {
     return (
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-[12px] text-center p-4">
         <span className="text-bad font-medium">The {label.toLowerCase()} clip failed to render</span>
-        <span className="text-muted max-w-sm break-words">{error ?? render?.error}</span>
-        <div className="flex gap-2">
+        <span className="text-muted max-w-sm [overflow-wrap:anywhere]">{error ?? render?.error}</span>
+        <div className="flex flex-wrap items-center justify-center gap-2">
           {retry && <button className="btn-ghost" onClick={retry}>Retry</button>}
           <ReportLink about={`The ${label.toLowerCase()} clip failed to render${(error ?? render?.error) ? `: ${error ?? render?.error}` : ""}`} />
         </div>

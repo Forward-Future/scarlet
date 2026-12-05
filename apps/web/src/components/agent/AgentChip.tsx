@@ -82,7 +82,7 @@ export function useAgentAvailability() {
 function SignInRows({ agents }: { agents: HostStatus["agents"] }) {
   return agents.map((a) => (
     <div key={a.id} className="px-3 py-2 grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 border-t border-line/60">
-      <span className="text-[13px] text-muted">{AGENT_LABEL[a.id]}</span>
+      <span className="text-[13px] text-muted whitespace-nowrap">{AGENT_LABEL[a.id]}</span>
       <AgentSignIn agent={a} compact />
     </div>
   ));
@@ -367,7 +367,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
   );
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative min-w-0 max-w-full">
       <button
         type="button"
         ref={trigger}
@@ -399,7 +399,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
         className={inMenu ? `${MENU_ITEM_CLASS} text-fg`
           : iconOnly ? "btn-icon aria-expanded:bg-raised aria-expanded:text-fg"
           : inHeader ? `${selected && !updateNote ? "btn-icon" : "btn-quiet"} simple-model aria-expanded:bg-raised aria-expanded:text-fg${none || updateNote ? " needs-you" : ""}`
-          : `inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
+          : `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] hover:text-fg ${none ? "border-warn/40 text-warn" : "border-line text-muted hover:border-dim"}`}
       >
         {iconOnly ? <EffortDial level={effortLevel(efforts, dialEffort?.id)} /> : inMenu ? <>
           <EffortDial level={selected ? effortLevel(efforts, dialEffort?.id) : 0} />
@@ -450,14 +450,14 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
               <SignInRows agents={needsSignIn} />
               {updateRows}
               <div className="border-t border-line/60 px-3 py-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                   <ModelRefreshButton action={modelRefresh} />
                   {inProject ? <>
-                    <button type="button" className="text-[12px] text-muted hover:text-fg" onClick={() => { setOpen(false); setSetupOpen("models"); }}>Manage models…</button>
-                    <button type="button" className="text-[12px] text-dim hover:text-muted" onClick={() => { setOpen(false); setSetupOpen(true); }}>Manage sign-in…</button>
+                    <button type="button" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => { setOpen(false); setSetupOpen("models"); }}>Manage models…</button>
+                    <button type="button" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => { setOpen(false); setSetupOpen(true); }}>Manage sign-in…</button>
                   </> : <>
-                    <Link to="/settings#models" className="text-[12px] text-muted hover:text-fg" onClick={() => setOpen(false)}>Manage models…</Link>
-                    <Link to="/settings#hosts" className="text-[12px] text-dim hover:text-muted" onClick={() => setOpen(false)}>Manage sign-in…</Link>
+                    <Link to="/settings#models" className="text-[12px] whitespace-nowrap text-muted hover:text-fg" onClick={() => setOpen(false)}>Manage models…</Link>
+                    <Link to="/settings#hosts" className="text-[12px] whitespace-nowrap text-dim hover:text-muted" onClick={() => setOpen(false)}>Manage sign-in…</Link>
                   </>}
                 </div>
                 <ModelRefreshFeedback action={modelRefresh} />

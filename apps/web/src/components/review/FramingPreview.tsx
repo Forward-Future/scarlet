@@ -26,12 +26,12 @@ export function FramingPreview({ project, timeline, original, duration, before, 
   return <>
     {/* On After the video under it already shows this moment: it stays in view until the composed frame is in, so a
         pause doesn't flash black. */}
-    {!playing && frame !== undefined && <div className={`pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] overflow-hidden text-sm text-muted${url && !before ? "" : " bg-black"}`}>
+    {!playing && frame !== undefined && <div className={`pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] overflow-hidden p-4 text-center text-sm text-muted${url && !before ? "" : " bg-black"}`}>
       {url ? <ComparisonFrame key={url} url={url} before={before} /> : before && original.error ?
         <span className="grid justify-items-center gap-2">Couldn’t open Before.<button type="button" className="btn-ghost pointer-events-auto" onClick={original.retry}>Retry</button></span> :
         <span role="status">{before && !original.timeline ? "Opening Before…" : "No matching frame at this position."}</span>}
     </div>}
-    {!playing && before && frame === undefined && <div className="absolute inset-0 grid place-items-center rounded-[inherit] bg-black text-sm text-muted">Release to compare this frame.</div>}
+    {!playing && before && frame === undefined && <div className="absolute inset-0 grid place-items-center rounded-[inherit] bg-black p-4 text-center text-sm text-muted">Release to compare this frame.</div>}
     {/* Paused, the picture is the composed frame; playing, the unified monitor load overlay owns any wait. */}
     <MonitorPlayback playing={playing} playable loading={playing && loading} onToggle={() => { onAfter(); player.toggle(); }}
       playLabel={before ? "Play edited video" : undefined}>

@@ -80,7 +80,9 @@ const TranscriptTurns = memo(function TranscriptTurns({ groups, assets, hasVoice
     return (
       <Fragment key={wordKey(first)}>
         {severalRecordings && (gi === 0 || recordingChanged) && (
-          <p className="transcript-source-label">{assets.find(asset => asset.id === first.mediaId)?.name}</p>
+          <p className="transcript-source-label">
+            <span title={assets.find(asset => asset.id === first.mediaId)?.name}>{assets.find(asset => asset.id === first.mediaId)?.name}</span>
+          </p>
         )}
         {longGap && (
           <div className="transcript-gap-break" data-gap-label={`${formatPause(gapSeconds)} silence`} aria-hidden="true" />
@@ -260,7 +262,7 @@ export function TranscriptPane({ source, draft, displayClock, onAsk }: { draft?:
   // A file with no transcript yet is said after the words, plainly: Media is where a transcription is started.
   const status = assets.filter(asset => !asset.transcriptId).map(asset => (
     <p key={asset.id} className="transcript-missing">
-      <span className="text-muted">{asset.name}</span>
+      <span className="text-muted min-w-0 truncate" title={asset.name}>{asset.name}</span>
       <TranscriptionStatus asset={asset} />
     </p>
   ));

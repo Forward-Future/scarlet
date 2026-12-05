@@ -66,7 +66,7 @@ export function ExportStarNotice() {
       </>}
     </span>
     {actionError && <span className="export-notice-error" data-log-private>{actionError}</span>}
-    {notice?.device && <span className="export-notice-meta shrink-0">{connected && <ConnectedDot />} {notice.device}</span>}
+    {notice?.device && <span className="export-notice-meta shrink-0 whitespace-nowrap">{connected && <ConnectedDot />} {notice.device}</span>}
     {notice && !notice.device && <button type="button" className="export-notice-action" data-log-control="reveal-export" onClick={reveal}>Show in folder</button>}
     {starVisible && <button type="button" className="export-notice-secondary" onClick={openRepository}><Icon name="star" /> Star on GitHub</button>}
     <button

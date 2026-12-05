@@ -6,7 +6,7 @@ import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
-import { ConfirmDialog, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
+import { ConfirmDialog, DotList, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
 import { versionDisplayName } from "./VersionSwitcher";
 
 const ASPECTS: Array<{ value: Exclude<ProjectSettings["aspect"], "custom">; label: string }> = [
@@ -126,11 +126,13 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         <details className="mb-3" open={moreOpen} onToggle={e => setMoreOpen(e.currentTarget.open)}>
           <summary className="cursor-pointer text-xs">
             <strong>More options</strong>
-            <span className="ml-2 text-muted tnum">{aspect === "custom" ? "Custom" : aspect} · {targetSize.width}×{targetSize.height} · {fpsLabel(fps)}</span>
+            <span className="ml-2 text-muted tnum">
+              <DotList items={[aspect === "custom" ? "Custom" : aspect, `${targetSize.width}×${targetSize.height}`, fpsLabel(fps)]} />
+            </span>
           </summary>
           <div className="mt-4">
             {((branches?.length ?? 0) > 1 || (project.branch && project.branch !== "main")) && (
-              <p className="text-muted text-[12px] mb-3">
+              <p className="text-muted text-[12px] mb-3 [overflow-wrap:anywhere]">
                 Format settings below apply to the <span className="text-fg font-medium">{versionDisplayName(project.branch)}</span> mix.
               </p>
             )}
@@ -183,12 +185,12 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
           return (
             <>
               {project.styleGuide && (
-                <p className="text-fg text-[12.5px] mb-1.5">
+                <p className="text-fg text-[12.5px] mb-1.5 [overflow-wrap:anywhere]">
                   Project style: <span className="font-medium">{project.styleGuide.name}</span>
                 </p>
               )}
               {defaultGuide ? (
-                <p className="text-muted text-[12.5px] mb-2">
+                <p className="text-muted text-[12.5px] mb-2 [overflow-wrap:anywhere]">
                   Default style <span className="font-mono text-fg">@{defaultGuide.name}</span>
                   {defaultGuide.description ? ` — ${defaultGuide.description}` : ""}. Applies to captions, graphics, transitions, sounds, and color; type <span className="font-mono text-fg">@name</span> in chat to switch.
                 </p>

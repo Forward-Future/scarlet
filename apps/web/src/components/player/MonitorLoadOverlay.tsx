@@ -453,7 +453,7 @@ export function MonitorLoadOverlay({
           fraction={display.fraction}
           complete={leaving}
           live={active}
-          hint={display.showHint ? <>Press <kbd>{COMPARE_KEY}</kbd> to watch Before while After renders</> : undefined}
+          hint={display.showHint ? <><span className="whitespace-nowrap">Press <kbd>{COMPARE_KEY}</kbd></span> to watch Before while After renders</> : undefined}
         />
       )}
     </div>

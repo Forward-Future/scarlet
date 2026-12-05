@@ -17,7 +17,7 @@ import {
   providerShortName,
   type QuotaAgent,
 } from "../agent/subscriptionQuota";
-import { Icon, InlineError, Toggle } from "../ui/primitives";
+import { DotList, Icon, InlineError, Toggle } from "../ui/primitives";
 
 type BreakdownTab = "project" | "agent" | "model";
 
@@ -408,16 +408,16 @@ export function UsageSettings() {
             {daily && (
               <div className="usage-activity" aria-label="Daily token activity">
                 <div className="usage-activity-head">
-                  <span className={activeDay ? "font-medium text-fg" : "text-muted"}>
+                  <span className={`whitespace-nowrap ${activeDay ? "font-medium text-fg" : "text-muted"}`}>
                     {activeDay ? activeDay.label : "Last 14 days"}
                   </span>
-                  <span className="tabular-nums text-dim">
+                  <span className="tabular-nums text-dim text-right">
                     {activeDay
                       ? activeDay.totalTokens
-                        ? `${tokenLabel(activeDay.totalTokens)} · ${plural(activeDay.runs, "run")}`
+                        ? <DotList className="justify-end" items={[tokenLabel(activeDay.totalTokens), plural(activeDay.runs, "run")]} />
                         : "No activity"
                       : daily.totalRuns
-                        ? `${tokenLabel(daily.totalTokens)} · ${plural(daily.totalRuns, "run")}`
+                        ? <DotList className="justify-end" items={[tokenLabel(daily.totalTokens), plural(daily.totalRuns, "run")]} />
                         : "No recent activity"}
                   </span>
                 </div>

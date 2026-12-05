@@ -170,7 +170,7 @@ input[type="range"] {
     @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium leading-none whitespace-nowrap transition-colors select-none disabled:cursor-not-allowed bg-transparent text-bad border border-bad/40 hover:bg-bad/10 disabled:opacity-40;
   }
   .btn-icon {
-    @apply inline-flex items-center justify-center rounded-md size-8 text-muted hover:text-fg hover:bg-raised transition-colors disabled:opacity-40 disabled:hover:bg-transparent;
+    @apply inline-flex shrink-0 items-center justify-center rounded-md size-8 text-muted hover:text-fg hover:bg-raised transition-colors disabled:opacity-40 disabled:hover:bg-transparent;
   }
   .field {
     @apply w-full rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg placeholder:text-dim disabled:opacity-50 transition-colors;
@@ -181,13 +181,51 @@ input[type="range"] {
   .label {
     @apply block text-[12px] font-medium text-muted mb-1.5;
   }
+  /* Inline dot-separated lists: each dot lives in the gap before its item and clips cleanly when that item wraps to a new line. */
+  .dot-list {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 16px;
+    row-gap: 2px;
+    padding: 3px;
+    margin: -3px;
+    overflow: clip;
+  }
+  .dot-list > .dot-item {
+    position: relative;
+    white-space: nowrap;
+  }
+  .dot-list > .dot-item.is-wrap {
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .dot-list > .dot-item > .dot-sep {
+    position: absolute;
+    right: calc(100% + 6px);
+    width: 4px;
+    text-align: center;
+    color: var(--color-dim);
+    pointer-events: none;
+    white-space: nowrap;
+  }
   /* What a Report beside an error says once pressed: sent, with Add details, or why it couldn't be. */
   .report-status {
-    @apply inline-flex flex-wrap items-baseline gap-x-1 text-[12px] text-muted;
+    @apply inline-flex flex-wrap items-baseline text-[12px] text-muted min-w-0;
+    column-gap: 16px;
+    row-gap: 2px;
+    padding: 3px;
+    margin: -3px;
+    overflow: clip;
   }
+  .report-status > span { white-space: nowrap; }
+  .report-status.is-saved { display: inline; padding: 0; margin: 0; overflow: visible; overflow-wrap: anywhere; }
+  .report-status > .dot-item { position: relative; white-space: nowrap; }
+  .report-status > .dot-item > .dot-sep { position: absolute; right: calc(100% + 6px); width: 4px; text-align: center; color: var(--color-dim); pointer-events: none; }
   .report-status.is-bad { @apply text-bad; }
   /* Its follow-up links rest as the chat's quiet links do (`.simple-link`): muted, medium, Retry's size, no rule until pointed at. */
-  .report-status button { color: var(--color-muted); font-size: 12.5px; font-weight: 500; cursor: pointer; text-decoration: underline;
+  .report-status button { color: var(--color-muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; text-decoration: underline;
     text-decoration-color: transparent; text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
   .report-status button:hover { color: var(--color-fg); text-decoration-color: var(--color-dim); }
   .chip {
@@ -197,7 +235,7 @@ input[type="range"] {
     @apply rounded-xl bg-panel border border-line;
   }
   .kbd {
-    @apply inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded border border-current/30 text-[10.5px] font-mono leading-none opacity-80;
+    @apply inline-flex shrink-0 items-center justify-center min-w-[18px] h-[18px] px-1 rounded border border-current/30 text-[10.5px] font-mono leading-none whitespace-nowrap opacity-80;
   }
   .update-trigger {
     @apply inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium leading-none whitespace-nowrap transition-colors select-none cursor-pointer;
@@ -297,7 +335,7 @@ input[type="range"] {
     color: color-mix(in srgb, var(--color-fg) 76%, var(--color-ok));
   }
   .export-notice-error {
-    @apply truncate text-bad;
+    @apply min-w-0 truncate text-bad;
   }
   .export-notice-action {
     @apply inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium leading-none whitespace-nowrap text-fg transition-colors select-none;
@@ -426,7 +464,8 @@ input[type="range"] {
 .project-review .reconnect { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; max-width: 100%; }
 .project-review .reconnect-note { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
 .project-review .reconnect .btn-quiet { margin-left: -8px; }
-.project-move { padding: 6px 12px; font-size: 12px; }
+.project-move { padding: 6px 12px; font-size: 12px; min-width: 0; }
+.project-move-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-send { max-width: 520px; padding: 8px 12px 12px; }
 .card > .file-send { max-width: none; padding: 0; }
 .file-send-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; font-size: 13px; }
@@ -461,7 +500,7 @@ input[type="range"] {
 .file-send-toggle:hover,
 .file-send-toggle:focus-visible { color: var(--color-muted); text-decoration: underline; text-underline-offset: 2px; }
 .linked-computers { margin: -6px 20px 14px; }
-.linked-setting-row { justify-content: space-between; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.linked-setting-row { flex-wrap: wrap; justify-content: space-between; row-gap: 6px; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
 .linked-setting-row small { display: block; color: var(--color-muted); font-size: 12px; }
 .linked-setting-row strong { font-weight: 500; }
 .linked-setting-row.is-offline { color: var(--color-muted); }
@@ -471,9 +510,9 @@ input[type="range"] {
 .all-media-total { display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-family: var(--font-time, inherit); }
 .all-media-list { margin: -6px 20px 16px; }
 .all-media-computer + .all-media-computer { margin-top: 14px; }
-.all-media-computer-head { display: flex; align-items: center; gap: 8px; padding: 12px 0 6px; border-top: 1px solid var(--color-seam); font-size: 13px; }
-.all-media-computer-head strong { font-weight: 500; }
-.all-media-computer-head small { display: inline-flex; align-items: center; gap: 5px; color: var(--color-muted); font-size: 12px; }
+.all-media-computer-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 12px 0 6px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.all-media-computer-head strong { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.all-media-computer-head small { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--color-muted); font-size: 12px; white-space: nowrap; }
 .all-media-computer.is-offline { color: var(--color-muted); }
 .all-media-project { border-top: 1px solid var(--color-seam); }
 .all-media-summary { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 6px; margin: 0 -6px; border-radius: 6px; font-size: 13px; list-style: none; }
@@ -497,6 +536,6 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
 .all-media-delete:hover, .all-media-delete:focus-visible { color: var(--color-bad); }
 .all-media-file:hover .all-media-reveal, .all-media-reveal:focus-visible { opacity: 1; }
 .all-media-error { flex-basis: 100%; color: var(--color-bad, #e5484d); font-size: 12px; }
-.all-media-note { display: flex; align-items: center; gap: 8px; padding: 10px 0; font-size: 12px; color: var(--color-muted); }
+.all-media-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 10px 0; font-size: 12px; color: var(--color-muted); }
 @media (hover: none) { .all-media-reveal { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .all-media-chevron { transition: none; } }

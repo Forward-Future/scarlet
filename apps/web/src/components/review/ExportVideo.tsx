@@ -11,7 +11,7 @@ import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock, remaini
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
-import { ActivityProgress, Icon, InlineError, Modal, Segmented } from "../ui/primitives";
+import { ActivityProgress, DotList, Icon, InlineError, Modal, Segmented } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ReportLink } from "../shell/ReportLink";
 import { AspectGlyph, versionDisplayName } from "../shell/VersionSwitcher";
@@ -75,18 +75,18 @@ function widthForHeight(width: number, height: number, targetHeight: number): nu
   return Math.round(Math.round(width * targetHeight / height) / 2) * 2;
 }
 
-function exportJobSummary(job: ExportJob, width: number, height: number, fps: number): string {
+function exportJobSummaryParts(job: ExportJob, width: number, height: number, fps: number): string[] {
   const { file } = job;
   const rangeText = file.video.range ? `${playbackClock(file.video.range.start)} – ${playbackClock(file.video.range.end)}` : undefined;
-  if (file.format === "folder") return "Timeline folder";
+  if (file.format === "folder") return ["Timeline folder"];
   if (file.format === "srt" || file.format === "vtt") {
     const label = file.format === "srt" ? "SubRip (.srt)" : "WebVTT (.vtt)";
-    return rangeText ? `${label} · ${rangeText}` : label;
+    return rangeText ? [label, rangeText] : [label];
   }
   const h = file.video.exportOptions?.height;
   const dims = h && height > 0 ? `${widthForHeight(width, height, h)} × ${h}` : `${width} × ${height}`;
   const quality: ExportQuality = file.video.exportOptions?.bestQuality ? "best" : file.video.quality ?? "delivery";
-  return [dims, `${Number(fps.toFixed(3))} fps`, QUALITY[quality].label, rangeText].filter(Boolean).join(" · ");
+  return [dims, `${Number(fps.toFixed(3))} fps`, QUALITY[quality].label, rangeText].filter((v): v is string => !!v);
 }
 
 /** The part of `range` inside a video `duration` long, or nothing when it holds none of it. */
@@ -303,11 +303,15 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
   ) : undefined;
 
   const remaining = counting && busy?.remainingSeconds !== undefined ? remainingTimeLabel(busy.remainingSeconds) : "";
-  const progressText = busy && (
+  const progressContent = busy && (
     busy.phase === "saving" ? (busy.file.format === "folder" ? "Saving the folder…" : "Saving file…")
       : busy.waiting ? "Waiting to start"
       : Math.round(busy.progress * 100) >= PICTURE_DONE ? "Finishing…"
-      : `Exporting${busy.context !== context ? " an earlier version" : ""}${counting ? ` · ${pct(busy.progress)}` : ""}${remaining ? ` · ${remaining}` : ""}`
+      : <DotList items={[
+          `Exporting${busy.context !== context ? " an earlier version" : ""}`,
+          counting ? pct(busy.progress) : undefined,
+          remaining || undefined,
+        ]} />
   );
 
   const inlineError = !running && !isYouTube && !timelineBehind && (
@@ -342,20 +346,20 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
     <Modal open title="Export" width={520} onClose={onClose} headerBottom={tabs} footer={modalFooter}>
       {showVersionBanner && (
         <div className="export-mix-bar">
-          <AspectGlyph aspect={project.settings.aspect} size={13} />
-          <span>Mix: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
-          <span className="ml-auto tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
+          <span className="shrink-0 inline-flex"><AspectGlyph aspect={project.settings.aspect} size={13} /></span>
+          <span className="min-w-0 truncate" title={versionDisplayName(project.branch)}>Mix: <strong className="font-medium text-fg">{versionDisplayName(project.branch)}</strong></span>
+          <span className="ml-auto shrink-0 whitespace-nowrap tnum">{project.settings.aspect === "custom" ? "Custom" : project.settings.aspect} · {width}×{height}</span>
         </div>
       )}
       {running ? (
         <div className="export-progress-card">
           <div className="min-w-0">
             <div className="export-progress-file truncate" title={busy.file.name} data-log-private>{busy.file.name}</div>
-            <div className="export-progress-meta tnum">{exportJobSummary(busy, width, height, fps)}</div>
+            <div className="export-progress-meta tnum"><DotList items={exportJobSummaryParts(busy, width, height, fps)} /></div>
           </div>
           <div>
             <ActivityProgress label={`Export progress for ${busy.file.name}`} value={counting ? busy.progress : undefined} reused={reused?.progress}>
-              {progressText}
+              {progressContent}
             </ActivityProgress>
             {reused && (
               <p className="mt-1.5 flex flex-wrap gap-x-3.5 text-[11px] text-muted tnum" data-testid="export-reused">
@@ -501,7 +505,7 @@ function HandoffSummary({ summary }: { summary?: { bytes?: number; files: number
       <p className="text-muted text-pretty">A folder for finishing the video in DaVinci Resolve, Final Cut Pro or Premiere Pro.</p>
       <ul className="list-disc space-y-1 pl-4 text-fg">
         <li>The timeline: cuts, tracks, zooms, volume, fades, markers and graphics</li>
-        <li>A copy of the footage{summary.files ? <span className="text-muted"> · {summary.files} {summary.files === 1 ? "file" : "files"}{summary.bytes !== undefined ? `, ${fmtBytes(summary.bytes)}` : ""}</span> : null}</li>
+        <li>A copy of the footage{summary.files ? <span className="text-muted whitespace-nowrap"> · {summary.files} {summary.files === 1 ? "file" : "files"}{summary.bytes !== undefined ? `, ${fmtBytes(summary.bytes)}` : ""}</span> : null}</li>
         {summary.captions && <li>The captions, as a SubRip file</li>}
         <li>A Read me with how to open it in each app</li>
       </ul>

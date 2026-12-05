@@ -59,3 +59,15 @@ it("gives words that fit nothing to press", async () => {
   const words = container.querySelector<HTMLButtonElement>("button.composer-aim-words")!;
   expect([words.disabled, words.hasAttribute("aria-expanded"), words.hasAttribute("title")]).toEqual([true, false, false]);
 });
+
+it("also opens single-line words that overflow horizontally", async () => {
+  const tooWide = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(240);
+  try {
+    const text = "Added lower third across the opening introduction";
+    await act(async () => root.render(<AimWords text={text} />));
+    const words = container.querySelector<HTMLButtonElement>("button.composer-aim-words")!;
+    expect([words.disabled, words.getAttribute("aria-expanded"), words.title]).toEqual([false, "false", text]);
+  } finally {
+    tooWide.mockRestore();
+  }
+});

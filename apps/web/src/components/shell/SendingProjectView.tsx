@@ -6,7 +6,7 @@ import { clock } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
 import { changeFileSend } from "../../lib/linkedDevices";
 import { itemMeta, sendStatus } from "../media/SendProgress";
-import { Icon, InlineError, Spinner, type IconName } from "../ui/primitives";
+import { DotList, Icon, InlineError, Spinner, type IconName } from "../ui/primitives";
 import "./sending-project.css";
 
 const AUDIO = /\.(wav|mp3|m4a|aac|flac|aif|aiff|ogg|opus)$/i;
@@ -115,11 +115,14 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
           </div>
           <progress className="activity-progress sending-project-bar" aria-label={`Sending files to ${computer}`} value={barValue} max={1} />
           <p role="status" className="sending-project-status tnum">
-            {statusParts.join(" · ")}
-            {route && <>
-              {statusParts.length > 0 && " · "}
-              <span className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>
-            </>}
+            <DotList items={[
+              ...statusParts.map((part, i) => (
+                i === 0 && part.length > 36
+                  ? <span key={i} className="whitespace-normal [overflow-wrap:anywhere]">{part}</span>
+                  : part
+              )),
+              route && <span key="route" className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>,
+            ]} />
           </p>
           <InlineError>{error || send.error}</InlineError>
           <ul className={`sending-project-grid${columns === 1 ? " is-single" : ""}`} style={{ "--columns": columns } as CSSProperties}>

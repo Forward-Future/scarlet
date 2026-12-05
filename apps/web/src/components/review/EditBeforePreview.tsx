@@ -97,7 +97,7 @@ export function EditBeforePreview({ change, original, passage, active, loading, 
     playing: () => !!clip.current?.position().playing,
     pause: () => clip.current?.pause(),
   }), [passage.start, passage.end, scale]);
-  if (!original.timeline || !range) return <div className="absolute inset-0 grid place-content-center rounded-[inherit] bg-black text-sm text-muted" role="status">
+  if (!original.timeline || !range) return <div className="absolute inset-0 grid place-content-center rounded-[inherit] bg-black p-4 text-center text-sm text-muted" role="status">
     {original.error ? <span className="grid justify-items-center gap-2">Couldn’t open Before.<button className="btn-quiet" onClick={original.retry}>Retry</button></span> : "Opening Before…"}
   </div>;
   return <ChangeClip change={change} active={active} loading={loading} clock={clock} previewTimeline={original.timeline}

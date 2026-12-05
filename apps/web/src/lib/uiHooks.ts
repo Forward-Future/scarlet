@@ -13,7 +13,7 @@ export function useClippedExpand<T extends HTMLElement = HTMLParagraphElement>(t
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || open) return;
-    const measure = () => setClipped(el.scrollHeight > el.clientHeight + tolerance);
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight + tolerance || el.scrollWidth > el.clientWidth + tolerance);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);

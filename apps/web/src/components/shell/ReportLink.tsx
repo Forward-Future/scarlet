@@ -51,17 +51,17 @@ export function ReportLink({ about, className = "btn-quiet", label = "Report" }:
       return <span className="report-status" role="status">{state.phase === "sending" ? "Sending report…" : "Saving…"}</span>;
     case "sent":
       return <span className="report-status" role="status" title={`Reference ${state.reference}`}>
-        {detailed ? "Report sent with your note" : "Report sent"}
-        {!detailed && <> · <button type="button" data-log-control="report-details"
-          onClick={(e) => { e.stopPropagation(); useProblemReport.getState().addDetails({ id: state.id, reference: state.reference, about }); }}>Add details</button></>}
+        <span>{detailed ? "Report sent with your note" : "Report sent"}</span>
+        {!detailed && <span className="dot-item"><span className="dot-sep" aria-hidden="true"> · </span><button type="button" data-log-control="report-details"
+          onClick={(e) => { e.stopPropagation(); useProblemReport.getState().addDetails({ id: state.id, reference: state.reference, about }); }}>Add details</button></span>}
       </span>;
     case "failed":
       return <span className="report-status is-bad" role="alert">
         <span title={state.error} data-log-private>Couldn’t send</span>
-        {" · "}<button type="button" onClick={(e) => { e.stopPropagation(); void send(); }}>Try again</button>
-        {" · "}<button type="button" onClick={(e) => { e.stopPropagation(); void save(); }}>Save as file</button>
+        <span className="dot-item"><span className="dot-sep" aria-hidden="true"> · </span><button type="button" onClick={(e) => { e.stopPropagation(); void send(); }}>Try again</button></span>
+        <span className="dot-item"><span className="dot-sep" aria-hidden="true"> · </span><button type="button" onClick={(e) => { e.stopPropagation(); void save(); }}>Save as file</button></span>
       </span>;
     case "saved":
-      return <span className="report-status" role="status" title={state.path}>Saved {fileBaseName(state.path)}</span>;
+      return <span className="report-status is-saved" role="status" title={state.path}>Saved {fileBaseName(state.path)}</span>;
   }
 }

@@ -477,7 +477,7 @@ export function NewVersionModal({ open, onClose, onCreated }: { open: boolean; o
         </>
       }
     >
-      <p className="text-muted text-[12.5px] leading-relaxed mb-4">
+      <p className="text-muted text-[12.5px] leading-relaxed mb-4 [overflow-wrap:anywhere]">
         Starts from your current <span className="text-fg font-medium">{currentLabel}</span> mix with its own shape and timeline. Footage, transcripts, and styles stay shared.
       </p>
       <form id="new-version-form" onSubmit={e => void handleSubmit(e)}>

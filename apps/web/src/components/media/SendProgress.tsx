@@ -3,7 +3,7 @@ import type { FileSend, FileSendItem, FileSendPhase, FileSendRoute } from "@scar
 import { errorMessage } from "../../lib/client";
 import { fmtBytes, fmtRate, pct, remainingTimeLabel } from "../../lib/format";
 import { cachedComputer, changeFileSend } from "../../lib/linkedDevices";
-import { ActivityProgress, Icon, InlineError } from "../ui/primitives";
+import { ActivityProgress, DotList, Icon, InlineError } from "../ui/primitives";
 
 const COLLAPSE_LIMIT = 5;
 
@@ -75,30 +75,30 @@ function itemGlyph(item: FileSendItem, phase: FileSendPhase | undefined) {
 export function sendStatus(send: FileSend, computer: string) {
   const { state, sent, total, rate } = send;
   const phase = effectivePhase(send);
-  const amount = total ? `${pct(Math.min(sent / total, 0.99))} · ${fmtBytes(sent)} of ${fmtBytes(total)}` : "";
+  const amount = total ? [pct(Math.min(sent / total, 0.99)), `${fmtBytes(sent)} of ${fmtBytes(total)}`] : [];
   const speed = state === "sending" && phase === "sending" && rate ? fmtRate(rate) : "";
   const eta = speed && rate && total > sent ? remainingTimeLabel((total - sent) / rate) : "";
   const route = state === "sending" ? routeInfo(send.route, send.relay) : null;
 
   let parts: string[];
   if (state === "paused") {
-    parts = ["Paused", amount];
+    parts = ["Paused", ...amount];
   } else if (state === "waiting") {
-    parts = [`Waiting for ${computer}`, send.retries ? "retrying…" : "", amount];
+    parts = [`Waiting for ${computer}`, send.retries ? "retrying…" : "", ...amount];
   } else if (state === "failed") {
-    parts = [amount];
+    parts = [...amount];
   } else if (phase === "connecting") {
-    parts = [`Connecting to ${computer}…`, amount];
+    parts = [`Connecting to ${computer}…`, ...amount];
   } else if (phase === "downloading") {
-    parts = [`Downloading on ${computer}…`, amount];
+    parts = [`Downloading on ${computer}…`, ...amount];
   } else if (phase === "finishing") {
     parts = sent >= total
       ? [`Saving on ${computer}…`, total ? fmtBytes(total) : ""]
-      : [`Saving ${send.name} on ${computer}…`, amount];
+      : [`Saving ${send.name} on ${computer}…`, ...amount];
   } else if (phase === "stalled") {
-    parts = ["Waiting on network…", amount];
+    parts = ["Waiting on network…", ...amount];
   } else {
-    parts = [amount, speed, eta];
+    parts = [...amount, speed, eta];
   }
   const statusParts = parts.filter(Boolean);
 
@@ -150,11 +150,14 @@ export function SendProgress({ send, detailed = false }: { send: FileSend; detai
       <button type="button" className="btn-quiet" onClick={() => change("DELETE")}>{state === "failed" ? "Dismiss" : "Cancel"}</button>
     </div>
     <ActivityProgress label={`Sending files to ${computer}`} value={barValue}>
-      {statusParts.join(" · ")}
-      {route && <>
-        {statusParts.length > 0 && " · "}
-        <span className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>
-      </>}
+      <DotList items={[
+        ...statusParts.map((part, i) => (
+          i === 0 && part.length > 28
+            ? <span key={i} className="whitespace-normal [overflow-wrap:anywhere]">{part}</span>
+            : part
+        )),
+        route && <span key="route" className={`file-send-route${route.relay ? " is-relay" : ""}`} title={route.tip}>{route.label}</span>,
+      ]} />
     </ActivityProgress>
     {visibleItems && (
       <div className="file-send-files">

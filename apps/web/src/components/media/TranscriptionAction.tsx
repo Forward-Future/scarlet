@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import type { MediaAsset } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
@@ -6,6 +6,7 @@ import { failureReason } from "../../lib/threads";
 import { isRunningTranscriptionTask, transcriptionPaused, transcriptionProgressLabel, transcriptionTasks } from "../../lib/transcriptionProgress";
 import { isPreparingMedia } from "../../lib/upload";
 import { absTime } from "../../lib/format";
+import { useFloatingPosition } from "../../lib/uiHooks";
 import { useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon } from "../ui/primitives";
 import { MediaStatusLine } from "./MediaStatusLine";
@@ -81,12 +82,15 @@ function useTranscriptionRun(asset: MediaAsset) {
 
 function RetranscribeIcon({ asset, onClick, blockedReason }: { asset: MediaAsset; onClick?: () => void; blockedReason?: string }) {
   const tipId = useId();
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const show = hovered || focused;
   const when = absTime(asset.lastTranscription?.completedAt);
+  useFloatingPosition(show, anchorRef, tipRef, { clampTop: true });
   return <span className="media-retranscribe" onPointerEnter={e => { if (e.pointerType !== "touch") setHovered(true); }} onPointerLeave={() => setHovered(false)}>
-    <button type="button" className="edit-card-icon" aria-label="Re-transcribe" aria-describedby={show ? tipId : undefined}
+    <button ref={anchorRef} type="button" className="edit-card-icon" aria-label="Re-transcribe" aria-describedby={show ? tipId : undefined}
       aria-disabled={blockedReason ? true : undefined} onClick={blockedReason ? undefined : onClick}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onKeyDown={e => {
         if (e.key === "Escape" && show) {
@@ -95,7 +99,7 @@ function RetranscribeIcon({ asset, onClick, blockedReason }: { asset: MediaAsset
           setFocused(false);
         }
       }}><Icon name="refresh" size={13} /></button>
-    {show && <span className="media-transcription-tip" role="tooltip" id={tipId}>
+    {show && <span ref={tipRef} className="media-transcription-tip" role="tooltip" id={tipId}>
       <strong>Re-transcribe</strong>
       <span>{when ? <>Last transcribed <time dateTime={asset.lastTranscription?.completedAt}>{when}</time></> : "Transcription date not recorded"}</span>
       <span>{asset.lastTranscription?.model || "Model not recorded"}</span>
@@ -241,5 +245,5 @@ export function TranscriptionStatus({ asset }: { asset: MediaAsset }) {
     : paused ? "Transcription paused"
     : latest?.state === "failed" ? "Transcription stopped"
     : "No transcript";
-  return <span>{text}</span>;
+  return <span className="whitespace-nowrap">{text}</span>;
 }

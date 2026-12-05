@@ -65,7 +65,7 @@ export function StartupRecovery({ title, detail, showLogs = false, waiting = fal
           {showLogs && <button className="btn-ghost" onClick={openLogs}>Open logs</button>}
           <button className="btn-ghost" onClick={copyDetails}>Copy error details</button>
         </div>
-        {feedback && <p role="status" className="text-muted">{feedback}</p>}
+        {feedback && <p role="status" className="text-muted [overflow-wrap:anywhere]">{feedback}</p>}
       </section>
     </main>
   );

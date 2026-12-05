@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Removed the green status dot beside the computer name in the project title bar and its info menu.
 - Adding media from Media or by dropping files into a new project on another computer now shows the full-screen sending view with progress, Pause and Cancel until every file arrives, and stays on it while earlier files begin transcribing.
+- Labels, status lines, timestamps, and buttons across the workspace, player, Media, Projects, and Settings no longer wrap awkwardly or clip in narrow panels or portrait videos.
 - Connected computer dots and icons now line up vertically with their names in pickers and menus.
 - Rendering on the video player now shows one centered progress bar with real progress instead of three separate loading animations, and pausing to add new edits renders them with the same bar before saying the timeline updated.
 - In Working, Stop and Remove no longer overlap the Open conversation button.

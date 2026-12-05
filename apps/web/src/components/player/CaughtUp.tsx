@@ -40,7 +40,7 @@ export function CaughtUpOnMonitor() {
   return <>
     {caughtUp?.frame && <HeldFrame key={`frame ${caughtUp.id}`} caughtUp={caughtUp} />}
     {waiting && <button type="button" className="caught-up-notice" role="status" onClick={() => player.pause()}>
-      <Icon name="pause" size={12} />New edits ready<span> · pause to see them</span>
+      <Icon name="pause" size={12} /><span className="monitor-pill-text">New edits ready<span> · pause to see them</span></span>
     </button>}
     {!waiting && monitorNotice && <FadingMonitorPill key={`notice-${monitorNotice.id}`} title={monitorNotice.title} detail={monitorNotice.detail}
       onDone={() => {
@@ -64,7 +64,7 @@ function FadingMonitorPill({ title, detail, onDone }: { title: string; detail?: 
     return () => { clearTimeout(fade); clearTimeout(done); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return <div className="monitor-status-notice" role="status" data-leaving={leaving || undefined}>
-    <Icon name="check" size={12} />{title}{detail && <span> · {detail}</span>}
+    <Icon name="check" size={12} /><span className="monitor-pill-text">{title}{detail && <span> · {detail}</span>}</span>
   </div>;
 }
 
