@@ -23,7 +23,7 @@ it("omits a notification button", async () => {
   }
 });
 
-it.each([false, true])("keeps window actions clean at rest and shows the instant Update pill and dialog when ready (inSettings=%s)", async inSettings => {
+it.each([false, true])("keeps window actions clean at rest and shows the update status hover card and anchored popover when ready (inSettings=%s)", async inSettings => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   const status = vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building: null });
@@ -36,14 +36,18 @@ it.each([false, true])("keeps window actions clean at rest and shows the instant
     await act(async () => root.render(<MemoryRouter><WindowActions inSettings={inSettings} /></MemoryRouter>));
     const button = container.querySelector<HTMLButtonElement>("button.update-trigger.is-ready")!;
     expect(button.textContent).toBe("Update Scarlet");
-    await act(async () => { button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    expect(document.querySelector(".button-tip")?.textContent).toBe("Scarlet v1.5.0 is ready to install");
     expect(button.title).toBe("");
-    await act(async () => { button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true })); });
+    await act(async () => { button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
     expect(document.querySelector(".button-tip")).toBeNull();
-    expect(button.title).toBe("Scarlet v1.5.0 is ready to install");
+    expect(document.querySelector(".update-hover-card")?.textContent).toContain("Update ready");
+    expect(document.querySelector(".update-hover-card")?.textContent).toContain("v1.5.0");
+    await act(async () => { button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
+    expect(document.querySelector(".update-hover-card")).toBeNull();
     await act(async () => button.click());
-    expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
+    expect(document.querySelector('.update-popover[role="dialog"] h2')?.textContent).toBe("Scarlet updates");
+    // Outside click dismisses the anchored popover cleanly.
+    await act(async () => { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+    expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

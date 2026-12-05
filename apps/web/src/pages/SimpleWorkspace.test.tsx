@@ -4837,7 +4837,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
 
 const updateShortcut = () => container.querySelector<HTMLButtonElement>(".simple-tools button.update-trigger");
 
-it("opens updates from the header pill and ⋯ without duplicating the dot on ⋯ or restarting", async () => {
+it("opens updates from the header indicator popover and ⋯ without duplicating the dot on ⋯ or restarting", async () => {
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   const restart = vi.spyOn(desktop, "restartForUpdate").mockResolvedValue();
@@ -4846,26 +4846,29 @@ it("opens updates from the header pill and ⋯ without duplicating the dot on �
   expect(shortcut.classList.contains("is-ready")).toBe(true);
   expect(shortcut.textContent).toBe("Update Scarlet");
   expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
-  expect(shortcut.title).toBe("Scarlet v1.5.0 is ready to install");
+  expect(shortcut.getAttribute("aria-description")).toBe("Scarlet v1.5.0 is ready to install");
   expect(shortcut.querySelector("svg")).not.toBeNull();
   expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
-  // The header pill already flags the update, so ⋯ does not show a duplicate amber dot beside it.
+  // The header indicator already flags the update, so ⋯ does not show a duplicate amber dot beside it.
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await click(shortcut);
-  expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+  const popover = document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
+  expect(popover.querySelector('button[aria-label="Update this computer"]')).not.toBeNull();
+  expect(container.querySelector("dialog[open]")).toBeNull();
   expect(restart).not.toHaveBeenCalled();
-  await click(container.querySelector('dialog[open] button[aria-label="Close"]')!);
+  await click(popover.querySelector('button[aria-label="Close"]')!);
+  expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
   await openMenu();
   const row = menuRow("Updates");
   expect(row.textContent).toContain("v1.5.0");
-  expect(row.title).toBe(shortcut.title);
+  expect(row.title).toBe("Scarlet v1.5.0 is ready to install");
   expect(row.querySelector(".menu-dot.is-ok")).not.toBeNull();
   await click(row);
   expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
   expect(restart).not.toHaveBeenCalled();
 });
 
-it("shows update progress on the header pill and in ⋯ without an attention dot while Scarlet downloads", async () => {
+it("shows update progress on the header indicator, hover card, popover, and ⋯ without an attention dot while Scarlet downloads", async () => {
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
@@ -4873,9 +4876,20 @@ it("shows update progress on the header pill and in ⋯ without an attention dot
   const shortcut = updateShortcut()!;
   expect(shortcut.classList.contains("is-busy")).toBe(true);
   expect(shortcut.textContent).toBe("Updating 42%");
-  expect(shortcut.title).toBe("Downloading Scarlet v1.5.0 · 42%");
+  expect(shortcut.getAttribute("aria-description")).toBe("Downloading Scarlet v1.5.0 · 42%");
   expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
   expect(moreButton().querySelector(".needs-you")).toBeNull();
+  await act(async () => { shortcut.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+  expect(document.querySelector(".update-hover-card")?.textContent).toContain("Downloading Scarlet");
+  expect(document.querySelector(".update-hover-card")?.textContent).toContain("42%");
+  await click(shortcut);
+  expect(document.querySelector(".update-hover-card")).toBeNull();
+  const popover = document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
+  expect(popover.textContent).toContain("Preparing 42%");
+  expect(popover.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
+  expect(popover.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
+  await click(shortcut);
+  expect(document.querySelector('.update-popover[role="dialog"]')).toBeNull();
   await openMenu();
   const row = menuRow("Updates");
   expect(row.textContent).toContain("Updating 42%");
