@@ -332,7 +332,11 @@ it("keeps the Done heading plain, offers safe review inside it and keeps both so
     onOpen.mockClear();
     await render(true, true);
     expect(container.querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!.hidden).toBe(false);
-    expect(container.querySelector(".review-low-body .review-poster img")?.getAttribute("src")).toBe("/frame/10");
+    const frame = container.querySelector<HTMLImageElement>(".review-low-body .review-poster img")!;
+    expect(frame.getAttribute("src")).toBe("/frame/10");
+    expect(frame.hasAttribute("data-loaded")).toBe(false);
+    frame.dispatchEvent(new Event("load"));
+    expect(frame.hasAttribute("data-loaded")).toBe(true);
     expect(container.querySelector(".review-low-body .review-poster-meta")?.textContent).toBe("0:10 · Graphic");
     expect(selected()).toBe("By request");
     await act(async () => sort().querySelector("button")!.click());
@@ -438,6 +442,39 @@ it("sorts Safe edits by video time by default and switches cleanly to request gr
       "Elon Musk PiP floating card",
     ]);
     expect(container.querySelectorAll(".review-request-sep")).toHaveLength(0);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("confirms a bulk Keep once on the stack without changing individual Keeps after undo", async () => {
+  const store = new RailStore();
+  const update = (count: number) => store.report("t1", {
+    you: 0, optional: titles.length - count, working: 0, done: count, threadOrder: 0, listLoaded: true,
+    rows: titles.map((title, i) => graphic(i, 10 + 20 * i, title, i < count ? { place: "done", decided: true } : {})),
+  });
+  try {
+    update(0);
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store}
+      open={{ working: false, done: true, low: true }} onOpen={() => {}} onDoneLow={vi.fn()}
+      conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => "/frame", threadForRow: () => undefined }} />));
+    const stack = () => container.querySelector(".review-safe-stack .review-poster:last-child .review-poster-kept");
+    const checks = () => container.querySelectorAll(".review-poster-kept");
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-head-keep")!.click());
+    // Thread reports can arrive in a separate render after the button press.
+    expect(checks()).toHaveLength(0);
+    await act(async () => update(3));
+    expect(stack()).toBeTruthy();
+    expect(checks()).toHaveLength(1);
+    expect(container.querySelectorAll('.review-low-body li[data-lingering="done"]')).toHaveLength(3);
+    await act(async () => update(0));
+    expect(checks()).toHaveLength(0);
+    await act(async () => update(1));
+    await act(async () => update(2));
+    expect(stack()).toBeNull();
+    expect(checks()).toHaveLength(2);
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(checks()).toHaveLength(0);
   } finally {
     store.dispose();
   }

@@ -1,0 +1,12 @@
+[data-conversations] .conversation-label small:has(.composer-ask-dot) { font-weight: 500; }
+[data-conversations] .conversation-label .composer-ask-dot { display: inline-block; margin: 0 7px 2px 0; }
+
+/* The message box stays put while the heading and messages move in together. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-conversations] #conversation-panel:not([hidden]) > :is(.conversation-heading, .simple-chat) {
+    animation: conversation-open 140ms cubic-bezier(.25,.7,.25,1) backwards;
+  }
+}
+@keyframes conversation-open {
+  from { opacity: .12; transform: translateX(5px); }
+}

@@ -8,6 +8,7 @@ import { clock } from "../../lib/format";
 import { aboutOne, aimOf, threadRuns } from "../../lib/requestRuns";
 import type { RailDisplayView, UnifiedRailRow } from "./railStore";
 import "./conversations.css";
+import "./conversationMotion.css";
 
 type Receipt = { answer: string; done: boolean };
 type Receipts = Record<string, Receipt>;
@@ -198,7 +199,8 @@ export function ConversationButton({ thread, status, answerTime, selected, open 
     <span className="review-poster"><Icon name="chat" size={19} /></span>
     <span className="conversation-label">
       <span>{thread.title}</span>
-      {(status || answerTime) && <small className={status ? "is-need" : undefined}>
+      {(status || answerTime) && <small className={status && status !== "Review request" ? "is-need" : undefined}>
+        {thread.question && <span className="composer-ask-dot" aria-hidden="true" />}
         {answerTime && `${answerTime} · `}{status ?? "Answered"}
       </small>}
     </span>
@@ -206,11 +208,29 @@ export function ConversationButton({ thread, status, answerTime, selected, open 
   </button>;
 }
 
+const motionAllowed = () => typeof Element.prototype.animate === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+function returnToList(list: HTMLElement, origin: HTMLButtonElement | null) {
+  // Unhiding the list restarts CSS animations, even for edits that were there all along.
+  for (const animation of list.getAnimations?.({ subtree: true }) ?? []) {
+    if ("animationName" in animation && (animation.animationName === "polish-rise-in" || animation.animationName === "polish-fade-in")) {
+      animation.finish();
+    }
+  }
+  list.animate([{ opacity: .12, transform: "translateX(-5px)" }, { opacity: 1, transform: "none" }],
+    { duration: 140, easing: "cubic-bezier(.25,.7,.25,1)" });
+  if (!origin || !list.contains(origin)) return;
+  const row = origin.closest(".edit-conversation")?.parentElement?.querySelector(".with-poster") ?? origin;
+  row.animate([{ backgroundColor: "#363636" }, { backgroundColor: getComputedStyle(row).backgroundColor }],
+    { duration: 300, delay: 80, fill: "backwards", easing: "ease-out" });
+}
+
 // Return to the exact control that opened the conversation, even when several
 // edits share the same request. Leave the scroll position alone.
-export function useConversationListRef(selected?: string) {
+export function useConversationListRef(selected?: string, rows?: readonly ConversationRow[]) {
   const list = useRef<HTMLElement>(null);
   const last = useRef<HTMLButtonElement | null>(null);
+  const wasOpen = useRef(false);
   useLayoutEffect(() => {
     if (selected) {
       // Undo and timeline shortcuts can open a conversation without clicking its row.
@@ -218,10 +238,41 @@ export function useConversationListRef(selected?: string) {
         '.conversation-row[aria-expanded="true"], [data-run] > button[aria-current="true"], .edit-conversation button[aria-expanded="true"]',
       ) ?? null;
     } else {
-      if (!list.current?.hidden) last.current?.focus({ preventScroll: true });
+      if (wasOpen.current && list.current && !list.current.hidden) {
+        last.current?.focus({ preventScroll: true });
+        if (motionAllowed()) returnToList(list.current, last.current);
+      }
       last.current = null;
     }
+    wasOpen.current = !!selected;
   }, [selected]);
+
+  // Only measure the request rows when their membership or order changes. The real
+  // layout and scroll anchoring take effect immediately, including with motion off.
+  const order = useMemo(() => rows?.filter(r => r.section === "you").map(r => r.thread.id).join("\0"), [rows]);
+  const positions = useRef<Map<HTMLElement, number>>(null);
+  useLayoutEffect(() => {
+    if (order === undefined || !list.current || list.current.hidden || !motionAllowed()) {
+      positions.current = null;
+      return;
+    }
+    const previous = positions.current;
+    const buttons = list.current.querySelectorAll<HTMLElement>(".review-rail-list > .conversation-row");
+    const start = buttons[0]?.offsetTop ?? 0;
+    const next = new Map(Array.from(buttons, button => [button, button.offsetTop - start] as const));
+    positions.current = next;
+    if (!previous || next.size <= previous.size) return;
+    const timing = { duration: 240, easing: "cubic-bezier(.23,.75,.28,1)" };
+    for (const [button, top] of next) {
+      const from = previous.get(button);
+      if (from === undefined) {
+        button.animate([{ opacity: 0, transform: "translateY(-2px)" }, { opacity: 1, transform: "none" }],
+          { ...timing, delay: 48, fill: "backwards" });
+      } else if (from !== top) {
+        button.animate([{ transform: `translateY(${from - top}px)` }, { transform: "none" }], timing);
+      }
+    }
+  }, [order, selected]);
   return { host: list, remember: (button: HTMLButtonElement) => { last.current = button; } };
 }
 
