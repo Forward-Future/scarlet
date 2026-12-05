@@ -3,7 +3,6 @@ import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  MONITOR_LOAD_EXTENDED_MS,
   MONITOR_LOAD_GRACE_MS,
   MONITOR_LOAD_HINT_MS,
   MONITOR_LOAD_LEAVE_MS,
@@ -17,6 +16,7 @@ let container: HTMLDivElement;
 
 interface HarnessProps {
   openingJoin?: boolean;
+  applyingEdits?: boolean;
   disabled?: boolean;
   canWatchBefore?: boolean;
   transitionKey?: string;
@@ -24,11 +24,13 @@ interface HarnessProps {
   videoWaiting?: boolean;
   waitStage?: string;
   waitProgress?: string;
+  waitFraction?: string;
   showVideo?: boolean;
 }
 
 function Harness({
   openingJoin = false,
+  applyingEdits = false,
   disabled = false,
   canWatchBefore = false,
   transitionKey = "cut-1:after",
@@ -36,6 +38,7 @@ function Harness({
   videoWaiting = false,
   waitStage,
   waitProgress,
+  waitFraction,
   showVideo = true,
 }: HarnessProps) {
   const monitor = useRef<HTMLDivElement>(null);
@@ -48,12 +51,14 @@ function Harness({
           data-waiting={videoWaiting || undefined}
           data-wait-stage={waitStage}
           data-wait-progress={waitProgress}
+          data-wait-fraction={waitFraction}
         />
       )}
       <MonitorLoadOverlay
         monitor={monitor}
         pictureWaiting={pictureWaiting}
         openingJoin={openingJoin}
+        applyingEdits={applyingEdits}
         disabled={disabled}
         transitionKey={transitionKey}
         resolveLeadIn={() => leadIn}
@@ -82,77 +87,97 @@ afterEach(async () => {
 const render = (props: HarnessProps = {}) => act(async () => root.render(<Harness {...props} />));
 const after = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
 const overlay = () => container.querySelector<HTMLElement>(".monitor-load");
-const pill = () => container.querySelector<HTMLElement>(".monitor-load-pill");
+const card = () => container.querySelector<HTMLElement>(".monitor-load-card");
 const hint = () => container.querySelector<HTMLElement>(".monitor-load-hint");
 const still = () => container.querySelector<HTMLImageElement>(".monitor-load-still");
-const barFill = () => container.querySelector<HTMLElement>(".monitor-load-bar-fill");
+const barFill = () => container.querySelector<HTMLElement>(".monitor-load-fill");
 
-it("stays silent inside the 180ms grace period and escalates cleanly through lead-in still, pill, and Before hint", async () => {
+it("stays silent inside the 180ms grace period, then shows one unified progress card with no duplicate spinners or bottom hairline", async () => {
   await render({ openingJoin: true, showVideo: false, canWatchBefore: true });
   await after(MONITOR_LOAD_GRACE_MS - 1);
   expect(overlay()).toBeNull();
 
-  // At 180ms: dimmed lead-in still + hairline appear without shimmer sheen, pill, or status role yet.
+  // At 180ms: dimmed lead-in still + single centered progress card appear together (no separate ring or edge bar).
   await after(1);
   expect(overlay()?.dataset.active).toBe("true");
   expect(overlay()?.dataset.stage).toBe("preparing");
   expect(still()?.getAttribute("src")).toBe("/frames/fast.jpg");
-  expect(container.querySelector(".monitor-load-sheen")).toBeNull();
+  expect(container.querySelector(".monitor-load-ring")).toBeNull();
+  expect(container.querySelector(".monitor-load-bar")).toBeNull();
+  expect(card()?.getAttribute("role")).toBe("status");
+  expect(card()?.textContent).toContain("Preparing this edit");
   expect(barFill()?.classList.contains("is-indeterminate")).toBe(true);
-  expect(pill()).toBeNull();
-  expect(container.querySelector('[role="status"]')).toBeNull();
-
-  // At 1.5s total: centered frosted status pill fades in with honest stage copy.
-  await after(MONITOR_LOAD_EXTENDED_MS - MONITOR_LOAD_GRACE_MS - 1);
-  expect(pill()).toBeNull();
-  await after(1);
-  expect(pill()?.getAttribute("role")).toBe("status");
-  expect(pill()?.textContent).toContain("Preparing this edit…");
   expect(hint()).toBeNull();
 
-  // At 2.5s total on After of a review cut: quiet Before shortcut hint appears.
-  await after(MONITOR_LOAD_HINT_MS - MONITOR_LOAD_EXTENDED_MS - 1);
+  // At 2.5s total on After of a review cut: quiet Before shortcut hint appears beneath the card.
+  await after(MONITOR_LOAD_HINT_MS - MONITOR_LOAD_GRACE_MS - 1);
   expect(hint()).toBeNull();
   await after(1);
   expect(hint()?.textContent).toContain("Press \\ to watch Before while After renders");
 
-  // When ready: status role clears immediately and the curtain lifts smoothly over 280ms.
+  // When ready: status role clears immediately, the bar finishes cleanly to 100%, and the curtain lifts over 280ms.
   await render({ openingJoin: false, showVideo: true, canWatchBefore: true });
   expect(overlay()?.dataset.leaving).toBe("true");
   expect(container.querySelector('[role="status"]')).toBeNull();
+  expect(barFill()?.classList.contains("is-complete")).toBe(true);
+  expect(barFill()?.style.width).toBe("100%");
   await after(MONITOR_LOAD_LEAVE_MS);
   expect(overlay()).toBeNull();
 });
 
-it("bridges openingJoin into CutStream preroll without resetting timers and shows section progress", async () => {
+it("bridges openingJoin into CutStream rendering and shows live percentage and multi-section progress", async () => {
   await render({ openingJoin: true, showVideo: false, canWatchBefore: false });
-  await after(1000);
+  await after(500);
   expect(overlay()?.dataset.stage).toBe("preparing");
-  expect(pill()).toBeNull();
+  expect(card()?.textContent).toContain("Preparing this edit");
 
-  // Single-cut draft arrives and CutStream mounts with preroll section 0/2 still rendering.
+  // Single-cut draft arrives and CutStream mounts with preroll section 0/2 still starting (no encoder tick yet).
   await render({ openingJoin: false, showVideo: true, videoWaiting: true, waitStage: "rendering", waitProgress: "0/2" });
   expect(overlay()?.dataset.active).toBe("true");
   expect(overlay()?.dataset.stage).toBe("rendering");
+  expect(card()?.querySelector(".monitor-load-label")?.textContent).toBe("Rendering");
+  expect(card()?.querySelector(".monitor-load-meta")?.textContent).toBe("1 of 2");
+  expect(barFill()?.classList.contains("is-indeterminate")).toBe(true);
+
+  // Live encoder fraction arrives -> bar switches cleanly to determinate width with live percentage.
+  await render({ openingJoin: false, showVideo: true, videoWaiting: true, waitStage: "rendering", waitProgress: "0/2", waitFraction: "0.36" });
+  expect(card()?.querySelector(".monitor-load-meta")?.textContent).toBe("1 of 2 · 36%");
   expect(barFill()?.classList.contains("is-indeterminate")).toBe(false);
-  expect(barFill()?.style.width).toBe("9%");
+  expect(barFill()?.style.width).toBe("36%");
 
-  // Remaining 500ms reaches 1.5s total without resetting.
-  await after(500);
-  expect(pill()?.textContent).toBe("Rendering· 1 of 2");
-
-  // First section lands -> advances to 2 of 2 and progress bar moves forward.
-  await render({ openingJoin: false, showVideo: true, videoWaiting: true, waitStage: "rendering", waitProgress: "1/2" });
-  expect(pill()?.textContent).toContain("2 of 2");
-  expect(barFill()?.style.width).toBe("59%");
+  // First section lands and second progresses -> advances smoothly without going backwards.
+  await render({ openingJoin: false, showVideo: true, videoWaiting: true, waitStage: "rendering", waitProgress: "1/2", waitFraction: "0.74" });
+  expect(card()?.querySelector(".monitor-load-meta")?.textContent).toBe("2 of 2 · 74%");
+  expect(barFill()?.style.width).toBe("74%");
 
   // Not a review cut After side -> no Before hint even past 2.5s.
-  await after(1500);
+  await after(2500);
   expect(hint()).toBeNull();
 
-  // Preroll completes -> lifts cleanly.
+  // Preroll completes -> completes to 100% and lifts cleanly.
   await render({ openingJoin: false, showVideo: true, videoWaiting: false });
   expect(overlay()?.dataset.leaving).toBe("true");
+  expect(card()?.querySelector(".monitor-load-meta")?.textContent).toBe("2 of 2 · 100%");
+  expect(barFill()?.style.width).toBe("100%");
+  await after(MONITOR_LOAD_LEAVE_MS);
+  expect(overlay()).toBeNull();
+});
+
+it("shows Adding new edits with live progress when applying paused edits to the timeline", async () => {
+  await render({ applyingEdits: true, videoWaiting: true, waitStage: "rendering", waitFraction: "0.48" });
+  await after(MONITOR_LOAD_GRACE_MS);
+  expect(overlay()?.dataset.stage).toBe("applying");
+  expect(card()?.querySelector(".monitor-load-label")?.textContent).toBe("Adding new edits");
+  expect(card()?.querySelector(".monitor-load-meta")?.textContent).toBe("48%");
+  expect(barFill()?.style.width).toBe("48%");
+
+  await render({ applyingEdits: true, videoWaiting: true, waitStage: "rendering", waitFraction: "0.82" });
+  expect(card()?.querySelector(".monitor-load-meta")?.textContent).toBe("82%");
+  expect(barFill()?.style.width).toBe("82%");
+
+  await render({ applyingEdits: false, videoWaiting: false });
+  expect(overlay()?.dataset.leaving).toBe("true");
+  expect(barFill()?.style.width).toBe("100%");
   await after(MONITOR_LOAD_LEAVE_MS);
   expect(overlay()).toBeNull();
 });
@@ -217,8 +242,8 @@ it("dismisses immediately on errors or when reduced motion is enabled", async ()
 
   // Error (`disabled`) clears immediately without leaving fade.
   await render({ openingJoin: true, showVideo: false });
-  await after(MONITOR_LOAD_EXTENDED_MS);
-  expect(pill()).not.toBeNull();
+  await after(MONITOR_LOAD_GRACE_MS);
+  expect(card()).not.toBeNull();
   await render({ openingJoin: true, showVideo: false, disabled: true });
   expect(overlay()).toBeNull();
 

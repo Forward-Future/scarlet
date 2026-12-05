@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { planPlaybackSegments, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
+import { firstIndex, planPlaybackSegments, timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import { errorMessage } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
+import { aggregatePlaybackProgress, subscribePlaybackProgress } from "../../lib/playbackProgress";
 import { fetchFrame } from "../review/previewFrame";
 import { cutFrameUrl, interactiveFrameUrl } from "../review/thumbs";
 import { player } from "../../lib/player";
@@ -9,6 +10,7 @@ import { playbackLog } from "../../lib/playbackLog";
 import type { JoinClock } from "../../lib/joinClock";
 import { failureReason } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
+import { useCaughtUpStore } from "../../stores/shownCut";
 import { Icon } from "../ui/primitives";
 import { decoderLeadIn, parkVideo } from "./parkVideo";
 import { FramedVideo } from "./FramedVideo";
@@ -122,21 +124,43 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
     wasActive.current = true;
     parkedFrame.current = undefined;
     if (draft) { player.seek(0); player.play(); }
+    // When catching up on pause ("New edits ready · pause to see them"), render the current moment immediately so the
+    // new frame replaces the held picture with live progress instead of sitting frozen until the editor presses Play.
+    else if (!proposed && useCaughtUpStore.getState().caughtUp?.frame) { player.prepare(); }
     return () => {
       if (player.element() === el) player.detach();
       if (!el.paused) el.pause();
     };
-  }, [project.id, ranges, plan.error, version, formatKey, onStart, draft, parkedAt]);
+  }, [project.id, ranges, plan.error, version, formatKey, onStart, draft, proposed, parkedAt]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, project.id, ranges, version, formatKey, onStart, draft, parkedAt]);
 
-  // A section on its way is marked on the video. The monitor's play button and load overlay read it from here.
+  // A section on its way is marked on the video. The monitor's load overlay reads stage and live progress from here.
   const waiting = (status === "waiting" || !!preroll) && !error;
+  const [, setProgressTick] = useState(0);
+  useEffect(() => {
+    if (!waiting || parkedAt !== undefined) return;
+    return subscribePlaybackProgress(project.id, version, () => setProgressTick(n => n + 1));
+  }, [waiting, parkedAt, project.id, version]);
   const waitProgress = waiting && preroll && prerollProgress && prerollProgress.total > 0
     ? `${prerollProgress.done}/${prerollProgress.total}` : undefined;
+  let waitFractionValue: number | undefined;
+  if (waiting && parkedAt === undefined) {
+    const state = session.current?.waitingState?.();
+    if (state) {
+      waitFractionValue = aggregatePlaybackProgress(project.id, version, state.ranges, state.first, state.last, state.isReady);
+    } else if (ranges.length) {
+      const at = session.current?.sourceTime() ?? player.mediaTime(usePlayerStore.getState().time);
+      const ends = ranges.map(r => r.end);
+      const idx = Math.min(ends.length - 1, firstIndex(ends, end => at < end));
+      waitFractionValue = aggregatePlaybackProgress(project.id, version, ranges, idx, idx, () => false);
+    }
+  }
+  const waitFraction = waitFractionValue !== undefined ? waitFractionValue.toFixed(3) : undefined;
   return <>
     <FramedVideo ref={video} parked={parkedAt !== undefined} aria-label={draft || proposed ? "Suggested video" : "The video"}
       poster={poster} playsInline preload="auto" data-waiting={waiting || undefined}
       data-wait-stage={waiting ? "rendering" : undefined} data-wait-progress={waitProgress}
+      data-wait-fraction={waitFraction}
       onClick={() => player.toggle()} onPlaying={() => setStatus("ready")}
       onWaiting={() => setStatus("waiting")} onCanPlay={() => setStatus("ready")} onSeeked={e => { if (e.currentTarget.readyState >= 2) setStatus("ready"); }} onLoadedData={() => setStatus("ready")} />
     {plan.error && <p role="alert" className="absolute inset-0 grid place-items-center bg-black/75 p-6 text-center">{failureReason(plan.error) ?? COULDNT_PLAY}</p>}

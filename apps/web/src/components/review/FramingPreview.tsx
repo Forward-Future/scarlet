@@ -32,7 +32,7 @@ export function FramingPreview({ project, timeline, original, duration, before, 
         <span role="status">{before && !original.timeline ? "Opening Before…" : "No matching frame at this position."}</span>}
     </div>}
     {!playing && before && frame === undefined && <div className="absolute inset-0 grid place-items-center rounded-[inherit] bg-black text-sm text-muted">Release to compare this frame.</div>}
-    {/* Paused, the picture is the composed frame, which says for itself when it is loading. */}
+    {/* Paused, the picture is the composed frame; playing, the unified monitor load overlay owns any wait. */}
     <MonitorPlayback playing={playing} playable loading={playing && loading} onToggle={() => { onAfter(); player.toggle(); }}
       playLabel={before ? "Play edited video" : undefined}>
       <PlayerTime end={duration} coarse={coarse} />

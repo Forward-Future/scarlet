@@ -6,8 +6,10 @@ import { startAppLog, stopAppLog } from "../../lib/appLog";
 import * as cutStream from "../../lib/cutStream";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { joinClock } from "../../lib/joinClock";
+import { reportPlaybackRenderProgress, resetPlaybackProgress } from "../../lib/playbackProgress";
 import { player } from "../../lib/player";
 import { usePlayerStore } from "../../stores/player";
+import { useCaughtUpStore } from "../../stores/shownCut";
 import { CutStream } from "./CutStream";
 
 const db = buildDb();
@@ -314,4 +316,45 @@ it("releases a slow poster request as soon as the video can show a frame", async
   await act(async () => { video().dispatchEvent(new Event("loadeddata")); });
   expect(signal.aborted).toBe(true);
   expect(fetchFrame).toHaveBeenCalledOnce();
+});
+
+it("publishes live playback render progress on data-wait-fraction and auto-prepares when catching up on pause", async () => {
+  resetPlaybackProgress();
+  const { opened } = streams();
+  const canvas = document.createElement("canvas");
+  useCaughtUpStore.setState({
+    caughtUp: { id: 1, from: timeline, to: timeline, time: 4, frame: { canvas, video: document.createElement("video") } },
+  });
+  try {
+    await show();
+    // Mounting the new working cut while catching up on pause immediately prepares the current section.
+    expect(opened).toHaveLength(1);
+    expect(waiting()).toBe(true);
+    expect(video().dataset.waitStage).toBe("rendering");
+    expect(video().dataset.waitFraction).toBeUndefined();
+
+    // Live playback render progress for the section covering 4s flows directly onto `data-wait-fraction`.
+    const ranges = vi.mocked(cutStream.openCutStream).mock.calls[0]![1];
+    const index = ranges.findIndex(r => 4 >= r.start && 4 < r.end);
+    const targetIndex = index >= 0 ? index : 0;
+    opened[0]!.session.waitingState = () => ({ ranges, first: targetIndex, last: targetIndex, isReady: () => false });
+    await act(async () => {
+      reportPlaybackRenderProgress({
+        projectId: project.id,
+        version: project.head!,
+        kind: "playback",
+        state: "running",
+        range: ranges[targetIndex]!,
+        progress: 0.64,
+      });
+    });
+    expect(video().dataset.waitFraction).toBe("0.640");
+
+    await act(async () => { video().dispatchEvent(new Event("canplay")); });
+    expect(waiting()).toBe(false);
+    expect(video().dataset.waitFraction).toBeUndefined();
+  } finally {
+    useCaughtUpStore.setState({ caughtUp: undefined, waiting: undefined });
+    resetPlaybackProgress();
+  }
 });

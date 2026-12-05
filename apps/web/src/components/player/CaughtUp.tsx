@@ -35,10 +35,13 @@ export function CaughtUpOnMonitor() {
   const waiting = useCaughtUpStore(s => s.waiting);
   const monitorNotice = useMonitorNoticeStore(s => s.notice);
   useEffect(() => () => clearMonitorNotice(), []);
-  const caughtUpNotice = !waiting && caughtUp?.noticeAt !== undefined ? caughtUp : undefined;
+  // Wait to announce "Timeline updated" until the held frame has given way to the new player's own picture.
+  const caughtUpNotice = !waiting && !caughtUp?.frame && caughtUp?.noticeAt !== undefined ? caughtUp : undefined;
   return <>
     {caughtUp?.frame && <HeldFrame key={`frame ${caughtUp.id}`} caughtUp={caughtUp} />}
-    {waiting && <div className="caught-up-notice" role="status"><Icon name="pause" size={12} />New edits ready<span> · pause to see them</span></div>}
+    {waiting && <button type="button" className="caught-up-notice" role="status" onClick={() => player.pause()}>
+      <Icon name="pause" size={12} />New edits ready<span> · pause to see them</span>
+    </button>}
     {!waiting && monitorNotice && <FadingMonitorPill key={`notice-${monitorNotice.id}`} title={monitorNotice.title} detail={monitorNotice.detail}
       onDone={() => {
         if (useMonitorNoticeStore.getState().notice?.id === monitorNotice.id) useMonitorNoticeStore.setState({ notice: undefined });

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import type { Render } from "@scarlet/shared";
-import { planPlaybackSegments, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { firstIndex, planPlaybackSegments, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { api, errorMessage, IS_MOCK } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
+import { aggregatePlaybackProgress, subscribePlaybackProgress } from "../../lib/playbackProgress";
 import { player } from "../../lib/player";
 import { logPlayRefusal, playbackLog } from "../../lib/playbackLog";
 import { isComposing, useHotkeys } from "../../lib/hotkeys";
-import { pct } from "../../lib/format";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { selectRender, useProjectStore } from "../../stores/project";
 import { usePlayerStore } from "../../stores/player";
-import { Progress, Spinner } from "../ui/primitives";
+import { MonitorLoadCard } from "../player/MonitorLoadOverlay";
 import { MonitorPlayback, PlaybackTime } from "../player/MonitorPlayback";
 import { FramedVideo } from "../player/FramedVideo";
 import { ReportLink } from "../shell/ReportLink";
@@ -28,27 +28,29 @@ function Overlay({ render, label, loading, error, retry }: {
   render?: Render; label: string; loading: boolean; error?: string; retry?(): void;
 }) {
   if (render?.state === "done") return null;
-  return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-[12px] text-center p-4">
-      {!render && !loading && !error ? (
+  if (!render && !loading && !error) {
+    return (
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-[12px] text-center p-4">
         <span className="text-muted">The {label.toLowerCase()} clip isn't rendered.</span>
-      ) : error || render?.state === "failed" || render?.state === "cancelled" ? (
-        <>
-          <span className="text-bad font-medium">The {label.toLowerCase()} clip failed to render</span>
-          <span className="text-muted max-w-sm break-words">{error ?? render?.error}</span>
-          <div className="flex gap-2">
-            {retry && <button className="btn-ghost" onClick={retry}>Retry</button>}
-            <ReportLink about={`The ${label.toLowerCase()} clip failed to render${(error ?? render?.error) ? `: ${error ?? render?.error}` : ""}`} />
-          </div>
-        </>
-      ) : (
-        <>
-          <span className="text-fg inline-flex items-center gap-2">
-            <Spinner className="size-3" /> Rendering {label.toLowerCase()} clip… {render && pct(render.progress)}
-          </span>
-          {render && <Progress value={render.progress} className="w-40" />}
-        </>
-      )}
+      </div>
+    );
+  }
+  if (error || render?.state === "failed" || render?.state === "cancelled") {
+    return (
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 text-[12px] text-center p-4">
+        <span className="text-bad font-medium">The {label.toLowerCase()} clip failed to render</span>
+        <span className="text-muted max-w-sm break-words">{error ?? render?.error}</span>
+        <div className="flex gap-2">
+          {retry && <button className="btn-ghost" onClick={retry}>Retry</button>}
+          <ReportLink about={`The ${label.toLowerCase()} clip failed to render${(error ?? render?.error) ? `: ${error ?? render?.error}` : ""}`} />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="monitor-load" data-active="true" data-stage="rendering">
+      <div className="monitor-load-scrim" aria-hidden="true" />
+      <MonitorLoadCard label="Rendering" fraction={render && render.progress > 0 ? render.progress : undefined} />
     </div>
   );
 }
@@ -259,13 +261,35 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
     }
   }, undefined, video);
 
+  const streamWaiting = streaming && active && buffering;
+  const [, setProgressTick] = useState(0);
+  useEffect(() => {
+    if (!streamWaiting) return;
+    return subscribePlaybackProgress(change.projectId, version, () => setProgressTick(n => n + 1));
+  }, [streamWaiting, change.projectId, version]);
+  let streamFractionValue: number | undefined;
+  if (streamWaiting) {
+    const state = stream.current?.waitingState?.();
+    if (state) {
+      streamFractionValue = aggregatePlaybackProgress(change.projectId, version, state.ranges, state.first, state.last, state.isReady);
+    } else if (streamRanges?.length) {
+      const at = stream.current?.sourceTime() ?? rangeStart + cursor.current;
+      const ends = streamRanges.map(r => r.end);
+      const idx = Math.min(ends.length - 1, firstIndex(ends, end => at < end));
+      streamFractionValue = aggregatePlaybackProgress(change.projectId, version, streamRanges, idx, idx, () => false);
+    }
+  }
+  const streamFraction = streamFractionValue !== undefined ? streamFractionValue.toFixed(3) : undefined;
+
   return (
     <div className="absolute inset-0 rounded-[inherit]">
       <div className="absolute inset-0 rounded-[inherit] overflow-hidden bg-black">
-        {/* A stream short of its section is marked on the video. The monitor's play button shows the wait, in place of its icon. */}
+        {/* A stream short of its section is marked on the video for the unified monitor load overlay. */}
         {(streaming || src) && <FramedVideo key={streaming ? streamKey : key + src} ref={attachVideo} src={streaming ? undefined : src}
           playsInline preload="auto"
-          data-waiting={(streaming && active && buffering) || undefined}
+          data-waiting={streamWaiting || undefined}
+          data-wait-stage={streamWaiting ? "rendering" : undefined}
+          data-wait-fraction={streamFraction}
           aria-label="Before" onClick={toggle}
           onLoadedMetadata={e => {
             const el = e.currentTarget;
