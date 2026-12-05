@@ -1959,6 +1959,23 @@
   font-size: clamp(5.5px, 1.3cqw, 9px);
   color: #42423f;
 }
+.sg-nr-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.8cqw;
+  color: #536471;
+  font-variant-numeric: tabular-nums;
+}
+.sg-nr-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45cqw;
+}
+.sg-nr-stat svg {
+  width: clamp(6px, 1.45cqw, 10px);
+  height: clamp(6px, 1.45cqw, 10px);
+  flex: none;
+}
 .sg-nr-link {
   color: #101010;
   font-weight: 600;

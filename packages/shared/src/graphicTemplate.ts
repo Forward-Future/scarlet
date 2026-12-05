@@ -74,6 +74,7 @@ const RAW_TEXT_TAGS = new Set(["script", "style"]);
 const OPTIONAL_SLOTS = new Set([
   "kicker", "byline", "highlight", "link", "footerLeft", "footerRight",
   "verified", "highlightStart", "highlightEnd", "exitDuration",
+  "stats", "stats2", "stats3", "replies", "reposts", "likes", "views", "impressions",
 ]);
 
 export function escapeGraphicHtml(text: string): string {
@@ -732,6 +733,23 @@ export function instantiateGraphicTemplate(
         const shown = removeDisplayNoneFromOpenTag(openTag);
         if (shown !== openTag) edits.push({ start: el.start, end: el.openEnd, replacement: shown });
       }
+    }
+  }
+
+  // Collapse or restore an X engagement stat bar when all declared stat slots are cleared or any is restored.
+  const X_STAT_SLOTS = ["replies", "reposts", "likes", "views", "impressions"] as const;
+  const presentStatSlots = X_STAT_SLOTS.filter(name => bindings.has(name));
+  if (presentStatSlots.length && presentStatSlots.some(name => Object.hasOwn(fields, name))) {
+    const anyVisible = presentStatSlots.some(name => {
+      if (Object.hasOwn(fields, name)) return !isEmptyFieldValue(fields[name]!);
+      const sample = bindings.get(name)?.sample;
+      return typeof sample === "string" && sample.trim().length > 0;
+    });
+    for (const el of elements) {
+      if (!el.classes.has("ff-x-stats")) continue;
+      const openTag = templateHtml.slice(el.start, el.openEnd);
+      const updated = anyVisible ? removeDisplayNoneFromOpenTag(openTag) : addDisplayNoneToOpenTag(openTag);
+      if (updated !== openTag) edits.push({ start: el.start, end: el.openEnd, replacement: updated });
     }
   }
 

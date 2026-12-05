@@ -10,6 +10,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Adding media from Media or by dropping files into a new project on another computer now shows the full-screen sending view with progress, Pause and Cancel until every file arrives, and stays on it while earlier files begin transcribing.
 - Connected computer dots and icons now line up vertically with their names in pickers and menus.
 - Rendering on the video player now shows one centered progress bar with real progress instead of three separate loading animations, and pausing to add new edits renders them with the same bar before saying the timeline updated.
+- Tweet graphics and styles now include X’s likes and impressions stat counters on post images.
 - In Working, Stop and Remove no longer overlap the Open conversation button.
 - Clicking the playback speed button under the video now toggles straight between 1× and 2× in one click, while the arrow beside it opens the menu for other speeds.
 - Scarlet keeps the motion in your saved designs and catches screenshots cropped too tightly to stay sharp.

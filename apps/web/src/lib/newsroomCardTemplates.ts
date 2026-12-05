@@ -493,6 +493,40 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     font-weight: 700;
   }
 
+  /* Native X engagement stat counter bar (replies, reposts, likes, impressions/views) */
+  .ff-x-stats {
+    margin-top: 26px;
+    padding-top: 18px;
+    border-top: 1px solid var(--ff-light-40);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    font-family: var(--ff-sans);
+    font-size: 18px;
+    font-weight: 500;
+    color: #536471;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    line-height: 1;
+  }
+  .ff-x-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .ff-x-stat-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .ff-x-ico {
+    width: 21px;
+    height: 21px;
+    display: block;
+    flex: none;
+  }
+
   ${opts.cardCss}
 </style>
 </head>
@@ -618,6 +652,23 @@ const X_ICON_SVG = `<svg class="ff-x-mark" viewBox="0 0 24 24" fill="currentColo
 
 const VERIFIED_BADGE_SVG = `<svg class="ff-verified" data-slot-toggle="verified" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="2" width="20" height="20" fill="#CCA5FF"/><path d="M7.5 12.4l3 3 6-6.2" stroke="#101010" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter"/></svg>`;
 
+const X_REPLY_SVG = `<svg class="ff-x-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M1.751 10c0-4.42 3.584-8 8.005-8h4.366c4.49 0 8.129 3.64 8.129 8.13 0 2.96-1.607 5.68-4.196 7.11l-8.054 4.46v-3.69h-.067c-4.49.1-8.183-3.51-8.183-8.01zm8.005-6c-3.317 0-6.005 2.69-6.005 6 0 3.37 2.77 6.08 6.138 6.01l.351-.01h1.761v2.3l5.087-2.81c1.951-1.08 3.163-3.13 3.163-5.36 0-3.39-2.744-6.13-6.129-6.13H9.756z"/></svg>`;
+const X_REPOST_SVG = `<svg class="ff-x-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.5 3.88l4.432 4.14-1.364 1.46L5.5 7.55V16c0 1.1.896 2 2 2H13v2H7.5c-2.209 0-4-1.79-4-4V7.55L1.432 9.48.068 8.02 4.5 3.88zM16.5 6H11V4h5.5c2.209 0 4 1.79 4 4v8.45l2.068-1.93 1.364 1.46-4.432 4.14-4.432-4.14 1.364-1.46 2.068 1.93V8c0-1.1-.896-2-2-2z"/></svg>`;
+const X_LIKE_SVG = `<svg class="ff-x-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.697 5.5c-1.222-.06-2.679.51-3.89 2.16l-.805 1.09-.806-1.09C9.984 6.01 8.526 5.44 7.304 5.5c-1.243.07-2.349.78-2.91 1.91-.552 1.12-.633 2.78.479 4.82 1.074 1.97 3.257 4.27 7.129 6.61 3.87-2.34 6.052-4.64 7.126-6.61 1.111-2.04 1.03-3.7.477-4.82-.561-1.13-1.666-1.84-2.908-1.91zm4.187 7.69c-1.351 2.48-4.001 5.12-8.379 7.67l-.503.3-.504-.3c-4.379-2.55-7.029-5.19-8.382-7.67-1.36-2.5-1.41-4.86-.514-6.67.887-1.79 2.647-2.91 4.601-3.01 1.651-.09 3.368.56 4.798 2.01 1.429-1.45 3.146-2.1 4.796-2.01 1.954.1 3.714 1.22 4.601 3.01.896 1.81.846 4.17-.514 6.67z"/></svg>`;
+const X_VIEWS_SVG = `<svg class="ff-x-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.75 21V3h2v18h-2zM18 21V8.5h2V21h-2zM4 21l.004-10h2L6 21H4zm9.248 0v-7h2v7h-2z"/></svg>`;
+const X_BOOKMARK_SVG = `<svg class="ff-x-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 4.5C4 3.12 5.119 2 6.5 2h11C18.881 2 20 3.12 20 4.5v18.44l-8-5.71-8 5.71V4.5zM6.5 4c-.276 0-.5.22-.5.5v14.56l6-4.29 6 4.29V4.5c0-.28-.224-.5-.5-.5h-11z"/></svg>`;
+const X_SHARE_SVG = `<svg class="ff-x-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.59l5.7 5.7-1.41 1.42L13 6.41V16h-2V6.41l-3.3 3.3-1.41-1.42L12 2.59zM21 15l-.02 3.51c0 1.38-1.12 2.49-2.5 2.49H5.5C4.11 21 3 19.88 3 18.5V15h2v3.5c0 .28.22.5.5.5h12.98c.28 0 .5-.22.5-.5L19 15h2z"/></svg>`;
+
+function buildXStatsMarkup(sample: { replies: string; reposts: string; likes: string; views: string }): string {
+  return `<footer class="ff-x-stats">
+          <span class="ff-x-stat">${X_REPLY_SVG}<span data-slot="replies" data-slot-optional>${escapeHtml(sample.replies)}</span></span>
+          <span class="ff-x-stat">${X_REPOST_SVG}<span data-slot="reposts" data-slot-optional>${escapeHtml(sample.reposts)}</span></span>
+          <span class="ff-x-stat">${X_LIKE_SVG}<span data-slot="likes" data-slot-optional>${escapeHtml(sample.likes)}</span></span>
+          <span class="ff-x-stat">${X_VIEWS_SVG}<span data-slot="views" data-slot-optional>${escapeHtml(sample.views)}</span></span>
+          <span class="ff-x-stat-actions">${X_BOOKMARK_SVG}${X_SHARE_SVG}</span>
+        </footer>`;
+}
+
 /**
  * Ready-to-use, editable Forward Future HTML motion graphic templates for tweets, social posts, and articles.
  * Anchored in FF Charcoal & FF Light with FF Violet as primary brand accent, slow-scrolling subtle mono background text,
@@ -680,10 +731,7 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
           </div>
           <span class="ff-link" data-slot="link" data-slot-optional>opencompute.org/report</span>
         </div>
-        <footer class="ff-foot">
-          <span data-slot="footerLeft" data-slot-optional>09:14 // DEC 2, 2026</span>
-          <span data-slot="footerRight" data-slot-optional><strong>2.4M</strong> VIEWS</span>
-        </footer>
+        ${buildXStatsMarkup({ replies: "1.4K", reposts: "4.2K", likes: "38.6K", views: "2.4M" })}
       `,
     }),
   },
@@ -719,6 +767,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
         .ff-handle { font-size: 22px; }
         .ff-body { font-size: 36px; line-height: 1.42; }
         .ff-hl-wrap { margin-top: 32px; gap: 10px; }
+        .ff-x-stats { margin-top: 34px; padding-top: 22px; font-size: 21px; }
+        .ff-x-ico { width: 25px; height: 25px; }
       `,
       cardHtml: `
         <header class="ff-masthead">
@@ -746,6 +796,7 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
             <span class="ff-hl-line is-butter">without sending raw footage to the cloud.</span>
           </div>
         </div>
+        ${buildXStatsMarkup({ replies: "2.1K", reposts: "6.8K", likes: "54.2K", views: "3.8M" })}
       `,
     }),
   },
@@ -966,10 +1017,7 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
             <span class="ff-hl-line is-butter">Zero setup required on Apple Silicon.</span>
           </div>
         </div>
-        <footer class="ff-foot">
-          <span data-slot="footerLeft" data-slot-optional>11:05 // DEC 2, 2026</span>
-          <span data-slot="footerRight" data-slot-optional><strong>418K</strong> VIEWS</span>
-        </footer>
+        ${buildXStatsMarkup({ replies: "486", reposts: "1.3K", likes: "14.8K", views: "418K" })}
       `,
     }),
   },

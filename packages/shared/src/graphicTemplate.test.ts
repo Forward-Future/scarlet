@@ -277,4 +277,42 @@ describe("graphicTemplate", () => {
     expect(withExit.unknownFields).toEqual([]);
     expect(withExit.html).toContain("const EXIT_DUR = 0.25;");
   });
+
+  it("treats tweet stat slots as optional and collapses/restores the X stats bar cleanly", () => {
+    const withXStats = `<!doctype html><html><body>
+      <div class="ff-x-stats">
+        <span class="ff-x-stat"><span data-slot="replies" data-slot-optional>1.4K</span></span>
+        <span class="ff-x-stat"><span data-slot="reposts" data-slot-optional>4.2K</span></span>
+        <span class="ff-x-stat"><span data-slot="likes" data-slot-optional>38.6K</span></span>
+        <span class="ff-x-stat"><span data-slot="views" data-slot-optional>2.4M</span></span>
+      </div>
+      <span hidden data-v="{{stats}}"></span>
+    </body></html>`;
+
+    const slots = extractGraphicSlots(withXStats);
+    for (const name of ["replies", "reposts", "likes", "views", "stats"]) {
+      expect(slots.find(s => s.name === name)?.optional).toBe(true);
+    }
+
+    const updated = instantiateGraphicTemplate(withXStats, {
+      fields: { replies: "", reposts: "10.4K", likes: "66.3K", views: "16.7M" },
+    });
+    expect(updated.unknownFields).toEqual([]);
+    expect(updated.html).toContain('<div class="ff-x-stats">');
+    expect(updated.html).toContain('<span data-slot="replies" data-slot-optional style="display:none !important"></span>');
+    expect(updated.html).toContain('<span data-slot="likes" data-slot-optional>66.3K</span>');
+    expect(updated.html).toContain('<span data-slot="views" data-slot-optional>16.7M</span>');
+
+    const cleared = instantiateGraphicTemplate(updated.html, {
+      fields: { replies: "", reposts: "", likes: "", views: "" },
+    });
+    expect(cleared.html).toContain('<div class="ff-x-stats" style="display:none !important">');
+
+    const restored = instantiateGraphicTemplate(cleared.html, {
+      fields: { likes: "854", views: "190.7K" },
+    });
+    expect(restored.html).toContain('<div class="ff-x-stats">');
+    expect(restored.html).toContain('<span data-slot="likes" data-slot-optional>854</span>');
+    expect(restored.html).toContain('<span data-slot="views" data-slot-optional>190.7K</span>');
+  });
 });
