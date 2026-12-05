@@ -26,7 +26,8 @@ function stubMedia() {
 describe("the workspace and its column of edits", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
-  const oldUi = useUiStore.getState();
+  const initialUi = useUiStore.getState();
+  const oldUi = { ...initialUi, alphaFeatures: { unifiedReview: false } };
   const oldProject = useProjectStore.getState();
 
   beforeEach(() => {
@@ -43,7 +44,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.unmount());
     container.remove();
     localStorage.clear();
-    useUiStore.setState(oldUi, true);
+    useUiStore.setState(initialUi, true);
     useProjectStore.setState(oldProject, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -99,6 +100,14 @@ describe("the workspace and its column of edits", () => {
 
     return { db, data };
   }
+
+  it("opens edits and conversations in one column by default", async () => {
+    setupReview();
+    useUiStore.setState(initialUi, true);
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    expect(container.querySelector("#simple-chat")?.getAttribute("aria-label")).toBe("Edits and conversations");
+    expect(container.querySelector("#simple-chat .conversation-row")).toBeTruthy();
+  });
 
   it.each([false, true])("shows and answers a waiting question in the visible composer (combined layout: %s)", async unifiedReview => {
     const { data } = setupReview();
@@ -753,7 +762,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Default: three-column layout with bubbles, question panel, and unified Priority list.
+    // Opt-out: three-column layout with bubbles, question panel, and unified Priority list.
     expect(container.querySelector("[data-workspace]")).not.toBeNull();
     expect(container.querySelector(".review-rail")).not.toBeNull();
     expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review2");
@@ -965,7 +974,7 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector(".queue-editing-action")?.textContent).toBe("Resume");
 
     // #13: Clicking the Working edit ("captions") shows no card above the timeline until its new version lands, as in
-    // the default layout: its row in Working says what Scarlet is doing with it.
+    // the three-column layout: its row in Working says what Scarlet is doing with it.
     const workingBtn = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot button.simple-edit")]
       .find(b => b.textContent?.includes("captions"))!;
     expect(workingBtn).toBeTruthy();

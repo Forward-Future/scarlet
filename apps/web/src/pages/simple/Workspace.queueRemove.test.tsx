@@ -27,7 +27,8 @@ describe("the × on a queued request", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    useUiStore.setState(oldUi, true);
+    // These tests exercise queued bubbles in the separate chat column.
+    useUiStore.setState({ ...oldUi, alphaFeatures: { unifiedReview: false } }, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

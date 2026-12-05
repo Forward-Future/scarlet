@@ -647,19 +647,20 @@ it("omits the removed dictation review and workspace layout settings", async () 
   expect(el.textContent).not.toContain("Classic workspace layout");
 });
 
-it("offers Edits and conversations in Advanced, off by default", async () => {
+it("defaults to Edits and conversations and allows switching back in Advanced", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
-  useUiStore.setState({ alphaFeatures: {} });
+  useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
 
   await open("/settings#advanced");
   const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Edits and conversations"]')!;
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
   await act(async () => { toggle.click(); });
-  expect(save).toHaveBeenCalledWith({ alphaFeatures: { unifiedReview: true } });
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(save).toHaveBeenCalledWith({ alphaFeatures: { unifiedReview: false } });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
   await act(async () => { toggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: false } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true } });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(el.querySelector('[role="switch"][aria-label="Expanded transitions & packs"]')).toBeNull();
   expect(el.querySelector('[role="switch"][aria-label="Video versions"]')).toBeNull();
 });

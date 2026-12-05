@@ -172,13 +172,13 @@ it("loads cleanly and strips retired alpha feature switches saved by earlier bui
   const res = await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(res.status).toBe(200);
   const body = (await res.json()) as { settings: ServerSettings };
-  expect(body.settings.alphaFeatures).toEqual({});
+  expect(body.settings.alphaFeatures).toEqual({ unifiedReview: true });
 });
 
-it("keeps the optional combined review layout across settings changes", async () => {
-  expect(app.ctx.settings().alphaFeatures.unifiedReview).toBeFalsy();
-  expect((await save({ alphaFeatures: { unifiedReview: true } })).status).toBe(200);
-  await save({ transcription: { language: "fr" } });
+it("defaults to combined review and preserves an explicit opt-out across settings changes", async () => {
   expect(app.ctx.settings().alphaFeatures.unifiedReview).toBe(true);
-  expect((await save({ alphaFeatures: { unifiedReview: false } })).settings.alphaFeatures.unifiedReview).toBe(false);
+  expect((await save({ alphaFeatures: { unifiedReview: false } })).status).toBe(200);
+  await save({ transcription: { language: "fr" } });
+  expect(app.ctx.settings().alphaFeatures.unifiedReview).toBe(false);
+  expect((await save({ alphaFeatures: { unifiedReview: true } })).settings.alphaFeatures.unifiedReview).toBe(true);
 });

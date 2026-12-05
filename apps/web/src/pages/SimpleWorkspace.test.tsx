@@ -64,6 +64,8 @@ beforeEach(() => {
     ? Object.create(matchMedia(query), { matches: { value: true } }) : matchMedia(query));
   localStorage.clear();
   usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1, speedUpRate: 1.5 });
+  // This suite exercises the separate chat and edits columns.
+  useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
   // Each test starts with an empty message box, nothing saved for any request and no dialog left open over the keys.
   useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false, exportNotice: null });
   useExports.setState({ jobs: {} });

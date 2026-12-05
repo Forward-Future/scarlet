@@ -107,7 +107,7 @@ describe("a revision sent from a safe edit", () => {
 
     const safeRows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
     // Every title is a row of its own: open the second, "Sonnet title".
-    expect(safeRows().map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual(["Haiku title", "Sonnet title", "Hydrogen title", "Neon title"]);
+    expect(safeRows().map(r => r.querySelector(".simple-pass-words")?.firstChild?.textContent)).toEqual(["Haiku title", "Sonnet title", "Hydrogen title", "Neon title"]);
     await act(async () => safeRows()[1]!.click());
     await act(async () => {});
     expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Sonnet title");
