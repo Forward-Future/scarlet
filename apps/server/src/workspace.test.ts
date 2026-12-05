@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { setImmediate } from "node:timers/promises";
+import timers, { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it as vitestIt, vi, onTestFinished } from "vitest";
 import { partedIt } from "../../../test/parts";
 import { pictureOffsets, pictureSyncOps } from "@scarlet/timeline";
@@ -1396,18 +1397,32 @@ it("waits out a playback burst before resuming the interrupted preview with smal
     writeFileSync(file, "fragment");
   });
   const input = { projectId: project.id, version, quality: "preview" } as const;
-  const preview = ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
-  for (let start = 0; start < 24; start += 3) {
-    const current = ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 3 } }, "watch");
+  // Hold the 200 ms restart timer while the eight seeks run. Windows file
+  // permissions alone can otherwise take longer than the entire burst.
+  const resume = Promise.withResolvers<void>();
+  const wait = vi.spyOn(timers, "setTimeout").mockReturnValueOnce(resume.promise);
+  syncBuiltinESMExports();
+  try {
+    const preview = ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+    for (let start = 0; start < 24; start += 3) {
+      const current = ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 3 } }, "watch");
+      await setImmediate();
+      expect(ctx.repos.renders.get(current.id)?.state).toBe("done");
+    }
+    expect(wait.mock.calls[0]?.[0]).toBe(200);
+    expect(starts).toBe(1);
+    expect(ctx.repos.renders.get(preview.id)).toMatchObject({ state: "queued", cachedRanges: [{ start: 0, end: 3 }] });
+    burst = false;
+    resume.resolve();
     await setImmediate();
-    expect(ctx.repos.renders.get(current.id)?.state).toBe("done");
+    expect(ctx.repos.renders.get(preview.id)?.state).toBe("done");
+    expect(starts).toBe(2);
+    expect(full.mock.calls[1]![4].shortPreviewRuns).toBe(true);
+  } finally {
+    resume.resolve();
+    wait.mockRestore();
+    syncBuiltinESMExports();
   }
-  expect(starts).toBe(1);
-  expect(ctx.repos.renders.get(preview.id)).toMatchObject({ state: "queued", cachedRanges: [{ start: 0, end: 3 }] });
-  burst = false;
-  await vi.waitFor(() => expect(ctx.repos.renders.get(preview.id)?.state).toBe("done"));
-  expect(starts).toBe(2);
-  expect(full.mock.calls[1]![4].shortPreviewRuns).toBe(true);
 });
 
 it("keeps an archive across restarts and restores trashed projects to the active library", async () => {
