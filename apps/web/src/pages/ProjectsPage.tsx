@@ -336,8 +336,11 @@ export function ProjectsPage() {
             </header>
             {devices && hasMultipleDevices && !signIn && list.length > 0 && <div className="device-filter">
               <PreferenceSelect compact label="Show projects from" value={activeFilter} onChange={setFilter}
-                options={[{value:"all",label:"All devices"}, computerChoice("local", devices.device, { label: "This device" }),
-                  ...peerDevices.map(d => computerChoice(d.id, d, { connected: peerStatus(d) === "online" }))]} />
+                options={[
+                  { value: "all", label: "All devices" },
+                  { ...computerChoice("local", devices.device, { label: "This device" }), divider: true },
+                  ...peerDevices.map(d => computerChoice(d.id, d, { connected: peerStatus(d) === "online" })),
+                ]} />
             </div>}
             <FfmpegSetupBanner />
             <InlineError>{dropError}</InlineError>

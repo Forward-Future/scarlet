@@ -3197,35 +3197,59 @@
   display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
   min-width: 0; min-height: 36px; padding: 6px 12px; text-align: left; cursor: pointer;
   border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-bg); color: var(--color-fg);
+  transition: background .1s ease, border-color .1s ease;
 }
-.preference-select.compact { width: auto; max-width: 100%; min-height: 26px; padding: 3px 8px; gap: 6px; font-size: 12px; }
-.preference-select-value { display: flex; align-items: center; min-width: 0; }
-.preference-select > span:last-child { display: inline-flex; align-items: center; flex: none; color: var(--color-muted); }
-.preference-select:enabled:hover, .preference-select[aria-expanded="true"] { background: var(--color-raised); }
+.preference-select.compact { width: auto; max-width: 100%; min-height: 26px; padding: 3px 8px; gap: 8px; font-size: 12px; }
+.preference-select-value { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.preference-select.compact .preference-select-value { gap: 6px; }
+.preference-select-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; color: var(--color-muted); transition: color .1s ease; }
+.preference-select.compact .preference-select-icon { width: 14px; height: 14px; }
+.preference-select-value .computer-icon { margin: 0; vertical-align: 0; }
+.preference-select-value .computer-connected { width: 6px; height: 6px; }
+.preference-select > span:last-child { display: inline-flex; align-items: center; flex: none; color: var(--color-muted); transition: transform .12s ease, color .1s ease; }
+.preference-select:enabled:hover { background: color-mix(in srgb, var(--color-raised) 45%, var(--color-bg)); border-color: color-mix(in srgb, var(--color-dim) 35%, var(--color-line)); }
+.preference-select[aria-expanded="true"] { background: color-mix(in srgb, var(--color-raised) 25%, var(--color-bg)); border-color: color-mix(in srgb, var(--color-dim) 55%, var(--color-line)); }
+.preference-select:enabled:hover .preference-select-icon,
+.preference-select[aria-expanded="true"] .preference-select-icon,
+.preference-select:enabled:hover > span:last-child,
+.preference-select[aria-expanded="true"] > span:last-child { color: var(--color-fg); }
 .preference-select:disabled { color: var(--color-dim); cursor: not-allowed; }
 /* Every menu is drawn on this one surface: the panel's colour, a line round it, 10px corners, this shadow and 13px rows
    (.version-menu). */
 .preference-options {
-  position: fixed; z-index: 60; width: max-content; max-width: min(36rem, calc(100vw - 16px)); overflow-y: auto;
+  position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 2px;
+  width: max-content; max-width: min(36rem, calc(100vw - 16px)); overflow-y: auto;
   overscroll-behavior: contain; padding: 4px; border: 1px solid var(--color-line); color: var(--color-fg); font-size: 13px;
   border-radius: 10px; background: var(--color-panel); box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
 }
 .preference-options [role="option"] {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; gap: 8px;
   min-height: 32px; padding: 5px 8px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere;
+  transition: background .08s ease;
 }
 .preference-options svg { flex: none; }
+.preference-option-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; color: var(--color-muted); transition: color .1s ease; }
+.preference-option-icon .computer-icon { margin: 0; vertical-align: 0; }
+.preference-options [data-active="true"] .preference-option-icon,
+.preference-options [aria-selected="true"] .preference-option-icon { color: var(--color-fg); }
+.preference-option-main { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; }
+.preference-option-title { display: flex; align-items: center; gap: 7px; min-width: 0; line-height: 18px; }
+.preference-option-label { min-width: 0; }
+.preference-option-text { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 1px; }
+.preference-option-text .preference-option-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.preference-option-detail { font-size: 11.5px; line-height: 16px; color: var(--color-dim); }
+.preference-option-tag { flex: none; margin-left: 8px; font-size: 11.5px; line-height: 18px; color: var(--color-muted); }
+.preference-option-check { display: inline-flex; align-items: center; flex: none; color: var(--color-muted); transition: color .1s ease; }
+.preference-options [data-active="true"] .preference-option-check { color: var(--color-fg); }
+.preference-options .computer-connected { width: 6px; height: 6px; }
+.preference-options .preference-divider { margin: 2px 4px; border-top: 1px solid color-mix(in srgb, var(--color-line) 75%, transparent); cursor: default; }
 /* A list by day, such as a skill's history: a small heading over each day's rows. */
 .preference-options .preference-group { padding: 10px 8px 3px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--color-dim); cursor: default; }
 .preference-options .preference-group:first-child { padding-top: 6px; }
 .preference-options [data-detailed] { align-items: flex-start; max-width: 26rem; padding-block: 6px 7px; }
-.preference-option-label { display: inline-flex; align-items: center; min-width: 0; }
-.preference-option-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.preference-option-text > :first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 18px; }
-.preference-option-detail { font-size: 11.5px; line-height: 16px; color: var(--color-dim); }
-.preference-option-tag { flex: none; margin-left: 8px; font-size: 11.5px; line-height: 18px; color: var(--color-muted); }
-.preference-options [data-detailed] > svg { margin-top: 2px; }
-.preference-options .preference-more { margin-top: 4px; border-top: 1px solid var(--color-line); border-radius: 0 0 6px 6px; color: var(--color-muted); font-size: 12.5px; }
+.preference-options [data-detailed] > .preference-option-icon { margin-top: 1px; }
+.preference-options [data-detailed] > .preference-option-check { margin-top: 2px; }
+.preference-options .preference-more { margin-top: 2px; border-top: 1px solid var(--color-line); border-radius: 0 0 6px 6px; color: var(--color-muted); font-size: 12.5px; }
 .preference-options [data-active="true"] { background: var(--color-raised); }
 
 .import-transcription-notice .simple-link { font-size: inherit; color: var(--color-fg); }

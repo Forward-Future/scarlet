@@ -4,10 +4,21 @@ import { mediaPlaying } from "../../lib/hotkeys";
 import { Icon } from "./primitives";
 
 /**
- * `detail` is a second, dimmer line under the label; `tag` is a word at the row's right, such as "Now"; a new
- * `group` starts a heading over the rows that share it, such as a day.
+ * `status` is a quiet trailing mark beside the label (such as a connected dot), kept out of the leading icon column
+ * so every row aligns; `detail` is a second, dimmer line under the label; `tag` is a word at the row's right, such as
+ * "Now"; `divider` draws a quiet hairline above the row; a new `group` starts a heading over the rows that share it,
+ * such as a day.
  */
-type Choice<T> = { value: T; label: string; icon?: ReactNode; detail?: string; tag?: string; group?: string };
+type Choice<T> = {
+  value: T;
+  label: string;
+  icon?: ReactNode;
+  status?: ReactNode;
+  detail?: string;
+  tag?: string;
+  divider?: boolean;
+  group?: string;
+};
 
 /** Where the list can be seen: inside the open dialog or the element that is full screen, which draw over the page. */
 function layerOf(trigger: HTMLElement | null) {
@@ -88,6 +99,9 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [open]);
 
+  const current = options[selected];
+  const shownLabel = valueLabel ?? current?.label ?? value;
+
   return <>
     <button type="button" role="combobox" ref={trigger} id={triggerId} aria-label={label} title={title} disabled={unavailable}
       aria-expanded={open} aria-controls={open ? list : undefined} aria-activedescendant={open ? list + "-" + index : undefined}
@@ -121,22 +135,36 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         e.preventDefault();
         e.stopPropagation();
       }}>
-      {options[selected]?.icon ? (
-        <span className="preference-select-value">{options[selected].icon}<span className="truncate">{valueLabel ?? options[selected]?.label ?? value}</span></span>
-      ) : (
-        <span className="truncate">{valueLabel ?? options[selected]?.label ?? value}</span>
-      )}
+      <span className="preference-select-value">
+        {current?.icon && <span className="preference-select-icon">{current.icon}</span>}
+        <span className="truncate">{shownLabel}</span>
+        {current?.status}
+      </span>
       <span className={open ? "-rotate-90" : "rotate-90"}><Icon name="chevron" size={12} /></span>
     </button>
     {open && createPortal(<ul ref={panel} role="listbox" id={list} aria-labelledby={triggerId} data-shortcut-overlay className="preference-options">
       {options.map((option, i) => <Fragment key={option.value}>
+        {option.divider && i > 0 && <li role="presentation" className="preference-divider" onMouseDown={e => e.preventDefault()} />}
         {option.group && option.group !== options[i - 1]?.group && <li role="presentation" className="preference-group" onMouseDown={e => e.preventDefault()}>{option.group}</li>}
         <li id={list + "-" + i} role="option" aria-selected={i === selected} data-detailed={option.detail ? "" : undefined}
           data-active={i === index} onPointerMove={() => setActive(i)} onMouseDown={e => e.preventDefault()} onClick={() => choose(i)}>
-          {option.detail ? <span className="preference-option-text"><span>{option.icon}{option.label}</span><span className="preference-option-detail">{option.detail}</span></span>
-            : option.icon ? <span className="preference-option-label">{option.icon}<span>{option.label}</span></span> : option.label}
+          {option.icon && <span className="preference-option-icon">{option.icon}</span>}
+          {option.detail ? (
+            <span className="preference-option-text">
+              <span className="preference-option-title">
+                <span className="preference-option-label">{option.label}</span>
+                {option.status}
+              </span>
+              <span className="preference-option-detail">{option.detail}</span>
+            </span>
+          ) : (
+            <span className="preference-option-main">
+              <span className="preference-option-label">{option.label}</span>
+              {option.status}
+            </span>
+          )}
           {option.tag && <span className="preference-option-tag">{option.tag}</span>}
-          {i === selected && <Icon name="check" size={14} />}
+          {i === selected && <span className="preference-option-check"><Icon name="check" size={14} /></span>}
         </li>
       </Fragment>)}
       {more && <li id={list + "-" + options.length} role="option" aria-selected={false} className="preference-more" data-active={index === options.length}
