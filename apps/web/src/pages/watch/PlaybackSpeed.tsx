@@ -9,6 +9,8 @@ import { Icon, Kbd } from "../../components/ui/primitives";
 export const MIN_RATE = 0.5;
 export const MAX_RATE = 3;
 export const RATE_STEP = 0.25;
+/** Fast speed applied by clicking the 1-click speed toggle from 1×. */
+export const QUICK_TOGGLE_RATE = 2;
 
 export const SPEED_UP_OPTIONS: { value: SpeedUpRate; label: string }[] = SPEED_UP_RATES.map(rate => ({
   value: rate,
@@ -43,6 +45,12 @@ export function playOrSpeedUp() {
   player.play();
 }
 
+/** One-click speed button toggles between 1× and 2×; any other active speed or shuttle returns to 1×. */
+export function toggleQuickPlaybackRate() {
+  const { rate, shuttleRate } = usePlayerStore.getState();
+  player.setRate(shuttleRate === 0 && rate === 1 ? QUICK_TOGGLE_RATE : 1);
+}
+
 export function PlaybackSpeed({ playable }: { playable: boolean }) {
   const rate = usePlayerStore(s => s.rate);
   const shuttleRate = usePlayerStore(s => s.shuttleRate);
@@ -62,19 +70,32 @@ export function PlaybackSpeed({ playable }: { playable: boolean }) {
   const shownRate = shuttleRate !== 0
     ? (shuttleRate < 0 ? `−${Math.abs(shuttleRate)}×` : `${shuttleRate}×`)
     : `${rate}×`;
+  const active = shuttleRate !== 0 || rate !== 1;
+  const toggleHint = active ? "Back to 1×" : `Play at ${QUICK_TOGGLE_RATE}×`;
   const downHint = speedDown === "Shift+L" ? "Shift L" : formatBinding(speedDown);
   const upHint = formatBinding(speedUp);
 
-  return <div ref={control} className="playback-speed" onClick={e => {
+  return <div ref={control} className="playback-speed" data-active={active || undefined} data-open={open || undefined} onClick={e => {
     // A pointer adjustment hands Space back to the player. Keyboard users keep their place.
     // Don't blur the shortcut picker on click or its portaled listbox closes immediately on blur.
     if (e.detail > 0 && e.target instanceof Element && !e.target.closest('[role="combobox"], [role="listbox"]')) {
       e.target.closest("button")?.blur();
     }
   }}>
+    <button type="button" className="btn-icon playback-speed-toggle"
+      disabled={!playable}
+      data-active={active || undefined}
+      aria-pressed={active}
+      aria-label={`Playback speed, ${shownRate}. ${toggleHint}`}
+      title={toggleHint}
+      onClick={() => {
+        setOpen(false);
+        toggleQuickPlaybackRate();
+      }}>{shownRate}</button>
+    <span className="playback-speed-sep" aria-hidden="true" />
     <button type="button" className="btn-icon playback-speed-trigger" ref={trigger}
-      aria-label={`Playback speed, ${shownRate}`} title="Playback speed" aria-expanded={open} aria-controls={open ? panelId : undefined}
-      onClick={() => setOpen(shown => !shown)}>{shownRate}<Icon name="down" size={10} /></button>
+      aria-label="More playback speeds" title="More speeds" aria-expanded={open} aria-controls={open ? panelId : undefined}
+      onClick={() => setOpen(shown => !shown)}><Icon name="down" size={10} /></button>
     {open && <div className="playback-speed-panel" id={panelId} role="group" aria-label="Playback speed" data-escape-owner>
       <div className="playback-speed-stepper">
         <button type="button" className="btn-icon" aria-label="Decrease playback speed" aria-keyshortcuts={ariaKeyShortcut(speedDown)} title={downHint ? `Decrease playback speed (${downHint})` : "Decrease playback speed"}

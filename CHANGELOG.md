@@ -8,6 +8,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Rendering on the video player now shows one centered progress bar with real progress instead of three separate loading animations, and pausing to add new edits renders them with the same bar before saying the timeline updated.
 - In Working, Stop and Remove no longer overlap the Open conversation button.
+- Clicking the playback speed button under the video now toggles straight between 1× and 2× in one click, while the arrow beside it opens the menu for other speeds.
 - Scarlet keeps the motion in your saved designs and catches screenshots cropped too tightly to stay sharp.
 - Undo after dragging an edge no longer takes back an earlier edit if the drag is still saving or couldn’t be saved.
 - When a revision stops, an amber dot on its conversation button takes you to what stayed applied and what you can do next, without making the edit row taller.

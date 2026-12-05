@@ -196,7 +196,8 @@ it("shows every request as one chat, oldest first", async () => {
   expect(container.querySelector('[aria-label="Suggestion"]')).toBeNull();
   // The simple player keeps the picture, the classic timeline (stills, waveform, ruler), Before/After and speed. The header stays out.
   expect(container.querySelector(".timeline-panel .timeline-filmstrip")).not.toBeNull();
-  expect(container.querySelector('.watch-monitor > .monitor-controls button[title="Playback speed"]')?.textContent).toBe("1×");
+  expect(container.querySelector(".watch-monitor > .monitor-controls .playback-speed-toggle")?.textContent).toBe("1×");
+  expect(container.querySelector(".watch-monitor > .monitor-controls .playback-speed-trigger")).not.toBeNull();
   expect(container.querySelector(".cut-heading")).toBeNull();
 });
 
@@ -232,7 +233,8 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
   await show();
   // L speeds up playing video. From pause it plays at 1× instead, which the next test covers.
   vi.spyOn(container.querySelector<HTMLVideoElement>(".watch-monitor video")!, "paused", "get").mockReturnValue(false);
-  const trigger = container.querySelector<HTMLButtonElement>('.monitor-controls button[title="Playback speed"]')!;
+  const toggle = container.querySelector<HTMLButtonElement>(".monitor-controls .playback-speed-toggle")!;
+  const trigger = container.querySelector<HTMLButtonElement>(".monitor-controls .playback-speed-trigger")!;
   const panel = () => container.querySelector<HTMLElement>('[role="group"][aria-label="Playback speed"]');
   const shortcutPicker = () => panel()!.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Speed-up shortcut speed"]')!;
   const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
@@ -240,9 +242,15 @@ it("opens the speed popover, lets the editor pick a custom L shortcut speed (def
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
   });
   const check = (rate: number) => {
-    expect(trigger.textContent).toBe(`${rate}×`);
+    expect(toggle.textContent).toBe(`${rate}×`);
     expect(usePlayerStore.getState().rate).toBe(rate);
   };
+  // Clicking the speed label toggles 1× ↔ 2× directly in one click without opening the popover.
+  await click(toggle);
+  check(2);
+  expect(panel()).toBeNull();
+  await click(toggle);
+  check(1);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(panel()).toBeNull();
   await click(trigger);
@@ -351,7 +359,8 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   vi.spyOn(video, "play").mockImplementation(async () => { paused = false; video.dispatchEvent(new Event("play")); });
   vi.spyOn(video, "pause").mockImplementation(() => { paused = true; video.dispatchEvent(new Event("pause")); });
 
-  const trigger = container.querySelector<HTMLButtonElement>('.monitor-controls button[title="Playback speed"]')!;
+  const toggle = container.querySelector<HTMLButtonElement>(".monitor-controls .playback-speed-toggle")!;
+  const trigger = container.querySelector<HTMLButtonElement>(".monitor-controls .playback-speed-trigger")!;
   const panel = () => container.querySelector<HTMLElement>('[role="group"][aria-label="Playback speed"]');
   const shortcutPicker = () => panel()!.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Speed-up shortcut speed"]')!;
   const slider = container.querySelector<HTMLElement>(".timeline-slider")!;
@@ -375,17 +384,17 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   await key(slider, { key: " " });
   expect(paused).toBe(false);
   await key(slider, { key: "l" });
-  expect([usePlayerStore.getState().rate, video.playbackRate, trigger.textContent]).toEqual([2, 2, "2×"]);
+  expect([usePlayerStore.getState().rate, video.playbackRate, toggle.textContent]).toEqual([2, 2, "2×"]);
 
   await key(slider, { key: " " });
-  expect([paused, usePlayerStore.getState().rate, video.playbackRate, trigger.textContent, usePlayerStore.getState().speedUpRate])
+  expect([paused, usePlayerStore.getState().rate, video.playbackRate, toggle.textContent, usePlayerStore.getState().speedUpRate])
     .toEqual([true, 1, 1, "1×", 2]);
 
   // Next press of Play resumes in real time (1×), and pressing L jumps straight back to 2×.
   await key(slider, { key: " " });
   expect([paused, usePlayerStore.getState().rate, video.playbackRate]).toEqual([false, 1, 1]);
   await key(slider, { key: "l" });
-  expect([usePlayerStore.getState().rate, video.playbackRate, trigger.textContent]).toEqual([2, 2, "2×"]);
+  expect([usePlayerStore.getState().rate, video.playbackRate, toggle.textContent]).toEqual([2, 2, "2×"]);
 
   // Pausing via N while playing at 2× also resets to 1× and leaves L shortcut at 2×.
   await key(slider, { key: "n" });
@@ -414,7 +423,7 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   await act(async () => player.setRate(2.5));
   expect(paused).toBe(true);
   await key(slider, { key: "l" });
-  expect([paused, usePlayerStore.getState().rate, video.playbackRate, trigger.textContent]).toEqual([false, 1, 1, "1×"]);
+  expect([paused, usePlayerStore.getState().rate, video.playbackRate, toggle.textContent]).toEqual([false, 1, 1, "1×"]);
 });
 
 it("shows one unified loading progress card on slow waits while keeping the play button calm with no duplicate spinners", async () => {
@@ -8854,7 +8863,7 @@ it("leaves full screen on the first Esc and keeps the open edit, which the next 
   await click(container.querySelector('button[aria-label="Full screen"]')!);
   await act(async () => {});
   expect(container.querySelector(".cut-preview")!.hasAttribute("data-expanded")).toBe(true);
-  const speed = container.querySelector<HTMLButtonElement>('.monitor-controls button[title="Playback speed"]')!;
+  const speed = container.querySelector<HTMLButtonElement>(".monitor-controls .playback-speed-trigger")!;
   await click(speed);
   await act(async () => { speed.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
   expect(speed.getAttribute("aria-expanded")).toBe("false");
@@ -8987,7 +8996,7 @@ it("comes back from Settings or a restart to update at the speed the editor was 
   await reopen(place);
   expect(asked).toEqual([12.5]);
   expect([usePlayerStore.getState().time, usePlayerStore.getState().rate]).toEqual([12.5, 1.5]);
-  expect(container.querySelector('.monitor-controls button[title="Playback speed"]')?.textContent).toBe("1.5×");
+  expect(container.querySelector(".monitor-controls .playback-speed-toggle")?.textContent).toBe("1.5×");
   // The place is used once: the address is the project's own again.
   expect(container.querySelector("#address")?.textContent).toBe(`/p/${PRJ}`);
   // At the ordinary speed the way back says only where.
