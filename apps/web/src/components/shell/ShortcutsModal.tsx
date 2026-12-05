@@ -168,7 +168,7 @@ export function ShortcutsModal() {
                   ))}
                 </span>
               </td>
-              <td className="py-1.5 text-fg">{s.what}</td>
+              <td className="py-1.5 pr-4 text-fg">{s.what}</td>
               <td className="py-1.5 text-dim text-right whitespace-nowrap">{s.where}</td>
             </tr>
           ))}

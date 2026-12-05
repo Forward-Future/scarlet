@@ -600,8 +600,8 @@ export function StyleGuideEditorPage() {
                       {files.length > 0 && (
                         <div className={e.instruction.trim() ? "style-guide-msg-files" : "style-guide-msg-files is-only"}>
                           {files.map(f => (
-                            <span key={f.id} className="style-guide-msg-file">
-                              <Icon name="file" size={11} /> {f.name}
+                            <span key={f.id} className="style-guide-msg-file" title={f.name}>
+                              <Icon name="file" size={11} /><span className="min-w-0 truncate">{f.name}</span>
                             </span>
                           ))}
                         </div>
@@ -628,7 +628,7 @@ export function StyleGuideEditorPage() {
                         {e.questionChoices && e.questionChoices.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 mt-2">
                             {e.questionChoices.map(choice => (
-                              <button key={choice} type="button" className="btn-ghost text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
+                              <button key={choice} type="button" className="btn-ghost max-w-full whitespace-normal text-left leading-snug text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
                                 {choice}
                               </button>
                             ))}
@@ -664,8 +664,8 @@ export function StyleGuideEditorPage() {
             <InlineError>{askErr}</InlineError>
             {importNote && (
               <div className="sg-import-note">
-                <span>{importNote}</span>
-                <button type="button" className="btn-icon" aria-label="Dismiss import notice" title="Dismiss" onClick={() => setImportNote(null)}>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{importNote}</span>
+                <button type="button" className="btn-icon shrink-0" aria-label="Dismiss import notice" title="Dismiss" onClick={() => setImportNote(null)}>
                   <Icon name="x" size={11} />
                 </button>
               </div>

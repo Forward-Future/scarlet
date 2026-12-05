@@ -43,11 +43,11 @@ export function ConnectionStatus() {
   return (<>
     <span
       role="status"
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[12px] ${reconnecting ? "bg-warn/10 text-warn" : "bg-bad/10 text-bad"}`}
+      className={`inline-flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[12px] ${reconnecting ? "bg-warn/10 text-warn" : "bg-bad/10 text-bad"}`}
       title="Live updates are paused. Your work is saved either way."
     >
       <Dot tone={reconnecting ? "warn" : "bad"} pulse={reconnecting} />
-      {reconnecting ? "Reconnecting to Scarlet…" : "Offline: live updates paused"}
+      <span className="truncate">{reconnecting ? "Reconnecting to Scarlet…" : "Offline: live updates paused"}</span>
     </span>
     {reconnect}
   </>);

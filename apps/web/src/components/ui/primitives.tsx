@@ -14,7 +14,7 @@ export function Spinner({ className = "" }: { className?: string }) {
     <span
       role="status"
       aria-label="Loading"
-      className={`inline-block size-4 rounded-full border-2 border-line border-t-fg animate-spin ${className}`}
+      className={`inline-block shrink-0 size-4 rounded-full border-2 border-line border-t-fg animate-spin ${className}`}
     />
   );
 }
@@ -32,7 +32,7 @@ export function EmptyState({ title, body, action, icon = "film" }: { title: stri
     <div className="empty-state">
       <span className="empty-glyph"><Icon name={icon} size={27} /></span>
       <div className="text-[17px] font-semibold tracking-tight">{title}</div>
-      {body && <div className="text-muted max-w-sm">{body}</div>}
+      {body && <div className="text-muted max-w-sm [overflow-wrap:anywhere]">{body}</div>}
       {action && <div className="mt-2">{action}</div>}
     </div>
   );
@@ -58,7 +58,7 @@ export function ErrorState({ title = "Something went wrong", body, onRetry, retr
 export function InlineError({ children }: { children: ReactNode }) {
   if (!children) return null;
   return (
-    <div role="alert" className="text-bad text-[12px] mt-1">
+    <div role="alert" className="text-bad text-[12px] mt-1 min-w-0 [overflow-wrap:anywhere]">
       {children}
     </div>
   );
@@ -80,7 +80,7 @@ export function ActivityProgress({ label, value, reused, children }: { label: st
       {bar}
       <span className="activity-progress-reused" style={{ width: `${Math.min(reused, value) * 100}%` }} aria-hidden="true" />
     </div> : bar}
-    <div role="status" className="mt-1.5 text-xs text-muted tnum">{children}</div>
+    <div role="status" className="mt-1.5 text-xs text-muted tnum min-w-0 [overflow-wrap:anywhere]">{children}</div>
   </>;
 }
 
@@ -94,6 +94,22 @@ export function Chip({ tone = "neutral", children }: { tone?: Tone; children: Re
   return (
     <span className={`chip ${TONE[tone]} `}>
       {children}
+    </span>
+  );
+}
+
+/** Dot-separated metadata items that keep each segment together and hide any dot that wraps to a new line. */
+export function DotList({ items, className = "" }: { items: readonly (ReactNode | false | null | undefined)[]; className?: string }) {
+  const shown = items.filter((item): item is ReactNode => item !== false && item !== null && item !== undefined && item !== "");
+  if (!shown.length) return null;
+  return (
+    <span className={`dot-list${className ? ` ${className}` : ""}`}>
+      {shown.map((item, i) => (
+        <span key={i} className="dot-item">
+          {i > 0 && <span className="dot-sep" aria-hidden="true"> · </span>}
+          {item}
+        </span>
+      ))}
     </span>
   );
 }
@@ -186,15 +202,15 @@ export function Modal({ open, onClose, title, children, width = 440, footer, foc
   if (!open) return null;
   return (
     <DialogSurface onDismiss={onClose} focusSelf={focusSelf} aria-labelledby={id} className="studio-dialog fixed inset-0 m-auto card text-fg shadow-2xl w-[calc(100%-2rem)] max-h-[90dvh] flex flex-col backdrop:bg-black/60" style={{ maxWidth: width }}>
-        <div className={headerBottom ? "border-b border-line" : "flex items-center justify-between px-4 py-3 border-b border-line"}>
+        <div className={headerBottom ? "border-b border-line" : "flex items-center justify-between gap-3 px-4 py-3 border-b border-line"}>
           {headerBottom ? (
             <>
-              <div className="flex items-center justify-between pt-3 pb-1.5">
-                <h2 id={id} className="font-semibold text-[14px]">
+              <div className="flex items-center justify-between gap-3 pt-3 pb-1.5">
+                <h2 id={id} className="font-semibold text-[14px] min-w-0 [overflow-wrap:anywhere]">
                   {title}
                 </h2>
-                {headerAction && <div className="ml-auto mr-2">{headerAction}</div>}
-                <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+                {headerAction && <div className="ml-auto shrink-0">{headerAction}</div>}
+                <button data-close className="btn-icon shrink-0" aria-label="Close" title="Close (Esc)" onClick={onClose}>
                   <CloseIcon />
                 </button>
               </div>
@@ -202,11 +218,11 @@ export function Modal({ open, onClose, title, children, width = 440, footer, foc
             </>
           ) : (
             <>
-              <h2 id={id} className="font-semibold text-[14px]">
+              <h2 id={id} className="font-semibold text-[14px] min-w-0 [overflow-wrap:anywhere]">
                 {title}
               </h2>
-              {headerAction && <div className="ml-auto mr-2">{headerAction}</div>}
-              <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+              {headerAction && <div className="ml-auto shrink-0">{headerAction}</div>}
+              <button data-close className="btn-icon shrink-0" aria-label="Close" title="Close (Esc)" onClick={onClose}>
                 <CloseIcon />
               </button>
             </>
@@ -256,7 +272,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLa
         </>
       }
     >
-      <div className="text-muted">{body}</div>
+      <div className="text-muted [overflow-wrap:anywhere]">{body}</div>
       <InlineError>{err}</InlineError>
     </Modal>
   );

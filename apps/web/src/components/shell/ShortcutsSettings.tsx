@@ -391,9 +391,11 @@ export function ShortcutsSettings() {
                   <div key={action.id} className="shortcuts-row" data-shortcut-id={action.id}>
                     <div className="shortcuts-row-main">
                       <div className="shortcuts-row-label">
-                        {isModified && <span className="shortcuts-mod-dot" title="Customized" aria-hidden />}
-                        <span>{action.what}</span>
-                        {action.detail && <span className="shortcuts-row-detail">· {action.detail}</span>}
+                        <span className="shortcuts-row-name">
+                          {isModified && <span className="shortcuts-mod-dot" title="Customized" aria-hidden />}
+                          <span>{action.what}</span>
+                        </span>
+                        {action.detail && <span className="shortcuts-row-detail"><span className="dot-sep" aria-hidden="true">· </span>{action.detail}</span>}
                         {movedByPreset && <span className="shortcuts-preset-tag">J/K/L</span>}
                       </div>
                       <span className="shortcuts-row-where">{action.where}</span>

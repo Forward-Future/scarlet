@@ -117,8 +117,9 @@ export function MicButton({ onResult, onStart, onRecording, onError, disabled, d
   const stopLabel = review ? REVIEW_RECORDING : SEND_RECORDING;
   const title = unsupported ? "Scarlet can’t record audio on this computer" : disabled ? disabledReason : rec.recording ? stopLabel : followHold ? `${label} (hold V)` : label;
 
+  const active = rec.recording || rec.state === "requesting";
   return (
-    <div className="flex items-center gap-2">
+    <div className={`flex shrink-0 items-center gap-2${active ? " mic-active" : ""}`}>
       <button
         ref={button}
         type="button"
@@ -127,14 +128,14 @@ export function MicButton({ onResult, onStart, onRecording, onError, disabled, d
         title={title}
         disabled={isDisabled}
         onClick={() => { if (rec.recording) rec.stop(); else { onStart?.(); void rec.start(); } }}
-        className={`size-8 inline-flex items-center justify-center rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${rec.recording ? "bg-bad text-white mic-voice" : rec.state === "requesting" ? "bg-raised text-muted" : "mic-ready"}`}
+        className={`size-8 shrink-0 inline-flex items-center justify-center rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${rec.recording ? "bg-bad text-white mic-voice" : rec.state === "requesting" ? "bg-raised text-muted" : "mic-ready"}`}
       >
         <Icon name={rec.recording ? "stop" : "mic"} size={15} />
       </button>
       {rec.recording && (
         <>
-          <span className="inline-flex items-center gap-1.5 text-[12px] tnum" aria-live="polite">
-            <span className="size-2 rounded-full bg-bad pulse" aria-hidden />
+          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] tnum" aria-live="polite">
+            <span className="size-2 shrink-0 rounded-full bg-bad pulse" aria-hidden />
             {clock(rec.elapsed)}
           </span>
           <button
@@ -148,9 +149,9 @@ export function MicButton({ onResult, onStart, onRecording, onError, disabled, d
           </button>
         </>
       )}
-      {rec.state === "requesting" && <span className="text-[12px] text-muted">Waiting for microphone…</span>}
+      {rec.state === "requesting" && <span className="whitespace-nowrap text-[12px] text-muted">Waiting for microphone…</span>}
       {rec.error && !rec.recording && !onError && (
-        <span role="alert" className="text-[12px] text-bad max-w-[260px] leading-tight">
+        <span role="alert" className="text-[12px] text-bad max-w-[260px] leading-tight [overflow-wrap:anywhere]">
           {rec.error}
         </span>
       )}

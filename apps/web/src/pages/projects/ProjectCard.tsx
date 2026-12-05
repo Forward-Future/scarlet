@@ -3,7 +3,7 @@ import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
 import type { ImportSource } from "../../components/media/importQueue";
-import { Fragment, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
@@ -71,9 +71,11 @@ function ProjectActivityLine({ p }: { p: ProjectSummary }) {
   const working = activity.some(a => !a.paused);
   return <p className="project-activity" id={`project-activity-${p.id}`}>
     <span className="project-activity-mark" data-state={working ? "working" : "paused"} aria-hidden />
-    {activity.map((a, i) => <span key={a.kind} className={a.kind === "editing" ? "is-editing" : undefined}>
-      {i > 0 && <i aria-hidden>·</i>}{activityLabel(a)}
-    </span>)}
+    <span className="project-activity-items">
+      {activity.map((a, i) => <span key={a.kind} className={a.kind === "editing" ? "project-activity-item is-editing" : "project-activity-item"}>
+        {i > 0 && <i aria-hidden>·</i>}{activityLabel(a)}
+      </span>)}
+    </span>
   </p>;
 }
 
@@ -218,7 +220,9 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     </div>
     <div className="project-caption">
       <h2 title={p.name}>{p.name}</h2>
-      <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
+      <p className="project-facts" id={`project-meta-${p.id}`}>
+        {projectFacts(p).map((fact, i) => <span key={i} className="project-fact">{i > 0 && <span className="dot-sep" aria-hidden="true">·</span>}{fact}</span>)}
+      </p>
       {device && <span className="device-pill" title={device.name + deviceStatus}>
         <ComputerIcon device={device} size={12} connected={!!p.device && !unavailable} />
         <span className="device-pill-name">{device.name}</span>
@@ -253,11 +257,17 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
         </div>}
         {!selecting && !unavailable && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
       </div>
-      {drop && <small role="status">{drop}</small>}
-      {moving && move && <div className="project-move" role="status">Moving to {homes?.find(d=>d.id===move.destination)?.name ?? "device"} · {move.state==="finishing"?"Finishing…":move.total?Math.floor(100*move.copied/move.total)+"%":"Preparing…"}
-        {move.state==="copying" && <button className="btn-quiet" onClick={()=>void deviceCall("/moves/"+move.source+"/"+move.id,"DELETE").then(()=>onMove?.()).catch(e=>setDrop(errorMessage(e)))}>Cancel</button>}</div>}
+      {drop && <small role="status" className="block px-3 pb-2 text-[12px] text-muted [overflow-wrap:anywhere]">{drop}</small>}
+      {moving && move && (() => {
+        const destName = homes?.find(d => d.id === move.destination)?.name ?? "device";
+        const moveText = `Moving to ${destName} · ${move.state === "finishing" ? "Finishing…" : move.total ? Math.floor(100 * move.copied / move.total) + "%" : "Preparing…"}`;
+        return <div className="project-move" role="status">
+          <span className="project-move-text" title={moveText}>{moveText}</span>
+          {move.state === "copying" && <button className="btn-quiet shrink-0" onClick={() => void deviceCall("/moves/" + move.source + "/" + move.id, "DELETE").then(() => onMove?.()).catch(e => setDrop(errorMessage(e)))}>Cancel</button>}
+        </div>;
+      })()}
       {move?.state==="failed" && <InlineError>{move.error}</InlineError>}
-      {pending > 0 && <small role="status">Adding {plural(pending, "file")}…</small>}
+      {pending > 0 && <small role="status" className="block px-3 pb-2 text-[12px] text-muted">Adding {plural(pending, "file")}…</small>}
       <UploadList items={items} onDismiss={dismiss} />
     </Dropzone>
   );

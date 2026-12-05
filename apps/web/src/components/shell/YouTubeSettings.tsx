@@ -234,7 +234,7 @@ export function YouTubeSettings() {
 
       {/* Status bar */}
       <div className="transcription-status flex flex-wrap items-center justify-between gap-2 text-muted">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           {connecting ? (
             <>
               <Spinner className="size-3.5 shrink-0" />
@@ -242,21 +242,23 @@ export function YouTubeSettings() {
             </>
           ) : connected && channel ? (
             <>
-              {channel.thumbnailUrl ? (
-                <img
-                  src={channel.thumbnailUrl}
-                  alt=""
-                  className="size-6 rounded-full object-cover border border-line shrink-0"
-                />
-              ) : (
-                <span className="size-6 rounded-full bg-raised border border-line text-[10px] font-medium text-fg grid place-items-center shrink-0">
-                  {initials(channel.title)}
-                </span>
-              )}
-              <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
-              <span className="text-fg font-medium truncate">{channel.title}</span>
-              {channel.handle && <span className="text-dim truncate">{channel.handle}</span>}
-              <span className="text-dim">· Your sign-in stays on this computer</span>
+              <span className="inline-flex items-center gap-2.5 min-w-0 max-w-full">
+                {channel.thumbnailUrl ? (
+                  <img
+                    src={channel.thumbnailUrl}
+                    alt=""
+                    className="size-6 rounded-full object-cover border border-line shrink-0"
+                  />
+                ) : (
+                  <span className="size-6 rounded-full bg-raised border border-line text-[10px] font-medium text-fg grid place-items-center shrink-0">
+                    {initials(channel.title)}
+                  </span>
+                )}
+                <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
+                <span className="text-fg font-medium truncate">{channel.title}</span>
+                {channel.handle && <span className="text-dim truncate">{channel.handle}</span>}
+              </span>
+              <span className="text-dim shrink-0 whitespace-nowrap">· Your sign-in stays on this computer</span>
             </>
           ) : needsReconnect ? (
             <>

@@ -185,6 +185,8 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .composer-model [aria-haspopup="dialog"] { min-width: 0; min-height: 30px; padding: 2px 6px; border-color: transparent; }
 .composer-model [aria-haspopup="dialog"]:hover { border-color: var(--color-line); }
 .composer-row { display: flex; align-items: flex-end; gap: 5px; }
+.composer-row:has(> .mic-active) { flex-wrap: wrap; row-gap: 6px; }
+.composer-row:has(> .mic-active) > .composer-message { flex: 1 1 100%; }
 /* The hidden text sizes the field as its value or available width changes. */
 .composer-message { position: relative; flex: 1; min-width: 0; max-height: min(10rem, 26vh); overflow: hidden; }
 .composer-message > * { display: block; padding: 6px 0; font: 14px/20px var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -211,7 +213,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   .cut-transport { margin-top: 8px; }
 }
 
-.monitor-playback { position: absolute; z-index: 6; top: calc(100% + var(--monitor-controls-gap, 8px)); bottom: auto; left: 0; display: flex; flex-wrap: wrap; align-items: center; max-width: calc(100% - 20px); gap: 2px; padding: 1px 9px 1px 2px; border-radius: 7px; background: rgb(16 16 16 / 86%); }
+.monitor-playback { position: absolute; z-index: 6; top: calc(100% + var(--monitor-controls-gap, 8px)); bottom: auto; left: 0; display: flex; align-items: center; max-width: calc(100% - 20px); overflow: hidden; gap: 2px; padding: 1px 9px 1px 2px; border-radius: 7px; background: rgb(16 16 16 / 86%); }
 .watch-monitor .monitor-controls { top: calc(100% + var(--monitor-controls-gap, 8px)); bottom: auto; right: 0; z-index: 6; }
 .watch-monitor .monitor-controls:has([aria-expanded="true"]) { z-index: 20; }
 /* The timeline's bottom row already shows the clock, so the picture's play button doesn't repeat it. In full screen the
@@ -238,7 +240,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   box-shadow: 0 12px 36px rgb(0 0 0 / 54%), inset 0 1px 0 rgb(255 255 255 / 7%);
 }
 .monitor-load-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
-.monitor-load-label { color: var(--color-fg); font: 500 12.5px/1.25 var(--font-sans); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.monitor-load-label { min-width: 0; color: var(--color-fg); font: 500 12.5px/1.25 var(--font-sans); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .monitor-load-meta { flex: none; color: var(--color-muted); font: 400 11.5px/1.25 var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .monitor-load-progress {
   position: relative; width: 100%; height: 5px; border-radius: 999px;
@@ -269,8 +271,8 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 }
 .monitor-load-fill.is-indeterminate::after { display: none; }
 .monitor-load-hint {
-  max-width: calc(100% - 24px); padding: 3px 10px; border-radius: 999px; background: rgb(14 14 14 / 62%); border: 1px solid rgb(255 255 255 / 7%);
-  color: var(--color-muted); font: 400 11.5px/1.3 var(--font-sans); text-align: center;
+  max-width: calc(100% - 24px); padding: 4px 10px; border-radius: 10px; background: rgb(14 14 14 / 62%); border: 1px solid rgb(255 255 255 / 7%);
+  color: var(--color-muted); font: 400 11.5px/1.35 var(--font-sans); text-align: center;
 }
 .monitor-load-hint kbd {
   display: inline-block; margin: 0 2px; padding: 0 5px; border-radius: 4px; border: 1px solid rgb(255 255 255 / 18%);
@@ -303,14 +305,15 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .caught-up-frame[data-leaving] { opacity: 0; }
 .caught-up-frame canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
 .caught-up-notice, .monitor-status-notice { position: absolute; bottom: 13px; left: 50%; translate: -50% 0; z-index: 16; display: inline-flex; align-items: center; gap: 7px;
-  max-width: calc(100% - 24px); padding: 6px 13px 6px 10px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+  max-width: calc(100% - 24px); overflow: hidden; padding: 6px 13px 6px 10px; border-radius: 999px; white-space: nowrap; pointer-events: none;
   background: rgb(20 20 20 / 88%); border: 1px solid rgb(255 255 255 / 14%); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 6px 22px rgb(0 0 0 / 45%); color: var(--color-fg); font: 500 12.5px/1.25 var(--font-sans); animation: caught-up-notice .2s ease; transition: opacity .2s ease, background-color .15s ease, border-color .15s ease; }
 button.caught-up-notice { pointer-events: auto; cursor: pointer; }
 button.caught-up-notice:hover { background: rgb(32 32 32 / 92%); border-color: rgb(255 255 255 / 24%); }
 button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus); outline-offset: 2px; }
 .caught-up-notice svg, .monitor-status-notice svg { flex: none; }
-.caught-up-notice span, .monitor-status-notice span { color: var(--color-muted); font-weight: 400; }
+.monitor-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.caught-up-notice .monitor-pill-text > span, .monitor-status-notice .monitor-pill-text > span { color: var(--color-muted); font-weight: 400; }
 .monitor-status-notice[data-leaving] { opacity: 0; }
 @keyframes caught-up-notice { from { opacity: 0; } }
 /* On a small fullscreen monitor the overlaid controls sit at its foot, so the note sits just over them. Outside full
@@ -375,9 +378,10 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 @container (max-width: 280px) {
   .cut-preview[data-expanded="true"] .watch-monitor .monitor-controls { top: 6px; bottom: auto; right: 6px; }
   .cut-preview[data-expanded="true"] .watch-monitor .monitor-playback { left: 6px; bottom: 6px; max-width: calc(100% - 12px); }
-  .watch-monitor .monitor-clock { white-space: normal; }
+  .watch-monitor .monitor-clock { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 10px; white-space: nowrap; }
 }
 .scrub-preview { width: max(96px, var(--scrub-picture-width)); }
+.scrub-preview:has(.scrub-preview-hint:not([hidden])) { width: max(172px, var(--scrub-picture-width)); }
 .scrub-preview canvas { width: var(--scrub-picture-width); }
 @media (hover: hover) {
   .watch-monitor { border-color: transparent; }
@@ -722,7 +726,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .timeline-range-loupe-now { position: absolute; z-index: 1; top: 0; left: 50%; height: var(--picture-height); width: var(--held-picture); margin-left: calc(var(--held-picture) / -2);
   box-sizing: border-box; border: 2px solid var(--color-fg); border-radius: 2px; box-shadow: 0 0 0 1px rgb(0 0 0 / 50%); }
 .timeline-range-loupe-now::after { content: ""; position: absolute; left: 50%; top: 100%; width: 2px; height: var(--loupe-ticks); margin-left: -1px; background: var(--color-fg); }
-.timeline-range-loupe-hint { justify-self: center; color: var(--color-dim); font-size: 11px; }
+.timeline-range-loupe-hint { justify-self: center; justify-content: center; text-align: center; color: var(--color-dim); font-size: 11px; }
 .timeline-range-loupe.is-compact .timeline-range-loupe-hint { font-size: 10.5px; }
 .timeline-playhead.is-gliding, .timeline-playhead-time.is-gliding { transition: transform .26s cubic-bezier(.3, .7, .3, 1); }
 .timeline-playhead::before {
@@ -750,8 +754,8 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .other-takes { display: grid; gap: 2px; color: var(--color-muted); }
 .other-takes-head { font-size: 11.5px; color: var(--color-dim); }
 .other-takes ul { display: grid; gap: 2px; }
-.other-takes li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; align-items: baseline; }
-.other-take-time { font: 11px var(--font-time); color: var(--color-dim); font-variant-numeric: tabular-nums; text-align: left; }
+.other-takes li { display: grid; grid-template-columns: minmax(44px, max-content) minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.other-take-time { font: 11px var(--font-time); color: var(--color-dim); font-variant-numeric: tabular-nums; text-align: left; white-space: nowrap; }
 .other-take-text { overflow-wrap: anywhere; }
 
 .reading-time { color: var(--color-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -869,10 +873,10 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .picture-mark-number { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
 /* Above the picture, in a row of its own: nothing of it covers the video. Outside Notes mode this top row moves the
    window as the columns beside it do: flush with the top edge (54px) while keeping its controls in the same spot. */
-.stage-topbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 8px; }
-.stage-topbar-start { flex: 1 1 0; min-width: max-content; display: flex; align-items: center; justify-content: flex-start; }
+.stage-topbar { position: relative; z-index: 6; flex: none; display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; margin-bottom: 8px; }
+.stage-topbar-start { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-start; }
 .stage-topbar-center { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; }
-.stage-topbar-end { flex: 1 1 0; min-width: max-content; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.stage-topbar-end { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .stage-topbar .picture-mark-anchor { margin-bottom: 0; }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]):has(> .stage-topbar) { padding-top: 0; }
 .simple-stage:not(:has(> .notes-mode-head)) .cut-preview:not([data-expanded="true"]) > .stage-topbar {
@@ -963,8 +967,8 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
   color: var(--color-dim); font-size: 13px; }
 
 /* Quiet version switcher over the monitor, paired with the drawing pill on the left. */
-.version-switcher { position: relative; z-index: 8; flex: none; }
-.version-pill { display: inline-flex; align-items: center; gap: 6px; height: 36px; max-width: 240px; padding: 0 12px 0 11px;
+.version-switcher { position: relative; z-index: 8; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.version-pill { display: inline-flex; align-items: center; gap: 6px; height: 36px; max-width: min(240px, 100%); min-width: 0; padding: 0 12px 0 11px;
   border-radius: 999px; background: rgb(11 11 11 / 80%); border: 1px solid rgb(255 255 255 / 12%);
   color: var(--color-fg); backdrop-filter: blur(8px); font-size: 12.5px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
 .version-pill:hover, .version-pill[aria-expanded="true"] { border-color: rgb(255 255 255 / 24%); background: rgb(24 24 24 / 92%); }
@@ -1048,7 +1052,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .project-info-trigger:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
 .project-info-name { min-width: 0; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-info-sep { flex: none; color: rgb(255 255 255 / 24%); font-size: 12px; }
-.project-info-device { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 140px; font-size: 12px; color: var(--color-muted); }
+.project-info-device { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; max-width: 140px; font-size: 12px; color: var(--color-muted); }
 .project-info-device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-info-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-dim); }
 .project-info-dot.is-bad { background: var(--color-bad); }
@@ -1087,8 +1091,9 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 /* Quiet empty-state card in chat for a fresh alternate version. */
 .simple-version-empty { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--color-line);
   background: rgb(255 255 255 / 2.5%); color: var(--color-muted); font-size: 12.5px; line-height: 1.5; }
-.simple-version-empty-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; font-weight: 500; color: var(--color-fg); }
-.simple-version-empty-meta { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--color-dim); }
+.simple-version-empty-head { display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 5px; font-weight: 500; color: var(--color-fg); }
+.simple-version-empty-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.simple-version-empty-meta { flex: none; margin-left: auto; font-size: 11px; font-weight: 400; color: var(--color-dim); white-space: nowrap; }
 .simple-version-empty p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .project-info-trigger, .project-info-chev, .project-info-action,

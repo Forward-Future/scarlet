@@ -4,7 +4,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScarletApiError } from "@scarlet/shared";
-import { ConfirmDialog, Drawer, Modal } from "./primitives";
+import { ConfirmDialog, DotList, Drawer, InlineError, Modal, Spinner } from "./primitives";
 
 let el: HTMLDivElement;
 let root: Root;
@@ -176,4 +176,25 @@ it("frames fields and active rows evenly instead of drawing single-edge accent b
   const workspaceCss = readFileSync(join(srcRoot, "pages/simple/simpleWorkspace.css"), "utf8");
   expect(workspaceCss).not.toMatch(/\.composer-aim-line[^{]*\{[^}]*border-left/);
   expect(workspaceCss).not.toMatch(/\[data-spotlight="match"\][^;{]*::before/);
+});
+
+it("keeps DotList text intact while isolating each item and separator for clean wrapping", async () => {
+  await act(async () => root.render(<DotList items={["1920 × 1080", false, "29.97 fps", null, "Standard"]} />));
+  const list = el.querySelector(".dot-list")!;
+  expect(list.textContent).toBe("1920 × 1080 · 29.97 fps · Standard");
+  expect([...list.querySelectorAll(".dot-item")].map(item => item.textContent)).toEqual(["1920 × 1080", " · 29.97 fps", " · Standard"]);
+  expect(list.querySelectorAll(".dot-sep").length).toBe(2);
+});
+
+it("prevents spinners from squishing and wraps long unbroken titles and errors cleanly", async () => {
+  await act(async () => root.render(
+    <Modal open onClose={() => {}} title="Remove “A001_C014_20261205_StudioCam_ProRes422HQ.mov”?">
+      <Spinner />
+      <InlineError>ENOENT: /Users/editor/Projects/A001_C014_20261205_StudioCam_ProRes422HQ.mov</InlineError>
+    </Modal>,
+  ));
+  expect(el.querySelector("dialog h2")?.className).toContain("[overflow-wrap:anywhere]");
+  expect(el.querySelector("dialog [data-close]")?.className).toContain("shrink-0");
+  expect(el.querySelector('[role="status"]')?.className).toContain("shrink-0");
+  expect(el.querySelector('[role="alert"]')?.className).toContain("[overflow-wrap:anywhere]");
 });

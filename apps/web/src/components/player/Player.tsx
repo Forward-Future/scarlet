@@ -109,7 +109,7 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
             <button className="btn-ghost mt-2" onClick={() => setFailedSrc(undefined)}>Retry</button>
           </div> : source && !isPlayableMedia(source) ? <div>
             {source.status === "failed" ? <p>{failureReason(source.error) ?? "The preview couldn’t be prepared."}</p>
-              : <span className="inline-flex gap-2 items-center"><Spinner /> Preparing a compatible preview…</span>}
+              : <span className="inline-flex flex-wrap justify-center gap-2 items-center"><Spinner /> <span>Preparing a compatible preview…</span></span>}
           </div> : <div>
             <p className="font-medium">{hasMedia ? "No playable footage yet" : "Blank project"}</p>
             {!hasMedia && <p className="mt-1 text-sm text-muted">Drop footage here, or ask Scarlet to start from scratch.</p>}

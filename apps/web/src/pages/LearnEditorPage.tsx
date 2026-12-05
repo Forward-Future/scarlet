@@ -532,9 +532,9 @@ function LearnEditorView() {
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
         {session?.styleGuideId && session.skillId && session.name && !saveNotice && (
           <span className="learn-saved-links">
-            <Link to={`/settings/styles/${session.styleGuideId}`} className="simple-link">@{session.name}</Link>
-            <span className="text-dim">·</span>
-            <Link to={`/settings/skills/${session.skillId}`} className="simple-link">/{session.name}</Link>
+            <Link to={`/settings/styles/${session.styleGuideId}`} className="simple-link learn-saved-link" title={`@${session.name}`}>@{session.name}</Link>
+            <span className="text-dim shrink-0">·</span>
+            <Link to={`/settings/skills/${session.skillId}`} className="simple-link learn-saved-link" title={`/${session.name}`}>/{session.name}</Link>
           </span>
         )}
         {saveNotice && <span role="status" className="text-[12px] text-muted">{saveNotice}</span>}
@@ -653,7 +653,7 @@ function LearnEditorView() {
                       {e.questionChoices && e.questionChoices.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 mt-2">
                           {e.questionChoices.map(choice => (
-                            <button key={choice} type="button" className="btn-ghost text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
+                            <button key={choice} type="button" className="btn-ghost max-w-full whitespace-normal text-left leading-snug text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
                               {choice}
                             </button>
                           ))}
@@ -805,7 +805,7 @@ function LearnEditorView() {
                     <div className="learn-compare-grid" aria-label="Reference versus recreated Style">
                       <div className="learn-compare-col">
                         <div className="learn-compare-head">
-                          <span>Reference · {activeCompareFrame.frame.label || clock(activeCompareFrame.frame.time)}</span>
+                          <span className="min-w-0 truncate" title={`Reference · ${activeCompareFrame.frame.label || clock(activeCompareFrame.frame.time)}`}>Reference · {activeCompareFrame.frame.label || clock(activeCompareFrame.frame.time)}</span>
                           {compareFrames.length > 1 && (
                             <span className="learn-compare-nav">
                               <button
@@ -834,8 +834,8 @@ function LearnEditorView() {
                       </div>
                       <div className="learn-compare-col">
                         <div className="learn-compare-head">
-                          <span>Recreated Style</span>
-                          <span className="text-dim">{name ? `@${name}` : "Draft"}</span>
+                          <span className="shrink-0 whitespace-nowrap">Recreated Style</span>
+                          <span className="text-dim min-w-0 truncate" title={name ? `@${name}` : "Draft"}>{name ? `@${name}` : "Draft"}</span>
                         </div>
                         <div className="learn-compare-frame">
                           {previewUrl ? (

@@ -234,12 +234,14 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
         {/* A narrow panel cuts the skill's name short, so the whole name is on hover. */}
         <PreferenceSelect compact label="Skill to save this to" options={options} value={chosen} valueLabel={skillName ?? "Choose a skill"} title={skillName}
           disabled={saving || busy} onChange={setSkillId} />
-        {hasDetails && <>
-          <span className="learn-sep" aria-hidden="true">·</span>
-          <button type="button" className="learn-from" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(o => !o)}>
-            {detailsLabel}<Icon name="chevron" size={10} />
-          </button>
-        </>}
+        {hasDetails && (
+          <span className="learn-from-item dot-item">
+            <span className="dot-sep" aria-hidden="true"> · </span>
+            <button type="button" className="learn-from" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(o => !o)}>
+              {detailsLabel}<Icon name="chevron" size={10} />
+            </button>
+          </span>
+        )}
       </div>
       <span className="learn-decide">{saving ? <span className="learn-saving working-text" role="status">Saving…</span> : <>
         {/* A skill that was deleted since isn't on offer: the dropdown asks for one, and Approve waits for it. */}

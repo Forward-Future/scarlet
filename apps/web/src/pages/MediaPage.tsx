@@ -338,8 +338,8 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
             </div>
           ) : m.status === "failed" ? (
             <div className="media-card-foot">
-              <span className="media-meta text-bad truncate" title={failedMessage}>
-                <span className="text-bad">{failedMessage}</span>
+              <span className="media-meta media-failed-msg" title={failedMessage}>
+                <span className="text-bad block truncate">{failedMessage}</span>
               </span>
               <ReportLink className="simple-link shrink-0" about={failedAbout} />
             </div>
@@ -390,33 +390,39 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
           <div className="media-name font-medium truncate" title={m.name}>{m.name}</div>
           <div className="media-meta">
             {m.missing ? (
-              <span className="text-warn" title={m.path}>File missing</span>
+              <span className="text-warn whitespace-nowrap" title={m.path}>File missing</span>
             ) : m.status === "failed" ? (
-              <><span className="text-bad truncate" title={failedMessage}>{failedMessage}</span><ReportLink className="simple-link" about={failedAbout} /></>
+              <span className="text-bad block w-full truncate" title={failedMessage}>{failedMessage}</span>
             ) : (
-              <>
-                <span className="media-time">{m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}</span>
-                {m.storage === "linked" && <><span className="media-dot-sep">·</span><span className="text-dim" title={m.path}>Linked</span></>}
-              </>
+              <span className="dot-list">
+                <span className="dot-item media-time">{m.width && m.height ? `${m.width}×${m.height}` : KIND_LABEL[m.kind]}</span>
+                {m.storage === "linked" && <span className="dot-item text-dim" title={m.path}><span className="dot-sep" aria-hidden="true">·</span>Linked</span>}
+              </span>
             )}
           </div>
-          {!m.missing && isPreparingMedia(m) && (
-            <div className="media-jobs" onClick={e => e.stopPropagation()}>
-              <Reading m={m} paused={paused} />
-            </div>
-          )}
         </div>
-        {m.missing ? (
-          IS_DESKTOP ? (
+        {m.status === "failed" && (
+          <button type="button" className="edit-card-icon media-remove shrink-0" aria-label={`Remove ${m.name}`} title="Remove"
+            onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
+        )}
+        {m.missing && IS_DESKTOP && (
+          <div className="media-still-foot">
             <button type="button" className="media-locate-btn shrink-0" disabled={relinkingId === m.id}
               onClick={e => { e.stopPropagation(); void locateFile(m); }}>
               {relinkingId === m.id ? "Locating…" : "Locate file…"}
             </button>
-          ) : null
-        ) : m.status === "failed" ? (
-          <button type="button" className="edit-card-icon media-remove shrink-0" aria-label={`Remove ${m.name}`} title="Remove"
-            onClick={e => { e.stopPropagation(); setRemoval(m); }}><Icon name="x" size={12} /></button>
-        ) : null}
+          </div>
+        )}
+        {m.status === "failed" && (
+          <div className="media-still-foot">
+            <ReportLink className="simple-link" about={failedAbout} />
+          </div>
+        )}
+        {!m.missing && isPreparingMedia(m) && (
+          <div className="media-jobs media-still-jobs" onClick={e => e.stopPropagation()}>
+            <Reading m={m} paused={paused} />
+          </div>
+        )}
       </li>
     );
   };

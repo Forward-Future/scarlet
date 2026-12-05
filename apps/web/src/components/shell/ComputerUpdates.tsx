@@ -28,8 +28,8 @@ function ComputerRow({ device, here, installed, nextVersion, status, warn, worki
     <div className="computer-update-details">
       <strong className="computer-update-name">{unnamed ? "This computer" : device.name}</strong>
       <div className="computer-update-info">
-        <span>{installed}{targetVersion && <span className="computer-update-next"> → v{targetVersion}</span>}</span>
-        {here && !unnamed && <span>This computer</span>}
+        <span className="whitespace-nowrap">{installed}{targetVersion && <span className="computer-update-next whitespace-nowrap"> → v{targetVersion}</span>}</span>
+        {here && !unnamed && <span className="whitespace-nowrap">This computer</span>}
         <span aria-live="polite" className={ready || !status ? "sr-only" : warn ? "computer-update-status is-warn" : undefined}>{ready ? "Update ready" : status}</span>
       </div>
       {clamped != null && <div className="computer-update-progress" role="progressbar" aria-label="Update progress" aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100}>

@@ -358,8 +358,8 @@ export function StorageSettings() {
           {error && <div className="mt-3"><InlineError>{error}</InlineError></div>}
           {notice && (
             <p role="status" className="usage-notice">
-              <span className="text-ok inline-flex"><Icon name="check" size={13} /></span>
-              <span>{notice}</span>
+              <span className="text-ok inline-flex shrink-0"><Icon name="check" size={13} /></span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{notice}</span>
             </p>
           )}
         </div>

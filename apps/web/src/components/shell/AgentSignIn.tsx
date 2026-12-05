@@ -115,7 +115,7 @@ function InstallAgent({ agent }: { agent: SignInAgent }) {
   };
 
   return (
-    <div className="space-y-1 text-[12px]">
+    <div className="space-y-1 text-[12px] min-w-0 max-w-full">
       {needsNode && <p>Install Node.js LTS, then return here to finish.
         {" "}<GetNodeButton onError={setError} />
       </p>}
@@ -183,10 +183,12 @@ function LoginWaiting({ id, login, compact }: { id: SignInAgent; login: ReturnTy
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(id === "gemini");
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center gap-2 text-[12px]">
-        <Spinner className="size-3" />
-        <span className="text-muted">Finish signing in in your browser…</span>
+    <div className={`space-y-1.5 min-w-0 max-w-full${compact ? " col-span-full" : ""}`}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <Spinner className="size-3" />
+          <span className="text-muted">Finish signing in in your browser…</span>
+        </span>
         {login.status?.url && !compact && (
           <button className="btn-quiet py-0.5" onClick={() => void desktop.openUrl(login.status!.url!).catch(() => undefined)}>
             Open page again
@@ -205,7 +207,7 @@ function LoginWaiting({ id, login, compact }: { id: SignInAgent; login: ReturnTy
               if (code.trim()) void login.submitCode(code);
             }}
           >
-            <input className="field font-mono flex-1 py-1" placeholder="Paste the code from the browser" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+            <input className="field font-mono flex-1 min-w-0 py-1" placeholder="Paste the code from the browser" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
             <button className="btn-primary py-1" disabled={!code.trim()}>
               Submit
             </button>
@@ -248,7 +250,7 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
   if (signedInWithSub) {
     if (compact) return null;
     return (
-      <div>
+      <div className="min-w-0 max-w-full">
         <button className="btn-quiet py-0.5" title="Sign in with a different account" onClick={start}>
           Switch account
         </button>
@@ -267,7 +269,7 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
   // agent's name, and what a CLI printed last holds the sign-in address, which has no place to break.
   if (compact) return <>{button}{login.error && <div className="col-span-full min-w-0 wrap-anywhere"><InlineError>{login.error}</InlineError></div>}</>;
   return (
-    <div className="space-y-1">
+    <div className="space-y-1 min-w-0 max-w-full">
       {button}
       <InlineError>{login.error}</InlineError>
     </div>

@@ -204,11 +204,11 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
                 id={`${listId}-skill-${skill.name}`} aria-selected={skill === activeSkill} ref={skill === activeSkill ? activeRow : undefined}
                 className="composer-skill-pick"
                 onMouseDown={e => e.preventDefault()} onClick={() => chooseSkill(skill)}>
-                <span className="font-mono text-[12px]">/{skill.name}</span>
+                <span className="block truncate font-mono text-[12px]" title={`/${skill.name}`}>/{skill.name}</span>
                 {skill.description && <span className="block truncate text-muted text-[12px]" title={skill.description}>{skill.description}</span>}
               </button>
               {!skill.alias && <button type="button" tabIndex={-1}
-                className={`composer-skill-star${skill.favorite ? " is-favorite" : ""}`}
+                className={`composer-skill-star shrink-0${skill.favorite ? " is-favorite" : ""}`}
                 aria-label={skill.favorite ? `Unfavorite ${skill.name}` : `Favorite ${skill.name}`}
                 aria-pressed={!!skill.favorite}
                 title={skill.favorite ? "Remove from favorites" : "Favorite skill"}
@@ -229,7 +229,7 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
               id={`${listId}-lut-${lut.id}`} aria-selected={lut === activeLut} ref={lut === activeLut ? activeRow : undefined}
               className="composer-skill-pick" title={lut.fileName}
               onMouseDown={e => e.preventDefault()} onClick={() => chooseLut(lut)}>
-              <span className="text-[12px]">{lut.name}</span>
+              <span className="block truncate text-[12px]">{lut.name}</span>
             </button>
           </div>)}
         </div>
@@ -259,9 +259,9 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
         {styleMatches.map(guide => <button key={guide.id} type="button" role="option" tabIndex={-1}
           id={`${listId}-style-${guide.name}`} aria-selected={guide === activeStyle} ref={guide === activeStyle ? activeRow : undefined}
           onMouseDown={e => e.preventDefault()} onClick={() => chooseStyle(guide)}>
-          <span className="flex items-center gap-2">
-            <span className="font-mono text-[12px]">@{guide.name}</span>
-            {guide.isDefault && <span className="text-[10.5px] text-dim">Default</span>}
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate font-mono text-[12px]" title={`@${guide.name}`}>@{guide.name}</span>
+            {guide.isDefault && <span className="shrink-0 whitespace-nowrap text-[10.5px] text-dim">Default</span>}
           </span>
           {guide.description && <span className="block truncate text-muted text-[12px]" title={guide.description}>{guide.description}</span>}
         </button>)}

@@ -159,7 +159,7 @@ export function ProviderSettings() {
                 <ProviderIcon id={id} size={16} />
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px]">{AGENT_LABEL[id]}</div>
-                  <div className="text-[12px] text-muted">{providerStatus(id, agentOf(id), agentOf("claude"), settings)}</div>
+                  <div className="text-[12px] text-muted [overflow-wrap:anywhere]">{providerStatus(id, agentOf(id), agentOf("claude"), settings)}</div>
                 </div>
                 {on && <button type="button" className="btn-quiet text-[12px]" aria-expanded={editing === id} onClick={() => open(id)}>
                   {opener}

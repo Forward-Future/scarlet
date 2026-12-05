@@ -396,7 +396,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       {file && <video ref={video} hidden muted playsInline preload="metadata" />}
       <canvas ref={picture} hidden style={{ aspectRatio: pictureAspect }} className="mx-auto max-w-full bg-black object-contain" />
       {/* A time, so it is set in the interface's face with even-width digits, as the ruler and clocks are. */}
-      <span ref={label} className="scrub-preview-time block py-0.5 font-[family-name:var(--font-time)] text-xs tnum" />
+      <span ref={label} className="scrub-preview-time block px-1.5 py-0.5 font-[family-name:var(--font-time)] text-xs whitespace-nowrap tnum" />
       {dragHint && <span ref={hint} hidden className="scrub-preview-hint">{dragHint}</span>}
       {note}
     </div>
