@@ -611,7 +611,6 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   };
   const contents = <>
     {conversations ? <>
-      <header className="conversation-heading" data-tauri-drag-region="deep"><h2>Edits</h2></header>
       <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep">
         {sectionLabel("Needs review", need)}
       </h2>

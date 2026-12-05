@@ -683,7 +683,9 @@ describe("the workspace and its column of edits", () => {
     useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const edits = container.querySelector<HTMLElement>("#simple-review-rail")!;
-    expect(edits.querySelector(".conversation-heading")?.textContent).toBe("Edits");
+    expect(edits.querySelector(".conversation-heading")).toBeNull();
+    expect([...edits.querySelectorAll(".review-sec > span")].map(el => el.textContent))
+      .toEqual(["Needs review", "Working", "Done"]);
     const done = edits.querySelector<HTMLButtonElement>(".review-rail-foot .review-sec:last-of-type")!;
     expect(done.textContent).toBe("Done2");
     await act(async () => done.click());
