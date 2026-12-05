@@ -183,12 +183,10 @@ function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | n
                   <span>Keep {snapshot.safeCount} safe {snapshot.safeCount === 1 ? "edit" : "edits"}</span>
                 </div>
               )}
-              {snapshot.needsRows.length === 0 && snapshot.safeCount === 0 ? (
-                <p className="rr-empty">
-                  {snapshot.doneCount > 0 || snapshot.workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}
-                </p>
-              ) : (
-                <p className="rr-edits-end">That’s everything for now</p>
+              {snapshot.needsCount === 0 && snapshot.needsRows.length === 0 && snapshot.safeCount === 0 && (
+                snapshot.workingCount > 0 || snapshot.doneCount === 0
+                  ? <p className="rr-empty">{snapshot.workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}</p>
+                  : <p className="rr-edits-end">That’s everything for now</p>
               )}
             </>
           ) : (

@@ -82,6 +82,7 @@ it("shows the last remembered workspace greyed out and inert behind Reconnecting
   expect(backdrop.textContent).toContain("Trimmed two hesitant pauses.");
   expect(backdrop.textContent).toContain("Tighten opening pause");
   expect(backdrop.textContent).toContain("Safe edits (1)");
+  expect(backdrop.textContent).not.toContain("That’s everything for now");
   expect(backdrop.querySelector<HTMLImageElement>("img.rr-poster")?.src).toBe("data:image/jpeg;base64,/9j/4AAQ");
 
   // The card waits a moment: a project that opens in its own time never shows it.
