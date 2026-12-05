@@ -955,3 +955,66 @@ it("hides the devices dropdown and per-project device labels unless multiple dev
     vi.unstubAllGlobals();
   }
 });
+
+it("reads the Trash again as soon as a project on another computer goes to it, while the library still lists it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const localProject = { ...db.summaries[PRJ]!, id: "prj_local", name: "Local cut", poster: null };
+  const studioProjects = ["Studio cut", "B-roll pass"].map((name, i) => ({ ...db.summaries[PRJ]!, id: `prj_studio_${i}`, name, poster: null }));
+  const macbook = { id: "11111111-1111-4111-8111-111111111111", name: "MacBook Pro" };
+  const studio = { id: "22222222-2222-4222-8222-222222222222", name: "Edit suite", kind: "mac-studio" as const };
+  // The library's copy of the other computer's projects is read later, so it still lists what was trashed.
+  vi.spyOn(linkedDevices, "useDeviceList").mockImplementation(() => ({
+    view: { state: "on", account: "editor@example.com", device: macbook, peers: [{ ...studio, online: true, projects: 2 }] },
+    peers: [{ ...studio, online: true, projects: studioProjects }],
+    refresh: vi.fn(),
+    error: "",
+  }));
+  vi.spyOn(linkedDevices, "useProjectMoves").mockReturnValue({ moves: [], reload: vi.fn() });
+  vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([]);
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [localProject] });
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
+  const trashed: { id: string; name: string; deletedAt: string; purgeAt: string }[] = [];
+  const studioApi = {
+    trash: vi.fn(async () => ({ projects: [...trashed] })),
+    deleteProject: vi.fn(async (id: string) => {
+      trashed.push({ id, name: studioProjects.find(p => p.id === id)!.name, deletedAt: new Date().toISOString(), purgeAt: new Date().toISOString() });
+      return {};
+    }),
+  };
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => (id === studio.id ? studioApi : api) as never);
+  useProjectStore.setState({ list: [localProject], listStatus: "ready", current: null });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (text: string, scope: ParentNode = container) => [...scope.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+  const tap = (element: Element | null | undefined) => act(async () => {
+    expect(element).toBeTruthy();
+    (element as HTMLElement).click();
+  });
+  try {
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    expect(button("Trash (1)")).toBeUndefined();
+    // From the project's own menu.
+    await tap(container.querySelector('[aria-label="Actions for Studio cut"]'));
+    await tap(button("Move to Trash"));
+    await tap(button("Move to Trash", container.querySelector("dialog[open]")!));
+    expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_0");
+    await vi.waitFor(() => expect(button("Trash (1)")).toBeTruthy());
+    // And from a selection.
+    await tap(container.querySelector('input[aria-label="Select B-roll pass"]'));
+    await tap(button("Move to Trash", container.querySelector(".library-selection-bar")!));
+    await tap(button("Move to Trash", container.querySelector("dialog[open]")!));
+    expect(studioApi.deleteProject).toHaveBeenCalledWith("prj_studio_1");
+    await vi.waitFor(() => expect(button("Trash (2)")).toBeTruthy());
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    localStorage.removeItem("scarlet.projectView");
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

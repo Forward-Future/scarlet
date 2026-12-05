@@ -19,7 +19,7 @@ import { clearVersionPlaces } from "../stores/versionPlaces";
 import { Dropzone, type ImportSource } from "../components/media/UploadDropzone";
 import { useImportTranscription } from "../components/media/TranscriptionAction";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { TrashButton } from "../components/shell/TrashButton";
+import { TrashButton, trashChanged } from "../components/shell/TrashButton";
 import { FfmpegSetupBanner, useFfmpegMissing } from "../components/shell/FfmpegSetup";
 import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
@@ -113,6 +113,7 @@ function ProjectCollection({ projects, view, archived, notice, selectionSlot, se
     setError(errors.join(" · "));
     setBatchSize(0);
     refresh();
+    if (action === "trash") trashChanged();
   }
 
   // The box that selects every project shown. The list has it in its heading row, in line with each row's own box. The

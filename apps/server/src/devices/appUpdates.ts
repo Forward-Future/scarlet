@@ -40,6 +40,17 @@ type Installed = Pick<AppUpdateState, "version" | "appVersion" | "release">;
 type RequestRecord = { ready: string; release: boolean; at: number; error?: string };
 
 /**
+ * The computer opened on the update asked for, or has since moved on from it: it runs or has ready another version.
+ * Until then a restart asked from here stays under way, or its failure stays shown. An update being prepared there
+ * hides the one asked for without replacing it yet.
+ */
+function movedOn(update: AppUpdateState, asked: RequestRecord) {
+  if (update.version === asked.ready) return true;
+  if (update.ready) return update.ready !== asked.ready;
+  return update.preparingPercent == null;
+}
+
+/**
  * Updating the editor's other computers from this one, as T3 Code does. Each computer's desktop app keeps its own
  * engine told how its update stands (`PUT /devices/app-update`), and hears back of a restart another of the editor's
  * computers asked for. This computer asks the others what they have ready (`GET /app-update` over the link) and asks
@@ -58,6 +69,8 @@ export class AppUpdates {
   /** Each report can deliver one restart or manual check requested by a linked computer. */
   report({ checked, building, ...reported }: z.infer<typeof AppUpdateReport>) {
     const update: AppUpdateState = reported;
+    // What the app can install now. A restart already accepted for it still goes while a newer one is prepared.
+    const installable = update.ready;
     // Use this computer's clock and the same estimate as its window. Only the percentage crosses the link.
     if (building && building.revision !== update.ready) {
       update.preparingPercent = buildPercent(building, Date.now());
@@ -69,7 +82,7 @@ export class AppUpdates {
     if (this.check && checked?.id === this.check.id) this.check.result = checked.result;
     const pending = this.pending;
     this.pending = undefined;
-    if (pending && pending.ready === update.ready && !update.blocked && Date.now() < pending.expiresAt) {
+    if (pending && pending.ready === installable && !update.blocked && Date.now() < pending.expiresAt) {
       delete update.error;
       return { restart: pending.ready, expiresAt: pending.expiresAt };
     }
@@ -104,8 +117,8 @@ export class AppUpdates {
     if (!update?.ready || update.ready !== ready) throw conflict("update_gone", "That update is no longer ready there.");
     if (update.blocked) throw conflict("update_blocked", update.blocked);
     this.pending = { ready, expiresAt: Date.now() + FRESH_MS };
-    // The previous attempt's failure no longer describes this attempt.
-    delete update.error;
+    // The previous attempt's failure no longer describes this attempt. `current()` may be a copy, so clear what's kept.
+    delete this.state?.update.error;
     return { accepted: true };
   }
 
@@ -186,7 +199,7 @@ export class AppUpdates {
       if (row?.update_request) {
         const asked = JSON.parse(row.update_request) as RequestRecord;
         const previous = { ...identity, ready: asked.ready, release: installed?.release ?? asked.release };
-        if (update?.version === asked.ready) {
+        if (update && movedOn(update, asked)) {
           this.links.ctx.db.prepare("UPDATE device_peers SET update_request=NULL WHERE id=? AND update_request=?").run(peer.id, row.update_request);
         } else if (!asked.error && !update?.error && Date.now() - asked.at < RESTART_MS) {
           return { ...previous, restarting: true };

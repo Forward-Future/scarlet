@@ -82,9 +82,11 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
   const { state } = send;
   const { statusParts, route, barValue, phase } = sendStatus(send, computer);
   const items = itemsOf(send);
+  // Once one failed, Retry and Dismiss are about that one: the others carry on, or stay paused, as they were.
+  const about = state === "failed" ? sends.filter(s => s.state === "failed") : sends;
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
     setError("");
-    void Promise.all(sends.map(s => changeFileSend(method, s.id, body))).catch(e => setError(errorMessage(e)));
+    void Promise.all(about.map(s => changeFileSend(method, s.id, body))).catch(e => setError(errorMessage(e)));
   };
   const heading = state === "failed"
     ? (items.length === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")

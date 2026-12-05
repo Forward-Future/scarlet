@@ -81,3 +81,49 @@ it("stays with the project's computer when the engine restarts under Settings", 
   expect(w.client.activeDevice).toBe(STUDIO);
   expect(w.client.api.wsUrl()).toContain(`127.0.0.1:6001/api/devices/to/${STUDIO}/ws`);
 });
+
+it("saves the editor's own skill changes on this computer from a project on another one, and lists them there", async () => {
+  const w = await remoteWindow();
+  const skill = buildDb().skills[0]!;
+  // Each computer has the skill under an id of its own. This one's favorite is the one the list shows.
+  const here = new Map([["skl_here", { ...skill, id: "skl_here" }]]);
+  const studio = { ...skill, id: "skl_studio", favorite: undefined };
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    const there = input.includes(`/api/devices/to/${STUDIO}/`);
+    const route = input.replace(/^.*\/api\//, "");
+    const method = init?.method ?? "GET";
+    asked.push(`${method} ${there ? "studio" : "here"} ${route}`);
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    // The link to another computer only reads its skills.
+    if (there && method !== "GET") return json({ error: { code: "forbidden", message: "Do this on Mac Studio." } }, 403);
+    if (route === "skills" && method === "GET") return json({ skills: there ? [studio] : [...here.values()] });
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (route === "skills" && method === "POST") {
+      const made = { ...skill, ...body, id: "skl_made" };
+      here.set(made.id, made);
+      return json({ skill: made });
+    }
+    const id = route.replace("skills/", "");
+    const saved = { ...here.get(id)!, ...body, favorite: body.favorite || undefined };
+    here.set(id, saved);
+    return json({ skill: saved });
+  }));
+  await w.skills.getState().load();
+  expect(w.skills.getState().skills).toMatchObject([{ id: "skl_studio", name: skill.name }]);
+  expect(w.skills.getState().skills[0]!.favorite).toBeUndefined();
+
+  // Starred from the / list: saved here, under this computer's id for it, and starred in the list at once.
+  await w.skills.getState().update("skl_studio", { favorite: true });
+  expect(asked.filter(a => !a.startsWith("GET"))).toEqual([`PUT here skills/skl_here`]);
+  expect(w.skills.getState().skills).toMatchObject([{ id: "skl_studio", favorite: true }]);
+  // Read again, the list keeps the star this computer has.
+  await w.skills.getState().load();
+  expect(w.skills.getState().skills).toMatchObject([{ id: "skl_studio", favorite: true }]);
+
+  // A skill made from the / list is made here, and is in the list.
+  asked.length = 0;
+  await w.skills.getState().create({ name: "punch-ins", description: "Punch in on the big lines.", content: "Punch in.", enabled: true });
+  expect(asked.filter(a => !a.startsWith("GET"))).toEqual(["POST here skills"]);
+  expect(w.skills.getState().skills.map(s => s.name)).toContain("punch-ins");
+});

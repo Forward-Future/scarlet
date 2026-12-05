@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { BUILT_IN_COMMANDS, commandGuides, dialogueShortcut, skillCommands, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
-import { errorMessage } from "../lib/client";
+import { errorMessage, localApi } from "../lib/client";
 import { computerApi, sameComputer } from "../lib/computerApi";
 import { changedDuringLoad } from "./changedDuringLoad";
 
@@ -59,6 +59,30 @@ export async function commandSkillIds(draft: string): Promise<string[] | undefin
   return ids.size ? [...ids] : undefined;
 }
 
+/**
+ * A skill is one skill on every linked computer, by its name, and the editor's own changes to one are saved on this
+ * computer, which shares them: the link to another one only reads its skills. In a project on another computer the
+ * list is that computer's, which can know a skill by an id of its own, and its stars are this computer's.
+ */
+const listsAnotherComputer = () => computerApi() !== localApi();
+
+/** This computer's id for a skill on another computer's list. */
+async function ownId(skill: Pick<Skill, "id" | "name">) {
+  const { skills } = await localApi().skills();
+  return (skills.find(s => s.id === skill.id) ?? skills.find(s => s.name === skill.name))?.id ?? skill.id;
+}
+
+/** Each skill on another computer's list starred as it is on this one, where the star is saved. */
+function starredHere(skills: Skill[], own: Skill[] | undefined) {
+  if (!own) return skills;
+  return skills.map(skill => {
+    const mine = own.find(s => s.id === skill.id) ?? own.find(s => s.name === skill.name);
+    if (!mine || !!mine.favorite === !!skill.favorite) return skill;
+    const { favorite: _, ...rest } = skill;
+    return mine.favorite ? { ...rest, favorite: true } : rest;
+  });
+}
+
 let loading: { job: Promise<void>; current(): boolean } | undefined;
 /** Skills saved, reported or removed while a read of the library was on its way: newer than that read. */
 const changes = changedDuringLoad<Skill>();
@@ -72,8 +96,11 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     set({ status: "loading", error: null });
     const read = changes.begin();
     const current = sameComputer();
-    const job = computerApi().skills()
-      .then(({ skills }) => { if (current()) set({ skills: read.merge(skills).sort((a, b) => a.name.localeCompare(b.name)), status: "ready", error: null }); })
+    const own = listsAnotherComputer() ? localApi().skills().then(r => r.skills, () => undefined) : undefined;
+    const job = Promise.all([computerApi().skills(), own])
+      .then(([{ skills }, mine]) => {
+        if (current()) set({ skills: read.merge(starredHere(skills, mine)).sort((a, b) => a.name.localeCompare(b.name)), status: "ready", error: null });
+      })
       .catch(err => { if (current()) set({ status: "error", error: errorMessage(err) }); })
       .finally(() => { if (loading?.job === job) loading = undefined; read.end(); });
     loading = { job, current };
@@ -85,11 +112,13 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     set({ skills: [...rest, skill].sort((a, b) => a.name.localeCompare(b.name)) });
   },
   async create(body) {
-    const { skill } = await computerApi().createSkill(body);
-    get().apply(skill);
+    const current = sameComputer();
+    const { skill } = await localApi().createSkill(body);
+    if (current()) get().apply(skill);
     return skill;
   },
   async update(id, body) {
+    const current = sameComputer();
     const prev = get().skills.find((s) => s.id === id);
     if (prev) {
       const optimistic: Skill = { ...prev, ...body, agents: body.agents ?? prev.agents, enabled: body.enabled ?? prev.enabled };
@@ -97,16 +126,19 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
       get().apply(optimistic);
     }
     try {
-      const { skill } = await computerApi().updateSkill(id, body);
-      get().apply(skill);
+      const { skill: saved } = await localApi().updateSkill(prev && listsAnotherComputer() ? await ownId(prev) : id, body);
+      // Listed under the id the list knows it by.
+      const skill = saved.id === id ? saved : { ...saved, id };
+      if (current()) get().apply(skill);
       return skill;
     } catch (err) {
-      if (prev) get().apply(prev);
+      if (prev && current()) get().apply(prev);
       throw err;
     }
   },
   async remove(id) {
-    await computerApi().deleteSkill(id);
+    const prev = get().skills.find((s) => s.id === id);
+    await localApi().deleteSkill(prev && listsAnotherComputer() ? await ownId(prev) : id);
     changes.set(id, null);
     set({ skills: get().skills.filter((s) => s.id !== id) });
   },

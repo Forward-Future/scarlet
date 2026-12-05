@@ -12,6 +12,13 @@ type TrashItem = TrashedProject & { device?: DeviceIdentity };
 const trashKey = (p: TrashItem) => `${p.device?.id ?? ""}/${p.id}`;
 const clientFor = (p: TrashItem) => p.device ? clientForDevice(p.device.id) : localApi();
 
+const TRASH_CHANGED = "scarlet:trash";
+/**
+ * A project went to the Trash or came out of it. The library's count can't say so at once for a project on another
+ * computer, whose list here is a copy read again every few seconds, so the Trash is read again now.
+ */
+export const trashChanged = () => window.dispatchEvent(new Event(TRASH_CHANGED));
+
 /**
  * Deleted projects stay here for 30 days and can be restored with everything in them. A project lives on one of the
  * editor's computers and goes to that computer's Trash, wherever it was deleted from, so with linked computers the
@@ -53,6 +60,13 @@ export function TrashButton({ here, others = [], libraryCount = 0, onChange }: {
   useEffect(() => {
     void refresh();
   }, [projectCount, libraryCount, othersKey]);
+  const reread = useRef(refresh);
+  reread.current = refresh;
+  useEffect(() => {
+    const changed = () => void reread.current();
+    window.addEventListener(TRASH_CHANGED, changed);
+    return () => window.removeEventListener(TRASH_CHANGED, changed);
+  }, []);
 
   // Measured while the Trash is open, so the confirmation can say what emptying it frees. Only this computer's
   // folders can be measured here: with another computer's projects in the Trash, it doesn't guess.
