@@ -449,12 +449,11 @@ async function collectGraphicChecks(
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps))
     .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
   const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
-  let checkAt: number | undefined, checkVersion: string | undefined;
+  const timeline = project.head && o.checkAt !== undefined ? resolveTimeline(ctx, project, "head") : null;
+  const checkAt = timeline ? o.checkAt : undefined;
+  const checkVersion = timeline?.version;
   let pictures: Array<Buffer | undefined> = [];
   if (o.pictures) {
-    const timeline = project.head ? resolveTimeline(ctx, project, "head") : null;
-    checkAt = timeline && o.checkAt !== undefined ? o.checkAt : undefined;
-    checkVersion = timeline?.version;
     const size = { width: 960, height: Math.round(960 * dims.height / dims.width) };
     // The check goes on without the picture; the log says why it came back without one.
     const checkPictureFailed = (stage: "background" | "overlay", at: number, error: unknown) =>

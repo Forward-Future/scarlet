@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { emptyTimeline, makeMediaClip, makeTrack, type MediaAsset } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTrack, type MediaAsset } from "@scarlet/timeline";
 import { changedInserts, graphicChecks, insertCues, insertFrames, visualWords } from "./visual-cues.js";
 
 const media: MediaAsset[] = [
   { id: "card", name: "Plan", kind: "graphic", path: "card.mov" },
   { id: "recording", name: "Screen", kind: "video", path: "screen.mov" },
   { id: "camera", name: "Host", kind: "video", path: "camera.mov" },
+  { id: "demo", name: "Demo", kind: "video", path: "demo.mov", hasAudio: false },
 ];
 function scene() {
   const tl = emptyTimeline("test");
@@ -44,18 +45,31 @@ describe("checking pictures against the saved narration", () => {
     });
   });
 
-  it("shows the start and payoff of a demo and samples across large batches", () => {
+  it("shows the start and payoff of demos across small multi-insert saves and stays compact on large batches", () => {
     const demo = { kind: "video" as const, from: 12, to: 16 };
     expect(insertFrames([demo]).map(p => p.at)).toEqual([12.1, 14, 15.9]);
+    // Mixing a demo with several graphics keeps both the demo's opening and ending frames.
+    const mixed = [
+      ...Array.from({ length: 4 }, (_, i) => ({ kind: "graphic" as const, from: i * 3, to: i * 3 + 2 })),
+      demo,
+    ];
+    expect(insertFrames(mixed).map(p => p.at)).toEqual([1, 4, 7, 10, 12.1, 14, 15.9]);
+    // Three demos all keep their opening, midpoint and ending frames within timelinePictures' 12-frame limit.
+    const threeDemos = [0, 10, 20].map(from => ({ kind: "video" as const, from, to: from + 4 }));
+    expect(insertFrames(threeDemos).map(p => p.at)).toEqual([0.1, 2, 3.9, 10.1, 12, 13.9, 20.1, 22, 23.9]);
     const batch = Array.from({ length: 51 }, (_, i) => ({ ...demo, from: i * 4, to: i * 4 + 4 }));
     expect(insertFrames(batch).map(p => p.at)).toEqual([2, 42, 82, 122, 162, 202]);
   });
 
-  it("reports an insert that moved or became visible, and ignores hidden, disabled or unchanged layers", async () => {
+  it("reports moved, reframed or newly visible inserts, keeps silent demos, and ignores hidden or unchanged layers", async () => {
     const { tl, read, cards } = scene();
     const old = structuredClone(tl);
     expect(await insertCues(old, tl, media, read)).toBeUndefined();
     expect(read).not.toHaveBeenCalled();
+    // Re-cropping an insert without moving its timing still triggers a fresh check.
+    cards.clips[0]!.transform = { x: 0, y: 0, scale: 1.2, rotation: 0, cropLeft: 0.1, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    expect(changedInserts(old, tl, media)).toMatchObject([{ clip: "quote", from: 1, to: 3 }]);
+    cards.clips[0]!.transform = undefined;
     cards.clips[0]!.timelineIn = 2;
     expect(changedInserts(old, tl, media)).toMatchObject([{ from: 2, to: 4 }]);
     cards.hidden = true;
@@ -65,6 +79,55 @@ describe("checking pictures against the saved narration", () => {
     expect(changedInserts(old, tl, media)).toEqual([]);
     cards.clips[0] = makeMediaClip("recording", 5, 8, 2, { volume: 0 });
     expect(changedInserts(old, tl, media)).toMatchObject([{ name: "Screen", from: 2, to: 5 }]);
-    expect(await insertCues(old, tl, media, async () => null)).toBeUndefined();
+    // Even without a transcript, a newly placed demo still returns cues so its opening/ending frames get checked.
+    expect(await insertCues(old, tl, media, async () => null)).toMatchObject({
+      version: "saved",
+      inserts: [{ kind: "video", name: "Screen", from: 2, to: 5 }],
+    });
+  });
+
+  it("ignores downstream inserts shifted in lockstep by an upstream ripple cut, but flags an insert touching the cut", () => {
+    const tl = emptyTimeline("test");
+    tl.version = "v1";
+    tl.tracks[0]!.clips = [makeMediaClip("camera", 0, 30, 0, { id: "cam" })];
+    const cards = makeTrack("video", "Cards");
+    cards.clips = [
+      makeMediaClip("card", 0, 3, 5, { volume: 0, id: "touching" }),
+      makeMediaClip("card", 0, 4, 15, { volume: 0, id: "downstream" }),
+    ];
+    tl.tracks.push(cards);
+    // An upstream cut far before both inserts leaves neither flagged.
+    const upstreamCut = applyOps(tl, [{ op: "rippleDelete", start: 1, end: 2 }]);
+    expect(changedInserts(tl, upstreamCut, media, 30)).toEqual([]);
+    // A cut landing right against the first insert's opening edge flags that insert, not the untouched one later.
+    const edgeCut = applyOps(tl, [{ op: "rippleDelete", start: 4, end: 5 }]);
+    expect(changedInserts(tl, edgeCut, media, 30)).toMatchObject([{ clip: "touching", from: 4, to: 7 }]);
+  });
+
+  it("detects B-roll videos on the main track or reused on higher tracks without mistaking the speaker camera for B-roll", () => {
+    const tl = emptyTimeline("test");
+    tl.version = "v1";
+    tl.tracks[0]!.clips = [
+      makeMediaClip("camera", 0, 10, 0, { id: "cam1" }),
+      makeMediaClip("demo", 0, 4, 10, { id: "main_demo", volume: 0 }),
+      makeMediaClip("camera", 14, 24, 14, { id: "cam2" }),
+    ];
+    const upper1 = makeTrack("video", "Screen 1");
+    upper1.clips = [makeMediaClip("recording", 0, 4, 2, { id: "scr1", volume: 0 })];
+    const upper2 = makeTrack("video", "Screen 2");
+    upper2.clips = [
+      makeMediaClip("recording", 10, 14, 16, { id: "scr2", volume: 0 }),
+      makeMediaClip("camera", 2, 6, 2, { id: "cam_pip", volume: 0 }),
+    ];
+    tl.tracks.push(upper1, upper2);
+    expect(changedInserts(null, tl, media).map(i => i.clip)).toEqual(["scr1", "main_demo", "scr2"]);
+
+    // An audible speaker camera layered over a silent screen recording on track 0 is not treated as B-roll.
+    const pip = emptyTimeline("test");
+    pip.tracks[0]!.clips = [makeMediaClip("recording", 0, 10, 0, { id: "bg_scr", volume: 0 })];
+    const camTrack = makeTrack("video", "Camera");
+    camTrack.clips = [makeMediaClip("camera", 0, 10, 0, { id: "speaker_inset", volume: 1 })];
+    pip.tracks.push(camTrack);
+    expect(changedInserts(null, pip, media)).toEqual([]);
   });
 });

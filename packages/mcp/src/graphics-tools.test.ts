@@ -119,6 +119,10 @@ describe("graphic_render", () => {
     expect(sentTo("GET /projects/prj_1/timeline")[0]!.url.searchParams.get("version")).toBe("preview");
     expect(out.narration).toMatchObject({ version: "preview", during: "Costs", after: "less",
       samples: [{ at: 1.5, words: "Costs" }, { at: 3, words: "" }] });
+    // Image-blind models still receive the paired narration when checkVersion and checkAt come back.
+    const blind = firstJson(await call(await connect({ capabilities: { images: false, files: true, shell: false, briefTools: false } }),
+      "graphic_render", { html: "<p>Costs</p>", duration: 4, checkAt: 1 }));
+    expect(blind.narration).toMatchObject({ version: "preview", during: "Costs", after: "less" });
   });
 
   it("draws a page sent as html, aims checks at the editor's playhead, and reports what was added with its check pictures", async () => {

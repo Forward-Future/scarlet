@@ -464,23 +464,26 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     }
     async function savedCues(laid: Timeline) {
       const { project } = await readProject();
-      if (!changedInserts(before, laid, project.media).length) return;
+      const fps = project.settings.fps;
+      if (!changedInserts(before, laid, project.media, fps).length) return;
       const saved = timeline ?? await session.peekTimeline(change.toVersion);
-      const cues = await insertCues(before, saved, project.media, session.transcriptWords);
+      const cues = await insertCues(before, saved, project.media, session.transcriptWords, fps);
       if (!cues) return;
       const pictures: ToolResult["content"] = [];
       if (caps.images) {
         // One batched read, spread over the save. Use the actual composition (including its
         // crop and other layers), which can differ from the graphic's standalone preview.
-        const slots = cues.inserts.filter(c => c.during || c.before || c.after);
-        const sample = insertFrames(slots);
+        const sample = insertFrames(cues.inserts);
         if (sample.length) {
           const got = await client.timelinePictures(projectId, {
             version: saved.version, times: sample.map(s => s.at), width: 640,
           }, AbortSignal.timeout(30_000)).catch(withoutOnce("the saved insert pictures", undefined));
           for (const [i, p] of got?.pictures.entries() ?? []) {
             const { cue } = sample[i]!;
-            pictures.push({ type: "text", text: `${cue.name} at ${p.time.toFixed(3)} s · During “${cue.during ?? "—"}” · After “${cue.after ?? "—"}”` },
+            const spoken = cue.during || cue.after
+              ? ` · During “${cue.during ?? "—"}” · After “${cue.after ?? "—"}”`
+              : " · No transcript words nearby";
+            pictures.push({ type: "text", text: `${cue.name} at ${p.time.toFixed(3)} s${spoken}` },
               { type: "image", mimeType: "image/jpeg", data: p.jpeg });
           }
         }

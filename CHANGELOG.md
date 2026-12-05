@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- Scarlet compares B-roll timing with the words around each insert and points out when a review covered an earlier cut.
 - Removed the “Project info” tooltip when hovering over the project title above the video.
 - The update progress indicator in the header now has a space between “Updating” and its percentage.
 - On a computer set to send its web traffic through a proxy, exports and edits now reach Scarlet directly instead of failing.
@@ -90,7 +91,6 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Graphics now hold through the cut without a brief flash of the camera between them.
 
 - Opening a new project while its footage is still being sent to another computer now shows each file arriving, with Pause and Cancel, and opens the editor once everything is there.
-- Scarlet compares B-roll timing with the words around each insert and points out when a review covered an earlier cut.
 - After Scarlet zooms, crops or adds a picture, it now checks the edges of the frame for thin lines, like a sliver of black or a recording's own border, so it can fix them.
 
 - The circular arrow in Projects and Settings opens the same Updates window as in the editor, shows progress on hover and turns green when an update is ready.

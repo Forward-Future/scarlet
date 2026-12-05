@@ -550,16 +550,18 @@ describe("timeline_framing", () => {
 
   it("pairs the saved insert picture with the reading around its actual edges", async () => {
     mock.state.project.media.push({ id: "card", kind: "graphic", name: "Title", path: "title.mov", duration: 2, hasAudio: false });
+    let rev = 0;
     const others = mock.state.extra!;
     mock.state.extra = (req, res) => {
       if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
       const body = req.body as { ops: Parameters<typeof applyOps>[1] };
-      const after = { ...applyOps(mock.state.timeline!, body.ops), version: "placed" };
+      const version = ++rev === 1 ? "placed" : `placed_${rev}`;
+      const after = { ...applyOps(mock.state.timeline!, body.ops), version };
       // The service returned a compact receipt and saved a shorter shot than requested.
       const placed = after.tracks.at(-1)!.clips[0] as MediaClip;
       placed.sourceOut = 1;
       mock.state.timeline = after;
-      return reply(res, { change: { id: "placed", fromVersion: "cut", toVersion: "placed", state: "approved", ranges: [] } });
+      return reply(res, { change: { id: version, fromVersion: "cut", toVersion: version, state: "approved", ranges: [] } });
     };
     const c = await connect();
     try {
@@ -574,6 +576,35 @@ describe("timeline_framing", () => {
       });
       expect(sent("/projects/prj_test/timeline-pictures").at(-1)?.body).toMatchObject({ version: "placed", times: [.5] });
       expect(res.content.at(-1)).toMatchObject({ type: "image", data: "/9j/4A==" });
+
+      // Re-cropping the placed insert without changing its timing still returns updated visualCues and a composition picture.
+      await ok(c, "timeline_get");
+      const cropped = await ok(c, "timeline_propose", {
+        ops: [{ op: "updateClip", clipId: "title", patch: { transform: { x: 0, y: 0, scale: 1.15, cropLeft: 0.1 } } }],
+        description: "Cropped title", reason: "Tighten the card crop.",
+      });
+      expect(JSON.parse(textOf(cropped).split("\n")[0]!).visualCues).toMatchObject({
+        version: "placed_2", inserts: [{ name: "Title", from: 0, to: 1 }],
+      });
+      expect(cropped.content.at(-1)).toMatchObject({ type: "image", data: "/9j/4A==" });
+    } finally { await c.close(); }
+  });
+
+  it("samples opening, midpoint and ending frames of a silent demo even when no transcript words are nearby", async () => {
+    mock.state.project.media.push({ id: "demo_vid", kind: "video", name: "App demo", path: "demo.mp4", duration: 10, hasAudio: false });
+    mock.state.transcripts = {};
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const res = await ok(c, "timeline_propose", {
+        ops: [{ op: "addTrack", track: { id: "demos", kind: "video", name: "Demos", clips: [] } },
+          { op: "addClip", trackId: "demos", clip: { id: "demo1", kind: "media", mediaId: "demo_vid", sourceIn: 0, sourceOut: 4, timelineIn: 0, volume: 0 } }],
+        description: "Added silent demo", reason: "Show the feature working.",
+      });
+      expect(JSON.parse(textOf(res).split("\n")[0]!).visualCues).toMatchObject({
+        inserts: [{ kind: "video", name: "App demo", from: 0, to: 4 }],
+      });
+      expect(sent("/projects/prj_test/timeline-pictures").at(-1)?.body).toMatchObject({ times: [0.1, 2, 3.9] });
     } finally { await c.close(); }
   });
 
@@ -1308,6 +1339,8 @@ describe("hearing and seeing the edit itself", () => {
     try {
       const r = await ok(c, "source_audio", { from: 10, to: 14 });
       expect(r.content).toEqual([{ type: "text", text: JSON.stringify({ clock: "edit", version: "v7", from: 10, to: 14 }) }, { type: "audio", mimeType: "audio/wav", data: "UklGRg==" }]);
+      const olderAudio = await ok(c, "source_audio", { version: "v_old", from: 10, to: 14 });
+      expect(JSON.parse(textOf(olderAudio))).toMatchObject({ clock: "edit", version: "v_old", currentVersion: "v7", earlierVersion: expect.stringContaining("different cut") });
       expect(sent("/projects/prj_test/edit-audio")[0]!.body).toEqual({ version: "v7", from: 10, to: 14 });
       expect(sent("/projects/prj_test/source-audio")).toHaveLength(0);
       expect(textOf(await call(c, "source_audio", { mediaId: "m2", version: "v7", from: 10, to: 14 }))).toBe("Give a recording (mediaId) or a version of the edit, not both.");
@@ -1436,9 +1469,17 @@ describe("watch_video and watch", () => {
       expect(source.how).toMatch(/file viewer.*top-left corner/s);
       expect(await readFile(source.watch, "utf8")).toBe("mp4-bytes");
       const head = mock.state.project.head!;
-      const edited = JSON.parse(textOf(await ok(c, "watch_video", { from: 0, to: 8 }))) as { watch: string; version: string };
+      const edited = JSON.parse(textOf(await ok(c, "watch_video", { from: 0, to: 8 }))) as { watch: string; version: string; earlierVersion?: string };
       expect(edited).toMatchObject({ clock: "edit", version: head });
-      expect(sent("/projects/prj_test/watch-clip").map(r => r.body)).toEqual([{ mediaId: "m2", from: 20, to: 32 }, { version: head, from: 0, to: 8 }, { version: head, from: 0, to: 8 }]);
+      expect(edited.earlierVersion).toBeUndefined();
+      const older = JSON.parse(textOf(await ok(c, "watch_video", { version: "older", from: 0, to: 8 }))) as { version: string; currentVersion?: string; earlierVersion?: string };
+      expect(older).toMatchObject({ version: "older", currentVersion: head, earlierVersion: expect.stringContaining("different cut") });
+      expect(sent("/projects/prj_test/watch-clip").map(r => r.body)).toEqual([
+        { mediaId: "m2", from: 20, to: 32 },
+        { version: head, from: 0, to: 8 },
+        { version: head, from: 0, to: 8 },
+        { version: "older", from: 0, to: 8 },
+      ]);
       // Slowed for a closer look: the clip plays that many times longer, without sound.
       const slowed = JSON.parse(textOf(await ok(c, "watch_video", { mediaId: "m2", from: 20, to: 24, slow: 4 }))) as { watch: string; slow: number; plays: number; sound: string };
       expect(slowed).toMatchObject({ slow: 4, plays: 16, seconds: 4, sound: "A slowed clip has no sound." });

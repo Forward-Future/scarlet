@@ -305,6 +305,14 @@ describe("drawing a graphic", () => {
     expect(drawing.renderTimelineFrame).toHaveBeenCalledTimes(2);
     expect(drawing.renderTimelineFrame.mock.calls[0]![2]).toEqual({ start: 10.5, end: 10.5 + 1 / 30 });
     expect(drawing.graphicOver.mock.calls[0]!.slice(1, 4)).toEqual([0.5, Buffer.from("frame"), { width: 960, height: 540 }]);
+
+    // Without preview pictures, the version behind checkAt is still returned so callers can pair narration with it.
+    drawing.renderTimelineFrame.mockClear();
+    drawing.graphicOver.mockClear();
+    const noPictures = await draw({ options: { duration: 2, checkTimes: [0.5], checkAt: 10, pictures: false } });
+    expect(noPictures).toMatchObject({ checkAt: 10, checkVersion: v.version, checks: [{ time: 0.5 }] });
+    expect(drawing.renderTimelineFrame).not.toHaveBeenCalled();
+    expect(drawing.graphicOver).not.toHaveBeenCalled();
   });
 
   it("goes on without a check picture it couldn't make, saying why, and quietly once the caller has gone", async () => {
