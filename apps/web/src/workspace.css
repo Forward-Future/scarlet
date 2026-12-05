@@ -1051,7 +1051,6 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .project-info-device { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 140px; font-size: 12px; color: var(--color-muted); }
 .project-info-device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-info-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-dim); }
-.project-info-dot.is-ok { background: var(--color-ok); }
 .project-info-dot.is-bad { background: var(--color-bad); }
 .project-info-chev { flex: none; display: inline-flex; color: var(--color-dim); transition: transform 140ms ease, color 120ms ease; }
 .project-info-trigger:hover .project-info-chev,

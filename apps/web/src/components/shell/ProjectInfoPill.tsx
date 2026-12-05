@@ -113,6 +113,7 @@ export function ProjectInfoPill() {
 
   const computer = describeProjectComputer({ activeDevice, devices, wsStatus });
   const badge = computer.showBadge && computer.device;
+  const showOfflineDot = computer.tone === "bad";
 
   const format = formatSummary(project.settings);
   const mediaText = mediaSummary(project.id, media ?? [], !!activeDevice);
@@ -139,7 +140,7 @@ export function ProjectInfoPill() {
           <>
             <span className="project-info-sep" aria-hidden>·</span>
             <span className="project-info-device">
-              <span className={`project-info-dot is-${computer.tone}`} aria-hidden />
+              {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
               <span className="project-info-device-name"><ComputerIcon device={badge} size={12} />{badge.name}</span>
             </span>
           </>
@@ -154,7 +155,7 @@ export function ProjectInfoPill() {
           <div className="project-info-menu-head">
             <div className="project-info-menu-title" title={project.name}>{project.name}</div>
             <div className="project-info-menu-device">
-              <span className={`project-info-dot is-${computer.tone}`} aria-hidden />
+              {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
               <span className="project-info-menu-device-name" title={computer.device?.name}>
                 {computer.device && <ComputerIcon device={computer.device} size={13} />}{computer.device?.name ?? "This computer"}
               </span>
