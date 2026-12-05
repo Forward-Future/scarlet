@@ -179,8 +179,8 @@ export function DialogSurface({ children, onDismiss, focusSelf, modal = true, di
   );
 }
 
-export function Modal({ open, onClose, title, children, width = 440, footer, focusSelf, headerBottom }: {
-  open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number; footer?: ReactNode; focusSelf?: boolean; headerBottom?: ReactNode;
+export function Modal({ open, onClose, title, children, width = 440, footer, focusSelf, headerBottom, headerAction }: {
+  open: boolean; onClose: () => void; title: string; children: ReactNode; width?: number; footer?: ReactNode; focusSelf?: boolean; headerBottom?: ReactNode; headerAction?: ReactNode;
 }) {
   const id = useId();
   if (!open) return null;
@@ -193,6 +193,7 @@ export function Modal({ open, onClose, title, children, width = 440, footer, foc
                 <h2 id={id} className="font-semibold text-[14px]">
                   {title}
                 </h2>
+                {headerAction && <div className="ml-auto mr-2">{headerAction}</div>}
                 <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
                   <CloseIcon />
                 </button>
@@ -204,6 +205,7 @@ export function Modal({ open, onClose, title, children, width = 440, footer, foc
               <h2 id={id} className="font-semibold text-[14px]">
                 {title}
               </h2>
+              {headerAction && <div className="ml-auto mr-2">{headerAction}</div>}
               <button data-close className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
                 <CloseIcon />
               </button>

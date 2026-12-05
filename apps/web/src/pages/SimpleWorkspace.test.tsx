@@ -4773,7 +4773,9 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   expect(container.querySelector('[role="menu"]')).toBeNull();
   const updates = container.querySelector("dialog[open]")!;
   expect(updates.querySelector("h2")?.textContent).toBe("Scarlet updates");
-  expect(updates.querySelector('button[aria-label="Check this computer for updates"]')).not.toBeNull();
+  const heading = updates.querySelector("h2")!.parentElement!;
+  expect(heading.querySelector('button[aria-label="Check this computer for updates"]')).not.toBeNull();
+  expect(updates.querySelector(".computer-update-row button")).toBeNull();
   await click(updates.querySelector('button[aria-label="Close"]')!);
   await openMenu();
   await click(menuItem("Project settings"));

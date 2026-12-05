@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- One Check button at the top right of Scarlet updates refreshes the status of all your computers.
+
 - Open a working edit to see what Scarlet has done so far and what it’s doing now, grouped into short stages for your request.
 - In a project, open Updates from ⋯ or click the green circular arrow that appears when an update is available.
 - Hover over the speedometer to see your current model or click it to choose another.

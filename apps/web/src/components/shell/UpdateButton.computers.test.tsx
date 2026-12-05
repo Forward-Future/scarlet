@@ -68,6 +68,22 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("checks here and refreshes linked computers from one button in the heading", async () => {
+  listed = [{ ...studio, ready: undefined }];
+  const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
+  await open();
+  const button = named("Check for updates");
+  expect(button.closest("header")?.querySelector("h2")?.textContent).toBe("Scarlet updates");
+  expect(container.querySelector(".computer-update-row button")).toBeNull();
+  listed = [studio];
+  await press(button);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Scarlet is up to date.");
+  expect(named("Update Mac Studio")).not.toBeNull();
+  expect(requests).toEqual([]);
+  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
+});
+
 it("opens without installing, distinguishes this Mac, and updates only the Studio", async () => {
   await open();
   expect(trigger().textContent).toBe("Updates (1)");
@@ -78,12 +94,6 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   expect(info()).toEqual([[`v${__SCARLET_VERSION__}`, "No update ready"], ["v1.4.0", "v1.5.0 ready"]]);
   expect(named("Update this computer")).toBeNull();
   expect(group()).toBeNull();
-  const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
-  await press(named("Check this computer for updates"));
-  expect(check).toHaveBeenCalledTimes(1);
-  expect(container.textContent).toContain("Scarlet is up to date.");
-  expect(requests).toEqual([]);
-  expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
   expect(trigger().getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(trigger());
@@ -126,6 +136,7 @@ it("lets About update just this computer or one linked computer, leaving the oth
   listed = [studio, mini];
   status.mockResolvedValue({ ready: "1.5.0", building: null });
   await open(true);
+  expect([...container.querySelectorAll("button")].filter(b => b.textContent?.startsWith("Check"))).toEqual([named("Check for updates")]);
   await press(named("Update this computer"));
   expect(desktop.restartForUpdate).toHaveBeenCalledWith("1.5.0");
   expect(requests).toEqual([]);
@@ -140,6 +151,7 @@ it("keeps a newer local download visible and updates all ready linked computers 
   status.mockResolvedValue({ ready: "1.4.0", building: { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 } });
   await open();
   expect(container.textContent).toContain("Preparing update · 42%");
+  expect(named("Check for updates").disabled).toBe(true);
   expect(named("Update this computer")).toBeNull();
   expect(group().textContent).toBe("Update both linked computers");
   await press(group());
