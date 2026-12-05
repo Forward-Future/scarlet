@@ -2,6 +2,24 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## December 5, 2026 cache and timeline measurements
+
+On one busy Mac, compared with `1f7aad8c4`. These timings measure individual operations.
+
+| Work measured | Before | After |
+| --- | ---: | ---: |
+| Export eight seconds after changing the color of a two-second caption | 6.38 s | 1.44 s |
+| Find matching preview records among 900 sections, per seek | 1.59 ms | 0.054 ms |
+| Calculate a moving waveform over 60 frames, 1,800 clips | 7.53 ms CPU | 2.05 ms CPU |
+
+Restyling captions rebuilt one of four picture sections. Projects with a saved caption style may rebuild caption-free sections once. Five alternating comparisons on the bundled 360p sample matched decoded video, audio and timestamps. After building both versions, run `node packages/render/bench/edited-playback.mjs <baseline render dist directory> 5`. The masked inset cases also exercise the separate stationary mask work in #1222.
+
+Run `node apps/server/scripts/bench-preview-lookup.mjs` after building the server. Five alternating batches of 32 database lookups returned the same ordered candidates. Building the index took about 4 ms and eight extra pages on this fixture. The lookup excludes file validation, decoding and display.
+
+The waveform measurement includes building the lookup and sampling 500 bars while moving a 30-second window through an hour. With speed changes on every twelfth clip the same work fell from 14.57 to 2.65 ms of processor time. For elapsed times run `pnpm --filter @scarlet/web exec vitest bench --run bench/timeline.bench.tsx -t 'pan a 30' --maxWorkers=1`.
+
+These changes showed no clear improvement in playing an already cached file. Both versions crossed the two cuts without stalling in paired native macOS trials, but the player reported similar numbers of dropped frames.
+
 ## December 4, 2026 speed review
 
 The clearest gains were opening the project library, reading long transcripts, and exporting footage with a fixed mask. These measurements compare `a21ec9977` with the changes on the same Mac. Other jobs were running, so small timing differences are inconclusive. All projects were disposable.
