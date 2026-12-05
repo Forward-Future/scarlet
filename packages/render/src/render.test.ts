@@ -1335,6 +1335,14 @@ describe("render", () => {
     });
 
     it("renders a cut on whole frames, of footage at the project's rate, from the graph and under the keys it had", async () => {
+      // This graph includes sound. Give its fixtures the audio stream their catalog entries
+      // declare, keeping the silent originals for the picture-only cases.
+      const mediaRoot = await fs.mkdtemp(path.join(dir, "whole-frames-"));
+      await fs.copyFile(path.join(dir, "red.png"), path.join(mediaRoot, "red.png"));
+      for (const name of ["red.mp4", "blue.mp4"]) {
+        await runCapture(resolveFfmpeg(), [...common, "-i", path.join(dir, name), "-f", "lavfi", "-i",
+          "anullsrc=r=48000:cl=stereo:d=4", "-c:v", "copy", "-c:a", "aac", path.join(mediaRoot, name)]);
+      }
       const movie = (id: string, hash?: string) => ({ id, kind: "video" as const, name: id, path: `${id}.mp4`, hash, duration: 4, fps: 30, width: 64, height: 64, hasAudio: true, hasAlpha: false });
       stills.media = [movie("red", "red-fixture"), movie("blue"), { id: "still", kind: "image", name: "red.png", path: "red.png", hasAlpha: false }];
       // 20/30 and 41/30 s are written a hair late at six decimals, 61/30 and 82/30 a hair early.
@@ -1354,7 +1362,7 @@ describe("render", () => {
       const keys = (format: Parameters<typeof segmentKey>[3]) => sections.map(range => segmentKey(stills, timeline, range, format));
       /** What a graph reads and how it composites it, without the folders this machine keeps things in. */
       const built = async (range: { start: number; end: number }, pictureOnly: boolean) => {
-        const graph = await buildFilterGraph(stills, { ...timeline, tracks: timeline.tracks.slice(0, 2) }, range, { mediaRoot: dir, pictureOnly });
+        const graph = await buildFilterGraph(stills, { ...timeline, tracks: timeline.tracks.slice(0, 2) }, range, { mediaRoot, pictureOnly });
         try {
           const reads = graph.args.slice(0, graph.args.indexOf("-map"))
             .filter((arg, i, all) => /^-(ss|t|loop|framerate|i)$/.test(arg) || /^-(ss|t|loop|framerate|i)$/.test(all[i - 1] ?? "")).map(arg => path.basename(arg)).join(" ");
