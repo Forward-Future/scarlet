@@ -10,8 +10,8 @@ import path from "node:path";
 import { mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { withRenderEncoder } from "./encoder.js";
-import { captionRendererKind } from "./chromeCaptions.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, runFfmpeg, sampleCount } from "./exec.js";
+import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, sampleCount } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
@@ -292,6 +292,9 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   const captionRenderer = captionRendererKind({ captionRenderer: opts.captionRenderer, chromePath: opts.chromePath });
   const seg = segmentInfo(project, part!, range, cacheDir, { quality, height: size.height, encoder, pictureOnly: true, allowProxy: !!opts.pictureSource, captionRenderer }, opts.mediaRoot, media, transitions, opts.lutRoots, captionFonts(opts));
   seg.cached = await fileHasContent(seg.file);
+  if (!seg.cached && captionRenderer === "drawtext" && hasVisibleCaptions(part!, range, project.settings.fps, project.settings.sampleRate)) {
+    await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
+  }
   // A level or soundtrack change can reuse the picture, including one made by a full preview.
   const sound = await renderWithSound(opts.signal, async signal => {
     warnings.push(...await fillSegment(project, part!, seg, {
@@ -459,6 +462,11 @@ export async function renderFullCached(
   opts.onProgress?.(completed / total * 0.97);
 
   const todo = segments.map((s, i) => [s, i] as const).filter(([s]) => !s.cached);
+  // Picture and sound start together. Check uncached captions before either can write a file.
+  if (captionRenderer === "drawtext" && todo.some(([seg, i]) =>
+    hasVisibleCaptions(parts[i]!, seg.range, project.settings.fps, project.settings.sampleRate))) {
+    await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
+  }
   const concurrency = Math.max(1, opts.concurrency ?? 1);
   const probes = opts.probes ?? new Map();
   // Never replace reusable encoded sections. A whole, untouched picture with a cold cache can instead be remuxed losslessly.

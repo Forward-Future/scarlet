@@ -73,6 +73,26 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     return { worst, error: 10 * Math.log10(error / span.length) - level(span, 0, span.length), exported };
   }
 
+  it("keeps dialogue audible when the first mix input starts after the outgoing clip", async () => {
+    const timeline = withMaster([
+      { type: "loudnorm", params: { i: -16, measured: -16 }, enabled: true },
+      { type: "limiter", params: { limitDb: -1.3 }, enabled: true },
+    ]);
+    // The master effects hear a short lead-in. The first input starts at the cut,
+    // while the next input plays through the lead-in and ends one frame later.
+    const recording = path.join(dir, "dialogue.mkv");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-i", path.join(dir, "tone.wav"), "-c:a", "aac", recording]);
+    const inputs = { ...project, media: [...project.media, { ...project.media[0]!, id: "dialogue", path: recording }] };
+    timeline.tracks[0]!.clips = [makeMediaClip("dialogue", 1.893914, 4.893914, 3)];
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 3 + 1 / 30, 0, { volume: 0.04 })];
+    const played = path.join(dir, "return-to-dialogue.mp4");
+    await renderPlaybackSegment(inputs, timeline, { start: 3, end: 5 }, dir, played, { mediaRoot: dir, hwaccel: "none", height: 90 });
+    const section = await samples(played);
+    expect(section.length).toBe(2 * SR);
+    expect(level(section, SR / 10, SR / 2)).toBeGreaterThan(-10);
+    expect(level(section, SR, 2 * SR)).toBeGreaterThan(-35);
+  }, 60_000);
+
   it("plays a compressor and a limiter on the whole mix as the export has them, mid-video", async () => {
     const timeline = withMaster([
       { type: "compressor", params: { thresholdDb: -30, ratio: 8, attack: 10, release: 1500 }, enabled: true },

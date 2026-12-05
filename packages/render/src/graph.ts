@@ -1083,7 +1083,9 @@ function audioMixLine(
   }
   const bus: string[] = [];
   if (masterEffects.length) {
-    bus.push(`apad=whole_dur=${fnum(duration + masterLate)}`, `atrim=duration=${fnum(duration + masterLate)}`, "asetpts=PTS-STARTPTS");
+    // A delayed first input can give amix an invalid first timestamp. Count from
+    // the mixed samples before the time-based trim can discard the whole section.
+    bus.push("asetpts=N/SR/TB", `apad=whole_dur=${fnum(duration + masterLate)}`, `atrim=duration=${fnum(duration + masterLate)}`);
     bus.push(...masterEffects);
     if (masterLate > 0) bus.push(`atrim=start=${fnum(masterLate)}`, "asetpts=PTS-STARTPTS");
     bus.push(`aformat=sample_rates=${sampleRate}:channel_layouts=${layout}`);

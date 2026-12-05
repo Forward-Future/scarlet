@@ -14,6 +14,7 @@ import { clipPlacement } from "./graphTransform.js";
 import {
   audibleTimeline,
   clipLoudnessScope,
+  delayedMixClock,
   isAudibleClip,
   isLoudnessEffect,
   masterSoundEffects,
@@ -41,11 +42,13 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
   const { sampleRate, audioChannels } = project.settings;
   const inputs = soundInputs(project, timeline, range, media);
   const masterEffects = masterSoundEffects(timeline);
+  const clock = masterEffects.length && delayedMixClock(timeline, range, media);
   const samples = sampleCount(range.start, range.end, sampleRate);
   const codec = output === "program" ? ["-c:a", "aac", "-b:a", bitrate] : ["-c:a", "alac"];
   const key = sha256(stableStringify([
     `delivery-mix-${DELIVERY_AUDIO_REVISION}`, sampleRate, audioChannels, samples, inputs, codec,
     ...(masterEffects.length ? [masterEffects] : []),
+    ...(clock ? [clock] : []),
     ...(hasRevisedSound(masterEffects) ? ["revised-sound"] : []),
     ...(trim ? [{ trim }] : []),
   ]));
@@ -415,9 +418,10 @@ function measurement(project: Project, timeline: Timeline, cacheDir: string, ran
   const duration = Math.max(timelineDuration(timeline), range.end);
   const { sampleRate, audioChannels } = project.settings;
   const effects = masterSoundEffects(timeline);
+  const clock = effects.length && delayedMixClock(audible, range, media);
   // Long measurements use section mixes, whose clip filters now carry history across joins.
   const key = sha256(stableStringify([countClips(audible) > 16 ? "loudness-2" : "loudness-1", sampleRate, audioChannels, sampleCount(range.start, range.end, sampleRate),
-    soundInputs(project, audible, range, media), effects]));
+    soundInputs(project, audible, range, media), effects, ...(clock ? [clock] : [])]));
   const file = path.join(cacheDir, `loudness-${key}.json`);
   return { file, audible, range, duration, effects, media };
 }
