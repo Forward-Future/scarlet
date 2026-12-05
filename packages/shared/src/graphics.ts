@@ -72,6 +72,8 @@ export const GraphicRenderResponse = z.object({
   checks: z.array(GraphicCheck),
   /** Timeline seconds the checks were laid over, when there was a picture there. */
   checkAt: z.number().optional(),
+  /** The saved edit behind the check pictures, even if the edit moved on while drawing. */
+  checkVersion: z.string().optional(),
   width: z.number(), height: z.number(), fps: z.number(), duration: z.number(),
   renderMs: z.number(),
   /** True when an identical rendered graphic already existed in this project and was reused without re-rendering. */

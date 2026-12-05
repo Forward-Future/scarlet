@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ScarletClient, StyleGuideRecord, type AgentCapabilities, type Task } from "@scarlet/shared";
+import { emptyTimeline, makeMediaClip } from "@scarlet/timeline";
 import { relativeLinks } from "./graphics-tools.js";
 import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
 
@@ -104,6 +105,22 @@ describe("relativeLinks", () => {
 });
 
 describe("graphic_render", () => {
+  it("reads the same cut the preview was drawn over and includes words after the card leaves", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "preview";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 10, 18, 0));
+    routes["POST /projects/prj_1/graphics"] = () => renderResult({ checkAt: 1, checkVersion: "preview" });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["GET /projects/prj_1/media/speaker/transcript"] = () => ({ id: "words", mediaId: "speaker", segments: [
+      { id: "line", start: 11, end: 16, text: "Costs less", words: [
+        { text: "Costs", start: 11.3, end: 11.7 }, { text: "less", start: 15.1, end: 15.5 }] },
+    ] });
+    const out = firstJson(await call(await connect(), "graphic_render", { html: "<p>Costs</p>", duration: 4, checkAt: 1 }));
+    expect(sentTo("GET /projects/prj_1/timeline")[0]!.url.searchParams.get("version")).toBe("preview");
+    expect(out.narration).toMatchObject({ version: "preview", during: "Costs", after: "less",
+      samples: [{ at: 1.5, words: "Costs" }, { at: 3, words: "" }] });
+  });
+
   it("draws a page sent as html, aims checks at the editor's playhead, and reports what was added with its check pictures", async () => {
     let form: FormData | undefined;
     routes["POST /projects/prj_1/graphics"] = init => { form = init?.body as FormData; return renderResult({ problems: ["Image failed: a.png"], checkAt: 12 }); };

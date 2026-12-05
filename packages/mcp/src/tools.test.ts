@@ -548,6 +548,35 @@ describe("timeline_framing", () => {
     }
   });
 
+  it("pairs the saved insert picture with the reading around its actual edges", async () => {
+    mock.state.project.media.push({ id: "card", kind: "graphic", name: "Title", path: "title.mov", duration: 2, hasAudio: false });
+    const others = mock.state.extra!;
+    mock.state.extra = (req, res) => {
+      if (req.method !== "POST" || req.path !== "/projects/prj_test/changes") return others(req, res);
+      const body = req.body as { ops: Parameters<typeof applyOps>[1] };
+      const after = { ...applyOps(mock.state.timeline!, body.ops), version: "placed" };
+      // The service returned a compact receipt and saved a shorter shot than requested.
+      const placed = after.tracks.at(-1)!.clips[0] as MediaClip;
+      placed.sourceOut = 1;
+      mock.state.timeline = after;
+      return reply(res, { change: { id: "placed", fromVersion: "cut", toVersion: "placed", state: "approved", ranges: [] } });
+    };
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const res = await ok(c, "timeline_propose", {
+        ops: [{ op: "addTrack", track: { id: "cards", kind: "video", name: "Titles", clips: [] } },
+          { op: "addClip", trackId: "cards", clip: { id: "title", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 2, timelineIn: 0, volume: 0 } }],
+        description: "Added title", reason: "Introduce the discussion.",
+      });
+      expect(JSON.parse(textOf(res).split("\n")[0]!).visualCues).toMatchObject({
+        version: "placed", inserts: [{ name: "Title", from: 0, to: 1, during: "Hello everyone", after: "welcome back." }],
+      });
+      expect(sent("/projects/prj_test/timeline-pictures").at(-1)?.body).toMatchObject({ version: "placed", times: [.5] });
+      expect(res.content.at(-1)).toMatchObject({ type: "image", data: "/9j/4A==" });
+    } finally { await c.close(); }
+  });
+
   it("reports a graphic that fades out right before a jump cut and clears the warning once videoFadeOut is removed", async () => {
     mock.state.project.media = [
       ...mock.state.project.media,
@@ -1440,6 +1469,11 @@ describe("watch_video and watch", () => {
       // “head” is the request's own latest version, as its task's header reads it, and never sent as the word itself.
       await ok(c, "watch", { version: "head", from: 0, to: 8, question: "Does the cut at 4 s feel abrupt?" });
       expect(sent("/projects/prj_test/watch")[2]!.body).toMatchObject({ version: mock.state.project.head });
+      answer = { state: "seen", answer: "The chart follows the title.", by: { agent: "gemini", model: "gemini-4-neon" } };
+      const earlier = JSON.parse(textOf(await ok(c, "watch", { version: "older", from: 1, to: 3, question: "What plays here?" })));
+      expect(earlier).toMatchObject({ version: "older", currentVersion: "v_watch", earlierVersion: expect.stringContaining("different cut") });
+      const latest = JSON.parse(textOf(await ok(c, "watch", { from: 1, to: 3, question: "What plays here?" })));
+      expect(latest.earlierVersion).toBeUndefined();
       // Progress announces the Vision helper once for the run rather than repeating for every passage.
       const progress = mock.state.events.filter(e => e.type === "log" && e.data?.kind === "editor_progress");
       expect(progress.map(e => e.text)).toEqual(["Vision · gemini-4-neon"]);
