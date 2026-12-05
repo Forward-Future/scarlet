@@ -1,4 +1,5 @@
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
+import { peerStatus } from "../lib/deviceScope";
 import { libraryKey, type LibraryProject } from "./projects/deviceProjects";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { computerChoice } from "../components/ui/ComputerIcon";
@@ -172,12 +173,10 @@ export function ProjectsPage() {
   const list = useMemo<LibraryProject[]>(()=>{
     if (!hasMultipleDevices || !peers.length) return localList;
     const statusOf = (d: (typeof peers)[number]) => {
-      if (d.status) return d.status;
-      if (d.online) return "online";
-      const fromView = peerDevices.find(p => p.id === d.id)?.status;
-      if (fromView) return fromView;
-      if (devices?.state === "starting" && !devices.error) return "reconnecting";
-      return "offline";
+      const peer = peerDevices.find(p => p.id === d.id);
+      if (peer?.status) return peer.status;
+      if (!d.status && !d.online && devices?.state === "starting" && !devices.error) return "reconnecting";
+      return peerStatus(d);
     };
     return [...localList,...peers.filter(d=>d.id!==devices?.device.id).flatMap(d=>{
       const status = statusOf(d);
@@ -186,7 +185,7 @@ export function ProjectsPage() {
     })].sort((a,b)=>(b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
   },[localList,peers,hasMultipleDevices,peerDevices,devices?.device.id,devices?.state,devices?.error]);
   const refresh=useCallback(()=>{void useProjectStore.getState().loadList();refreshDevices();},[refreshDevices]);
-  const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peers.filter(p=>p.online && p.id !== devices.device.id)] : [];
+  const homes=devices?.state === "on" && hasMultipleDevices ? [devices.device,...peerDevices.filter(p => peerStatus(p) === "online")] : [];
   const {moves,reload:reloadMoves}=useProjectMoves(homes.map(d=>d.id),refresh);
   const sends = useFileSends(hasMultipleDevices, refresh);
   const status = useProjectStore((s) => s.listStatus);
@@ -333,7 +332,8 @@ export function ProjectsPage() {
             </header>
             {devices && hasMultipleDevices && !signIn && list.length > 0 && <div className="device-filter">
               <PreferenceSelect compact label="Show projects from" value={activeFilter} onChange={setFilter}
-                options={[{value:"all",label:"All devices"}, computerChoice("local", devices.device, "This device"), ...peerDevices.map(d => computerChoice(d.id, d))]} />
+                options={[{value:"all",label:"All devices"}, computerChoice("local", devices.device, { label: "This device" }),
+                  ...peerDevices.map(d => computerChoice(d.id, d, { connected: peerStatus(d) === "online" }))]} />
             </div>}
             <FfmpegSetupBanner />
             <InlineError>{dropError}</InlineError>

@@ -16,13 +16,13 @@ export function readyCount({ local, others }: UpdateTargets) {
 }
 
 function ComputerRow({ device, here, installed, status, working, children }: {
-  device: Pick<ComputerUpdate, "name" | "kind">; here?: boolean; installed: string;
+  device: Pick<ComputerUpdate, "name" | "kind" | "unavailable">; here?: boolean; installed: string;
   status: UpdateStatusText; working?: boolean; children?: ReactNode;
 }) {
   const unnamed = here && device.name === "This device";
   const ready = typeof status !== "string";
   return <div className="computer-update-row">
-    <ComputerIcon device={device} size={21} />
+    <ComputerIcon device={device} size={21} connected={!here && device.unavailable !== "offline" && device.unavailable !== "reconnecting"} />
     <div className="computer-update-details">
       <strong className="computer-update-name">{unnamed ? "This computer" : device.name}</strong>
       <div className="computer-update-info">

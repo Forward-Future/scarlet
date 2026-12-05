@@ -106,6 +106,7 @@ it("keeps the Offline notice and Reconnect status unclipped for long computer na
 
   const pill = el.querySelector<HTMLElement>(".device-pill")!;
   expect(pill.title).toBe("Matthew’s Office Mac Studio Ultra · Offline");
+  expect(pill.querySelector(".computer-connected")).toBeNull();
   expect(pill.querySelector(".device-pill-name")?.textContent).toBe("Matthew’s Office Mac Studio Ultra");
   expect(pill.querySelector(".device-pill-status")?.textContent).toBe(" · Offline");
 
@@ -125,6 +126,7 @@ it("shows Reconnecting… instead of Offline or Reconnect while connecting to an
   await act(async () => root.render(<MemoryRouter>
     <ProjectCard p={project} here={here} homes={[here]} refresh={() => {}} notice="" selected={false} selecting={false} onSelect={() => {}} />
   </MemoryRouter>));
+  expect(el.querySelector(".computer-connected")).toBeNull();
   expect(el.textContent).toContain("Mac Studio · Reconnecting…");
   expect(el.textContent).toContain("Reconnecting…");
   expect(el.textContent).not.toContain("Offline");

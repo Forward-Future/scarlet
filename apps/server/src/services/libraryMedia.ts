@@ -1,8 +1,39 @@
+import { lstatSync } from "node:fs";
 import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { mediaFilePath, resolveMediaFileAsync } from "@scarlet/render";
 import type { LibraryMediaFile, LibraryMediaProject } from "@scarlet/shared";
-import type { Ctx } from "../context.js";
+import { engineIsAlive, type Ctx } from "../context.js";
+import { conflict } from "../errors.js";
+import type { MediaWithStatus } from "../repo/projects.js";
 import { fromLinkedComputer } from "../devices/origin.js";
+import { checkedProjectDir } from "./storage.js";
+
+const editorFile = (m: MediaWithStatus) => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human");
+
+/** Recheck the exact video and the action the editor confirmed, including when a Locate or import just finished. */
+export function checkLibraryVideo(ctx: Ctx, projectId: string, media: MediaWithStatus, confirmed: Pick<LibraryMediaFile, "name" | "storage">) {
+  const { id, path, name } = media;
+  const changed = () => conflict("media_changed", "This video changed. Refresh All media and try again.");
+  if (!ctx.repos.projects.header(projectId) || !editorFile(media) || media.kind !== "video" ||
+      name !== confirmed.name || (media.storage ?? "library") !== confirmed.storage) throw changed();
+  const cache = ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(id) as { worker_pid: number | null } | undefined;
+  if ((media.status !== "ready" && media.status !== "failed") || (cache?.worker_pid && engineIsAlive(ctx, cache.worker_pid)) ||
+      ctx.repos.tasks.hasActiveTranscription(projectId, id)) {
+    throw conflict("media_busy", `Scarlet is still preparing ${name}. Try again when it finishes.`);
+  }
+  if (ctx.repos.notes.count("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') = ?", [projectId, id])) {
+    throw conflict("media_notes", `Remove the notes on ${name} before removing the video.`);
+  }
+  // The project owns only regular files directly in its media folder. Never follow a link to an original.
+  if (media.storage === "linked") return;
+  const dir = join(checkedProjectDir(ctx, projectId), "media");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(path) || !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+      !lstatSync(join(dir, path), { throwIfNoEntry: false })?.isFile()) throw changed();
+  if (ctx.db.prepare("SELECT 1 FROM media WHERE project_id = ? AND id <> ? AND json_extract(json, '$.path') = ?").get(projectId, id, path)) {
+    throw conflict("media_shared", "Another video in this project uses the same file.");
+  }
+}
 
 /**
  * Every file the editor added to their projects on this computer, project by project, newest project first (as the
@@ -16,8 +47,7 @@ export async function libraryMedia(ctx: Ctx): Promise<LibraryMediaProject[]> {
     .all() as { id: string; name: string; updatedAt: string }[];
   return Promise.all(rows.map(async row => {
     const root = ctx.paths.media(row.id);
-    const assets = ctx.repos.projects.listMedia(row.id)
-      .filter(m => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human"));
+    const assets = ctx.repos.projects.listMedia(row.id).filter(editorFile);
     const files = await Promise.all(assets.map(async (m): Promise<LibraryMediaFile> => {
       const found = await resolveMediaFileAsync(root, m);
       const size = found ? await stat(found).then(s => s.size, () => undefined) : undefined;

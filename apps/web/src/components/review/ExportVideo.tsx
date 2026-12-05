@@ -1,6 +1,6 @@
 import { activeDevice } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
-import { computerChoice } from "../ui/ComputerIcon";
+import { computerChoice, ConnectedDot } from "../ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
@@ -9,6 +9,7 @@ import { desktop } from "../../lib/desktop";
 import { exportCounting, exportFailureSeen, exportFile, PICTURE_DONE, useExports, type ExportFile, type ExportJob } from "../../lib/exportJobs";
 import { clock, fileBaseName, fmtBytes, lengthLabel, pct, playbackClock, remainingTimeLabel } from "../../lib/format";
 import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useUiStore } from "../../stores/ui";
 import { useYouTubeStore } from "../../stores/youtube";
 import { ActivityProgress, Icon, InlineError, Modal, Segmented } from "../ui/primitives";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
@@ -94,6 +95,7 @@ export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean
 }
 
 function ExportForm({ current, hasCut, initialRange, onClose }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
+  const connected = useUiStore(s => s.wsStatus === "open");
   const { project } = current;
   const job = useExports(s => s.jobs[current.id]);
   const busy = job && "cancel" in job ? job : undefined;
@@ -357,15 +359,15 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
           {activeDevice && tab==="video" && <div className="export-row">
             <label className="export-row-label" htmlFor="export-device">Save on</label>
             <PreferenceSelect id="export-device" value={saveOn} onChange={setSaveOn} options={[
-              computerChoice("here", cachedComputer(), "This device"),
-              {...computerChoice("host", cachedComputer(activeDevice)), detail:"Movies or Videos / Scarlet Exports"}]} />
+              computerChoice("here", cachedComputer(), { label: "This device" }),
+              {...computerChoice("host", cachedComputer(activeDevice), { connected }), detail:"Movies or Videos / Scarlet Exports"}]} />
           </div>}
           {exported && (
             <div className="export-result" role="status">
               {exportedCurrentEdit && <span className="shrink-0 text-ok"><Icon name="check" /></span>}
               <span className="min-w-0 flex-1 truncate" title={exported.path} data-log-private>{fileBaseName(exported.path)}</span>
               {!exportedCurrentEdit && <span className="shrink-0 text-dim">Earlier version</span>}
-              {exported.device ? <small>{exported.device}</small> : <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
+              {exported.device ? <small>{connected && <ConnectedDot />} {exported.device}</small> : <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
                 onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>
                 Show in folder
               </button>}

@@ -14,7 +14,7 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
-import { badRequest, conflict, HttpError, notFound } from "../errors.js";
+import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { serveFile, serveOriginal } from "../files.js";
 import { getTranscriptionProvider, importTranscriptionPolicy } from "../transcribe/index.js";
@@ -28,7 +28,7 @@ import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
-import { ingestMedia, relinkMedia, removeUnreadableMedia, writeHashedFile } from "../services/ingest.js";
+import { ingestMedia, relinkMedia, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -381,14 +381,20 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json({ media });
   });
 
-  /**
-   * Take a file Scarlet couldn't read out of the project. A file it read stays for now: it may be caching or
-   * transcribing, and its caches can serve another copy of the same recording.
-   */
+  // The Media drawer and agent tools can still take out only unreadable files.
   r.delete("/projects/:id/media/:mediaId", async (c) => {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     requireProjectLocalPauseTarget(ctx, requestAttempt(c.req.raw), project.id);
-    await removeUnreadableMedia(ctx, project.id, c.req.param("mediaId"), c.var.user);
+    await removeProjectMedia(ctx, project.id, c.req.param("mediaId"), c.var.user, "unreadable");
+    return c.json({});
+  });
+
+  // Only an explicit All media confirmation can delete a readable video. No file paths cross the link.
+  r.delete("/projects/:id/library-videos/:mediaId", async c => {
+    if (requestAttempt(c.req.raw)) throw forbidden("Only the editor can delete a video from All media.");
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const confirmed = await jsonBody(c, z.object({ name: z.string(), storage: z.enum(["library", "linked"]) }).strict());
+    await removeProjectMedia(ctx, project.id, c.req.param("mediaId"), c.var.user, confirmed);
     return c.json({});
   });
 

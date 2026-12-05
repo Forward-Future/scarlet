@@ -120,7 +120,7 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
           {homes?.filter(canMoveTo).map(d=><MenuItem key={d.id} onClick={()=>{
             close();setError("");void deviceCall("/moves","POST",{projectId:project.id,source:project.device?.id,destination:d.id})
               .then(()=>onMove?.()).catch(e=>setError(errorMessage(e)));
-          }}><span>Move to <ComputerIcon device={d} />{d.name}…</span></MenuItem>)}
+          }}><span>Move to <ComputerIcon device={d} connected={d.id !== here?.id} />{d.name}…</span></MenuItem>)}
           <MenuItem danger onClick={() => { close(); setError(""); setDialog("trash"); }}>Move to Trash</MenuItem>
         </>}
       </Dropdown>
@@ -193,7 +193,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       <h2 title={p.name}>{p.name}</h2>
       <p id={`project-meta-${p.id}`}>{projectFacts(p).map((fact, i) => <Fragment key={i}>{i > 0 && <span>·</span>}{fact}</Fragment>)}</p>
       {device && <span className="device-pill" title={device.name + deviceStatus}>
-        <ComputerIcon device={device} size={12} />
+        <ComputerIcon device={device} size={12} connected={!!p.device && !unavailable} />
         <span className="device-pill-name">{device.name}</span>
         {deviceStatus && <span className="device-pill-status">{deviceStatus}</span>}
       </span>}

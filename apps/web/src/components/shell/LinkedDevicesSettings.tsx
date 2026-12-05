@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { LinkedComputer } from "@scarlet/shared";
+import { peerStatus } from "../../lib/deviceScope";
 import { errorMessage } from "../../lib/client";
 import { desktop, isDesktop } from "../../lib/desktop";
 import { plural, relTime } from "../../lib/format";
@@ -17,12 +18,8 @@ function ComputersMark() {
   </svg>;
 }
 
-function computerStatus(peer: LinkedComputer) {
-  return peer.status ?? (peer.online ? "online" : "offline");
-}
-
 function computerLine(peer: LinkedComputer) {
-  const status = computerStatus(peer);
+  const status = peerStatus(peer);
   if (status === "reconnecting") return "Reconnecting…";
   if (status === "offline") return "Offline" + (peer.lastSeen ? ` · last seen ${relTime(peer.lastSeen)}` : "");
   return "Connected" + (peer.projects !== undefined ? ` · ${plural(peer.projects, "project")}` : "");
@@ -89,7 +86,7 @@ export function LinkedDevicesSettings() {
         </div>
       </div>
       {view.peers.map(peer => {
-        const peerState = computerStatus(peer);
+        const peerState = peerStatus(peer);
         const peerDot = peerState === "online" ? "bg-ok" : peerState === "reconnecting" ? "bg-warn pulse" : "bg-bad";
         return <div key={peer.id} className={`linked-setting-row${peerState === "offline" ? " is-offline" : ""}`}>
           <div className="flex items-center gap-3 min-w-0">

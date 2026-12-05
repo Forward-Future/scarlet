@@ -1,4 +1,9 @@
-import { computerKinds, type DeviceIdentity } from "@scarlet/shared";
+import { computerKinds, type DeviceIdentity, type LinkedComputer } from "@scarlet/shared";
+
+/** Older computers only send the online flag. An explicit reconnecting state takes precedence. */
+export function peerStatus(peer: Pick<LinkedComputer, "online" | "status">) {
+  return peer.status ?? (peer.online ? "online" : "offline");
+}
 
 const valid = (id: string | null) => !!id && /^[a-f0-9-]{36}$/.test(id);
 export function projectDevice(path = window.location.pathname, search = window.location.search) {

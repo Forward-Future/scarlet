@@ -3,6 +3,7 @@ import { errorMessage } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { fileBaseName } from "../../lib/format";
 import { useUiStore, type ExportNotice } from "../../stores/ui";
+import { ConnectedDot } from "../ui/ComputerIcon";
 import { Icon } from "../ui/primitives";
 
 function exportLabel(format?: ExportNotice["format"]) {
@@ -14,6 +15,7 @@ function exportLabel(format?: ExportNotice["format"]) {
 
 export function ExportStarNotice() {
   const notice = useUiStore(s => s.exportNotice);
+  const connected = useUiStore(s => s.wsStatus === "open");
   const starVisible = useUiStore(s => s.exportStarNotice === "visible");
   const dismissNotice = useUiStore(s => s.dismissExportNotice);
   const dismissStar = useUiStore(s => s.dismissExportStar);
@@ -64,7 +66,7 @@ export function ExportStarNotice() {
       </>}
     </span>
     {actionError && <span className="export-notice-error" data-log-private>{actionError}</span>}
-    {notice?.device && <span className="export-notice-meta shrink-0">{notice.device}</span>}
+    {notice?.device && <span className="export-notice-meta shrink-0">{connected && <ConnectedDot />} {notice.device}</span>}
     {notice && !notice.device && <button type="button" className="export-notice-action" data-log-control="reveal-export" onClick={reveal}>Show in folder</button>}
     {starVisible && <button type="button" className="export-notice-secondary" onClick={openRepository}><Icon name="star" /> Star on GitHub</button>}
     <button
