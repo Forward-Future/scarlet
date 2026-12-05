@@ -115,12 +115,12 @@ it("shows the project name without device chrome on a single computer, opens the
   expect(trigger.textContent).toContain("Cryptography Emergency");
   expect(trigger.querySelector(".project-info-device")).toBeNull();
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  expect(trigger.title).toBe("Project info");
+  expect(trigger.getAttribute("title")).toBeNull();
   expect(el.querySelector(".project-info-menu")).toBeNull();
 
   await click(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  expect(trigger.title).toBe("");
+  expect(trigger.getAttribute("title")).toBeNull();
 
   const menu = el.querySelector<HTMLElement>('.project-info-menu[role="menu"]')!;
   expect(menu).not.toBeNull();
