@@ -68,6 +68,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const summary = [...warnings, ...activity].join(". ") || undefined;
   const showLine = exportStatus.running;
   const computer = activeDevice && cachedComputer(activeDevice);
+  const connected = useUiStore(s => s.wsStatus === "open");
   const lineProgress = exportStatus.progress;
 
   function openUpdates() {
@@ -84,7 +85,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       {projectName && <>
         <div className="simple-menu-project" title={projectName}>{projectName}</div>
         {/* A project from a linked Mac says where it lives here, keeping the header's room for the model's name. */}
-        {computer && <div className="simple-menu-device">On <ComputerIcon device={computer} size={12} />{computer.name}</div>}
+        {computer && <div className="simple-menu-device">On <ComputerIcon device={computer} size={12} connected={connected} />{computer.name}</div>}
         <div role="separator" className="my-1 border-t border-line" />
       </>}
       <CachingMenuItem close={close} />

@@ -125,6 +125,40 @@ async function paired() {
   return {studio,laptop,account};
 }
 
+it("deletes only the confirmed project copy across the link and keeps linked originals on disk", async () => {
+  const { laptop, studio } = await paired();
+  const remote = laptop.remote(studio.links);
+  const { project } = await remote.createProject({ name: "Studio interview" });
+  const { ctx } = studio;
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  const outside = join(studio.root, "original.mov");
+  await writeFile(outside, "original");
+  await writeFile(join(dir, "med_camera.mov"), "video");
+  ctx.repos.projects.putMedia(project.id, { id: "med_camera", name: "Camera.mov", path: "med_camera.mov", kind: "video" }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "med_link", name: "Original.mov", path: outside, kind: "video", storage: "linked" }, "ready");
+  ctx.repos.transcripts.put({ id: "trs_camera", projectId: project.id, mediaId: "med_camera", segments: [] });
+  const remove = (id: string, name: string, storage: string) =>
+    fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${project.id}/library-videos/${id}`, {
+      method: "DELETE", headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+      body: JSON.stringify({ name, storage }),
+    });
+
+  const listing = await remote.libraryMedia();
+  expect(listing.projects[0]!.files).toHaveLength(2);
+  expect(listing.projects[0]!.files.every(f => !f.file)).toBe(true);
+  expect((await remove("med_camera", "Camera.mov", "linked")).status).toBe(409);
+  expect(await readFile(join(dir, "med_camera.mov"), "utf8")).toBe("video");
+  const deleted = await remove("med_camera", "Camera.mov", "library");
+  expect([deleted.status, await deleted.json()]).toEqual([200, {}]);
+  expect(await readdir(dir)).toEqual([]);
+  expect(ctx.repos.transcripts.get("trs_camera")).toBeNull();
+  expect((await remote.libraryMedia()).projects[0]!.files.map(f => f.id)).toEqual(["med_link"]);
+  expect((await remove("med_link", "Original.mov", "linked")).status).toBe(200);
+  expect(await readFile(outside, "utf8")).toBe("original");
+  expect((await remote.libraryMedia()).projects[0]!.files).toEqual([]);
+});
+
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
   expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
   const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };

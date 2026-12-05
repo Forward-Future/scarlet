@@ -914,12 +914,16 @@ it("hides the devices dropdown and per-project device labels unless multiple dev
     expect([...container.querySelectorAll(".device-pill")].map(el => el.textContent)).toEqual(["MacBook Pro", "Edit suite"]);
     expect([...container.querySelectorAll(".device-pill .computer-icon")].map(el => el.getAttribute("title"))).toEqual(["Laptop", "Mac Studio"]);
 
+    expect([...container.querySelectorAll(".device-pill")].map(el => !!el.querySelector(".computer-connected"))).toEqual([false, true]);
+
     // Filter to the remote device, then remove it: dropdown and pills disappear and local projects stay visible.
     const trigger = container.querySelector<HTMLButtonElement>(".device-filter button")!;
     await act(async () => trigger.click());
     const studioOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent?.trim() === "Edit suite")!;
     expect(studioOption.querySelector(".computer-icon")?.getAttribute("title")).toBe("Mac Studio");
+    expect(studioOption.querySelector(".computer-connected")).not.toBeNull();
     await act(async () => studioOption.click());
+    expect(trigger.querySelector(".computer-connected")).not.toBeNull();
     expect(trigger.querySelector(".computer-icon")?.getAttribute("title")).toBe("Mac Studio");
     expect([...container.querySelectorAll(".project-caption h2")].map(el => el.textContent)).toEqual(["Studio cut"]);
 

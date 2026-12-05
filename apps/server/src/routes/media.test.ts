@@ -402,6 +402,50 @@ it("shows the first frame of a file that is still being imported, and only of a 
   expect((await frame(clip, "prj_gone")).status).toBe(404);
 });
 
+it("protects used, busy and non-video files even with a confirmed library deletion", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  const remove = (id: string, name = id + ".mov") => api("DELETE", `/projects/${project.id}/library-videos/${id}`, { name, storage: "library" });
+  for (const id of ["placed", "caching", "preparing", "audio", "generated", "renamed", "race"]) {
+    writeFileSync(join(dir, id + ".mov"), id);
+    ctx.repos.projects.putMedia(project.id, { id, name: id + ".mov", path: id + ".mov", kind: id === "audio" ? "audio" : "video",
+      ...(id === "generated" && { provenance: { by: "scarlet" as const } }) }, id === "preparing" ? "ingesting" : "ready");
+  }
+  storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "placed", [{ start: 0, end: 4 }]), { parent: null });
+  ctx.db.prepare("INSERT INTO source_cache_requests (media_id, worker_pid) VALUES (?, ?)").run("caching", process.pid);
+  for (const id of ["placed", "caching", "preparing", "audio", "generated"]) expect((await remove(id)).status).toBe(409);
+  expect((await remove("renamed", "Old name.mov")).status).toBe(409);
+  const filesOf = sourcePreviews.filesOf.bind(sourcePreviews);
+  vi.spyOn(sourcePreviews, "filesOf").mockImplementationOnce(async (...args) => {
+    storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "race", [{ start: 0, end: 4 }]), { parent: null });
+    return filesOf(...args);
+  });
+  expect((await remove("race")).status).toBe(409);
+  expect(ctx.repos.projects.listMedia(project.id)).toHaveLength(7);
+  expect(readdirSync(dir)).toHaveLength(7);
+  expect(ctx.repos.activity.count("type = 'media.removed'")).toBe(0);
+});
+
+it("restores the video on a failed deletion and never follows a library folder link", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const dir = ctx.paths.media(project.id);
+  const file = join(dir, "med_video.mov");
+  writeFileSync(file, "footage");
+  ctx.repos.projects.putMedia(project.id, { id: "med_video", name: "Video.mov", path: "med_video.mov", kind: "video" }, "ready");
+  const remove = () => api("DELETE", `/projects/${project.id}/library-videos/med_video`, { name: "Video.mov", storage: "library" });
+  vi.spyOn(ctx.repos.projects, "removeMedia").mockImplementationOnce(() => { throw new Error("Simulated write error"); });
+  expect((await remove()).status).toBe(500);
+  expect(readFileSync(file, "utf8")).toBe("footage");
+  expect(ctx.repos.projects.getMedia("med_video")).toBeTruthy();
+  const outside = join(directory, "outside");
+  renameSync(dir, outside);
+  symlinkSync(outside, dir, "junction");
+  expect((await remove()).status).toBe(409);
+  expect(readFileSync(file, "utf8")).toBe("footage");
+});
+
 it("takes a file Scarlet couldn't read out of the project with everything kept for it, and refuses one it read or one the video or its history uses", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);

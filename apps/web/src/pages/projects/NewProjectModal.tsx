@@ -138,7 +138,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
             <input id="np-name" className="field" value={name} disabled={busy} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
           {homes.length>1 && <Field label="Work from" htmlFor="np-home"><PreferenceSelect id="np-home" value={home} disabled={busy}
-            options={homes.map((d,i) => computerChoice(d.id, d, i ? d.name : "This device"))} onChange={id=>{setHome(id);try{localStorage.setItem("scarlet.newProjectDevice",id);}catch{}}} /></Field>}
+            options={homes.map((d,i) => computerChoice(d.id, d, i ? { connected: true } : { label: "This device" }))} onChange={id=>{setHome(id);try{localStorage.setItem("scarlet.newProjectDevice",id);}catch{}}} /></Field>}
           <fieldset>
             <legend className="label">Files</legend>
             <input ref={fileInput} type="file" hidden multiple accept={ACCEPTED_MEDIA} onChange={e => {

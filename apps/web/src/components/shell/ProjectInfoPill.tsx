@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DeviceIdentity, LinkedDevicesView } from "@scarlet/shared";
 import type { MediaAsset, ProjectSettings } from "@scarlet/timeline";
 import { activeDevice } from "../../lib/client";
-import { rememberedDevice } from "../../lib/deviceScope";
+import { peerStatus, rememberedDevice } from "../../lib/deviceScope";
 import { fmtBytes, plural } from "../../lib/format";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { lastStorageScan } from "../../lib/storage";
@@ -19,7 +19,7 @@ export interface ComputerDisplay {
   device?: DeviceIdentity;
   showBadge: boolean;
   tone: DotTone;
-  detail?: "This computer" | "Offline";
+  detail?: "This computer" | "Offline" | "Reconnecting…";
 }
 
 /**
@@ -35,10 +35,12 @@ export function describeProjectComputer(args: {
   const { activeDevice: remoteId, devices, wsStatus } = args;
   if (remoteId) {
     const peer = devices?.peers.find(p => p.id === remoteId);
-    const online = peer ? peer.online : wsStatus !== "closed";
+    const reconnecting = peer?.status === "reconnecting" || (!peer && wsStatus === "connecting");
+    const online = peer ? peerStatus(peer) === "online" : wsStatus === "open";
     return {
       device: peer ?? rememberedDevice(remoteId), showBadge: true,
-      tone: online ? "ok" : "bad", detail: online ? undefined : "Offline",
+      tone: online ? "ok" : reconnecting ? "dim" : "bad",
+      detail: online ? undefined : reconnecting ? "Reconnecting…" : "Offline",
     };
   }
   const hasPeers = (devices?.peers.length ?? 0) > 0;

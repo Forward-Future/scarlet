@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, renameSync } from "node:fs";
 import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
-import { decodeImportFilename, importLinkFilename, type User } from "@scarlet/shared";
+import { decodeImportFilename, importLinkFilename, type LibraryMediaFile, type User } from "@scarlet/shared";
 import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { readMissingColors } from "./mediaColor.js";
@@ -18,6 +18,7 @@ import { hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { editorFirst } from "./editorFirst.js";
 import { chosenAt } from "./filesOnTheWay.js";
 import { downloadImport } from "./importUrl.js";
+import { checkLibraryVideo } from "./libraryMedia.js";
 import { syncLinkedMediaAllowlist } from "./mediaPath.js";
 import { quietProgress } from "./progressSave.js";
 import { emissionStorePaths } from "./recordingAudio.js";
@@ -638,17 +639,16 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
 }
 
 /**
- * Take a file Scarlet couldn't read out of its project: its row and transcript, its original, and what preparing,
- * previewing or transcribing it left on disk. A request can read such a file too (a dialogue scan takes a file of any
- * status and starts its transcript), so the file stays while one is at work, as it does once a version names it.
- * Each reason to refuse is checked before anything is stopped and again as the row goes, since a clip can be placed,
- * a request started or the same removal sent twice while this waits. A transcription of the file stops first.
+ * Remove an unreadable file or an explicitly confirmed library video. Recheck under the write lock after finding
+ * its private caches, since an edit, a relink, or another removal can land in the meantime.
  */
-export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: string, by: User) {
+export async function removeProjectMedia(ctx: Ctx, projectId: string, id: string, by: User,
+  intent: "unreadable" | Pick<LibraryMediaFile, "name" | "storage">) {
   const removable = () => {
     const media = ctx.repos.projects.getMedia(id);
     if (!media || media.projectId !== projectId) throw notFound(`media ${id}`);
-    if (media.status !== "failed") throw conflict("media_readable", `Scarlet read ${media.name}, and can only remove a file it couldn’t read.`);
+    if (intent !== "unreadable") checkLibraryVideo(ctx, projectId, media, intent);
+    else if (media.status !== "failed") throw conflict("media_readable", `Scarlet read ${media.name}, and can only remove a file it couldn’t read.`);
     // A clip placed while the file was still being added plays only with the file, in every version that has it.
     if (ctx.repos.versions.usesMedia(projectId, id)) throw conflict("media_in_use", `${media.name} is in the video or its history, so it can’t be removed.`);
     // Which files a request will read can't be known, and another engine process may be running it: the saved state decides.
@@ -658,12 +658,15 @@ export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: str
     return media;
   };
   const media = removable();
-  for (const task of ctx.repos.tasks.runningTranscriptions(projectId, id)) {
-    ctx.db.transaction(() => cancelTask(ctx, task), "immediate")();
-    await ctx.transcriptions.get(task.id)?.done.catch(() => null);
+  if (intent === "unreadable") {
+    for (const task of ctx.repos.tasks.runningTranscriptions(projectId, id)) {
+      ctx.db.transaction(() => cancelTask(ctx, task), "immediate")();
+      await ctx.transcriptions.get(task.id)?.done.catch(() => null);
+    }
   }
   const libraryOriginal = isLinkedMedia(media) ? undefined : fileInDirectory(ctx.paths.media(projectId), media.path);
-  const sourceFile = resolveMediaFile(ctx.paths.media(projectId), media);
+  // A linked original may also serve another import. Leave caches keyed by that path in place.
+  const sourceFile = intent === "unreadable" ? resolveMediaFile(ctx.paths.media(projectId), media) : libraryOriginal;
   // Its previews, aligner emissions and speaker turns are named for the file as it is on disk, so they are found
   // before the file goes. This includes stores kept under an older spelling of the source path, and those of every
   // audio track it was heard on.
@@ -671,18 +674,35 @@ export async function removeUnreadableMedia(ctx: Ctx, projectId: string, id: str
     .map(audioTrack => ({ ...media, audioTrack }))
     .map(heard => [JSON.stringify(heardAudioKey(heardAudio(heard))), heard] as const)).values()];
   const named = (await Promise.all([everyWaveform(ctx, projectId, id), ...tracks.flatMap(heard => [
-    sourcePreviews.filesOf(ctx, heard), savedSpeakerTurns(ctx, projectId, heard),
+    sourcePreviews.filesOf(ctx, heard), sourceFile && savedSpeakerTurns(ctx, projectId, heard),
     sourceFile && emissionStorePaths(ctx, projectId, sourceFile, mediaFilePath(ctx.paths.media(projectId), media), heardAudio(heard)).catch(() => [])])])).flat();
-  ctx.db.transaction(() => {
-    removable();
-    ctx.db.prepare("DELETE FROM transcripts WHERE media_id = ?").run(id);
-    ctx.repos.projects.removeMedia(id);
-    ctx.bus.publish({ type: "media.removed", projectId, mediaId: id });
-    logActivity(ctx, { projectId, actor: actorFor(by), type: "media.removed", summary: `${by.name} removed ${quote(media.name)}, which couldn't be read`, data: { mediaId: id } });
-  }, "immediate")();
+  // Claim a managed video before committing. A failed rename leaves the row intact, and a failed commit
+  // restores the file. A crash after commit leaves a .part file for the normal leftovers sweep.
+  let claimed: string | undefined;
+  try {
+    ctx.db.transaction(() => {
+      const current = removable();
+      if (current.path !== media.path || current.storage !== media.storage) throw conflict("media_changed", "This file changed. Refresh and try again.");
+      if (intent !== "unreadable" && !isLinkedMedia(media)) {
+        if (!libraryOriginal) throw conflict("media_changed", "This video moved. Refresh All media and try again.");
+        const target = join(ctx.paths.media(projectId), `.delete-${randomUUID()}.part`);
+        try { renameSync(libraryOriginal, target); }
+        catch { throw conflict("media_busy", `Couldn’t delete ${media.name}. Check that it’s writable and isn’t open in another app.`); }
+        claimed = target;
+      }
+      ctx.db.prepare("DELETE FROM transcripts WHERE media_id = ?").run(id);
+      ctx.repos.projects.removeMedia(id);
+      ctx.bus.publish({ type: "media.removed", projectId, mediaId: id });
+      const reason = intent === "unreadable" ? ", which couldn't be read" : "";
+      logActivity(ctx, { projectId, actor: actorFor(by), type: "media.removed", summary: `${by.name} removed ${quote(media.name)}${reason}`, data: { mediaId: id } });
+    }, "immediate")();
+  } catch (error) {
+    if (claimed && libraryOriginal) renameSync(claimed, libraryOriginal);
+    throw error;
+  }
   if (isLinkedMedia(media)) syncLinkedMediaAllowlist(ctx);
   ctx.log(`[media] ${id} removed from ${projectId}: "${media.name.slice(0, 80)}"`);
   // The file is out of the project either way. A linked original on disk is never deleted; a library copy that can't be deleted now goes with the next sweep of leftovers.
-  await Promise.all([libraryOriginal, ...new Set(named)]
+  await Promise.all([claimed ?? libraryOriginal, ...new Set(named)]
     .map(path => path && rm(path, { recursive: true, force: true }).catch(error => ctx.log(`[media] ${id} left ${path} behind: ${errorMessage(error)}`))));
 }
