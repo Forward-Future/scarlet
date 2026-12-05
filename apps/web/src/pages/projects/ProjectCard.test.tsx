@@ -61,10 +61,35 @@ it.each(["local", "remote"] as const)("offers moves involving this computer for 
     <ProjectCard p={project} here={here} homes={[here, studio, mini]} notice="" selected={false} selecting={false} onSelect={() => {}} />
   </MemoryRouter>));
   await act(async () => el.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
-  const moves = [...el.querySelectorAll('[role="menuitem"]')].map(row => row.textContent).filter(text => text?.startsWith("Move to "));
-  expect(moves).toEqual(source === "remote"
-    ? ["Move to MacBook Pro…", "Move to Trash"]
-    : ["Move to Mac Studio…", "Move to Mac mini…", "Move to Trash"]);
+  const menu = el.querySelector('[role="menu"]')!;
+  expect(menu.querySelector(".project-menu-heading")?.textContent).toBe("Move to");
+  expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);
+  const moveRows = [...menu.querySelectorAll<HTMLElement>(".project-menu-move")];
+  expect(moveRows.map(row => ({
+    label: row.getAttribute("aria-label"),
+    text: row.querySelector(".project-menu-move-name")?.textContent,
+    connected: !!row.querySelector(".computer-connected"),
+  }))).toEqual(source === "remote"
+    ? [{ label: "Move to MacBook Pro", text: "MacBook Pro", connected: false }]
+    : [
+      { label: "Move to Mac Studio", text: "Mac Studio", connected: true },
+      { label: "Move to Mac mini", text: "Mac mini", connected: true },
+    ]);
+  const items = [...menu.querySelectorAll('[role="menuitem"]')].map(row => row.textContent?.trim());
+  expect(items.at(-1)).toBe("Move to Trash");
+});
+
+it("separates Move to Trash and omits the Move to section when no linked computers are available", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null };
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} homes={[here]} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => el.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+  const menu = el.querySelector('[role="menu"]')!;
+  expect(menu.querySelector(".project-menu-heading")).toBeNull();
+  expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1);
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(row => row.textContent?.trim()))
+    .toEqual(["Rename", "Archive", "Move to Trash"]);
 });
 
 it("keeps a project on an offline computer listed, dimmed, with Reconnect instead of disappearing", async () => {
