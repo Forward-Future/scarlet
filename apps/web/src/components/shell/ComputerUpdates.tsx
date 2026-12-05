@@ -26,8 +26,8 @@ function ComputerRow({ device, here, installed, status, working, children }: {
     <div className="computer-update-details">
       <strong className="computer-update-name">{unnamed ? "This computer" : device.name}</strong>
       <div className="computer-update-info">
-        {here && !unnamed && <span>This computer</span>}
         <span>{installed}{ready && status.readyVersion && ` → v${status.readyVersion}`}</span>
+        {here && !unnamed && <span>This computer</span>}
         <span aria-live="polite" className={ready || !status ? "sr-only" : undefined}>{ready ? "Update ready" : status}</span>
       </div>
     </div>

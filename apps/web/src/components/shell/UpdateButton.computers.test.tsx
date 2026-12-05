@@ -106,7 +106,7 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   const info = () => [...container.querySelectorAll(".computer-update-info")].map(row => [...row.children].map(el => el.textContent));
-  expect(info()).toEqual([["This computer", `v${__SCARLET_VERSION__}`, "No update ready"], ["v1.4.0 → v1.5.0", "Update ready"]]);
+  expect(info()).toEqual([[`v${__SCARLET_VERSION__}`, "This computer", "No update ready"], ["v1.4.0 → v1.5.0", "Update ready"]]);
   expect(container.querySelector(".computer-update-info .sr-only")?.textContent).toBe("Update ready");
   expect(named("Update this computer")).toBeNull();
   expect(group()).toBeNull();
