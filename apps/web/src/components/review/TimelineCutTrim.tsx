@@ -95,6 +95,8 @@ export interface NudgedEdge { of: string; edge: "start" | "end"; el: Element }
 
 interface Gesture {
   id: number;
+  /** The open edit this edge belongs to (`nudgedOf` at the press). */
+  of: string;
   edge: "start" | "end";
   orig: TimeRange;
   from: number;
@@ -138,16 +140,17 @@ export function useCutTrim({
     free?: boolean;
   }>();
   const gesture = useRef<Gesture>(undefined);
-  const now = useRef({ band, cutAdjust, fps, start, end, onSeek });
-  useLayoutEffect(() => { now.current = { band, cutAdjust, fps, start, end, onSeek }; });
+  const now = useRef({ band, cutAdjust, fps, start, end, onSeek, nudgedOf });
+  useLayoutEffect(() => { now.current = { band, cutAdjust, fps, start, end, onSeek, nudgedOf }; });
   useEffect(() => () => gesture.current?.stop(), []);
-  // Cancel an active drag if the cut closes or leaves under the pointer.
+  // Cancel an active drag if the cut closes or leaves under the pointer, or another edit opens while the edge is held
+  // (↓, K or X): the dragged range is this edit's, and letting go mustn't save it onto the next one.
   useEffect(() => {
-    if (!band || !cutAdjust || leaving) {
+    if (!band || !cutAdjust || leaving || (gesture.current && gesture.current.of !== nudgedOf)) {
       gesture.current?.stop();
       setLive(undefined);
     }
-  }, [!band, !cutAdjust, !!leaving]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [!band, !cutAdjust, !!leaving, nudgedOf]); // eslint-disable-line react-hooks/exhaustive-deps
   // A nudge is saved as a new working cut, and the timeline is built again for it: the handle that had the keys goes
   // with the old one, and ← → would be the player's again. The new handle takes them back, also when it is drawn a
   // moment after its timeline. Another edit's edge doesn't, nor a handle that lost the keys where it stands, nor one
@@ -222,7 +225,7 @@ export function useCutTrim({
     const orig = { start: band.start, end: band.end };
     const startAt = edge === "start" ? orig.start : orig.end;
     const g: Gesture = {
-      id, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
+      id, of: nudgedOf, edge, orig, from, span, left: rect.left, width: rect.width, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
       // Keep the grabbed point under the pointer, including grips just outside a very short cut.
       coarseOffset: rect.width > 0 && cutAdjust.tone !== "edit" ? startAt - (from + (e.clientX - rect.left) * span / rect.width) : 0,
       moved: false, at: startAt, last: orig, free: e.shiftKey, stop: () => {},
@@ -267,7 +270,7 @@ export function useCutTrim({
       if (!cancelled && clientX !== undefined) g.x = clientX;
       if (!cancelled && (g.moved || g.precise)) place(g);
       const next = g.last;
-      const changed = !cancelled && (
+      const changed = !cancelled && now.current.nudgedOf === g.of && (
         Math.abs(next.start - g.orig.start) >= 0.5 / now.current.fps ||
         Math.abs(next.end - g.orig.end) >= 0.5 / now.current.fps
       );
