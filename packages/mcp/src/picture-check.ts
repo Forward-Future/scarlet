@@ -20,7 +20,7 @@ import { clipEnd, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2 } from "./analysis.js";
 import type { BriefPicture, GraphicEndBeforeCut } from "./brief-pictures.js";
 import type { Corner } from "./framing.js";
-import type { FramedStretch } from "./framing-report.js";
+import type { FramedStretch, ShownBeside } from "./framing-report.js";
 import type { ReturnFraming, ReturnFramingChange } from "./return-framing.js";
 
 // A type, not an interface: it travels as the check's passthrough findings.
@@ -64,7 +64,9 @@ export type PictureFinding = {
   mediaId?: string;
   /** For `offPicture` and `blankScreen`: lines of text shown there. */
   showing?: string[]; unchanged?: true; said?: string;
-  reads?: Array<{ from: number; to: number; said: string; outsideFrame?: number; underCover?: number }>;
+  /** For off-picture gaps, the speaker's gaze and a source frame of their face. */
+  eyesDown?: number; look?: ShownBeside["look"]; stillEverywhere?: true; following?: ShownBeside["following"];
+  reads?: Array<{ from: number; to: number; said: string; source?: [number, number]; box?: number[]; outsideFrame?: number; underCover?: number }>;
   /** Current framed area of the source picture, in percent. */
   frame?: number[];
   /** For `moveAcrossCut`: timeline second where the screen changed, and the frame moved from and to. */
@@ -177,6 +179,13 @@ export function pictureFindings(
     const same = off.find(f => f.mediaId === stretch.mediaId && f.from < beside.to && beside.from < f.to);
     if (same) {
       // One gap seen from both sides: the wider reach, and the readings of both.
+      if (beside.eyesDown !== undefined && (same.eyesDown === undefined || beside.to - beside.from > same.to - same.from)) {
+        same.eyesDown = beside.eyesDown;
+        if (beside.look) same.look = beside.look;
+      }
+      if (!same.look && beside.look) same.look = beside.look;
+      if (!beside.stillEverywhere) delete same.stillEverywhere;
+      if (beside.following) same.following = beside.following;
       same.from = Math.min(same.from, beside.from);
       same.to = Math.max(same.to, beside.to);
       if (beside.showing) same.showing = [...new Set([...same.showing ?? [], ...beside.showing])].slice(0, 3);
@@ -186,14 +195,16 @@ export function pictureFindings(
       if (reads.length) same.reads = [...new Map(reads.map(r => [`${r.from}-${r.to}`, r])).values()].sort((a, b) => a.from - b.from).slice(0, 5);
       continue;
     }
-    off.push({ id: "", kind: "offPicture", from: beside.from, to: beside.to, mediaId: stretch.mediaId,
-      ...(beside.showing && { showing: beside.showing }), ...(beside.unchanged && { unchanged: true as const }),
-      ...(beside.said && { said: beside.said }), ...(beside.reads && { reads: beside.reads }) });
+    off.push({ id: "", kind: "offPicture", mediaId: stretch.mediaId, ...beside });
   }
   for (const f of off) {
     // Named by the first word heard there, in its transcript: it stays while the same words play beside the same recording.
     const first = words.find(w => w.start >= f.from - 0.05 && w.start < f.to);
-    f.id = uniqueId(`picture-off:${f.mediaId}:${first ? `${first.mediaId}:${first.index}` : f.from.toFixed(1)}`);
+    // A keep made while the page was unread doesn't cover a passage that has since been matched.
+    const read = f.reads?.[0];
+    const match = read && words.find(w => w.start >= read.from - 0.05 && w.start < read.to);
+    const passage = read ? `:read:${match ? `${match.mediaId}:${match.index}` : read.from.toFixed(1)}` : "";
+    f.id = uniqueId(`picture-off:${f.mediaId}:${first ? `${first.mediaId}:${first.index}` : f.from.toFixed(1)}${passage}`);
     f.from = r2(f.from);
     f.to = r2(f.to);
   }

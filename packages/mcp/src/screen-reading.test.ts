@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyOps, emptyTimeline } from "@scarlet/timeline";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
 import { framingReport } from "./framing-report.js";
+import { pictureFindings } from "./picture-check.js";
 import { motionSpans } from "./screen-motion.js";
 import type { TimelineWord } from "./timeline-perception.js";
 
@@ -120,7 +121,8 @@ describe("framingReport", () => {
     const report = (lines: ScreenLine[]) =>
       framingReport(before, after, media, canvas, [], [], { lines: new Map([["screen", lines]]), seconds: new Map([["screen", []]]), words })[0]!;
 
-    expect(report([note]).shownAfter?.reads).toEqual([{ from: 17.5, to: 20.15, said: "noted I'll include a live mock for UI changes" }]);
+    expect(report([note]).shownAfter?.reads).toEqual([{ from: 17.5, to: 20.15, said: "noted I'll include a live mock for UI changes",
+      source: [27.5, 30.15], box: [10, 10, 40, 15] }]);
     // Text the recording shows only later on its clock isn't read yet.
     expect(report([{ ...note, start: 40 }]).shownAfter?.reads).toBeUndefined();
   });
@@ -232,15 +234,16 @@ describe("framingReport", () => {
     expect(framingReport(after, moved, media, canvas, [], [], evidence([header, covered, left]))[0]!.holds[0]!.underCover).toEqual(["RiemannBench"]);
   });
 
-  it("keeps the time beside a stretch on the clip that plays on into it where two overlap at a crossfaded cut", () => {
+  it.each(["voice", "incoming"])("keeps demo setup in sync across a crossfade into the %s track", incoming => {
     // The camera's sound cuts at 10 from source 10 to 50 with a 0.1 s crossfade; the screen, 10 s ahead, comes on at the cut.
     const before = applyOps(emptyTimeline("p"), [
       { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
       { op: "addTrack", track: { id: "voice", kind: "audio", name: "Camera sound", clips: [] } },
+      { op: "addTrack", track: { id: "incoming", kind: "audio", name: "Inset sound", clips: [] } },
       { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } },
       { op: "addClip", trackId: "cam", clip: { id: "c", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10, timelineIn: 0, volume: 0 } },
       { op: "addClip", trackId: "voice", clip: { id: "v1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 10.05, timelineIn: 0 } },
-      { op: "addClip", trackId: "voice", clip: { id: "v2", kind: "media", mediaId: "camera", sourceIn: 49.95, sourceOut: 70, timelineIn: 9.95 } },
+      { op: "addClip", trackId: incoming, clip: { id: "v2", kind: "media", mediaId: "camera", sourceIn: 49.95, sourceOut: 70, timelineIn: 9.95 } },
       { op: "addClip", trackId: "scr", clip: { id: "s", kind: "media", mediaId: "screen", sourceIn: 60, sourceOut: 70, timelineIn: 10, volume: 0, enabled: false } },
     ]);
     const after = applyOps(before, [{ op: "updateClip", clipId: "s", patch: { enabled: true } }]);
@@ -251,6 +254,29 @@ describe("framingReport", () => {
     // Before the cut the camera is at source 9, the screen at 19, which doesn't show the post: read on the outgoing
     // clip's clock, the screen there read as source 59, with the post on it.
     expect(report[0]!.shownBefore).toBeUndefined();
+
+    // A paused player fills the top half. The words below it are there during the setup only, before the cut.
+    const zoomed = applyOps(after, [
+      { op: "updateClip", clipId: "s", patch: { sourceOut: 65, transform: { scale: 2, x: 0, y: 0.5 } } },
+      { op: "addClip", trackId: "scr", clip: { id: "wide", kind: "media", mediaId: "screen", sourceIn: 65, sourceOut: 70, timelineIn: 15, volume: 0 } },
+      { op: "addClip", trackId: "scr", clip: { id: "next", kind: "media", mediaId: "screen", sourceIn: 86, sourceOut: 90, timelineIn: 20, volume: 0 } },
+    ]);
+    const caption: ScreenLine = { start: 14, end: 20, text: "The city lights change with the music", box: [0.2, 0.84, 0.78, 0.88] };
+    const words = [...said(caption.text, 5), ...said("watch the lights", 10), ...said("the final count", 19),
+      ...said("here are some examples", 20), ...said("moving on", 24)];
+    const framed = framingReport(before, zoomed, media, canvas, [], [], {
+      words, lines: new Map([["screen", [caption]]]), seconds: new Map([["screen", []]]),
+      eyes: new Map([["camera", [{ start: 0, end: 10, eyesDown: 0.66 }]]]),
+    });
+    const gap = pictureFindings(zoomed, [], framed, words).find(f => f.kind === "offPicture");
+    expect(gap).toMatchObject({ from: 0, to: 10, unchanged: true, eyesDown: 0.66,
+      reads: [{ from: 5, to: 7.05, source: [15, 17.05], box: [20, 84, 78, 88], said: caption.text }] });
+    expect(gap?.showing).toBeUndefined();
+    // A change of framing within the same footage stays together. The jump to a new example gets its own words.
+    expect(gap?.following).toEqual([
+      { from: 10, to: 20, source: [60, 70], said: "watch the lights the final count" },
+      { from: 20, to: 24, source: [86, 90], said: "here are some examples" },
+    ]);
   });
 
   it("marks a gliding move that runs across a recording cut inside a clip or right after a clip jump, and ignores a straight cut", () => {

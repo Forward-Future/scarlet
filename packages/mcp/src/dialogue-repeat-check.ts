@@ -6,6 +6,7 @@ import type { RepeatEvidence, ScarletClient, Task } from "@scarlet/shared";
 import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut } from "./brief-pictures.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
+import { OFF_PICTURE_NEXT } from "./framing-report.js";
 import { pictureFindings } from "./picture-check.js";
 import type { PerceptionApi, ProposePipeline } from "./propose-pipeline.js";
 import { returnFramings } from "./return-framing.js";
@@ -109,7 +110,8 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     const found = await client.checkDialogueRepeats(projectId, taskId, { version: !keep?.length && pictures ? pictures.version : version,
       keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) });
     const sync = offset ? undefined : await checkSync(found.version);
-    const result = { ...found, ...(sync && { sync }), ...(pictures?.unread?.length && { pictureUnread: pictures.unread }) };
+    const result = { ...found, ...(sync && { sync }), ...(pictures?.unread?.length && { pictureUnread: pictures.unread }),
+      ...(found.pictures?.some(p => p.kind === "offPicture") && { offPictureNext: OFF_PICTURE_NEXT }) };
     if (checkedVersion !== result.version) checkedRepeats.clear();
     checkedVersion = result.version;
     for (const k of keep ?? []) checkedRepeats.delete(k.id);

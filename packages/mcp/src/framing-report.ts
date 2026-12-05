@@ -85,7 +85,9 @@ export interface ShownBeside {
   /** The words heard over it. */
   said?: string;
   /** Passages of the recording's text read aloud over it, word for word, while it is off picture. */
-  reads?: Array<{ from: number; to: number; said: string }>;
+  reads?: Array<{ from: number; to: number; said: string; source?: [number, number]; box?: number[] }>;
+  /** The screen footage immediately after this gap, with the words at the ends of each continuous source range. */
+  following?: Array<{ from: number; to: number; source: [number, number]; said?: string }>;
   /** How far the speaker's eyes look down over it, in the picture of the recording whose sound plays there: 0 level or up, 1 fully down. */
   eyesDown?: number;
   /** Where to see the speaker's face midway through it: that recording, its source second and the area round the face, in percent of its picture. */
@@ -109,6 +111,23 @@ export interface BesideEvidence {
   /** Where the speaker's eyes look in each recording whose sound plays beside a stretch, in source seconds (`faces`' spans of its main face). */
   eyes?: ReadonlyMap<string, ReadonlyArray<{ start: number; end: number; eyesDown?: number; box?: readonly number[] }>>;
 }
+
+/** Beside a read or a look, show how the words line up with the next few screen cuts. A framing split on
+ * continuous footage isn't a new shot. Keep both ends of a long passage so the last words before a jump survive. */
+function followingShots(run: readonly MediaClip[], words: BesideEvidence["words"]): NonNullable<ShownBeside["following"]> {
+  const shots: NonNullable<ShownBeside["following"]> = [];
+  for (let i = 0; i < run.length && shots.length < 3; i++) {
+    const first = run[i]!;
+    while (i + 1 < run.length && Math.abs(run[i]!.sourceOut - run[i + 1]!.sourceIn) < 0.05) i++;
+    const last = run[i]!, from = first.timelineIn, to = clipEnd(last);
+    const said = words.filter(w => w.start >= from && w.start < to).map(w => w.text.trim()).join(" ");
+    shots.push({ from: r2(from), to: r2(to), source: [r2(first.sourceIn), r2(last.sourceOut)],
+      ...(said && { said: said.length > 160 ? `${said.slice(0, 78)} … ${said.slice(-78)}` : said }) });
+  }
+  return shots;
+}
+
+export const OFF_PICTURE_NEXT = "For a recording off picture, unchanged refers to the adjacent crop, stillEverywhere to the whole recording. reads matches speech anywhere on the page, with source seconds and box in percent. eyesDown measures downward gaze (0 level or up, 1 fully down), look locates the face for media_frame. following pairs the next screen shots with their source ranges and the words that play over them.";
 
 /** Frames are compared this often along a stretch. */
 const STEP = 0.1;
@@ -628,7 +647,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     const reads = readingsAt(heard, new Map([[mediaId, evidence.lines.get(mediaId) ?? []]]), t => {
       const near = steps.find(s => Math.abs(s.t - t) <= BESIDE_STEP / 2 + 1e-6);
       return near ? [{ mediaId, source: (x: number) => near.source + (x - near.t), end: b }] : [];
-    }).map(r => ({ from: r2(r.from), to: r2(r.to), said: r.said.length > 120 ? `${r.said.slice(0, 117)}…` : r.said }));
+    }).map(r => ({ from: r2(r.from), to: r2(r.to), source: r.source, box: pct(r.box), said: r.said.length > 120 ? `${r.said.slice(0, 117)}…` : r.said }));
     // Where the speaker looks meanwhile: eyes dropped to a laptop below the camera are on the screen the video doesn't
     // show (2026-11-21: the presenter's lids fell while he read the hidden screen, and he spoke to the lens otherwise).
     const eyes = evidence.eyes?.get(walk.clock.mediaId) ?? [];
@@ -650,7 +669,8 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
     return { from: r2(a), to: r2(b), ...(showing.length && { showing }), ...(last.unchanged && { unchanged: true as const }),
       ...(stillEverywhere && { stillEverywhere: true as const }),
       ...(said && { said: said.length > 200 ? `${said.slice(0, 197)}…` : said }), ...(reads.length && { reads: reads.slice(0, 5) }),
-      ...(eyesDown !== undefined && { eyesDown }), ...(look && { look }) };
+      ...(eyesDown !== undefined && { eyesDown }), ...(look && { look }),
+      ...(side === "before" && (reads.length || eyesDown !== undefined) && { following: followingShots(run, evidence.words) }) };
   }
 
   return out.sort((a, b) => a.from - b.from);
@@ -660,7 +680,7 @@ export function framingReport(before: Timeline | null, after: Timeline, media: r
  * The steps along the video beside a run of a recording's clips, after its end or before its start, while the recording
  * is off picture, with its source second at each. Its clock there is the clock of another recording that plays at the
  * edge and on beside it, heard ones first, as a camera's sound is, at the offset the two have at the edge, read along
- * the clock's own track. Of two clips of it that overlap at the edge, as a crossfade at a dialogue cut makes them, the
+ * the track that continues beside the stretch. Of two clips of it that overlap at the edge, as a crossfade at a dialogue cut makes them, the
  * one that plays on into the stretch keeps the time: the other is footage from the far side of the cut, and taken as
  * the clock it put a screen a minute off what it showed (2026-11-20). Undefined when nothing else plays there.
  */
@@ -671,15 +691,23 @@ function besideWalk(tl: Timeline, run: readonly MediaClip[], side: "after" | "be
   const inside = side === "after" ? at - 1e-3 : at + 1e-3;
   const sourceAt = (c: MediaClip, t: number) => c.sourceIn + (t - c.timelineIn) * (c.speed ?? 1);
   const edge = sourceAt(edgeClip, inside);
-  const media = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false).map(clip => ({ clip, trackId: t.id })));
+  const media = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false).map(clip => ({ clip, trackId: t.id, kind: t.kind })));
   const others = media.filter(({ clip: c }) => c.mediaId !== mediaId && (c.speed ?? 1) === 1);
   const playing = (id: string, trackId: string, t: number) =>
     others.find(({ clip: c, trackId: k }) => k === trackId && c.mediaId === id && c.timelineIn <= t + 1e-6 && t < clipEnd(c) - 1e-6)?.clip;
   const step = side === "after" ? BESIDE_STEP : -BESIDE_STEP;
   // How far a clip at the edge plays on into the stretch.
   const into = (c: MediaClip) => side === "after" ? at - c.timelineIn : clipEnd(c) - at;
-  const clock = others.filter(({ clip: c, trackId }) => c.timelineIn <= inside && inside < clipEnd(c) && playing(c.mediaId, trackId, at + step / 2))
-    .sort((a, b) => Number(b.clip.volume > 0) - Number(a.clip.volume > 0) || into(b.clip) - into(a.clip))[0];
+  // A crossfade can straddle two tracks when the camera becomes an inset. Anchor the offset on the clip
+  // playing into the demo, then follow the same recording on the track beside it, even across a source jump.
+  const beside = at + step / 2;
+  const clock = others.filter(({ clip: c }) => c.timelineIn <= inside && inside < clipEnd(c))
+    .sort((a, b) => Number(b.clip.volume > 0) - Number(a.clip.volume > 0) || into(b.clip) - into(a.clip))
+    .map(({ clip, trackId, kind }) => {
+      if (playing(clip.mediaId, trackId, beside)) return { clip, trackId };
+      const matches = others.filter(o => o.kind === kind && o.clip.mediaId === clip.mediaId && o.clip.timelineIn <= beside && beside < clipEnd(o.clip));
+      return matches.length === 1 ? { clip, trackId: matches[0]!.trackId } : undefined;
+    }).find(c => c !== undefined);
   if (!clock) return undefined;
   const offset = edge - sourceAt(clock.clip, inside);
   const own = (pictures ?? tl.tracks.filter(t => t.kind === "video" && !t.hidden).flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false)))
