@@ -23,29 +23,22 @@ describe("conversation rows", () => {
     expect(byRun.get("missing")).toBeUndefined();
   });
 
-  it("recognizes answers, including a question about an edit, and ignores empty results", () => {
-    expect(conversationRow(thread(task))?.status).toBe("New answer");
-    expect(conversationRow(thread({ ...task, context: { changeId: "cut", editIndex: 0 } }))?.status).toBe("New answer");
+  it("recognizes edit-free replies, including questions about an edit, and omits completed edit runs and empty results", () => {
+    expect(conversationRow(thread(task))?.status).toBe("New reply");
+    expect(conversationRow(thread({ ...task, context: { changeId: "cut", editIndex: 0 } }))?.status).toBe("New reply");
+    expect(conversationRow(thread({ ...task, changeIds: ["saved"] }))).toBeUndefined();
+    expect(conversationRow({ ...thread(task), changes: [{ id: "saved", taskId: task.id } as never] })).toBeUndefined();
     expect(conversationRow(thread({ ...task, summary: null }))).toBeUndefined();
   });
 
-  it("keeps a timed review request visible when the answer also saved an edit", () => {
-    const review = { ...task, kind: "note" as const, context: { time: 450 }, changeIds: ["marker"] };
+  it("keeps a timed edit-free reply visible until Done and clears it if a whole-video follow-up saves edits", () => {
+    const review = { ...task, kind: "note" as const, context: { time: 450 } };
     const row = conversationRow(thread(review))!;
-    expect(row).toMatchObject({ section: "you", answerTime: "7:30", answerRun: task.id });
+    expect(row).toMatchObject({ section: "you", status: "New reply", answerTime: "7:30", answerRun: task.id });
     const filed = { answer: row.answer!, done: true };
     expect(conversationRow(thread(review), filed)?.section).toBe("done");
-    const revision = { ...task, id: "revision", summary: null, changeIds: ["update"],
-      context: { changeId: "marker", editIndex: 0, time: 452, message: "Show the screen here" } };
-    expect(conversationRow(thread(review, revision), filed)).toMatchObject({
-      section: "you", answerRun: revision.id, answerTime: "7:32", thread: { title: revision.context.message },
-    });
-  });
-
-  it("tells a written answer from an edit saved without words, so a read row can say which it was", () => {
-    expect(conversationRow(thread(task))?.replied).toBe(true);
-    const silent = { ...task, summary: null, changeIds: ["saved"], context: { changeId: "cut", editIndex: 0, message: "Shorter" } };
-    expect(conversationRow(thread(silent))).toMatchObject({ status: "Edit updated", replied: false });
+    const edited = { ...task, id: "edited", changeIds: ["saved"], summary: "Applied the fix." };
+    expect(conversationRow(thread(review, edited))).toBeUndefined();
   });
 
   it.each([ADD_MESSAGE, REJECT_MESSAGE])("doesn't treat a card's %s action as a new message", message => {
@@ -53,20 +46,20 @@ describe("conversation rows", () => {
     expect(conversationRow(thread(action))).toBeUndefined();
   });
 
-  it("reopens the conversation when a parallel request finishes after a newer message was filed", () => {
+  it("reopens the conversation when a parallel edit-free reply finishes after a newer reply was filed", () => {
     const early = { ...task, id: "first", context: { changeId: "clip", editIndex: 0 }, state: "running" as const, finishedAt: undefined };
     const later = { ...task, id: "second", context: { changeId: "clip", editIndex: 1 } };
     const filed = { answer: conversationRow(thread(early, later))!.answer!, done: true };
-    const finished = { ...early, state: "done" as const, finishedAt: "2026-12-04T10:02:00.000Z", changeIds: ["fresh"] };
-    expect(conversationRow(thread(finished, later), filed)).toMatchObject({ section: "you", answerRun: early.id });
+    const finished = { ...early, state: "done" as const, finishedAt: "2026-12-04T10:02:00.000Z" };
+    expect(conversationRow(thread(finished, later), filed)).toMatchObject({ section: "you", status: "New reply", answerRun: early.id });
   });
 
-  it("keeps the last answer if a follow-up is cancelled, and only applies Done to that answer", () => {
+  it("keeps the last reply if a follow-up is cancelled, and only applies Done to that reply", () => {
     const answer = conversationRow(thread(task))!.answer!;
     const receipt = { answer, done: true };
     const follow = { ...task, id: "follow", instruction: "Give an example" };
     expect(conversationRow(thread(task, { ...follow, state: "cancelled" }), receipt)?.section).toBe("done");
-    expect(conversationRow(thread(task, follow), receipt)).toMatchObject({ section: "you", status: "New answer" });
+    expect(conversationRow(thread(task, follow), receipt)).toMatchObject({ section: "you", status: "New reply" });
     expect(conversationRow(thread(task), { answer, done: false })).toMatchObject({ section: "you", status: undefined });
   });
 
@@ -79,7 +72,7 @@ describe("conversation rows", () => {
 
   it("says an edit whose version couldn't be prepared couldn't finish, rather than asking for a review", () => {
     expect(conversationRow({ ...thread(task), needs: "failed" })).toMatchObject({ section: "you", status: "Couldn’t finish" });
-    expect(conversationRow({ ...thread(task), needs: "decision" })).toMatchObject({ section: "you", status: "Review request" });
+    expect(conversationRow({ ...thread(task), needs: "decision" })).toMatchObject({ section: "you", status: "Suggested edit" });
   });
 
   it("lets a request that couldn't finish move to Done until something new happens in it", () => {

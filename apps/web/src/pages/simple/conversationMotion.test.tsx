@@ -40,7 +40,7 @@ it.each([false, true])("distinguishes questions, moves only arriving requests an
     Object.defineProperty(origin, "offsetTop", { value: 48 });
     await show([review, waiting]);
     const first = el.querySelector("button")!;
-    expect(first.textContent).toContain("Review request");
+    expect(first.textContent).toContain("Suggested edit");
     expect(first.querySelector(".is-need")).toBeNull();
     expect(animate.mock.contexts).toEqual(reduced ? [] : [first, origin]);
     animate.mockClear();
@@ -63,6 +63,36 @@ it.each([false, true])("distinguishes questions, moves only arriving requests an
     el.remove();
     Element.prototype.animate = real;
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps New reply and Replied neutral while reserving the amber highlight for questions and setbacks", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const replyTask = Task.parse({
+    id: "explain", projectId: "p", kind: "edit", agent: "claude", state: "done",
+    createdBy: { type: "human", name: "Editor" }, instruction: "Explain pacing", summary: "Tight after the intro.",
+  });
+  const unreadReply = conversationRow({ ...base, id: "reply", title: replyTask.instruction, tasks: [replyTask] })!;
+  const readReply = conversationRow({ ...base, id: "reply-read", title: replyTask.instruction, tasks: [replyTask] }, { answer: unreadReply.answer!, done: false })!;
+  const failed = conversationRow({ ...base, id: "failed", needs: "task_failed" })!;
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  try {
+    await act(async () => root.render(<Requests rows={[unreadReply, readReply, waiting, failed]} />));
+    const [unreadBtn, readBtn, waitingBtn, failedBtn] = el.querySelectorAll("button");
+    expect(unreadBtn!.textContent).toContain("New reply");
+    expect(unreadBtn!.querySelector(".is-need")).toBeNull();
+    expect(readBtn!.textContent).toContain("Replied");
+    expect(readBtn!.querySelector(".is-need")).toBeNull();
+    expect(waitingBtn!.textContent).toContain("Needs your answer");
+    expect(waitingBtn!.querySelector(".is-need")).not.toBeNull();
+    expect(failedBtn!.textContent).toContain("Couldn’t finish");
+    expect(failedBtn!.querySelector(".is-need")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
     vi.unstubAllGlobals();
   }
 });
