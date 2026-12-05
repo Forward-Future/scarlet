@@ -58,6 +58,8 @@ export interface RenderOptions extends FontOptions {
   softwareDecode?: boolean;
   /** The editor is waiting on this range to play: a high-core Mac decodes it on the CPU while it has room (`timelinePreviewDecoder`). */
   editorWaiting?: boolean;
+  /** Retry without skipping lower layers when a recording did not supply every expected picture. */
+  verifyCoverEdges?: boolean;
   /** Set false to force a packet scan on every movie input. */
   indexedInputs?: boolean;
   onProgress?: (fraction: number) => void;
@@ -171,6 +173,7 @@ export async function renderRange(
   const graph = await buildFilterGraph(project, timeline, snapped, {
     outputHdr: opts.videoEncoder.hdr,
     directPicture: !!device,
+    verifyCoverEdges: opts.verifyCoverEdges ?? true,
     transitions: opts.transitions,
     transitionPacks: opts.transitionPacks,
     indexedInputs: opts.indexedInputs ?? true,
@@ -228,10 +231,11 @@ export async function renderRange(
   }
 
   /** Render the range again with `changes`, keeping this attempt's notes, and say why. */
-  const retryWith = async (changes: Partial<RenderOptions>, why: string) => {
+  const retryWith = async (changes: Partial<RenderOptions>, why?: string) => {
     const fallback = await renderRange(project, timeline, range, output, { ...opts, ...changes });
     // The second try reads the index again and may have said the same of it.
-    fallback.warnings.push(...notes.filter(note => !fallback.warnings.includes(note)), why);
+    fallback.warnings.push(...notes.filter(note => !fallback.warnings.includes(note)));
+    if (why) fallback.warnings.push(why);
     return fallback;
   };
 
@@ -244,6 +248,7 @@ export async function renderRange(
       // Each part restarts its clock, so ffmpeg's output time no longer measures the whole range.
       onProgress: opts.onProgress && !opts.splits?.length ? (t: number) => opts.onProgress!(Math.min(1, t / graph.duration)) : undefined,
     };
+    let retriedInput = false;
     try {
       const directArgs = device && graph.directPicture && await encodeDirectPicture(graph, device,
         opts.indexedInputs ?? true, outputOptions(device.format), output, execution);
@@ -253,6 +258,7 @@ export async function renderRange(
         return runFfmpeg(actual, execution);
       }, error => {
         if (hardwareEncoderFailure(error, encoder)) throw error;
+        retriedInput = true;
         notes.push(`A movie's index could not be used for this range (${failureReason(error)}); scanned the file instead.`);
       });
     } catch (error) {
@@ -260,11 +266,21 @@ export async function renderRange(
       return await retryWith({ softwareDecode: true },
         `Hardware decoding was unavailable for this range (${failureReason(error)}); used software decoding.`);
     }
+    // Retry here, before the caller can publish any output (including separately encoded splits) to the cache.
+    // An input retry may have left a record from its failed first pass. Never use that as proof.
+    if (graph.coversComplete && (retriedInput || !await graph.coversComplete())) {
+      opts.signal?.throwIfAborted();
+      return await retryWith({ verifyCoverEdges: false, indexedInputs: retriedInput ? false : opts.indexedInputs });
+    }
     opts.onProgress?.(1);
   } catch (e) {
     if (proxyUsed && !opts.signal?.aborted && e instanceof FfmpegError && /no such file|invalid data|error opening input/i.test(e.stderr)) {
       return await retryWith({ pictureSource: undefined },
         `A preview copy could not be read for this range (${failureReason(e)}); rendered from the original files.`);
+    }
+    if (graph.coversComplete && !opts.signal?.aborted && e instanceof FfmpegError &&
+        /no such filter: ['"]?(metadata|select|nullsink)|Parsed_(metadata|select|nullsink)_\d+|cover-\d+\.txt/i.test(e.stderr)) {
+      return await retryWith({ verifyCoverEdges: false }, `Could not verify the upper picture (${failureReason(e)}). Rendered all layers.`);
     }
     // The graph is the thing you need to debug a failed render; keep it with the error.
     if (e instanceof FfmpegError) e.message += `\n--- filter graph ---\n${graph.graph}`;

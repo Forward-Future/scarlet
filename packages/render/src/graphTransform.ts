@@ -699,6 +699,25 @@ export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
   return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
 }
 
+function staticCanvasMask(mask: AnimatedMask, W: number, H: number, nextName: () => string): string {
+  if (mask.shape !== "rect" || mask.invert || mask.cornerRadius !== 0 || mask.feather !== 0 ||
+      typeof mask.x !== "number" || typeof mask.y !== "number" ||
+      typeof mask.width !== "number" || typeof mask.height !== "number") return maskFilter(mask);
+
+  // Match the numbers sent to geq. At whole-pixel edges its coverage is exactly zero or one.
+  // Crop and pad on even boundaries so FFmpeg never shifts an edge to align 4:2:0 chroma.
+  const cx = W * Number(fnum(mask.x)), cy = H * Number(fnum(mask.y));
+  const w = W * Number(fnum(mask.width)), h = H * Number(fnum(mask.height));
+  const x = cx - w / 2, y = cy - h / 2;
+  if (!Number.isInteger(cx) || !Number.isInteger(cy) || [W, H, w, h, x, y].some(v => v % 2 !== 0) ||
+      w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > W || y + h > H) return maskFilter(mask);
+
+  // Keep every colour sample and the current frame's alpha inside the rectangle. Pad before
+  // extracting alpha so transparent means zero even when black in the colour planes is limited-range.
+  const n = nextName();
+  return `split[${n}c][${n}a];[${n}a]crop=${w}:${h}:${x}:${y},pad=${W}:${H}:${x}:${y}:color=black@0,alphaextract[${n}m];[${n}c][${n}m]alphamerge`;
+}
+
 /** The mask and incoming alpha stay fixed. Draw them on the first frame and keep each new frame's colour. */
 export function repeatAlpha(filter: string, name: string): string {
   return `split[${name}a][${name}b];[${name}b]trim=end_frame=1,${filter},alphaextract[${name}m];[${name}a][${name}m]alphamerge`;
@@ -712,7 +731,7 @@ export function repeatAlpha(filter: string, name: string): string {
 function cornerAndBorderFilters(
   base: Transform,
   H: number,
-  opts: { opaque?: boolean; dynamicSize?: boolean; nextName: () => string },
+  opts: { opaque?: boolean; dynamicSize?: boolean; tenBit?: boolean; nextName: () => string },
 ): string[] {
   const bw = base.borderWidth && base.borderWidth > 0 ? Math.max(1, Math.round((base.borderWidth * H) / 1080)) : 0;
   const cr = base.cornerRadius && base.cornerRadius > 0 ? base.cornerRadius : 0;
@@ -720,7 +739,7 @@ function cornerAndBorderFilters(
 
   if (!bw && cr) {
     const corners = roundedCornersFilter(cr);
-    if (opts.opaque && !opts.dynamicSize) {
+    if (opts.opaque && !opts.dynamicSize && !opts.tenBit) {
       // Every frame of an opaque layer of one size gets the same alpha, so it is drawn on the first frame alone and
       // laid on each (alphamerge repeats its last mask). geq on every frame took a tenth of a 4K picture-in-picture
       // section's render; the pixels are the same.
@@ -909,7 +928,7 @@ export interface SmoothTransformStages {
  * - Supports per-frame subpixel-antialiased crop (`cropLeft/Right/Top/Bottom`) and canvas-space masks (`linear`/`circle`/`rect`).
  * - Skips `perspective` entirely when x/y/scale/rotation are all identity (e.g. mask-only or crop-only animations).
  *
- * Output is always a full canvas-sized (`W x H`) `yuva420p` layer ready to overlay at `(0, 0)`.
+ * Output is a full canvas-sized (`W x H`) `yuva420p` or `yuva420p10le` layer ready to overlay at `(0, 0)`.
  */
 export function smoothTransformStages(
   tf: AnimatedTransform,
@@ -949,7 +968,7 @@ export function smoothTransformStages(
       if (tf.mask) animate.push(maskFilter(tf.mask));
     } else {
       if (base.cornerRadius || base.borderWidth) {
-        prepare.push(...cornerAndBorderFilters(base, H, { opaque: ctx.source?.hasAlpha === false, dynamicSize: false, nextName }));
+        prepare.push(...cornerAndBorderFilters(base, H, { opaque: ctx.source?.hasAlpha === false, tenBit: ctx.tenBit, nextName }));
       }
       const sh = shadowFilter(base.shadow, H, nextName);
       if (sh) prepare.push(sh);
@@ -963,8 +982,10 @@ export function smoothTransformStages(
       }
       if (tf.mask) {
         if (tf.mask.animated) animate.push(maskFilter(tf.mask));
+        // Both mask shortcuts use alphamerge, which converts the layer to 8-bit.
+        else if (ctx.tenBit) prepare.push(maskFilter(tf.mask));
         else if (ctx.constantAlpha && !base.shadow && !base.borderWidth) prepare.push(repeatAlpha(maskFilter(tf.mask), nextName()));
-        else prepare.push(maskFilter(tf.mask));
+        else prepare.push(staticCanvasMask(tf.mask, W, H, nextName));
       }
     }
     return { prepare, animate };
@@ -1043,7 +1064,7 @@ export function smoothTransformStages(
     );
   } else {
     if (base.cornerRadius || base.borderWidth) {
-      prepare.push(layerFormat, ...cornerAndBorderFilters(base, Hp, { opaque: ctx.source?.hasAlpha === false, dynamicSize: false, nextName }));
+      prepare.push(layerFormat, ...cornerAndBorderFilters(base, Hp, { opaque: ctx.source?.hasAlpha === false, tenBit: ctx.tenBit, nextName }));
     }
     const sh = shadowFilter(base.shadow, Hp, nextName);
     if (sh) prepare.push(sh);
@@ -1109,7 +1130,7 @@ export function smoothTransformStages(
   if (B > 0) animate.push(`crop=${Wp}:${Hp}:${B}:${B}`);
   if (Wp !== W || Hp !== H) animate.push(`scale=${W}:${H}:flags=bicubic`);
   if (!opaqueFullCanvas) animate.push("unpremultiply=inplace=1", layerFormat);
-  if (tf.mask) animate.push(maskFilter(tf.mask));
+  if (tf.mask) animate.push(ctx.tenBit || isAnimatedTransform(tf) ? maskFilter(tf.mask) : staticCanvasMask(tf.mask, W, H, nextName));
   return { prepare, animate };
 }
 
@@ -1146,7 +1167,7 @@ export function transformChain(
   if (animCrop) {
     chain.push(animatedCropFilter(tf));
   } else if (base.cornerRadius || base.borderWidth) {
-    chain.push(...cornerAndBorderFilters(base, H, { opaque: round?.opaque, dynamicSize: Boolean(tf.scale), nextName }));
+    chain.push(...cornerAndBorderFilters(base, H, { opaque: round?.opaque, tenBit: round?.tenBit, dynamicSize: Boolean(tf.scale), nextName }));
   }
   if (tf.rotation) {
     const a = `((${tf.rotation.replaceAll(T, "t")})*PI/180)`;

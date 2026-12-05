@@ -23,6 +23,7 @@ import {
   speedAt,
   speedRampSlices,
   type BlendMode,
+  type Clip,
   type ColorClip,
   type Effect,
   type MediaAsset,
@@ -34,17 +35,18 @@ import {
   type TimeRange,
   type TransitionPlan,
 } from "@scarlet/timeline";
+import { planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
-import { clipSoundContext, masterSoundEffects, sectionMixSpan } from "./masterSound.js";
+import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
-import { adjacentPictureReads, collectCanvasCovers, directExportPicture, hasIndexedClock } from "./graphOptimize.js";
+import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, hasIndexedClock, onCanvasClock, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import {
   FRAME_CLOCKED,
   FRAME_SLACK,
@@ -94,6 +96,8 @@ export {
 export interface GraphOptions extends FontOptions {
   /** Fixed for every segment of a 10-bit Original quality export. */
   outputHdr?: HdrTransfer;
+  /** Only a caller that checks coversComplete after decoding may omit layers behind untimed recordings. */
+  verifyCoverEdges?: boolean;
   decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda";
   /** Look for an original picture the delivery encoder can read directly. */
   directPicture?: boolean;
@@ -141,6 +145,8 @@ export interface GraphOptions extends FontOptions {
 }
 
 export interface FilterGraph {
+  /** If any cover ended early, render again without verifyCoverEdges before publishing this output. */
+  coversComplete?: () => Promise<boolean>;
   /** A candidate for direct encoding. The encoder must verify its decoded frame clock before publishing. */
   directPicture?: { file: string; start: number; frames: number };
   /** ffmpeg argv after the binary: inputs, the filter script option and output maps. */
@@ -173,6 +179,7 @@ interface MediaPicture {
   cudaScale: boolean;
   /** Where the clip's first frame is in an input it shares with the clips beside it. */
   sharedStart?: number;
+  clock?: ReturnType<typeof sectionPictureClock>;
   /** A still read once and repeated in the graph. */
   held: boolean;
   /** One picture on every project frame (`fillsFrames`). */
@@ -395,7 +402,7 @@ async function writeFilterGraph(
     const moved = motionOffsets(moves, W, H);
     const x = moved.x ? (pos.x === "0" ? moved.x : `${pos.x}+${moved.x}`) : pos.x;
     const y = moved.y ? (pos.y === "0" ? moved.y : `${pos.y}+${moved.y}`) : pos.y;
-    const enable = `between(t,${fnum(p.pos - FRAME_SLACK)},${fnum(p.pos + p.vis - (filled ? FRAME_SLACK : 0))})`;
+    const { enable } = overlayWindow(p, filled);
     const out = label("s");
     if (blendMode && blendMode !== "normal") {
       const ffMode = BLEND_MODE_FFMPEG[blendMode];
@@ -431,7 +438,7 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame);
@@ -545,6 +552,11 @@ async function writeFilterGraph(
           chain.push(`setpts=(PTS-STARTPTS)${div}`);
         }
         if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
+      } else if (clock) {
+        // Recover the source tick from each timestamp, including millisecond-rounded recordings
+        // and their finer-clocked preview copies. Never count decoded frames across a gap.
+        clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS${signed(clock.start - clock.origin)}`,
+          `trim=start_pts=0:end_pts=${clock.end - clock.origin}`);
       } else {
         clipTime.push(sharedStart === undefined ? `trim=duration=${fnum(still ? p.vis : p.vis * speed)}`
           : `trim=start=${fnum(sharedStart)}:end=${fnum(sharedStart + p.vis)}`);
@@ -569,13 +581,21 @@ async function writeFilterGraph(
       : `format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
     if (hdrOutput) chain.push(...convertTransfer(sourceHdr ?? "sdr", hdrOutput, true));
     // Clip-local → output time.
-    if (shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
+    if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    if (filled && !smooth && !(ramped && !opts.singleFrame)) chain.push(onFrames);
+    const onCanvasFrames = filled && !smooth && !(ramped && !opts.singleFrame);
+    if (onCanvasFrames) chain.push(onFrames);
+    if (clock) chain.push(`setpts=PTS${signed(clock.shift)}`, "trim=start_pts=0");
+    const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
-    lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+    if (check) {
+      const edges = label("edges");
+      lines.push(`[${idx}:v]${chain.join(",")},split=2${rawLbl}${edges}`, `${edges}${check.filter}`);
+    } else {
+      lines.push(`[${idx}:v]${chain.join(",")}${rawLbl}`);
+    }
     // Prepare any luma matte pack masks needed by incoming clips on this layer.
     const lumaMasks = new Map<TransitionMotion, string>();
     for (const m of moves) {
@@ -635,6 +655,7 @@ async function writeFilterGraph(
     p: Placement,
     skip: number,
     track: ResolvedAudioTrack,
+    inputFilters: string[] | undefined,
     explicitTrack: boolean,
     clipEffects: Effect[],
     srcDur: number,
@@ -654,6 +675,7 @@ async function writeFilterGraph(
       lines.push(audioMixStreamsFilter(idx, track.count, {
         sampleRate: SR,
         channelLayout: layout,
+        inputFilters,
         outLabel: mixed,
         prefix: `as_${labelN++}_`,
       }));
@@ -661,6 +683,7 @@ async function writeFilterGraph(
     } else {
       srcPad = track.stream === 0 && !explicitTrack ? `[${idx}:a]` : `[${idx}:a:${track.stream}]`;
     }
+    const clock = track.mode === "single" && inputFilters ? inputFilters[0] + "," + SOURCE_AUDIO_CLOCK : SOURCE_AUDIO_CLOCK;
 
     const postChain: string[] = [];
     // The late effect is given the clip's sound and that much more to play it out. A clip played backwards or in one
@@ -686,7 +709,7 @@ async function writeFilterGraph(
 
     if (ramped && rampSlices && rampSlices.length > 1) {
       const ordered = label("aro");
-      const prep: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS"];
+      const prep: string[] = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(srcDur)}`, "asetpts=PTS-STARTPTS"];
       if (reversed) prep.push("areverse", "asetpts=PTS-STARTPTS");
       lines.push(`${srcPad}${prep.join(",")}${ordered}`);
       const splitOuts = rampSlices.map(() => label("ars"));
@@ -706,7 +729,7 @@ async function writeFilterGraph(
     } else {
       const effectiveSpeed = ramped && rampSlices?.length === 1 ? rampSlices[0]!.speed : speed;
       const trimDur = reversed || ramped ? srcDur : (p.vis + late) * speed;
-      const chain: string[] = [SOURCE_AUDIO_CLOCK, `atrim=start=${fnum(skip)}:duration=${fnum(trimDur)}`, "asetpts=PTS-STARTPTS"];
+      const chain: string[] = [clock, `atrim=start=${fnum(skip)}:duration=${fnum(trimDur)}`, "asetpts=PTS-STARTPTS"];
       if (reversed) chain.push("areverse", "asetpts=PTS-STARTPTS");
       for (const f of atempoFactors(effectiveSpeed)) chain.push(`atempo=${fnum(f)}`);
       chain.push(...postChain);
@@ -734,11 +757,26 @@ async function writeFilterGraph(
   let zscale: Promise<boolean> | undefined;
   let perspectiveOk: Promise<boolean> | undefined;
   const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
+  const coverChecks = new Map<MediaClip, ReturnType<typeof checkCoverEdges>>();
   const covers = opts.audioOnly
     ? []
-    : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe, frameAspect);
-  const covered = (trackIndex: number, p: Placement) =>
-    covers.some(c => c.track > trackIndex && c.start <= p.pos + 1e-6 && c.end >= p.pos + p.vis - 1e-6);
+    : await collectCanvasCovers(timeline, range, media, W, H, fps, motionsOf, verifiedProbe, frameAspect,
+      opts.verifyCoverEdges && !opts.singleFrame && !opts.pictureSource);
+  const covered = (trackIndex: number, p: Placement, clip?: Clip) =>
+    covers.some(c => {
+      if (c.track <= trackIndex || c.start > p.pos + 1e-6 || c.end < p.pos + p.vis - 1e-6) return false;
+      if (!c.check) return true;
+      // Both layers must use the same enabled frame window, including the rounding at each cut.
+      if (clip?.kind !== "media" || motionsOf(clip.id).length || timeline.tracks[trackIndex]!.effects?.length ||
+          !onCanvasClock(clip, media.get(clip.mediaId), fps) ||
+          overlayWindow(p, true).enable !== overlayWindow(c.check.placement, true).enable) return false;
+      const top = c.check.clip;
+      if (!coverChecks.has(top)) {
+        const file = path.join(tmp, `cover-${coverChecks.size}.txt`);
+        coverChecks.set(top, checkCoverEdges(c.check.placement, W, H, file));
+      }
+      return true;
+    });
 
   // The high-core Mac policy uses software for AVC and hardware for HEVC.
   // Nearby AVC cuts can still share their source read under that policy.
@@ -752,10 +790,10 @@ async function writeFilterGraph(
       if (clip.enabled === false) continue;
       // Half a sample places a clip, so the sound of a sliver at the range's edge stays. Its picture needs a frame to be on.
       const picture = clipPlacement(clip, range, 0.5 / SR);
-      const heard = mixRange === range ? picture : clipPlacement(clip, mixRange, 0.5 / SR);
+      const heard = !opts.pictureOnly && clip.kind === "media" ? samplePlacement(clip, mixRange, SR) : undefined;
       const p = picture ?? heard;
       if (!p) continue;
-      const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p);
+      const showVideo = !!picture && !opts.audioOnly && track.kind === "video" && !track.hidden && holdsFrame(p, fps) && !covered(trackIndex, p, clip);
 
       if (clip.kind === "color") {
         if (showVideo) videoForColor(clip, p, track.effects);
@@ -831,11 +869,15 @@ async function writeFilterGraph(
         const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
         const visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
-        const pictureSeek = Math.max(seek, firstPicture);
+        const clock = opts.singleFrame ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        const pictureSeek = clock ? clock.start / clock.rate : Math.max(seek, firstPicture);
+        const pictureDuration = clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !freeze && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
-          if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + visible.vis * speed, needed);
+          if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
+          // A chunk that begins after the requested read cannot supply its clock origin.
+          if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
         }
         // Older imports lack a saved picture clock. Validate the current file once
         // before allowing header-only seeks for stills. Probe results follow file changes.
@@ -854,7 +896,7 @@ async function writeFilterGraph(
           ? Math.max(0.5, 4 / (asset.fps || fps))
           : opts.singleFrame && (reversed || ramped)
             ? Math.max(0.2, 4 / (asset.fps || fps))
-            : visWin.duration;
+            : pictureDuration;
         const idx = held ? addInput(["-t", fnum(p.vis)], file)
           : shared ? open(file, shared.start / fps, true, (shared.end - shared.start) / fps)
           : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, readDur);
@@ -862,6 +904,7 @@ async function writeFilterGraph(
         await videoForMedia(clip, idx, visible, {
           still,
           cudaScale: cudaScale && !proxy,
+          clock,
           sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
           held,
           // A single frame already seeks to the picture shown at its time.
@@ -900,19 +943,26 @@ async function writeFilterGraph(
         const audioRampSlices = ramped ? speedRampSlices(clip, audio.local0, audio.vis) : undefined;
         const endSpeed = ramped ? speedAt(clip, audio.local0 + audio.vis) : speed;
         const lateSrc = late * endSpeed;
-        const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sound.start;
-        const skip = audioSeek < firstPicture ? audioSeek : 0;
+        const sample = sourceSampleOverride(clip, audio, SR);
+        // Use the same microsecond value for the input seek and the relative trim after any preroll.
+        const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sample === undefined ? Number(fnum(sound.start)) : sample / SR;
+        const audioTrack = resolveAudioTrack(selectedTrack, streamCount);
+        const input = await planAudioSeek(file, audioTrack, audioSeek, firstPicture,
+          { sampleRate: SR, ffprobePath: opts.ffprobePath, signal: opts.signal });
         const readAudioDur = reversed
           ? sound.end - audioSeek
           : ramped
             ? sound.duration + lateSrc
             : (audio.vis + late) * speed;
+        // The graph trims the exact source span after restoring the clock and resampling.
+        const inputDuration = readAudioDur + (audioSeek - input.start) + (input.readAhead ?? 0);
         audioForMedia(
           clip,
-          open(file, audioSeek - skip, true, readAudioDur + skip),
+          open(file, input.start, true, inputDuration),
           audio,
-          skip,
-          resolveAudioTrack(selectedTrack, streamCount),
+          input.skip,
+          audioTrack,
+          input.filters,
           selectedTrack !== undefined,
           clipEffects,
           readAudioDur,
@@ -1079,7 +1129,11 @@ async function writeFilterGraph(
   const flag = (major ?? 7) >= 7 ? "-/filter_complex" : "-filter_complex_script";
 
   return {
-    directPicture: hasCaptionLayer ? undefined : directPicture,
+    directPicture: hasCaptionLayer || coverChecks.size ? undefined : directPicture,
+    coversComplete: coverChecks.size ? async () => {
+      for (const check of coverChecks.values()) if (!await check.complete()) return false;
+      return true;
+    } : undefined,
     args: [...inputArgs, flag, scriptPath, ...(opts.audioOnly ? [] : ["-map", "[vout]"]), ...(includeAudio ? ["-map", "[aout]"] : [])],
     inputs,
     warnings,

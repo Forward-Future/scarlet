@@ -888,6 +888,8 @@ describe("render", () => {
 
   it("uses the probed playback codec for hardware decoding older imports", async () => {
     const { project, timeline } = fixture();
+    // Match the camera's sample rate so its picture and sound can share the same seek.
+    project.settings.sampleRate = 44100;
     const asset = project.media[0]!;
     for (const [codec, accelerated] of [["avc1", true], ["hvc1", true], ["av01", false]] as const) {
       asset.originalPlaybackType = `video/mp4; codecs="${codec},mp4a.40.2"`;
@@ -1152,7 +1154,8 @@ describe("render", () => {
     const { project, timeline } = fixture();
     const graph = await buildFilterGraph(project, timeline, { start: 0.5, end: 1.5 }, { mediaRoot: dir });
     try {
-      expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-")).length).toBe(1); // only c1 is visible in 0.5..1.5
+      // Only c1 is visible. Its 44.1 kHz sound starts reading earlier to resample onto the 48 kHz project clock.
+      expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-"))).toEqual([src, src]);
       // ffmpeg 7+ reads the graph file with -/filter_complex; older builds (Ubuntu's 6.x) need the script flag.
       expect(graph.args.some((a) => a === "-/filter_complex" || a === "-filter_complex_script")).toBe(true);
       if (hasChrome()) {
@@ -1335,6 +1338,14 @@ describe("render", () => {
     });
 
     it("renders a cut on whole frames, of footage at the project's rate, from the graph and under the keys it had", async () => {
+      // This graph includes sound. Give its fixtures the audio stream their catalog entries
+      // declare, keeping the silent originals for the picture-only cases.
+      const mediaRoot = await fs.mkdtemp(path.join(dir, "whole-frames-"));
+      await fs.copyFile(path.join(dir, "red.png"), path.join(mediaRoot, "red.png"));
+      for (const name of ["red.mp4", "blue.mp4"]) {
+        await runCapture(resolveFfmpeg(), [...common, "-i", path.join(dir, name), "-f", "lavfi", "-i",
+          "anullsrc=r=48000:cl=stereo:d=4", "-c:v", "copy", "-c:a", "aac", path.join(mediaRoot, name)]);
+      }
       const movie = (id: string, hash?: string) => ({ id, kind: "video" as const, name: id, path: `${id}.mp4`, hash, duration: 4, fps: 30, width: 64, height: 64, hasAudio: true, hasAlpha: false });
       stills.media = [movie("red", "red-fixture"), movie("blue"), { id: "still", kind: "image", name: "red.png", path: "red.png", hasAlpha: false }];
       // 20/30 and 41/30 s are written a hair late at six decimals, 61/30 and 82/30 a hair early.
@@ -1354,7 +1365,7 @@ describe("render", () => {
       const keys = (format: Parameters<typeof segmentKey>[3]) => sections.map(range => segmentKey(stills, timeline, range, format));
       /** What a graph reads and how it composites it, without the folders this machine keeps things in. */
       const built = async (range: { start: number; end: number }, pictureOnly: boolean) => {
-        const graph = await buildFilterGraph(stills, { ...timeline, tracks: timeline.tracks.slice(0, 2) }, range, { mediaRoot: dir, pictureOnly });
+        const graph = await buildFilterGraph(stills, { ...timeline, tracks: timeline.tracks.slice(0, 2) }, range, { mediaRoot, pictureOnly });
         try {
           const reads = graph.args.slice(0, graph.args.indexOf("-map"))
             .filter((arg, i, all) => /^-(ss|t|loop|framerate|i)$/.test(arg) || /^-(ss|t|loop|framerate|i)$/.test(all[i - 1] ?? "")).map(arg => path.basename(arg)).join(" ");
@@ -2232,15 +2243,17 @@ describe("render", () => {
       "f0b3868246fa6e4a88657dfc99ece3f5a447a385e29088053e685898e7e7ea87", "4486a5a644bf6c20968e62cbd3bb40f3b82a1876e298349c0a4508d170e2b4bc",
     ])).toEqual([true, true, true, true]);
     // A clip that starts a fraction of a frame before the first section ends has no frame there. A silent take or a still has no sound
-    // either, and nor has 10 µs of a take, which is written as less than a sample: the section is as it was without them.
+    // either. At 48 kHz, 10 µs rounds to zero samples, but 10.45 µs reaches the last sample of this section.
     const firstKey = (frame: number, second: string, both: boolean) => {
       const timeline = takes(frame, "camera", second);
       if (!both) timeline.tracks[0]!.clips.pop();
       return segmentKey(project, timeline, sections[0]!, preview);
     };
-    for (const [frame, second] of [[104.65, "silent"], [104.65, "still"], [105 - 0.00001045 * 30, "camera"]] as const) {
+    for (const [frame, second] of [[104.65, "silent"], [104.65, "still"], [105 - 0.000010 * 30, "camera"]] as const) {
       expect([second, firstKey(frame, second, true)]).toEqual([second, firstKey(frame, second, false)]);
     }
+    const oneSample = 105 - 0.00001045 * 30;
+    expect(firstKey(oneSample, "camera", true)).not.toBe(firstKey(oneSample, "camera", false));
   });
 
   it("retires only the sections cached of footage that is off the project's frames, by its rate or its speed", () => {
@@ -2410,7 +2423,7 @@ describe("render", () => {
     expect(keys(after)).toEqual(keys(before).slice(1));
   });
 
-  it("re-renders only the playback sections around a whole-frame cut, wherever the edit's earlier joins fall", () => {
+  it("re-renders only the playback pictures around a whole-frame cut, wherever the edit's earlier joins fall", () => {
     const { project } = fixture();
     const fps = 30000 / 1001;
     project.settings.fps = fps;
@@ -2419,11 +2432,31 @@ describe("render", () => {
     // Earlier cuts left joins between frames, as most of a real pass's do.
     const keep = [{ start: 0, end: 61.237 }, { start: 63.5, end: 250.111 }, { start: 251, end: 600 }];
     const before = timelineFromKeepRanges(project.id, "m1", keep);
-    const keyed = (tl: Timeline) => planPlaybackSegments(project, tl).map(range => ({ range, key: segmentKey(project, tl, range, "preview") }));
+    // Playback caches pictures independently. A 12-frame ripple here shifts sound by
+    // 19,219.2 samples, so some later windows need a different first or last sample.
+    const keyed = (tl: Timeline) => planPlaybackSegments(project, tl).map(range => ({
+      range, key: segmentKey(project, tl, range, { quality: "preview", pictureOnly: true }),
+    }));
     const cached = new Set(keyed(before).map(s => s.key));
     const rerendered = (start: number, end: number) => keyed(applyOps(before, [{ op: "rippleDelete", start: start / fps, end: end / fps }]))
       .filter(s => !cached.has(s.key)).reduce((n, s) => n + s.range.end - s.range.start, 0);
     for (const [start, end] of [[300, 345], [3000, 3012], [9000, 9090]]) expect(rerendered(start, end)).toBeLessThan(10);
+  });
+
+  it("reuses shifted sound only when the same source samples fall in the window", () => {
+    const { project, timeline } = fixture();
+    project.media[0]!.hash = "stable-recording";
+    const rate = project.settings.sampleRate;
+    timeline.tracks = [timeline.tracks[0]!];
+    const key = (shift: number, pictureOnly = false) => {
+      const offset = shift / rate;
+      timeline.tracks[0]!.clips = [makeMediaClip("m1", 0, 4, offset + 0.49 / rate)];
+      const start = 1 + offset + 0.51 / rate;
+      return segmentKey(project, timeline, { start, end: start + 1 }, { quality: "preview", pictureOnly });
+    };
+    expect(key(0)).toBe(key(48000));
+    expect(key(0)).not.toBe(key(0.2));
+    expect(key(0, true)).toBe(key(0.2, true));
   });
 
   it("reuses unaffected segments after a trim and a ripple, including the decoded picture and sound", async () => {

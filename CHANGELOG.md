@@ -33,6 +33,11 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Sound effects carry across preview and export sections without starting over at each join.
 - Changing the sound reuses the preview pictures, and trimming earlier footage can speed up your next export.
 - Short previews skip unrelated files on linked drives.
+- Playback keeps speech lined up where preview sections meet, including recordings with rounded audio timestamps.
+- A shot can cross a preview boundary without jumping a frame when the recording and the edit use different frame rates.
+- Exports can skip a hidden camera angle when Scarlet verifies that another shot covers every frame.
+- Split screens with straight edges can render faster in previews and exports.
+- HDR previews and exports preserve finer shades through masks and rounded corners.
 - Notes on raw files now save words beginning with / or @ exactly as you typed them.
 - In Edits and conversations, opening “Needs your answer” shows the question and its choices.
 - In Edits and conversations, you can resume a paused project even with no conversation open.

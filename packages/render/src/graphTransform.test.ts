@@ -215,6 +215,25 @@ describe("smooth animated transforms", () => {
     expect(animStages.animate[0]).toContain("hypot(");
   });
 
+  it("keeps the original mask for soft, unaligned, off-canvas or moving rectangles", () => {
+    const mask = { shape: "rect" as const, width: 0.5, height: 1, feather: 0, invert: false };
+    const original = (tf: ReturnType<typeof resolveTransform>) => {
+      const { prepare, animate } = smoothTransformStages(tf, 1920, 1080, { fps: 30, startTime: 0 });
+      expect([...prepare, ...animate].at(-1)).toBe(maskFilter(tf.mask!));
+    };
+    for (const change of [
+      { feather: 0.01 }, { cornerRadius: 0.1 }, { invert: true }, { x: 0.8 }, { width: 0 },
+      { x: 0.501 }, { width: 0.515625 }, // fractional edge, then odd chroma boundary
+      { width: 1 / 3 }, // looks aligned until written to FFmpeg at six decimals
+    ]) original(resolveTransform({ id: "rect", mask: { ...mask, ...change } }));
+    for (const end of [{ transform: { scale: 1.1 } }, { transform: {}, mask: { x: 0.75 } }]) {
+      original(resolveTransform({ id: "rect", mask, keyframes: [
+        { time: 0, transform: { scale: 1 }, mask: { x: 0.5 }, ease: "linear" },
+        { time: 1, ...end, ease: "linear" },
+      ] }));
+    }
+  });
+
   it("compiles expo, cubic, and custom cubic-bezier easing expressions without registers", () => {
     expect(easeExpr("expoOut", "p")).toContain("pow(2,10*(1-p))");
     expect(easeExpr("cubicInOut", "p")).toContain("pow(p,3)");

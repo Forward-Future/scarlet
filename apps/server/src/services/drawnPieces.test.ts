@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DrawnPieces } from "./drawnPieces.js";
 
@@ -57,8 +57,7 @@ it("forgets a piece that failed, and removes the folder of a version let go", as
   const file = await pieces.get("v1", 0, async out => writeFileSync(out, "again"));
   expect(readFileSync(file, "utf8")).toBe("again");
   await pieces.get("v2", 0, async out => writeFileSync(out, "v2"));
-  await new Promise(r => setTimeout(r, 20));
-  expect(existsSync(file)).toBe(false);
+  await vi.waitFor(() => expect(existsSync(dirname(file))).toBe(false));
 });
 
 // Four watches of four versions at once let the oldest version's folder go between its piece being drawn and FFmpeg

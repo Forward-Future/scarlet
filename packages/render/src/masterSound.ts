@@ -7,6 +7,7 @@ import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange,
 import { audioEffectDelay, audioEffectReach, effectKind, hasRevisedSound } from "./effects.js";
 import { fnum } from "./exec.js";
 import { clipPlacement, type Placement } from "./graphTransform.js";
+import type { PreviousMix } from "./segmentKey.js";
 import { isImagePath } from "./probe.js";
 
 /** History for adaptive filters without a finite settling time, and the shortest warmup, in seconds. */
@@ -92,12 +93,35 @@ export function delayedMixClock(timeline: Timeline, range: TimeRange, media: Rea
   return delayed ? "sample-clock-1" : undefined;
 }
 
+/** Round both ends on the program clock before subtracting. Rounding an offset instead
+ * can repeat or lose a sample where two independently rendered windows meet. */
+export function samplePlacement(clip: Clip, range: TimeRange, rate: number): Placement | undefined {
+  const origin = Math.round(clip.timelineIn * rate), limit = Math.round(clipEnd(clip) * rate);
+  const first = Math.round(range.start * rate);
+  const start = Math.max(origin, first), end = Math.min(limit, Math.round(range.end * rate));
+  if (end <= start) return undefined;
+  return { local0: (start - origin) / rate, pos: (start - first) / rate,
+    vis: (end - start) / rate, clipDur: (limit - origin) / rate };
+}
+
+/**
+ * Keep a normal-speed take on the same source samples when a section seeks independently.
+ * Rounding (sourceIn + local0) to FFmpeg's microseconds first can skip a sample near a half-sample
+ * boundary. Anchor the in-point once and advance by whole samples. Only override a seek that
+ * would land on a different sample, so ordinary picture and sound reads can still share an input.
+ */
+export function sourceSampleOverride(clip: MediaClip, p: Placement, rate: number): number | undefined {
+  if (clip.speed !== 1 || clip.reverse || clip.speedKeyframes?.length) return;
+  const sample = Math.round(clip.sourceIn * rate) + Math.round(p.local0 * rate);
+  return Math.round(Number(fnum(clip.sourceIn + p.local0)) * rate) === sample ? undefined : sample;
+}
+
 /** Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same. */
-export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix = false): unknown[] {
+export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix?: PreviousMix): unknown[] {
   const { sampleRate } = project.settings;
   return timeline.tracks.flatMap(track => track.clips.flatMap(clip => {
     if (clip.kind !== "media" || clip.freezeFrame) return [];
-    const p = clipPlacement(clip, range, 0.5 / sampleRate);
+    const p = previousMix ? clipPlacement(clip, range, 0.5 / sampleRate) : samplePlacement(clip, range, sampleRate);
     if (!p) return [];
     const asset = media.get(clip.mediaId);
     const win = mediaSourceWindow(clip, p.local0, p.vis);
@@ -109,10 +133,11 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
       videoStart: asset?.previewClock?.videoStart, volume: clip.volume, speed: clip.speed,
       ...(clip.reverse ? { reverse: true } : {}),
       ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes,
-        localStart: !previousMix && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
+        localStart: previousMix !== 4 && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
         sourceDuration: fnum(win.duration) } : {}),
+      sourceSample: previousMix ? undefined : sourceSampleOverride(clip, p, sampleRate),
       seek: fnum(win.start), visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate),
-      context: previousMix ? undefined : clipSoundContext(p, mergedEffects, sampleRate),
+      context: previousMix === 4 ? undefined : clipSoundContext(p, mergedEffects, sampleRate),
       effects: mergedEffects.filter(effect => effectKind(effect.type) !== "video"),
       fades: clip.audioFadeIn || clip.audioFadeOut ? [clip.audioFadeIn, clip.audioFadeOut, p.local0, p.clipDur] : undefined,
       // The level a keyframe gives is timed from the clip's start, so the section's place in the clip goes with it.
@@ -188,7 +213,7 @@ function scopedLoudnessKeyInputs(
   range: TimeRange,
   masterEffects: readonly Effect[],
   media: Map<string, MediaAsset>,
-  previousMix: boolean,
+  previousMix: PreviousMix | undefined,
 ): unknown[] | undefined {
   const eps = 0.5 / project.settings.sampleRate;
   const whole = masterEffects.some(isLoudnessEffect);
@@ -218,22 +243,22 @@ function scopedLoudnessKeyInputs(
  * track, or clip its gain is measured from. Undefined when the section's own mix is the video's sound there.
  */
 export function sectionSoundKey(project: Project, timeline: Timeline, range: TimeRange,
-  media = new Map(project.media.map(asset => [asset.id, asset])), previousMix = false): string | undefined {
+  media = new Map(project.media.map(asset => [asset.id, asset])), previousMix?: PreviousMix): string | undefined {
   const effects = masterSoundEffects(timeline);
   const { sampleRate } = project.settings;
   const start = Math.round(range.start * sampleRate), end = Math.round(range.end * sampleRate);
-  const { from, to } = sectionMixSpan(start, end, effects, sampleRate, previousMix ? 10 : Infinity);
+  const { from, to } = sectionMixSpan(start, end, effects, sampleRate, previousMix === 4 ? 10 : Infinity);
   const whole = effects.some(isLoudnessEffect) ? wholeVideo(project, timeline) : undefined;
   const masterMixes = from < start || to > end || !!whole;
   const audible = audibleTimeline(timeline, media);
   const scoped = scopedLoudnessKeyInputs(project, audible, { start: from / sampleRate, end: to / sampleRate }, effects, media, previousMix);
   if (!masterMixes && !scoped) return undefined;
-  const clock = !previousMix && masterMixes && delayedMixClock(audible, { start: from / sampleRate, end: to / sampleRate }, media);
+  const clock = (!previousMix || previousMix === 5) && masterMixes && delayedMixClock(audible, { start: from / sampleRate, end: to / sampleRate }, media);
   const around = (a: number, b: number) => a < b ? soundInputs(project, audible, { start: a / sampleRate, end: b / sampleRate }, media, previousMix) : [];
   return sha256(stableStringify([`section-sound-${SECTION_SOUND_REVISION}`, start - from, to - end, around(from, start), around(end, to),
     whole ? soundInputs(project, audible, whole, media, previousMix) : null,
     // The loudness measurement includes silence at the end, even if the last clip has no sound.
-    ...(whole && !previousMix ? [{ samples: Math.round(whole.end * sampleRate) }] : []),
+    ...(whole && previousMix !== 4 ? [{ samples: Math.round(whole.end * sampleRate) }] : []),
     ...(clock ? [clock] : []),
     ...(scoped ? [{ scopedLoudness: scoped }] : [])]));
 }

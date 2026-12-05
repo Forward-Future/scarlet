@@ -15,7 +15,7 @@ import { editorFirst } from "./editorFirst.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { quietProgress } from "./progressSave.js";
 import {
-  assemblyRevision,
+  ASSEMBLY_REVISION,
   computeRenderContentKey,
   withoutOldMix,
   isVideoExport,
@@ -127,18 +127,29 @@ export class RenderQueue {
     });
   }
 
-  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project), assembly = assemblyRevision(render)): void {
+  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project)): void {
     const previousKey = render.previewContentKey;
+    const mix5 = render.key.endsWith("-mix5");
+    if (mix5 && !/-mix5(?:-clock\d+)?$/.test(previousKey ?? ""))
+      throw conflict("render_source_changed", "This render’s original sources couldn’t be verified. Request a new render.");
     if (!previousKey) return;
-    if (sameQueuedSource(previousKey, currentKey, assembly) ||
-        sameQueuedSource(previousKey, this.contentKeyOf(render, project, true), assembly)) return;
-    if (assembly && !render.key.endsWith(assembly)) {
-      // The previous engine included more files for track loudness, and fewer timing details for
-      // speed ramps and filters. Recreate its digest solely to verify that the queued sources still match.
+    if (!mix5) {
+      // Older range jobs predate source stamps. Build their bytes against the current inputs.
+      if (currentKey && render.quality === "preview" && (render.kind === "playback" || render.kind === "segment") &&
+          !previousKey.startsWith("range-v2-")) return;
+      if (sameQueuedSource(previousKey, currentKey) ||
+          sameQueuedSource(previousKey, this.contentKeyOf(render, project, true))) return;
+    }
+    if (!render.key.endsWith(ASSEMBLY_REVISION)) {
+      // Both mix5 engines used the same suffix. Check their actual fingerprints, including the
+      // change to delayed sound. Only older mixes included unrelated tracks in a section's stamps.
       const input = { ...render, quality: render.quality ?? "preview" } as const;
       const mode = previousKey.startsWith("local-v1-") ? "local" : undefined;
-      const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, false, this.sources, true);
-      if (sameQueuedSource(previousKey, previous, assembly)) return;
+      const formats = mix5 ? [[5, false], ["5-before-clock", false]] as const : [[4, false], [4, true]] as const;
+      for (const [mix, legacyTransitions] of formats) {
+        const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, legacyTransitions, this.sources, mix);
+        if (sameQueuedSource(previousKey, previous)) return;
+      }
     }
     throw conflict("render_source_changed", "A source changed after this render was queued. Request a new render.");
   }
@@ -340,7 +351,7 @@ export class RenderQueue {
   }
 
   isCurrent(render: Render, project: Project): boolean {
-    return render.previewContentKey === this.contentKeyOf(render, project);
+    return render.key.endsWith(ASSEMBLY_REVISION) && render.previewContentKey === this.contentKeyOf(render, project);
   }
 
   private available(render: Render): boolean {
@@ -672,8 +683,7 @@ export class RenderQueue {
     let encoding: RenderEncoding | void = undefined;
     try {
       // The keys below name this render by its source files: linked ones are looked up first without holding the engine.
-      const assembly = assemblyRevision(render);
-      const upgrading = !!assembly && !render.key.endsWith(assembly);
+      const upgrading = !render.key.endsWith(ASSEMBLY_REVISION);
       const linked = this.linkedSourceFiles(render.projectId, render.version, upgrading ? undefined : sourceWindow(render));
       const sources = linked && await statSourceFiles(linked);
       if (signal.aborted) return;
@@ -684,22 +694,13 @@ export class RenderQueue {
         const current = upgrading ? this.ctx.repos.projects.get(render.projectId) : this.projectFor(render);
         if (!current) throw new Error("project not found");
         project = { ...current, settings: render.projectSettings ?? current.settings };
-        // Queued jobs from older engines had no source stamps for range renders. Build
-        // those bytes against the current inputs before publishing anything reusable.
-        const oldRange = render.quality === "preview" && (render.kind === "playback" || render.kind === "segment") &&
-          !render.previewContentKey?.startsWith("range-v2-");
-        const oldFull = render.kind === "full" && !render.previewContentKey;
         const previousKey = render.previewContentKey;
-        if (oldRange || oldFull || previousKey) {
-          const currentKey = this.contentKeyOf(render, project);
-          if (previousKey && !(oldRange && currentKey)) {
-            this.assertQueuedSourceUnchanged(render, project, currentKey, assembly);
-          }
-          if (upgrading || currentKey !== previousKey) {
-            const rekeyed = this.update(id, r => ({ key: upgrading ? withoutOldMix(r.key) + assembly : r.key, previewContentKey: currentKey }));
-            if (!rekeyed) return;
-            render = rekeyed;
-          }
+        const currentKey = this.contentKeyOf(render, project);
+        this.assertQueuedSourceUnchanged(render, project, currentKey);
+        if (upgrading || currentKey !== previousKey) {
+          const rekeyed = this.update(id, r => ({ key: upgrading ? withoutOldMix(r.key) + ASSEMBLY_REVISION : r.key, previewContentKey: currentKey }));
+          if (!rekeyed) return;
+          render = rekeyed;
         }
         queuedKey = render.previewContentKey;
         if (render.previewContentKey) {

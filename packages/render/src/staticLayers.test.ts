@@ -6,6 +6,7 @@ import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet
 import * as captions from "./chromeCaptions.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph, type FilterGraph } from "./graph.js";
+import { maskFilter, resolveTransform, smoothTransformStages, transformChain } from "./graphTransform.js";
 
 let dir: string;
 const fps = 30000 / 1001;
@@ -43,6 +44,60 @@ function fixture() {
   };
   return { project, timeline, clip, render };
 }
+
+it("keeps every colour and changing alpha sample and timestamp under a fixed hard rectangle", async () => {
+  const input = "testsrc2=s=160x96:r=30000/1001:d=1,format=yuva420p,geq=lum='p(X,Y)':a='mod(X+Y+40*N,256)':i=nearest";
+  for (const layer of [
+    { x: 0.5, height: 0.5 }, // transparent padding on all sides
+    { x: 0.75, height: 1, transform: { x: 0.25, y: 0, scale: 1.003, rotation: 0,
+      cropLeft: 0.275, cropRight: 0.285, cropTop: 0, cropBottom: 0.12 } },
+  ]) {
+    const tf = resolveTransform({ id: "split", transform: layer.transform,
+      mask: { shape: "rect", x: layer.x, width: 0.5, height: layer.height, feather: 0, invert: false } });
+    const { prepare, animate } = smoothTransformStages(tf, 160, 96, { fps, startTime: 0 });
+    const chain = ["setpts=PTS+floor(PTS/3)+37", ...prepare, ...animate];
+    const fast = chain.pop()!;
+    expect(fast).toContain("alphamerge");
+    const render = (mask: string) => frames(["-f", "lavfi", "-i", input,
+      "-filter_complex", `[0:v]${[...chain, mask].join(",")}[v]`, "-map", "[v]", "-fps_mode", "passthrough", "-pix_fmt", "yuva420p"]);
+    expect(await render(fast)).toEqual(await render(maskFilter(tf.mask!)));
+  }
+});
+
+it.each([
+  { name: "changing alpha", constantAlpha: false, shifted: false },
+  { name: "constant alpha", constantAlpha: true, shifted: false },
+  { name: "a transformed layer", constantAlpha: false, shifted: true },
+])("preserves 10-bit colour and alpha through a fixed mask on $name", async ({ constantAlpha, shifted }) => {
+  const input = "nullsrc=s=160x96:r=30000/1001:d=1,format=yuva420p10le," +
+    "geq=lum='64+mod(3*X+Y+N,876)':cb='240+X':cr='560+Y':" +
+    (constantAlpha ? "a=1023" : "a='mod(5*X+Y+31*N,1024)'");
+  const tf = resolveTransform({ id: "hdr",
+    transform: shifted ? { x: 0.25, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } : undefined,
+    mask: { shape: "rect", x: 0.5, width: 0.5, height: 0.5, feather: 0, invert: false } });
+  const { prepare, animate } = smoothTransformStages(tf, 160, 96, { fps, startTime: 0, tenBit: true, constantAlpha });
+  const chain = [...prepare, ...animate];
+  const chosen = chain.pop()!;
+  const render = (mask: string) => frames(["-f", "lavfi", "-i", input,
+    "-filter_complex", `[0:v]${[...chain, mask].join(",")}[v]`, "-map", "[v]", "-pix_fmt", "yuva420p10le"]);
+  // Directly zero the outside of this known rectangle, leaving every interior sample alone.
+  const expected = "geq=lum='p(X,Y)':a='if(between(X,40,119)*between(Y,24,71),alpha(X,Y),0)':i=nearest";
+  expect(await render(chosen)).toEqual(await render(expected));
+});
+
+it("keeps every 10-bit luma value when rounding opaque corners", async () => {
+  const input = "nullsrc=s=160x96:r=1:d=1,format=yuva420p10le,geq=lum='64+mod(X+160*Y,876)':cb=512:cr=512:a=1023";
+  const tf = resolveTransform({ id: "corners", transform: { x: 0, y: 0, scale: 1, rotation: 0,
+    cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, cornerRadius: 0.2 } });
+  const plain = transformChain(tf, 160, 96, { tenBit: true, opaque: true, name: () => "corner" });
+  const canvas = smoothTransformStages(tf, 160, 96, { fps, startTime: 0, tenBit: true, source: { hasAlpha: false } });
+  for (const filters of [plain, canvas.prepare]) {
+    const pixels = await ff("-f", "lavfi", "-i", input, "-filter_complex", `[0:v]${filters.join(",")}[v]`,
+      "-map", "[v]", "-pix_fmt", "yuva420p10le", "-f", "rawvideo", "-");
+    const luma = new Uint16Array(pixels.buffer, pixels.byteOffset, 160 * 96);
+    expect(luma.every((value, i) => value === 64 + i % 876)).toBe(true);
+  }
+});
 
 it("keeps moving pictures, padding, fades and translucent colour identical when drawing fixed masks once", async () => {
   const { project, timeline, clip, render } = fixture();

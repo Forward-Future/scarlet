@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
 import { runCapture, resolveFfmpeg, resolveFfprobe } from "./exec.js";
-import { loudnessReady, renderProgramAudio, resolveLoudness } from "./programAudio.js";
+import { loudnessReady, renderProgramAudio, renderSectionSound, resolveLoudness } from "./programAudio.js";
 import { sectionSoundKey } from "./masterSound.js";
 import { renderRange } from "./render.js";
 import { renderFullCached, renderPlaybackSegment } from "./segments.js";
@@ -49,6 +49,20 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(decoded.length).toBeLessThan(count + 1024);
     return decoded.subarray(0, count);
   }
+  it("plays the same samples on both sides of a fractional cut as one continuous read", async () => {
+    const timeline = withMaster([]);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 5, 0.49 / SR)];
+    const cache = path.join(dir, "fractional-samples");
+    await fs.mkdir(cache, { recursive: true });
+    const read = async (start: number, end: number) =>
+      samples(await renderSectionSound(project, timeline, { start, end }, cache, { mediaRoot: dir }));
+    const boundary = 1 + 0.51 / SR;
+    const all = await read(0, 2), left = await read(0, boundary), right = await read(boundary, 2);
+    expect(left.length).toBe(SR + 1);
+    expect(right.length).toBe(SR - 1);
+    expect(Buffer.concat([Buffer.from(left.buffer), Buffer.from(right.buffer)]).equals(Buffer.from(all.buffer))).toBe(true);
+  });
+
   const level = (s: Float32Array, from: number, to: number) => {
     let sum = 0;
     for (let i = from; i < to; i++) sum += s[i]! ** 2;
