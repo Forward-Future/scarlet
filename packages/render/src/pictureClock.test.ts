@@ -158,3 +158,44 @@ it("retires only affected pictures and keeps the old fingerprint for interrupted
   clip.reverse = true;
   expect(key(false)).toBe(key(true));
 });
+
+it.each([[4, 1], [5, 1.23], [6, 0.97], [10, 1.01]])(
+  "keeps every frame of a %i fps graphic at %f speed, including a section inside its last picture", async (rate, speed) => {
+    const { project, timeline, asset, clip, render } = fixture(rate);
+    Object.assign(asset, { kind: "graphic", hasAlpha: true, path: `card-${rate}.mov`, duration: 3 });
+    Object.assign(clip, { timelineIn: 0.137, sourceIn: 0, sourceOut: 3, speed });
+    // Different brightness on each source frame catches an animation restarting a tick late or early.
+    await ff("-f", "lavfi", "-i", `color=white:s=${width}x${height}:r=${rate}:d=3,format=yuva444p,geq=lum=60+5*N:cb=128:cr=128:a=255`,
+      "-c:v", "prores_ks", "-profile:v", "4444", path.join(dir, asset.path));
+    const stop = Math.ceil((clip.timelineIn + 3 / speed - .001) * fps);
+    const frame = width * height * 1.5;
+    const whole = await render(0, stop + 2);
+    const tail = await render(stop - 1, stop + 2);
+    const middle = await render(19, stop);
+    expect([...Array(stop - 5)].every((_, j) => whole[(j + 5) * frame]! > 45)).toBe(true);
+    expect(whole[stop * frame]).toBe(whole[0]);
+    expect(tail[0]).toBeGreaterThan(45);
+    expect(tail.equals(whole.subarray((stop - 1) * frame))).toBe(true);
+    expect(middle.equals(whole.subarray(19 * frame, stop * frame))).toBe(true);
+    const key = (old: boolean) => segmentKey(project, timeline, { start: 19 / fps, end: stop / fps },
+      { quality: "delivery", pictureOnly: true, previousMix: old ? 5 : undefined });
+    expect(key(false)).not.toBe(key(true));
+  });
+
+it("preserves a graphic's transparent tail and never shows the next frame beyond a trim", async () => {
+  const { asset, clip, render } = fixture(5);
+  Object.assign(asset, { kind: "graphic", hasAlpha: true, path: "tail.mov", duration: 2 });
+  Object.assign(clip, { timelineIn: 0, sourceIn: .15, sourceOut: 2, speed: .8 });
+  await ff("-f", "lavfi", "-i", `color=white:s=${width}x${height}:r=5:d=2,format=yuva444p,geq=lum=200:cb=128:cr=128:a=255*lt(N\\,8)`,
+    "-c:v", "prores_ks", "-profile:v", "4444", path.join(dir, asset.path));
+  const frame = width * height * 1.5;
+  const whole = await render(0, 75);
+  expect(whole[51 * frame]).toBeGreaterThan(150);
+  expect(whole[60 * frame]).toBe(whole[74 * frame]);
+  expect((await render(60, 75)).equals(whole.subarray(60 * frame))).toBe(true);
+  clip.sourceOut = 1.59;
+  const last = Math.ceil(((clip.sourceOut - clip.sourceIn) / clip.speed - .001) * fps) - 1;
+  const tail = await render(last, last + 2);
+  expect(tail[0]).toBeGreaterThan(150);
+  expect(tail[frame]).toBe(whole[74 * frame]);
+});
