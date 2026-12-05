@@ -67,7 +67,7 @@ import { CutPreview } from "../WatchPage";
 import type { MarkedFrame } from "../../stores/pictureMarks";
 import { reopenMarkedFrame } from "../../components/player/PictureMarks";
 import { EditHoverContext, type TimelineDot, type TimelineGap } from "../../components/review/TimelineScrubber";
-import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking, noEdits, noop, shortTitle, stepsOver, tagOf,
+import { afterPlayerMount, aimedAtChange, approves, belongsTo, changeForEdit, firstKey, isWorking, letGo, noEdits, noop, shortTitle, stepsOver, tagOf,
   type ChatActions, type HoveredReviewRow, type Listening, type LocatedReview, type OpenList, type OpenPass, type Panel, type PassList, type ReportReviewMarkers } from "./types";
 import { WorkspaceComposer } from "./WorkspaceComposer";
 import { SimpleHeader } from "./SimpleHeader";
@@ -713,6 +713,7 @@ export function Workspace() {
   function closeConversation() {
     if (!conversation || useUiStore.getState().speaking) return;
     setRewording(undefined);
+    useUiStore.setState({ composerFocus: 0 });
     openDraft(current.id, replyTo);
     conversations.select(undefined);
   }
@@ -4093,7 +4094,7 @@ export function Workspace() {
                   ? "Footage around this cut changed later — playing your current video"
                   : "Footage around this cut changed later — playing this cut’s saved video"}</span>
                 <span aria-hidden="true">·</span>
-                <button type="button" title="Play Before (\)" onClick={() => chooseCutSide("before")}>Show Before</button>
+                <button type="button" title="Play Before (\)" onClick={letGo(() => chooseCutSide("before"))}>Show Before</button>
               </div> : undefined,
             marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={unified ? id => {
               const thread = threadsByRun?.get(id);

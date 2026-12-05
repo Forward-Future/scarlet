@@ -81,3 +81,27 @@ it("the stylesheet takes the ring off a quiet focus, whatever a control's own ri
   const css = readFileSync(`${import.meta.dirname}/../index.css`, "utf8");
   expect(css).toMatch(/\[data-quiet-focus\]:focus-visible \{\s*outline-color: transparent !important;/);
 });
+
+it("keeps a quiet focus quiet when Space is taken by playback or Esc stays on the same control", async () => {
+  const takeSpace = (e: KeyboardEvent) => { if (e.key === " ") e.preventDefault(); };
+  window.addEventListener("keydown", takeSpace);
+  try {
+    await act(async () => root.render(<Opener />));
+    await act(async () => {
+      opener().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      opener().click();
+    });
+    const video = document.activeElement as HTMLElement;
+    expect(video.dataset.quietFocus).toBe("");
+
+    await key(video, " ");
+    expect(video.dataset.quietFocus).toBe("");
+    expect(keyboardFocused(video)).toBe(false);
+
+    await key(video, "Escape");
+    expect(video.dataset.quietFocus).toBe("");
+    expect(keyboardFocused(video)).toBe(false);
+  } finally {
+    window.removeEventListener("keydown", takeSpace);
+  }
+});

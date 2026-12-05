@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { cachedShare } from "@scarlet/shared";
 import { plural } from "../../lib/format";
+import { blurOnPointerClick } from "../../lib/hotkeys";
 import { isRunningTranscriptionTask, mediaProblems, mediaWarningLabel, transcriptionProgressLabel } from "../../lib/transcriptionProgress";
 import { useProjectStore } from "../../stores/project";
 import { MenuItem } from "../shell/WorkspaceNavigation";
@@ -130,7 +131,7 @@ export function MediaButton({ importing, importFailed, onOpen }: {
 }) {
   const { warning, description, title, active, progress } = useMediaSummary(importing, importFailed);
   return <button type="button" data-media-toggle="" className={`btn-icon simple-media${warning ? " needs-you" : ""}`}
-    aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={onOpen}>
+    aria-label="Media" aria-haspopup="dialog" aria-description={description} title={title} onClick={e => { blurOnPointerClick(e); onOpen(); }}>
     <Icon name="film" size={14} />
     {active && <ProgressLine progress={progress} />}
   </button>;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Note } from "@scarlet/timeline";
 import { clock, plural } from "../../lib/format";
+import { blurOnPointerClick } from "../../lib/hotkeys";
 import { Icon } from "../../components/ui/primitives";
 import { usePlayerStore } from "../../stores/player";
 
@@ -39,7 +40,7 @@ export function NotesModeHeader({ name, notes, onBack }: { name: string; notes: 
       <span className="notes-mode-file-name">{name}</span>
       {notes ? <span className="notes-mode-count"> · {countNotes(notes)}</span> : null}
     </span>
-    <button type="button" className="notes-mode-back" title="Back to your edit (Esc)" onClick={onBack}>
+    <button type="button" className="notes-mode-back" title="Back to your edit (Esc)" onClick={e => { blurOnPointerClick(e); onBack(); }}>
       <span className="rotate-180 inline-flex"><Icon name="chevron" size={12} /></span>Back to your edit<kbd>Esc</kbd>
     </button>
   </header>;
@@ -86,10 +87,10 @@ export function NotesList({ name, notes, onSeek, onRemove }: {
     <div ref={scroll} className="notes-list-scroll">
       {shown.length ? <ol className="notes-list-rows">
         {shown.map(note => <li key={note.id} className={note.id === hereId ? "is-here" : undefined}>
-          <button type="button" className="notes-list-remove" aria-label={`Remove the note at ${clock(note.time)}`} title="Remove" onClick={() => onRemove(note)}>
+          <button type="button" className="notes-list-remove" aria-label={`Remove the note at ${clock(note.time)}`} title="Remove" onClick={e => { blurOnPointerClick(e); onRemove(note); }}>
             <Icon name="x" size={11} />
           </button>
-          <button type="button" className="notes-list-row" title={`Go to ${clock(note.time)}`} onClick={() => onSeek(note.time)}>
+          <button type="button" className="notes-list-row" title={`Go to ${clock(note.time)}`} onClick={e => { blurOnPointerClick(e); onSeek(note.time); }}>
             <span className="notes-list-time">{clock(note.time)}{note.end !== undefined && note.end > note.time ? `–${clock(note.end)}` : ""}</span>
             <span className="notes-list-text">{note.text}</span>
           </button>

@@ -327,8 +327,9 @@ export function ProjectLayout() {
   };
   const setup = useUiStore((s) => s.agentSetupOpen);
   const closeSetup = () => {
-    useUiStore.getState().setAgentSetupOpen(false);
-    useUiStore.getState().focusComposer();
+    const ui = useUiStore.getState();
+    ui.setAgentSetupOpen(false);
+    if (ui.agentDraft.trim()) ui.focusComposer();
   };
   const showingSending = opened && sends.length > 0 && fresh;
   useEffect(() => { if (setup || creatingSkill || showingSending) player.pause(); }, [setup, creatingSkill, showingSending]);
@@ -375,7 +376,7 @@ export function ProjectLayout() {
     usePlayerStore.setState({ time: 0, duration: 0, playing: false, rate: 1 });
     useUiStore.getState().openDraft(null);
     // Project settings left open by a shortcut to another page would be open again on the way back, or on the next project.
-    useUiStore.setState({ notePopover: null, agentSetupOpen: false, projectSettingsOpen: false });
+    useUiStore.setState({ notePopover: null, agentSetupOpen: false, projectSettingsOpen: false, composerFocus: 0 });
   }, [id]);
 
   // Hold V (customizable): push-to-talk. Whoever owns the voice (composer or the item in focus) listens.

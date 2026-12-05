@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { clock, playbackClock } from "../../lib/format";
+import { blurOnPointerClick } from "../../lib/hotkeys";
 import { displayClockParts, formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { usePlayerStore } from "../../stores/player";
 import { DimMs, Icon, Spinner } from "../ui/primitives";
@@ -34,7 +35,7 @@ export function MonitorPlayback({ playing, playable, loading = false, playLabel 
   playing: boolean; playable: boolean; loading?: boolean; playLabel?: string; onToggle(): void; children?: ReactNode;
 }) {
   return <div className="monitor-playback" data-loading={loading || undefined}>
-    <button type="button" className="btn-icon" aria-label={playing ? "Pause" : playLabel} title={playing ? "Pause" : playLabel} disabled={!playable} onClick={onToggle}>
+    <button type="button" className="btn-icon" aria-label={playing ? "Pause" : playLabel} title={playing ? "Pause" : playLabel} disabled={!playable} onClick={e => { blurOnPointerClick(e); onToggle(); }}>
       {loading ? <Spinner /> : <Icon name={playing ? "pause" : "play"} size={15} />}
     </button>
     {loading && <span role="status" className="sr-only">Loading this moment…</span>}
