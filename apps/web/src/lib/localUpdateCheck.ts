@@ -4,6 +4,8 @@ import { desktop } from "./desktop";
 import { checkPublishedUpdate, usePublishedUpdate } from "./publishedUpdate";
 import { refreshUpdateStatus, updateSource } from "./updateStatus";
 
+export type UpdateStatusText = string | { readyVersion: string | null };
+
 /** A manual check always runs on this computer, even when another computer has an update ready. */
 export function useLocalUpdateCheck({ ready, restarting, error, release, updating }: ReturnType<typeof useAppUpdate>) {
   const published = usePublishedUpdate();
@@ -40,13 +42,13 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
     }
   }
 
-  function message() {
+  function status(): UpdateStatusText {
     if (error) return error;
     if (restarting) return "";
     if (updating) return release ? `Updating to version ${updating.revision}.` : "Preparing update…";
     if (checking) return "Checking for updates…";
     if (answer && !(ready && answer.found === ready)) return answer.text;
-    if (ready) return release ? `Version ${ready} is ready.` : "Update ready";
+    if (ready) return { readyVersion: release ? ready : null };
     return published ? `Scarlet ${published.version} is available.` : "";
   }
 
@@ -55,5 +57,5 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
   }
 
   const waiting = !!answer?.found && !ready && !!updateSource();
-  return { checking, check, waiting, message: message(), published, download };
+  return { checking, check, waiting, status: status(), published, download };
 }
