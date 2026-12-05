@@ -1,4 +1,8 @@
 /* Keep application chrome neutral so footage and status indicators read clearly. */
+/* Instant hover and keyboard hints in the editor and window headers. */
+.button-tip { position: fixed; z-index: 60; width: max-content; max-width: min(260px, calc(100vw - 16px)); padding: 5px 9px;
+  border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
+  font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg); white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; }
 .demo-tag {
   color: var(--color-muted);
   font: 10px var(--font-mono);
@@ -707,17 +711,7 @@
 .about-identity dt { color: var(--color-dim); }
 .about-identity dd { font-variant-numeric: tabular-nums; }
 .about-identity code { font-size: 12px; }
-.about-updates {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  max-width: 300px;
-}
-.about-updates:has(.computer-updates) { width: 380px; max-width: 100%; }
-.about-updates [role="status"] { flex-basis: 100%; color: var(--color-muted); text-align: end; overflow-wrap: anywhere; }
-.about-updates [role="status"]:empty { position: absolute; }
+.about-updates { width: 380px; max-width: 100%; }
 .about-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(235px, 31%);
@@ -841,8 +835,6 @@
 }
 @media (max-width: 480px) {
   .about-build { padding: 16px; }
-  .about-updates { justify-content: flex-start; }
-  .about-updates [role="status"] { text-align: start; }
 }
 /* Esc with unsaved settings lands on Save instead of leaving, so Save shows that the keyboard is on it. Focus set from a key handler isn't always :focus-visible.
    A skill's page does the same: Esc lands on its Save while something is unsaved, or on Send while a request is typed and not sent. Its page marks the
@@ -931,10 +923,6 @@
   border-bottom: 1px solid var(--color-line);
   background: var(--color-panel);
 }
-/* While the update shows at the window's top right, the toolbar starts under it, so Save and Delete stay clear of it. */
-:root:has(.update-corner) .skill-editor-toolbar { padding-top: 34px; }
-/* The window's own status ends the row. With nothing to say it takes no room, so Save stays at the row's edge. */
-.skill-editor-toolbar > :last-child:empty { display: none; }
 .skill-editor-body { display: flex; flex: 1; min-height: 0; min-width: 0; }
 /* Left of a skill's instructions: the conversation that changes it, with the message box at the bottom. Its requests
    are a project chat's (simple.css): the editor's words in a band, and what came of each as plain lines under it. */

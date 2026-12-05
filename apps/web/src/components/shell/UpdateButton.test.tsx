@@ -7,7 +7,7 @@ import { buildPercent, enableUpdateStatus } from "../../lib/updateStatus";
 import { UpdateButton } from "./UpdateButton";
 import CHANGELOG_SOURCE from "../../../../../CHANGELOG.md?raw";
 
-it("shows a build under way with how far along it is, then becomes the button that restarts into it", async () => {
+it("tracks build progress on the shortcut and waits for an explicit update before restarting", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date(1_000_000_000));
@@ -21,74 +21,55 @@ it("shows a build under way with how far along it is, then becomes the button th
   const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
   enableUpdateStatus();
   try {
-    // With nothing building and nothing ready, the header has no update control at all.
     await act(async () => root.render(<UpdateButton />));
-    expect(container.childElementCount).toBe(0);
-    // The updater starts a build: the control appears, as a status and not yet a button.
+    const button = container.querySelector("button")!;
+    expect(button.title).toBe("Scarlet updates");
     status.mockResolvedValue({ ready: null, building });
     await poll();
-    expect(container.querySelector("button")).toBeNull();
-    expect(container.querySelector("[role=status]")!.textContent).toBe("Updating20%");
-    expect(container.querySelector("[role=status]")!.closest(".update-corner")).not.toBeNull();
-    // Hovering it names the build on its way and the one that's running.
-    const on = `You’re on ${__SCARLET_VERSION__}${__SCARLET_REVISION__ ? `, build ${__SCARLET_REVISION__.slice(0, 7)}` : ""}.`;
-    const hint = () => {
-      const described = container.querySelector("[aria-describedby]")!;
-      const tip = container.querySelector("[role=tooltip]")!;
-      expect(described.getAttribute("aria-describedby")).toBe(tip.id);
-      expect(described.hasAttribute("title")).toBe(false);
-      return [...tip.firstElementChild!.children].map(line => line.textContent);
-    };
-    expect(hint()).toEqual(["Updating to build bbbbbbb", on,
-      "Scarlet is building it in the background. Keep working: this becomes Restart to update when it’s ready."]);
-    // It moves on between the updater's reports, at the pace this part took last time.
+    expect(button.title).toBe("Updating Scarlet · 20%");
+    expect(button.querySelector(".update-button-ring")).not.toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(120_000).then(() => undefined));
-    expect(container.querySelector("[role=status]")!.getAttribute("aria-label")).toBe("Updating Scarlet, 50% built");
-    // A part that runs long waits at its end. The figure never reaches 100 by itself.
+    expect(button.title).toBe("Updating Scarlet · 50%");
     await act(async () => vi.advanceTimersByTimeAsync(600_000).then(() => undefined));
-    expect(container.querySelector(".update-button-figure")!.textContent).toBe("80%");
+    expect(button.title).toBe("Updating Scarlet · 80%");
     expect(buildPercent({ ...building, done: 0.9, step: 0.2 }, Date.now())).toBe(99);
-    // The first build is ready. A new head starts updating while this window stays open.
+
     status.mockResolvedValue({ ready: commit, building: null });
     await poll();
-    expect(hint()).toEqual(["Build bbbbbbb is ready", on, "Restarting installs it and brings you back here. An edit Scarlet is working on picks up where it left off."]);
+    expect(button.title).toBe("Scarlet update available");
     const newer = { ...building, revision: "c".repeat(40), done: 0, stepStarted: Date.now() / 1000 + 5 };
     status.mockResolvedValue({ ready: commit, building: newer });
     await poll();
-    expect(container.querySelector("button")).toBeNull();
-    expect(container.querySelector("[role=status]")!.textContent).toBe("Updating0%");
-    expect(hint()[0]).toBe("Updating to build ccccccc");
+    expect(button.title).toBe("Updating Scarlet · 0%");
     await act(async () => vi.advanceTimersByTimeAsync(60_000).then(() => undefined));
-    expect(container.querySelector("[role=status]")!.textContent).toBe("Updating15%");
+    expect(button.title).toBe("Updating Scarlet · 15%");
     expect(restart).not.toHaveBeenCalled();
     // If the newer build fails, the verified one is still available.
     status.mockResolvedValue({ ready: commit, building: null });
     await poll();
-    expect(hint()[0]).toBe("Build bbbbbbb is ready");
+    expect(button.title).toBe("Scarlet update available");
     // Once the retry verifies, restart targets it even if its last progress report is still on disk.
     status.mockResolvedValue({ ready: commit, building: newer });
     await poll();
     status.mockResolvedValue({ ready: newer.revision, building: newer });
     await poll();
-    const button = container.querySelector("button")!;
-    expect(button.textContent).toBe("Restart to update");
-    expect(button.closest(".update-corner")).not.toBeNull();
-    expect(container.querySelector("[role=status]")).toBeNull();
-    expect(hint()).toEqual(["Build ccccccc is ready", on, "Restarting installs it and brings you back here. An edit Scarlet is working on picks up where it left off."]);
-    window.addEventListener("beforeunload", dirty);
     await act(async () => button.click());
     expect(restart).not.toHaveBeenCalled();
-    expect(container.querySelector("[role=alert]")!.textContent).toBe("Save your changes before restarting.");
-    expect(container.querySelector("[role=tooltip]")).toBeNull();  // The reason it didn't restart takes the hint's place.
+    const install = container.querySelector<HTMLButtonElement>('dialog[open] button[aria-label="Update this computer"]')!;
+    window.addEventListener("beforeunload", dirty);
+    await act(async () => install.click());
+    expect(restart).not.toHaveBeenCalled();
+    expect(button.title).toBe("Save your changes before restarting.");
+    expect(container.querySelector("dialog")!.textContent).toContain(button.title);
     window.removeEventListener("beforeunload", dirty);
+    await act(async () => install.click());
+    expect(button.title).toBe("An edit is running.");
+    await act(async () => container.querySelector<HTMLButtonElement>('dialog [data-close]')!.click());
+    expect(button.title).toBe("Scarlet update available");
     await act(async () => button.click());
-    expect(container.querySelector("[role=alert]")!.textContent).toBe("An edit is running.");
-    await act(async () => { button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
-    expect(container.querySelector("[role=alert]")).toBeNull();
-    await act(async () => button.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('dialog button[aria-label="Update this computer"]')!.click());
     expect(restart).toHaveBeenLastCalledWith(newer.revision);
-    expect(button.disabled).toBe(true);
-    expect(button.textContent).toBe("Restarting…");
+    expect(button.title).toBe("Restarting Scarlet…");
     expect(restart).toHaveBeenCalledTimes(2);
   } finally {
     window.removeEventListener("beforeunload", dirty);
@@ -156,7 +137,7 @@ it("reopens the project that was on screen, forgets it at the library, and never
   }
 });
 
-it("lists what a waiting build adds to this one's changelog when the control is hovered", async () => {
+it("lists what a waiting build adds to this one's changelog when the Updates dialog opens", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useRealTimers();
   const commit = "d".repeat(40);
@@ -168,6 +149,7 @@ it("lists what a waiting build adds to this one's changelog when the control is 
   enableUpdateStatus();
   try {
     await act(async () => root.render(<UpdateButton />));
+    await act(async () => container.querySelector("button")!.click());
     await vi.waitFor(() => expect(container.querySelector(".update-hint-news")).not.toBeNull());
     expect(read).toHaveBeenCalledWith(commit);
     const items = [...container.querySelectorAll(".update-hint-news li")].map(li => li.textContent);

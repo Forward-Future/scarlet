@@ -16,28 +16,25 @@ it("shows a release downloading by how much of it is here, then restarts into it
   const container = document.createElement("div");
   const root = createRoot(container);
   const poll = () => act(async () => vi.advanceTimersByTimeAsync(5000).then(() => undefined));
-  const hint = () => [...container.querySelector("[role=tooltip]")!.firstElementChild!.children].map(line => line.textContent);
-  const on = `You’re on ${__SCARLET_VERSION__}${__SCARLET_REVISION__ ? `, build ${__SCARLET_REVISION__.slice(0, 7)}` : ""}.`;
   enableUpdateStatus("release");
   try {
     await act(async () => { root.render(<UpdateButton />); });
-    expect(container.childElementCount).toBe(0);
-    // The same control and labels as a build from main: only what it says on hover names a release and its download.
+    const button = container.querySelector("button")!;
+    expect(button.title).toBe("Scarlet updates");
     status.mockResolvedValue({ ready: null, building: download, source: "release" });
     await poll();
-    expect(container.querySelector("[role=status]")!.textContent).toBe("Updating42%");
-    expect(container.querySelector("[role=status]")!.getAttribute("aria-label")).toBe("Updating Scarlet, 42% downloaded");
-    expect(hint()).toEqual(["Updating to version 0.2.0", on,
-      "Scarlet is downloading it in the background. Keep working: this becomes Restart to update when it’s ready."]);
+    expect(button.title).toBe("Updating Scarlet · 42%");
+    expect(button.getAttribute("aria-description")).toBe(button.title);
     // The figure is the download's own: it doesn't move between reports.
     await act(async () => vi.advanceTimersByTimeAsync(4000).then(() => undefined));
-    expect(container.querySelector(".update-button-figure")!.textContent).toBe("42%");
+    expect(button.title).toBe("Updating Scarlet · 42%");
     status.mockResolvedValue({ ready: "0.2.0", building: null, source: "release" });
     await poll();
-    const button = container.querySelector("button")!;
-    expect(button.textContent).toBe("Restart to update");
-    expect(hint()).toEqual(["Version 0.2.0 is ready", on, "Restarting installs it and brings you back here. An edit Scarlet is working on picks up where it left off."]);
+    expect(button.title).toBe("Scarlet update available");
     await act(async () => button.click());
+    expect(restart).not.toHaveBeenCalled();
+    expect(container.querySelector("dialog")!.textContent).toContain("0.2.0");
+    await act(async () => container.querySelector<HTMLButtonElement>('dialog button[aria-label="Update this computer"]')!.click());
     expect(restart).toHaveBeenCalledWith("0.2.0");
   } finally {
     await act(async () => root.unmount());

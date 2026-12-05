@@ -36,10 +36,10 @@ const blocked = { ...mini, blocked: "Restart Scarlet on that computer to update 
 const offer = ({ id, ready, release }: ComputerUpdate) => ({ id, ready, release });
 let root: Root, container: HTMLDivElement;
 const status = vi.fn<() => Promise<UpdateStatus>>();
-const trigger = () => container.querySelector<HTMLButtonElement>(".update-corner button")!;
+const trigger = () => container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
 const press = (button: HTMLButtonElement) => act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0); });
 const named = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
-const group = () => container.querySelector<HTMLButtonElement>(".computer-updates header .btn-primary")!;
+const group = () => container.querySelector<HTMLButtonElement>(".computer-update-actions .btn-primary")!;
 const refresh = () => act(async () => {
   window.dispatchEvent(new Event("scarlet:device-change"));
   await vi.advanceTimersByTimeAsync(5000);
@@ -79,7 +79,7 @@ it("checks here and on linked computers, keeping Check all busy until each respo
   const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
   await open();
   const button = named("Check all computers for updates");
-  expect(button.closest("header")?.querySelector("h2")?.textContent).toBe("Scarlet updates");
+  expect(button.closest("dialog")?.querySelector("h2")?.textContent).toBe("Scarlet updates");
   expect(container.querySelector(".computer-update-row button")).toBeNull();
   expect(button.textContent).toBe("Check all");
   expect(checked).not.toHaveBeenCalled();
@@ -102,7 +102,7 @@ it("checks here and on linked computers, keeping Check all busy until each respo
 
 it("opens without installing, distinguishes this Mac, and updates only the Studio", async () => {
   await open();
-  expect(trigger().textContent).toBe("Updates (1)");
+  expect(trigger().title).toBe("Scarlet update available");
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   const info = () => [...container.querySelectorAll(".computer-update-info")].map(row => [...row.children].map(el => el.textContent));
@@ -110,9 +110,8 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   expect(container.querySelector(".computer-update-info .sr-only")?.textContent).toBe("Update ready");
   expect(named("Update this computer")).toBeNull();
   expect(group()).toBeNull();
-  await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
-  expect(trigger().getAttribute("aria-expanded")).toBe("false");
-  expect(document.activeElement).toBe(trigger());
+  await act(async () => { container.querySelector("dialog")!.dispatchEvent(new Event("cancel", { cancelable: true })); });
+  expect(container.querySelector("dialog[open]")).toBeNull();
   await press(trigger());
   await press(named("Update Mac Studio"));
   expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
@@ -123,11 +122,12 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   listed = [{ ...studio, version: "1.5.0", ready: undefined }];
   await refresh();
   expect(info()[1]).toEqual(["v1.5.0", "No update ready"]);
-  expect(trigger().textContent).toBe("Updates");
+  expect(trigger().title).toBe("Scarlet updates");
   expect(named("Update Mac Studio")).toBeNull();
   listed = [];
   await refresh();
-  expect(container.childElementCount).toBe(0);
+  expect(container.querySelectorAll(".computer-update-row")).toHaveLength(1);
+  expect(named("Check this computer for updates")).not.toBeNull();
 });
 
 it("keeps ready rows to the version and action, but shows a restart refusal", async () => {

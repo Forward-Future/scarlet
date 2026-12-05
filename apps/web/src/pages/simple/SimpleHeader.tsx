@@ -98,7 +98,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
       <MenuItem to={skillConflict ? "/settings/skills" : "/settings"} onClick={close} title={skillConflict}>
         <Icon name="settings" />App settings{skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}</MenuItem>
-      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.warning || updates.activity}>
+      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.title}>
         <Icon name="refresh" />Updates{updates.count > 0 && ` (${updates.count})`}
         {updates.warning && <span className="menu-dot" role="img" aria-label={updates.warning} />}
       </MenuItem>

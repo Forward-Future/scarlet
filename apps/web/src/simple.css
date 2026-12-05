@@ -838,13 +838,6 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .unit-stop-edit { display: inline-grid; place-items: center; width: 20px; height: 19px; padding: 0; border: 0; background: none; color: var(--color-muted);
   cursor: pointer; }
 .unit-stop-edit:is(:hover, :focus-visible) { color: var(--color-fg); }
-/* A control's name, over it with no delay, fixed to the window so the pinned request's scrolling box doesn't clip it.
-   Every hover note is drawn on this one surface: the panel's colour, a line round it, 6px corners and this shadow
-   (.tokens-tip, .review-rail-tip, .picture-mark-tip, .media-transcription-tip, .update-hint). A short name keeps to one
-   line; a longer hover wraps at the note's width, on the lines it was written in. */
-.button-tip { position: fixed; z-index: 60; width: max-content; max-width: min(260px, calc(100vw - 16px)); padding: 5px 9px;
-  border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
-  font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg); white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; }
 .unit-tokens { flex: none; align-self: baseline; font-size: 12.5px; line-height: 19px; white-space: nowrap; }
 .unit-metrics-dot { color: var(--color-dim); }
 /* A finished request's time and tokens aren't drawn in its heading: they show in the note above when the pointer rests

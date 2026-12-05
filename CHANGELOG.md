@@ -1,12 +1,12 @@
 # Changelog
 
-What changed in Scarlet, newest first, in the words an editor would use. Scarlet shows this list in Settings › About, and the update button's hover lists the lines a waiting update adds.
+What changed in Scarlet, newest first, in the words an editor would use. Scarlet shows this list in Settings › About, and the Updates window lists the lines a waiting update adds.
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
 ## December 4, 2026
 
-- On Projects, the circular arrow beside Settings opens the same Updates window as in the editor and turns green when an update is ready.
+- The circular arrow in Projects and Settings opens the same Updates window as in the editor, shows progress on hover and turns green when an update is ready.
 
 - Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
 
