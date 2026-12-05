@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WsEvent } from "@scarlet/shared";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
+import { OpenAIProvider } from "../transcribe/openai.js";
 import { afterAudioTrackChange, hearsSameTrack, remakeTrackPreview } from "./audioTrackChange.js";
 import { createTask } from "./tasks.js";
 
@@ -104,6 +105,16 @@ it("publishes no preview of a track the editor has already changed again, or of 
   expect(events.filter(e => e.type === "media.previewReady")).toEqual([]);
 });
 
+it("discards a preview that finished after Locate changed the recording but kept its audio track", async () => {
+  encode(output => {
+    writeFileSync(output, "old recording");
+    recording(1, { path: "/new/talk.mkv", storage: "linked", previewMode: "on-demand" });
+  });
+  await remakeTrackPreview(workspace.ctx, recording(1));
+  expect(proxyFolder()).toEqual([]);
+  expect(events.filter(e => e.type === "media.previewReady")).toEqual([]);
+});
+
 it("says why a preview couldn't be made and leaves no part behind, but stays quiet when a pause stopped it", async () => {
   encode(output => {
     writeFileSync(output, "half");
@@ -159,6 +170,37 @@ it("leaves the transcript alone when the editor picked yet another track meanwhi
   await afterAudioTrackChange(ctx, before, after);
   expect(ctx.repos.projects.getMedia("talk")?.transcriptId).toBe("trs_kept");
   expect(events.filter(e => e.type === "media.updated")).toEqual([]);
+});
+
+it("keeps the last track's transcript and preview when an earlier switch is still stopping a transcription", async () => {
+  const { ctx } = workspace;
+  ctx.env.openaiKey = "unused-fixture";
+  ctx.repos.settings.update({ transcription: { provider: "openai" } });
+  ctx.speakers.beside = false;
+  const transcribe = vi.spyOn(OpenAIProvider.prototype, "transcribe").mockResolvedValue({ language: "fr", segments: [] });
+  const make = encode((file, opts) => writeFileSync(file, String(opts.audioTrack)));
+  const before = recording(0);
+  const task = createTask(ctx, { projectId, kind: "transcribe", agent: "api", instruction: "Transcribe Talk", context: { mediaId: "talk" },
+    createdBy: { type: "scarlet", name: "Scarlet" }, state: "running" });
+  const held = Promise.withResolvers<null>();
+  const controller = new AbortController();
+  ctx.transcriptions.set(task.id, { controller, done: held.promise });
+  const middle = recording(1);
+  const first = afterAudioTrackChange(ctx, before, middle);
+  try {
+    expect(controller.signal.aborted).toBe(true);
+    await afterAudioTrackChange(ctx, middle, recording("all"));
+    await vi.waitFor(() => expect(existsSync(proxy())).toBe(true));
+  } finally {
+    held.resolve(null);
+    ctx.transcriptions.delete(task.id);
+    await first;
+    while (ctx.pending.size) await Promise.allSettled([...ctx.pending]);
+  }
+  expect(transcribe.mock.calls.map(([input]) => input.audio?.audioTrack)).toEqual(["all"]);
+  expect(ctx.repos.projects.getMedia("talk")?.transcriptId).toBeTruthy();
+  expect(make.mock.calls.map(([, , options]) => options.audioTrack)).toEqual(["all"]);
+  expect(readFileSync(proxy(), "utf8")).toBe("all");
 });
 
 it("throws away the old track's previews and makes the new track's for a video", async () => {

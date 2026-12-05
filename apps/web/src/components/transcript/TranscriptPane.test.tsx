@@ -2,7 +2,7 @@
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { timelineFromKeepRanges } from "@scarlet/timeline";
+import { makeMediaClip, timelineFromKeepRanges } from "@scarlet/timeline";
 import type { Task } from "@scarlet/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EditPassage } from "../review/CutTranscript";
@@ -14,7 +14,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useUiStore } from "../../stores/ui";
 import { TranscriptPane } from "./TranscriptPane";
 import { findWords } from "./transcriptSearch";
-import { forgetTranscriptPages, useTranscriptWindow } from "./useTranscriptWindow";
+import { forgetTranscriptPages, transcriptChunks, useTranscriptWindow } from "./useTranscriptWindow";
 
 const duration = 60;
 const db = buildDb();
@@ -50,6 +50,25 @@ afterEach(async () => {
 async function mount() {
   await act(async () => root.render(<MemoryRouter><TranscriptPane source={source} onAsk={() => {}} /></MemoryRouter>));
 }
+
+it("reads both minutes of speech in a minute-long speed ramp", () => {
+  const long = { ...source, duration: 240 };
+  const clip = makeMediaClip(long.id, 60, 180, 20, { speedKeyframes: [
+    { time: 0, speed: 1, ease: "linear" }, { time: 60, speed: 3, ease: "linear" },
+  ] });
+  const pages = transcriptChunks(undefined, [long], [{ trackId: "v1", clip }], 20, 80);
+  expect(pages.map(p => [p.from, p.to])).toEqual([[60, 120], [120, 180]]);
+});
+
+it("reads the last source minute first when a clip plays backwards", () => {
+  const long = { ...source, duration: 240 };
+  const clip = makeMediaClip(long.id, 60, 240, 20, { reverse: true });
+  const pages = (from: number, to: number) =>
+    transcriptChunks(undefined, [long], [{ trackId: "v1", clip }], from, to).map(p => [p.from, p.to]);
+  expect(pages(0, 80)).toEqual([[180, 240]]);
+  expect(pages(140, 220)).toEqual([[60, 120]]);
+  expect(pages(200, 220)).toEqual([]);
+});
 
 it("reads a finished transcript once, however often the column is mounted again for a new working cut", async () => {
   await mount();

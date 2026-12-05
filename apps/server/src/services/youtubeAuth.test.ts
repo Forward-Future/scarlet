@@ -444,6 +444,19 @@ it("shows the connected channel while reconnecting and keeps the refresh token G
   expect(calls).toHaveLength(before);
 });
 
+it("never refreshes a different channel with the previous channel's sign-in", async () => {
+  const app = makeApp();
+  await connect(app);
+  reply = google({
+    token: () => json(200, { access_token: "ya29.second", expires_in: 60 }),
+    channels: () => json(200, { items: [{ id: "UC_2", snippet: { title: "Second channel" } }] }),
+  });
+  await connect(app);
+  expect(getYouTubeStatus(app.ctx).channel?.id).toBe("UC_2");
+  await expect(getValidYouTubeAccessToken(app.ctx)).rejects.toMatchObject({ code: "youtube_reconnect_required" });
+  expect(calls.some(c => c.form.get("grant_type") === "refresh_token")).toBe(false);
+});
+
 it("closes the waiting listener when a new sign-in starts or the engine shuts down", async () => {
   const app = makeApp();
   const first = await startSignIn(app);

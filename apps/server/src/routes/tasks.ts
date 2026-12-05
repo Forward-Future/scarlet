@@ -119,6 +119,7 @@ export function taskRoutes(ctx: Ctx) {
           throw conflict("note_changed", "That file note is no longer available to send as an edit.");
         }
       }
+      for (const id of body.context?.noteIds ?? []) requireScoped(ctx.repos.notes, "note", id, project.id);
       const target = resolveBranchHeader(ctx, project.id, branch, submissionBranch);
       const task = createTask(ctx, {
         projectId: project.id,
@@ -207,9 +208,9 @@ export function taskRoutes(ctx: Ctx) {
 
   // `withdrawn`: the editor took the request back with ⌘Z, and nothing is learned from its words. Stop this edit sends
   // no such word: the request ends and what the editor said stands.
-  r.post("/tasks/:taskId/cancel", (c) => {
+  r.on("POST", ["/tasks/:taskId/cancel", "/projects/:projectId/tasks/:taskId/cancel"], (c) => {
     return c.json(ctx.db.transaction(() => {
-      const task = requireTask(c.req.param("taskId"));
+      const task = requireTask(c.req.param("taskId"), c.req.param("projectId"));
       if (c.req.query("queuedOnly") === "1" && !FINISHED_TASK.has(task.state) && (task.state !== "queued" || task.startedAt || (task.resumeRootId && !task.resumesAfterProjectStop))) {
         throw conflict("already_started", "Scarlet has already started on this request.");
       }
@@ -224,20 +225,25 @@ export function taskRoutes(ctx: Ctx) {
   });
 
   // The editor starts a request the calls of a dialogue pass hold back, without making those calls first.
-  r.post("/tasks/:taskId/start-now", (c) => {
-    return c.json(ctx.db.transaction(() => ({ task: startBeforeCalls(ctx, c.var.user, requireTask(c.req.param("taskId"))) }), "immediate")());
+  r.on("POST", ["/tasks/:taskId/start-now", "/projects/:projectId/tasks/:taskId/start-now"], (c) => {
+    return c.json(ctx.db.transaction(() => ({
+      task: startBeforeCalls(ctx, c.var.user, requireTask(c.req.param("taskId"), c.req.param("projectId"))),
+    }), "immediate")());
   });
 
-  r.post("/tasks/:taskId/reword", async (c) => {
+  r.on("POST", ["/tasks/:taskId/reword", "/projects/:projectId/tasks/:taskId/reword"], async (c) => {
     const { text, skillIds, styleGuideIds } = await jsonBody(c, RewordTaskRequest);
-    return c.json(ctx.db.transaction(() => ({ task: rewordTask(ctx, c.var.user, requireTask(c.req.param("taskId")), text, skillIds, styleGuideIds) }), "immediate")());
+    return c.json(ctx.db.transaction(() => ({
+      task: rewordTask(ctx, c.var.user, requireTask(c.req.param("taskId"), c.req.param("projectId")), text, skillIds, styleGuideIds),
+    }), "immediate")());
   });
 
-  r.post("/tasks/:taskId/retry", async (c) => c.json({ task: retryTask(ctx, c.req.param("taskId"), await jsonBody(c, RunChoice)) }));
+  r.on("POST", ["/tasks/:taskId/retry", "/projects/:projectId/tasks/:taskId/retry"], async (c) =>
+    c.json({ task: retryTask(ctx, c.req.param("taskId"), await jsonBody(c, RunChoice), c.req.param("projectId")) }));
 
-  r.post("/tasks/:taskId/continue-when-ready", async (c) => {
+  r.on("POST", ["/tasks/:taskId/continue-when-ready", "/projects/:projectId/tasks/:taskId/continue-when-ready"], async (c) => {
     const { on } = await jsonBody(c, z.object({ on: z.boolean() }));
-    return c.json(continueWhenReady(ctx, c.req.param("taskId"), on));
+    return c.json(continueWhenReady(ctx, c.req.param("taskId"), on, c.req.param("projectId")));
   });
 
   r.post("/tasks/:taskId/answer", async (c) => {

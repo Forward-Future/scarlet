@@ -88,6 +88,9 @@ it("matches whole paths only", () => {
 });
 
 it("counts both paths to the same action as one feature", () => {
+  for (const action of ["cancel", "retry", "continue-when-ready", "start-now", "reword"]) {
+    expect(featureForRequest("POST", `/projects/p1/tasks/t1/${action}`)).toBe(featureForRequest("POST", `/tasks/t1/${action}`));
+  }
   expect(featureForRequest("PATCH", "/notes/n1")).toBe("note.update");
   expect(featureForRequest("PATCH", "/projects/p1/notes/n1")).toBe("note.update");
   expect(featureForRequest("PUT", "/changes/c1/cut-choices")).toBe("change.cut_choices");

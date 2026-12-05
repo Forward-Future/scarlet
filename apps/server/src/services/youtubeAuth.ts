@@ -592,7 +592,9 @@ async function handleOAuthCallback(
     const current = readStore(ctx);
     current.tokens = {
       accessToken: tokenRes.accessToken,
-      refreshToken: tokenRes.refreshToken ?? current.tokens?.refreshToken,
+      // Google can omit this on repeat consent. A previous channel's token would silently
+      // switch the upload back to that channel as soon as the new access token expired.
+      refreshToken: tokenRes.refreshToken ?? (current.tokens?.channel?.id === channel.id ? current.tokens.refreshToken : undefined),
       expiresAt: Date.now() + Math.max(60, tokenRes.expiresIn) * 1000,
       scope: tokenRes.scope,
       connectedAt: new Date().toISOString(),
@@ -676,6 +678,9 @@ async function fetchChannelInfo(ctx: Ctx, accessToken: string): Promise<YouTubeC
     headers: { Authorization: `Bearer ${accessToken}` },
     signal: AbortSignal.any([AbortSignal.timeout(15_000), ctx.shutdown]),
   });
+  if (res.status === 401) {
+    throw new HttpError(401, "youtube_reconnect_required", "Your YouTube sign-in expired or was revoked. Reconnect your account in Settings.");
+  }
   if (!res.ok) {
     throw new HttpError(502, "youtube_channel_lookup_failed", "Signed in to Google, but couldn’t read your YouTube channel.");
   }
@@ -796,7 +801,7 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
     if (!now?.accessToken) {
       throw new HttpError(401, "youtube_not_connected", "Connect your YouTube account in Settings before uploading.");
     }
-    if (now.refreshToken !== cur.refreshToken) return now.accessToken;
+    if (now.refreshToken !== cur.refreshToken || now.accessToken !== cur.accessToken) return now.accessToken;
     if (!res.ok || typeof json.access_token !== "string") {
       const errCode = typeof json.error === "string" ? json.error : "";
       if (res.status === 400 || res.status === 401 || errCode === "invalid_grant") {
@@ -827,10 +832,44 @@ export async function getValidYouTubeAccessToken(ctx: Ctx, opts: { forceRefresh?
   return run;
 }
 
-/** Mark the stored YouTube auth as requiring reconnect after a revoked/401 API response. */
-export function markYouTubeNeedsReconnect(ctx: Ctx): void {
+/** Bind an upload to the channel selected before rendering, including across a token refresh. */
+export async function getYouTubeUploadToken(ctx: Ctx, channelId: string | undefined, forceRefresh = false): Promise<string> {
+  const checkChannel = (token?: string) => {
+    const current = readStore(ctx).tokens;
+    if ((current && current.channel?.id !== channelId) || (token !== undefined && current?.accessToken !== token)) {
+      throw new HttpError(409, "youtube_channel_changed", "Your YouTube sign-in changed. Check the channel and start the upload again.");
+    }
+  };
+  checkChannel();
+  const token = await getValidYouTubeAccessToken(ctx, { forceRefresh });
+  checkChannel(token);
+  // Older saved sign-ins can pair one channel's name with another channel's refresh token.
+  // Check the actual destination before sending even the title or description to YouTube.
+  if (channelId) {
+    let channel: YouTubeChannel;
+    try {
+      channel = await fetchChannelInfo(ctx, token);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 401) {
+        checkChannel(token);
+        if (!forceRefresh) return getYouTubeUploadToken(ctx, channelId, true);
+        markYouTubeNeedsReconnect(ctx, token);
+      }
+      throw error;
+    }
+    checkChannel(token);
+    if (channel.id !== channelId) {
+      markYouTubeNeedsReconnect(ctx, token);
+      throw new HttpError(401, "youtube_reconnect_required", "Your saved sign-in is for a different YouTube channel. Reconnect your account in Settings.");
+    }
+  }
+  return token;
+}
+
+/** A late rejection of an older access token must leave a newer sign-in alone. */
+export function markYouTubeNeedsReconnect(ctx: Ctx, rejectedToken?: string): void {
   const store = readStore(ctx);
-  if (!store.tokens) return;
+  if (!store.tokens || (rejectedToken !== undefined && store.tokens.accessToken !== rejectedToken)) return;
   store.tokens.needsReconnect = true;
   writeStore(ctx, store);
   publishStatus(ctx);

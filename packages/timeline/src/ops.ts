@@ -416,6 +416,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
       return tl;
     }
     case "rippleInsertGap": {
+      if (op.duration === 0) return tl;
       for (const track of tl.tracks) {
         if (op.trackIds && !op.trackIds.includes(track.id)) continue;
         const next: Clip[] = [];
@@ -477,6 +478,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
       const m = tl.markers.find((m) => m.id === op.markerId);
       if (!m) throw new OpError(`marker ${op.markerId} not found`, op);
       Object.assign(m, op.patch);
+      if (op.patch.time !== undefined) tl.markers.sort((a, b) => a.time - b.time);
       return tl;
     }
     case "setTimeline": {

@@ -64,12 +64,14 @@ export type Expect =
   /** Nothing in this stretch is taken out without the editor: the cuts the run asked for there are held, staged or refused. */
   | { notApplied: { mediaId: string; start: number; end: number } };
 
+/** A command run from the repository root, with exit status zero for a pass. */
+type CommandCheck = { kind: "command"; run: string; timeoutSeconds?: number };
+
 export type Check =
   | { kind: "replay"; case: string; expect: Expect[] }
-  /** Exit status 0 passes. Runs from the repository root: a unit test with a synthetic fixture, or a script. */
-  | { kind: "command"; run: string; timeoutSeconds?: number }
-  /** Only model passes can show it. `last` says what the last trials found, with their run ids. */
-  | { kind: "trials"; case?: string; moment?: string; last?: string }
+  | CommandCheck
+  /** Only model passes can show it. A diagnostic checks supporting code separately from the model's choice. */
+  | { kind: "trials"; case?: string; moment?: string; last?: string; diagnostic?: CommandCheck }
   | { kind: "none"; why: string };
 
 export interface Entry {
@@ -113,7 +115,8 @@ export const CLASS_REQUIRED_FROM = "2026-11-21";
 export interface LedgerFile { schema: 1; entries: Entry[] }
 
 export type Verdict = "pass" | "fail" | "error" | "model" | "unchecked";
-export interface EntryResult { id: string; verdict: Verdict; detail: string; ms: number }
+type CommandResult = { verdict: "pass" | "fail" | "error"; detail: string };
+export interface EntryResult { id: string; verdict: Verdict; detail: string; ms: number; diagnostic?: CommandResult }
 
 /** A whole replayed pass, summed over its parts: how far a change moved the pass beyond the reported spots. */
 export interface PassTotals { removals: number; applied: number; review: number; notCut: number; moved: number; appliedEdges: number; appliedOnSpeech: number }
@@ -126,7 +129,7 @@ export interface BoardRow {
   /** Uncommitted files under the code a cut depends on. */
   dirty: string[];
   label?: string;
-  results: Record<string, { verdict: Verdict; detail: string }>;
+  results: Record<string, Pick<EntryResult, "verdict" | "detail" | "diagnostic">>;
   passes: Record<string, PassTotals>;
   /** The kinds of mistake his edits played when this run was recorded (dialogue ledger, a machine with his library). */
   classes?: SweepTotals;
@@ -137,8 +140,9 @@ export function unmatchedTests(command: string, output: string): boolean {
   if (!/\bvitest\b/.test(command) || !/\s-t\s|--testNamePattern/.test(command)) return false;
   // eslint-disable-next-line no-control-regex
   const plain = output.replace(/\x1b\[[0-9;]*m/g, "");
-  const tests = plain.match(/^\s*Tests\s+(.*)$/m)?.[1] ?? "";
-  return !/\d+ passed/.test(tests);
+  // A ledger command may chain multiple filtered suites. A pass in one cannot cover an empty match in another.
+  const summaries = [...plain.matchAll(/^[ \t]*Tests[ \t]+(.+)$/gm)];
+  return !summaries.length || summaries.some(m => !/\b[1-9]\d* passed\b/.test(m[1]!));
 }
 
 export const ledgerDir = () => checkedPath(dataDir(), join(dataDir(), ledgerName));
@@ -169,6 +173,10 @@ export function entryProblem(e: Entry): string | undefined {
   // code overriding the model: a block that caps every model after it (docs/AI-AGENTS.md rule 5, 2026-11-21).
   if (e.cause === "model" && e.status !== "retired" && (e.check.kind === "replay" || e.check.kind === "command"))
     return "the model's mistake is checked by trials (or none), not by replaying its requests or a unit test of Scarlet's code: those pass only by the code overriding the model.";
+  if (e.check.kind === "trials" && e.check.diagnostic !== undefined) {
+    const d = e.check.diagnostic;
+    if (d?.kind !== "command" || typeof d.run !== "string" || !d.run.trim()) return "a trial diagnostic needs a command to run.";
+  }
   return undefined;
 }
 
@@ -278,6 +286,18 @@ export function baseRow(rows: readonly BoardRow[], isAncestor = (commit: string)
   return [...rows].reverse().find(r => r.commit && !r.dirty.length && isAncestor(r.commit));
 }
 
+function runCommand(c: CommandCheck): CommandResult {
+  const run = spawnSync("sh", ["-c", c.run], { cwd: REPO_ROOT, encoding: "utf8", timeout: (c.timeoutSeconds ?? 600) * 1000, maxBuffer: 64 << 20 });
+  const out = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+  if (run.error || run.status === null) return { verdict: "error", detail: run.error?.message ?? `Stopped by ${run.signal}` };
+  if (run.status !== 0) {
+    const tail = out.trim().split("\n").filter(Boolean).slice(-3).join(" | ");
+    return { verdict: "fail", detail: tail.slice(0, 300) || `Exited with status ${run.status}` };
+  }
+  if (unmatchedTests(c.run, out)) return { verdict: "fail", detail: "no test matched the filter: renamed or removed?" };
+  return { verdict: "pass", detail: "passed" };
+}
+
 export async function runChecks(entries: readonly Entry[], log: (line: string) => void = () => {}): Promise<{ results: EntryResult[]; passes: Record<string, PassTotals> }> {
   const replays = new Map<string, Promise<{ parts: PartsResult; evidence: ReadonlyMap<string, MediaEvidence> }>>();
   const replayOf = (id: string) => {
@@ -288,6 +308,7 @@ export async function runChecks(entries: readonly Entry[], log: (line: string) =
   for (const e of entries) {
     const started = Date.now();
     let verdict: Verdict, detail: string;
+    let diagnostic: CommandResult | undefined;
     try {
       const c = e.check;
       if (c.kind === "replay") {
@@ -296,16 +317,11 @@ export async function runChecks(entries: readonly Entry[], log: (line: string) =
         verdict = judged.every(j => j.ok) ? "pass" : "fail";
         detail = judged.map(j => j.detail).join("; ");
       } else if (c.kind === "command") {
-        const run = spawnSync("sh", ["-c", c.run], { cwd: REPO_ROOT, encoding: "utf8", timeout: (c.timeoutSeconds ?? 600) * 1000, maxBuffer: 64 << 20 });
-        const out = `${run.stdout ?? ""}${run.stderr ?? ""}`;
-        // A test filter that matches nothing exits 0 with every test skipped: a renamed or removed test would pass unseen.
-        const nothingRan = run.status === 0 && unmatchedTests(c.run, out);
-        verdict = nothingRan ? "fail" : run.status === 0 ? "pass" : run.error || run.status === null ? "error" : "fail";
-        const tail = out.trim().split("\n").filter(Boolean).slice(-3).join(" | ");
-        detail = nothingRan ? "no test matched the filter: renamed or removed?" : run.status === 0 ? "passed" : run.error ? run.error.message : tail.slice(0, 300);
+        ({ verdict, detail } = runCommand(c));
       } else if (c.kind === "trials") {
         verdict = "model";
         detail = c.last ?? "never measured";
+        if (c.diagnostic) diagnostic = runCommand(c.diagnostic);
       } else {
         verdict = "unchecked";
         detail = c.why;
@@ -314,8 +330,9 @@ export async function runChecks(entries: readonly Entry[], log: (line: string) =
       verdict = "error";
       detail = (err as Error).message.slice(0, 300);
     }
-    results.push({ id: e.id, verdict, detail, ms: Date.now() - started });
+    results.push({ id: e.id, verdict, detail, ms: Date.now() - started, ...(diagnostic && { diagnostic }) });
     log(`${verdict.padEnd(9)} ${e.id}: ${detail}`);
+    if (diagnostic) log(`  diagnostic ${diagnostic.verdict}: ${diagnostic.detail}`);
   }
   const passes: Record<string, PassTotals> = {};
   for (const [id, replay] of replays) {
@@ -324,16 +341,28 @@ export async function runChecks(entries: readonly Entry[], log: (line: string) =
   return { results, passes };
 }
 
+function fixedFailures(entries: readonly Entry[], results: readonly EntryResult[]) {
+  return results.filter(r => (r.verdict === "fail" || r.verdict === "error" || (r.diagnostic && r.diagnostic.verdict !== "pass")) &&
+    entries.find(e => e.id === r.id)?.status === "fixed");
+}
+
 /** What changed since the row this checkout builds on: entries that broke or got fixed, and how far each whole pass moved. */
 export function againstBase(entries: readonly Entry[], results: readonly EntryResult[], passes: Record<string, PassTotals>, base: BoardRow | undefined): string[] {
   const lines: string[] = [];
-  const failing = results.filter(r => (r.verdict === "fail" || r.verdict === "error") && entries.find(e => e.id === r.id)?.status === "fixed");
+  const failing = fixedFailures(entries, results);
   if (failing.length) lines.push(`Fixed before and failing now: ${failing.map(r => r.id).join(", ")}.`);
   if (!base) return [...lines, "No recorded run this checkout builds on: record one on main to compare against."];
-  const was = (id: string) => base.results[id]?.verdict;
-  const broke = results.filter(r => was(r.id) === "pass" && r.verdict !== "pass").map(r => r.id);
-  const mended = results.filter(r => was(r.id) && was(r.id) !== "pass" && r.verdict === "pass").map(r => r.id);
-  const added = results.filter(r => !was(r.id)).map(r => r.id);
+  const broke: string[] = [], mended: string[] = [], added: string[] = [];
+  for (const r of results) {
+    const previous = base.results[r.id];
+    if (!previous) { added.push(r.id); continue; }
+    // A command can move under a trial. Compare the same automated check across that change.
+    const before = previous.diagnostic?.verdict ?? previous.verdict;
+    const after = r.diagnostic?.verdict ?? r.verdict;
+    const id = r.diagnostic ? `${r.id} (diagnostic)` : r.id;
+    if (before === "pass" && (after === "fail" || after === "error")) broke.push(id);
+    if ((before === "fail" || before === "error") && after === "pass") mended.push(id);
+  }
   lines.push(`Against ${base.commit?.slice(0, 8)} (${base.at.slice(0, 16)}${base.label ? `, ${base.label}` : ""}):`,
     `- broke: ${broke.join(", ") || "none"}`, `- now pass: ${mended.join(", ") || "none"}`, ...(added.length ? [`- new entries: ${added.join(", ")}`] : []));
   for (const [id, now] of Object.entries(passes)) {
@@ -365,15 +394,23 @@ export function classLines(entries: readonly Entry[], now: SweepTotals, base: Bo
 
 function loadBoardSafe(): BoardRow[] { try { return loadBoard(); } catch { return []; } }
 
+function diagnosticSummary(results: readonly { diagnostic?: CommandResult }[]): string {
+  const checks = results.flatMap(r => r.diagnostic ? [r.diagnostic] : []);
+  const n = (v: CommandResult["verdict"]) => checks.filter(c => c.verdict === v).length;
+  return checks.length ? `Supporting checks: ${n("pass")} pass, ${n("fail")} fail, ${n("error")} error.` : "";
+}
+
 function table(entries: readonly Entry[], results: readonly EntryResult[]): string {
   const rows = results.map(r => {
     const e = entries.find(x => x.id === r.id)!;
-    const detail = r.detail + (e.note && r.verdict !== "pass" ? ` (note: ${e.note})` : "");
+    const diagnostic = r.diagnostic ? ` [diagnostic ${r.diagnostic.verdict}: ${r.diagnostic.detail}]` : "";
+    const detail = r.detail + diagnostic + (e.note && r.verdict !== "pass" ? ` (note: ${e.note})` : "");
     return `| ${r.verdict} | ${r.id} | ${e.cause} | ${e.status} | ${e.check.kind} | ${detail.replace(/\|/g, "/")} |`;
   });
   const n = (v: Verdict) => results.filter(r => r.verdict === v).length;
   return ["| Verdict | Entry | Cause | Status | Check | Detail |", "|---|---|---|---|---|---|", ...rows, "",
-    `${n("pass")} pass, ${n("fail")} fail, ${n("error")} error, ${n("model")} need model passes, ${n("unchecked")} not checkable yet.`].join("\n");
+    `${n("pass")} pass, ${n("fail")} fail, ${n("error")} error, ${n("model")} need model passes, ${n("unchecked")} not checkable yet.`,
+    diagnosticSummary(results)].join("\n").trimEnd();
 }
 
 async function ledgerCli(argv = process.argv.slice(2)) {
@@ -387,6 +424,8 @@ async function ledgerCli(argv = process.argv.slice(2)) {
       const passes = Object.entries(r.passes).map(([id, t]) => `${id} ${t.applied}/${t.removals} applied, ${t.appliedOnSpeech} on speech`).join("; ");
       console.log(`${r.at.slice(0, 16)} ${r.commit?.slice(0, 8) ?? "?"} ${r.branch ?? ""}${r.dirty.length ? " +dirty" : ""}${r.label ? ` (${r.label})` : ""}: ` +
         `${n("pass")} pass, ${n("fail")} fail, ${n("error")} error · ${passes}`);
+      const summary = diagnosticSummary(Object.values(r.results));
+      if (summary) console.log(`    ${summary}`);
       if (r.classes) console.log(`    his edits per 10 min: ${Object.entries(r.classes.families).map(([f, v]) => `${f} ${v.perTenMin.toFixed(1)}`).join(", ")}`);
     }
     if (!rows.length) console.log("No recorded runs yet.");
@@ -396,6 +435,7 @@ async function ledgerCli(argv = process.argv.slice(2)) {
   if (command === "list") {
     for (const e of ledger.entries) {
       console.log(`${e.status.padEnd(7)} ${e.cause.padEnd(10)} ${e.check.kind.padEnd(7)} ${e.id} · ${e.reported} · "${e.said.slice(0, 90)}"${e.fix ? ` · ${e.fix}` : ""}`);
+      if (e.check.kind === "trials" && e.check.diagnostic) console.log("      includes a separate supporting check");
       if (e.retired) console.log(`      retired: ${e.retired}`);
       if (e.note) console.log(`      note: ${e.note}`);
     }
@@ -418,12 +458,11 @@ async function ledgerCli(argv = process.argv.slice(2)) {
   if (values.record) {
     if (only.length) throw new Error("Record a run of every entry, not a selection.");
     const row: BoardRow = { schema: 1, at: new Date().toISOString(), ...git, ...(values.label && { label: values.label }),
-      results: Object.fromEntries(results.map(r => [r.id, { verdict: r.verdict, detail: r.detail }])), passes, ...(classes && { classes }) };
+      results: Object.fromEntries(results.map(r => [r.id, { verdict: r.verdict, detail: r.detail, diagnostic: r.diagnostic }])), passes, ...(classes && { classes }) };
     appendFileSync(boardPath(), JSON.stringify(row) + "\n");
     console.log(`\nRecorded in ${boardPath()}${git.dirty.length ? " (with uncommitted changes: never a base for later runs)" : ""}.`);
   }
-  const blocking = results.filter(r => entries.find(e => e.id === r.id)!.status === "fixed" && (r.verdict === "fail" || r.verdict === "error"));
-  if (blocking.length) process.exitCode = 1;
+  if (fixedFailures(entries, results).length) process.exitCode = 1;
 }
 
 if (isMain(import.meta.url)) void main(() => ledgerCli());

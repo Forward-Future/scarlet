@@ -242,15 +242,18 @@ mod tests {
             return;
         };
         #[cfg(target_os = "macos")]
-        assert!(assertions().contains(REASON), "no keep-awake while held");
+        assert!(holding_awake(), "no keep-awake while held");
         drop(guard);
         #[cfg(target_os = "macos")]
-        assert!(!assertions().contains(REASON), "the keep-awake outlived its guard");
+        assert!(!holding_awake(), "the keep-awake outlived its guard");
     }
 
     #[cfg(target_os = "macos")]
-    fn assertions() -> String {
+    fn holding_awake() -> bool {
         let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().expect("pmset");
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        assert!(out.status.success(), "could not read power assertions");
+        // Another running copy of Scarlet can legitimately hold its own assertion with the same reason.
+        let owner = format!("pid {}(", std::process::id());
+        String::from_utf8_lossy(&out.stdout).lines().any(|line| line.trim_start().starts_with(&owner) && line.contains(REASON))
     }
 }

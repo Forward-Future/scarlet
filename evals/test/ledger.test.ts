@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { againstBase, baseRow, classProblem, entryProblem, judge, partAt, type BoardRow, type Entry } from "../src/ledger.ts";
+import { againstBase, baseRow, classProblem, entryProblem, judge, partAt, runChecks, type BoardRow, type Entry } from "../src/ledger.ts";
 import { flagsOf } from "../src/leftovers.ts";
 import type { MediaEvidence } from "../src/metrics.ts";
 import type { ReplayResult } from "../src/replay.ts";
@@ -71,6 +71,15 @@ describe("the scoreboard", () => {
     expect(baseRow(rows, c => c !== "zzz")?.commit).toBe("bbb");
   });
 
+  it("compares a command with its supporting check after moving a report to trials", () => {
+    const result = { id: "a", verdict: "model" as const, detail: "awaiting trials", ms: 1 };
+    const base = row("abc", { a: "pass" });
+    const entries = [{ ...entry("a", "fixed"), cause: "model" as const, check: { kind: "trials" as const } }];
+    const compare = (verdict: "pass" | "fail") => againstBase(entries, [{ ...result, diagnostic: { verdict, detail: "" } }], {}, base);
+    expect(compare("pass")).toContain("- broke: none");
+    expect(compare("fail")).toContain("- broke: a (diagnostic)");
+  });
+
   it("says which entries broke, which now pass, and how far each whole pass moved", () => {
     const lines = againstBase([entry("a", "fixed"), entry("b", "open"), entry("c", "fixed")],
       [{ id: "a", verdict: "fail", detail: "", ms: 0 }, { id: "b", verdict: "pass", detail: "", ms: 0 }, { id: "c", verdict: "pass", detail: "", ms: 0 }],
@@ -111,6 +120,19 @@ describe("an entry's check", () => {
     expect(entryProblem(entry({ cause: "model", check: { kind: "command", run: "true" } }))).toContain("checked by trials");
     expect(entryProblem(entry({ cause: "model", check: { kind: "trials" } }))).toBeUndefined();
     expect(entryProblem(entry({ cause: "placement", check: replay }))).toBeUndefined();
+  });
+
+  it("reports supporting checks separately and flags a broken one without grading a model", async () => {
+    const probe = (id: string, run: string) => entry({ id, cause: "model", status: "fixed",
+      check: { kind: "trials", last: "Awaiting a trial", diagnostic: { kind: "command", run } } });
+    const cases = [probe("ok", "exit 0"), probe("broken", "exit 1")];
+    expect(entryProblem(probe("empty", "  "))).toContain("command");
+    const { results } = await runChecks(cases);
+    expect(results).toMatchObject([
+      { id: "ok", verdict: "model", detail: "Awaiting a trial", diagnostic: { verdict: "pass" } },
+      { id: "broken", verdict: "model", detail: "Awaiting a trial", diagnostic: { verdict: "fail" } },
+    ]);
+    expect(againstBase(cases, results, {}, undefined)[0]).toContain("broken");
   });
 
   it("retires an entry only with a reason, and keeps a retired replay of a model's mistake as history", () => {

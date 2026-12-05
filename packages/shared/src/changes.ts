@@ -14,6 +14,7 @@ import {
   WritableTimeline,
 } from "@scarlet/timeline";
 import { ModelTuning } from "./agents.js";
+import { KEPT_EDITS_PER_REQUEST } from "./reviewLimits.js";
 import { MarkedRange, MessageTime, Task } from "./tasks.js";
 
 // ---------------------------------------------------------------------------
@@ -191,13 +192,13 @@ export const KeepEditsRequest = z.object({
   threadId: Id,
   version: Id.optional(),
   edits: z.array(z.object({ changeId: Id, spot: z.number().int().nonnegative(), recheck: z.string().max(64).optional(),
-    label: z.string().trim().min(1).optional(), check: z.string().trim().min(1).optional(), range: TimeRange.optional() })).min(1).max(500),
+    label: z.string().trim().min(1).optional(), check: z.string().trim().min(1).optional(), range: TimeRange.optional() })).min(1).max(KEPT_EDITS_PER_REQUEST),
 });
 export type KeepEditsRequest = z.infer<typeof KeepEditsRequest>;
 /** Keeps the editor took back with ⌘Z, named as they were recorded. The edits wait on the editor again. */
 export const UnkeepEditsRequest = z.object({
   threadId: Id,
-  edits: z.array(z.object({ changeId: Id, spot: z.number().int().nonnegative(), recheck: z.string().max(64).optional() })).min(1).max(500),
+  edits: z.array(z.object({ changeId: Id, spot: z.number().int().nonnegative(), recheck: z.string().max(64).optional() })).min(1).max(KEPT_EDITS_PER_REQUEST),
 });
 export type UnkeepEditsRequest = z.infer<typeof UnkeepEditsRequest>;
 /** An edit the editor kept, as a run of its request hears of it. */

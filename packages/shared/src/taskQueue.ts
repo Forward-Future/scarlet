@@ -228,7 +228,8 @@ function wholeVideoConflictsWithSpot<T extends QueueTask, C extends QueueChange>
   changeById: (id: string) => EditLineage | undefined,
   mapSpot?: SpotRangeMapper,
 ): boolean {
-  const { dialogueOperation, dialogueRange, message } = whole.context;
+  const { dialogueOperation, dialogueRange, message, layers } = whole.context;
+  if (layers?.includes("footage")) return true;
   if (dialogueRange) {
     if (rangesConflict(dialogueRange, spot, SPOT_CONFLICT_MARGIN_S, mapSpot)) return true;
   } else if (dialogueOperation === "first-cut" || dialogueOperation === "local-pauses") {

@@ -71,6 +71,23 @@ describe("mapWords", () => {
     expect(words[2]!.placements[0]).toMatchObject({ start: 11, end: 11.5 });
   });
 
+  it("keeps reversed words selectable and highlighted for their whole playback interval", () => {
+    const words = cutWords(tl([{ ...media("backward", 1, 5, 10, 2), reverse: true }]), [transcript]);
+    expect(words.map(w => w.word.text)).toEqual(["four", "three", "two", "one"]);
+    expect(selectionRange(words, 0, 0)).toEqual({ start: 10, end: 10.5 });
+    expect(selectionRange(words, 1, 3)).toEqual({ start: 10.5, end: 12 });
+    expect(indexWordTimes(words)(10.45)).toBe(0);
+  });
+
+  it("skips a silent hold but still reads dialogue from a hidden picture track", () => {
+    const timeline = tl([{ ...media("hold", 0, 4, 0), freezeFrame: true }]);
+    const assets = [{ id: "m1", kind: "video" as const, name: "Camera", path: "cam.mov" }];
+    expect(speechAssets(timeline, assets)).toEqual([]);
+    timeline.tracks.push({ id: "v2", kind: "video", name: "Hidden", muted: false, hidden: true, clips: [media("heard", 4, 5, 4)] });
+    expect(speechAssets(timeline, assets)).toEqual(assets);
+    expect(cutWords(timeline, [transcript]).map(w => w.word.text)).toEqual(["four"]);
+  });
+
   it("spreads segments without word timings evenly", () => {
     const words = mapWords(transcript, tl([media("a", 6, 8, 0)]), "m1");
     const six = words.find((w) => w.word.text === "six")!;

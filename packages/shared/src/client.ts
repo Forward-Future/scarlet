@@ -22,6 +22,7 @@ import type { ActivityEntry, ExpandMediaPathsResponse, MusicReading, TrashedProj
 import type { AgentHost, RunChoice } from "./agents.js";
 import type { AnswerOptions, CompleteTaskRequest, CreateTaskRequest, PictureMarks, RewordTaskRequest, TaskAttachment, Task, TaskEvent, TaskPrompt, TaskSkillDraft } from "./tasks.js";
 import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, CreateNoteRequest, ProposeChangeRequest, ReviseRequest, UpdateNoteRequest, VersionSummary, DialogueCutsRequest, JoinCrossfades, FlagEditRequest, CutChoicesRequest, StagedCutRevision } from "./changes.js";
+import { KEPT_EDITS_PER_REQUEST } from "./reviewLimits.js";
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
@@ -500,13 +501,20 @@ export class ScarletClient extends ClientTransport {
     type Flagged = { changeId: string; spot: number; label: string; request: string; range: TimeRange; at?: number };
     return this.post<{ flagged: Flagged; version: string; alsoThere?: Flagged[] } | { withdrawn: number; changeId: string; spot: number }>(`/projects/${encodeURIComponent(projectId)}/edit-flags`, body);
   }
+  /** One press can cover a whole recording. Finish its writes in order before the next Keep or Undo. */
+  private async postKeptEdits(path: string, body: KeepEditsRequest | UnkeepEditsRequest) {
+    if (body.edits.length <= KEPT_EDITS_PER_REQUEST) return this.post<void>(path, body);
+    for (let i = 0; i < body.edits.length; i += KEPT_EDITS_PER_REQUEST) {
+      await this.post<void>(path, { ...body, edits: body.edits.slice(i, i + KEPT_EDITS_PER_REQUEST) });
+    }
+  }
   /** Record that the editor kept these edits, so the runs of their request hear of it. */
   keepEdits(projectId: string, body: KeepEditsRequest) {
-    return this.post<void>(`/projects/${encodeURIComponent(projectId)}/kept-edits`, body);
+    return this.postKeptEdits(`/projects/${encodeURIComponent(projectId)}/kept-edits`, body);
   }
   /** Take back the editor's Keep of these edits, so they wait on the editor again. */
   unkeepEdits(projectId: string, body: UnkeepEditsRequest) {
-    return this.post<void>(`/projects/${encodeURIComponent(projectId)}/kept-edits/undo`, body);
+    return this.postKeptEdits(`/projects/${encodeURIComponent(projectId)}/kept-edits/undo`, body);
   }
   /** The edits the editor kept in a request (`threadId`), oldest first. */
   keptEdits(projectId: string, threadId: string) {
@@ -674,15 +682,17 @@ export class ScarletClient extends ClientTransport {
    * the check reading them for a rule stops too, even once the request is under way. Stop this edit keeps it.
    */
   cancelTask(taskId: string, queuedOnly = false, withdrawn = false) {
-    return this.post<{ task: Task }>(withQuery(`/tasks/${apiPathId(taskId)}/cancel`, { queuedOnly: queuedOnly ? "1" : undefined, withdrawn: withdrawn ? "1" : undefined }));
+    return this.withResource("tasks", taskId, path => this.post<{ task: Task }>(withQuery(`${path}/cancel`, {
+      queuedOnly: queuedOnly ? "1" : undefined, withdrawn: withdrawn ? "1" : undefined,
+    })));
   }
   /** Retry or resume a run, on the model the editor has picked now when one is given. */
   retryTask(taskId: string, body: RunChoice = {}) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/retry`, body);
+    return this.withResource("tasks", taskId, path => this.post<{ task: Task }>(`${path}/retry`, body));
   }
   /** Resume a run that ended without its transcripts once they're ready, or stop waiting to. Returns the resumed run when it starts now. */
   continueWhenReady(taskId: string, on: boolean) {
-    return this.post<{ task: Task; resumed?: Task }>(`/tasks/${taskId}/continue-when-ready`, { on });
+    return this.withResource("tasks", taskId, path => this.post<{ task: Task; resumed?: Task }>(`${path}/continue-when-ready`, { on }));
   }
   /** Answer Scarlet's question. Files and project media attached to the answer are kept with the request, as its own are. */
   answerTask(taskId: string, text: string, skillIds?: string[], runWith?: RunChoice, options?: AnswerOptions) {
@@ -698,11 +708,12 @@ export class ScarletClient extends ClientTransport {
   }
   /** Start a queued request without waiting for the editor's calls on a dialogue pass, or for files on their way. */
   startBeforeCalls(taskId: string) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/start-now`, {});
+    return this.withResource("tasks", taskId, path => this.post<{ task: Task }>(`${path}/start-now`, {}));
   }
   /** Change the words of a request that is still waiting its turn. It keeps its place in the queue. */
   rewordTask(taskId: string, text: string, skillIds?: string[], styleGuideIds?: string[]) {
-    return this.post<{ task: Task }>(`/tasks/${taskId}/reword`, { text, skillIds, styleGuideIds } satisfies RewordTaskRequest);
+    return this.withResource("tasks", taskId, path =>
+      this.post<{ task: Task }>(`${path}/reword`, { text, skillIds, styleGuideIds } satisfies RewordTaskRequest));
   }
 
   // Agent hosts

@@ -17,7 +17,7 @@ import { evidencePath, listCases, scanPath, timelinePath, type CaseFile, type Su
 import { Engine } from "./engine.ts";
 import { fetchScans, fetchWords, mediaEvidence, mediaFile } from "./evidence.ts";
 import { gatherTask, mediaInfo } from "./evaluate.ts";
-import type { LabeledRange, MediaEvidence, Word } from "./metrics.ts";
+import { submittedPlans, type LabeledRange, type MediaEvidence, type Word } from "./metrics.ts";
 import { caseDir, dataDir, readJson, writeJson } from "./paths.ts";
 import { measurePicture } from "./pictureMeasure.ts";
 import { publishedReference } from "./published.ts";
@@ -177,6 +177,24 @@ export async function buildCase(engine: Engine, opts: BuildOptions): Promise<{ f
     const selectionVersion = context.dialogueRange?.version ?? (!context.mediaId && context.time !== undefined ? context.version : undefined);
     if (selectionVersion && selectionVersion !== "head" && !artifacts.timelines.has(selectionVersion)) {
       writeJson(timelinePath(dir, selectionVersion), await engine.timeline(project.id, selectionVersion));
+    }
+    // Replay also runs plans submitted on versions outside the applied chain used for scoring.
+    const submitted = submittedPlans(artifacts.events).filter(p => p.cuts.length).map(p => p.version);
+    for (const version of new Set(submitted)) {
+      if (artifacts.timelines.has(version) || version === sourceVersion || version === reference?.version ||
+          (version === selectionVersion && version !== "head")) continue;
+      const path = timelinePath(dir, version);
+      const snapshot = await engine.timeline(project.id, version).catch(() => undefined);
+      if (snapshot?.version === version && snapshot.projectId === project.id) {
+        writeJson(path, snapshot);
+      } else if (existsSync(path)) {
+        // Rebuilding a case can outlive the engine's copy of a version. Keep the exact archived timeline.
+        const saved = readJson<{ version: string; projectId: string }>(path);
+        if (saved.version !== version || saved.projectId !== project.id) throw new Error(`Saved timeline does not match the requested project and version: ${version}`);
+        warnings.push(`Reusing the saved timeline for ${version}. The engine could not supply it again.`);
+      } else {
+        warnings.push(`Timeline ${version} was unavailable. Its submitted plan cannot be replayed.`);
+      }
     }
   }
 

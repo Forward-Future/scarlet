@@ -8,6 +8,17 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
 
+- Switching YouTube channels while Scarlet prepares an upload now stops it before it can go to the wrong channel.
+- YouTube chapters keep dialogue from both the camera and a separate microphone and follow changes in playback speed and direction.
+- The transcript follows speed changes and reverse playback, and skips words during a freeze frame.
+- Keep all and Undo now save your choices even when one request has more than 500 edits.
+- Editing a queued request leaves other projects’ requests and notes untouched.
+- Edits that rearrange footage now wait for edits at specific times to finish, and vice versa.
+- After you answer a question about a whole-video edit, Scarlet waits for other whole-video edits to finish before resuming it.
+- Switching audio tracks quickly now keeps the transcript and preview on the track you chose last.
+- Locating a recording again avoids duplicate work and discards previews still being made from its old location.
+- Moving a marker keeps the list in time order, and inserting a gap of zero seconds leaves the clip intact.
+
 - See how far along each connected computer is as it prepares an update.
 
 - The Update button appears as soon as Scarlet finds an update and turns on when it’s ready to install.

@@ -14,7 +14,7 @@ if (process.argv[2] === "repeats") {
   };
   for (const w of windows) {
     if (!(w.to > w.from && w.to - w.from <= 8.0000001)) throw new Error("Invalid source audio window");
-    const audio = await audition(source, { start: w.from, end: w.to }, undefined, stream);
+    const audio = await audition(source, { start: w.from, end: w.to }, undefined, { audioTrack: stream });
     writeFileSync(w.path, Buffer.from(audio, "base64"), { flag: "wx" });
   }
 } else {

@@ -44,6 +44,7 @@ let onInit: Reply;
 let onChunk: Reply;
 let onProbe: Reply;
 let onToken: Reply;
+let onChannel: Reply;
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -62,6 +63,7 @@ const fakeFetch = (async (input: string | URL | Request, init: RequestInit = {})
   const call: Call = { url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, signal: init.signal };
   calls.push(call);
   if (call.url === `${GOOGLE}/token`) return onToken(call);
+  if (call.url === `${GOOGLE}/youtube/v3/channels?part=snippet&mine=true`) return onChannel(call);
   if (call.url === SESSION) return rangeOf(call).startsWith("bytes */") ? onProbe(call) : onChunk(call);
   if (call.url.startsWith(`${UPLOAD}/upload/youtube/v3/videos`)) return onInit(call);
   return new Response("not found", { status: 404 });
@@ -80,6 +82,7 @@ beforeEach(() => {
   onChunk = youtubeChunk;
   onProbe = () => new Response(null, { status: 200 });
   onToken = () => json(200, { access_token: "ya29.refreshed", expires_in: 3600 });
+  onChannel = () => json(200, { items: [{ id: "first", snippet: { title: "First" } }] });
   workspace = createApp({
     dataDir: directory,
     skillsSeedDir: join(directory, "empty-seed"),
@@ -94,7 +97,7 @@ beforeEach(() => {
         writeFileSync(file, Buffer.alloc(renderBytes, 7));
       },
     },
-    youtube: { tokenUrl: `${GOOGLE}/token`, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
+    youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
   });
   const { ctx } = workspace;
   project = ctx.repos.projects.insert(createProject("Publish"));
@@ -411,6 +414,64 @@ it("asks YouTube whether it made the video when a cancel cuts off the last chunk
   expect(job.phase).toBe("cancelled");
   expect(job.videoId).toBeUndefined();
   expect(probes()).toHaveLength(2);
+});
+
+it("refuses an upload if the channel displayed at Publish is no longer connected", async () => {
+  signIn({ channel: { id: "second", title: "Second" } });
+  const res = await api("POST", `/projects/${project.id}/youtube/publish`, { title: "Draft", expectedChannelId: "first" });
+  expect(res.status).toBe(409);
+  expect(res.json.error?.code).toBe("youtube_channel_changed");
+  expect(events).toHaveLength(0);
+  expect(calls).toHaveLength(0);
+});
+
+it("blocks a saved sign-in whose old refresh token actually belongs to another channel", async () => {
+  signIn({ channel: { id: "second", title: "Second" }, expiresAt: 0 });
+  expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode: "youtube_reconnect_required" });
+  expect(getYouTubeStatus(workspace.ctx).needsReconnect).toBe(true);
+  expect(inits()).toHaveLength(0);
+  expect(chunks()).toHaveLength(0);
+});
+
+it("refreshes an expired sign-in when verifying the channel before upload", async () => {
+  signIn({ channel: { id: "first", title: "First" } });
+  onChannel = call => call.headers.get("authorization") === "Bearer ya29.refreshed"
+    ? json(200, { items: [{ id: "first", snippet: { title: "First" } }] }) : json(401, {});
+  expect((await publishAndSettle()).phase).toBe("done");
+  expect(inits().map(c => c.headers.get("authorization"))).toEqual(["Bearer ya29.refreshed"]);
+});
+
+it("stops before sending any video or metadata if the channel changes during rendering", async () => {
+  signIn({ channel: { id: "first", title: "First" } });
+  holdRender();
+  const job = publish();
+  expect(job.phase).toBe("rendering");
+  signIn({ channel: { id: "second", title: "Second" }, accessToken: "ya29.other" });
+  openRender!();
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, job.id)).toMatchObject({ phase: "failed", errorCode: "youtube_channel_changed" });
+  expect(calls).toHaveLength(0);
+});
+
+it("never retries an upload with a channel connected during a token refresh", async () => {
+  signIn({ channel: { id: "first", title: "First" } });
+  onInit = () => json(401, {});
+  onToken = () => {
+    signIn({ channel: { id: "second", title: "Second" }, accessToken: "ya29.other", refreshToken: "1//other" });
+    return json(200, { access_token: "ya29.refreshed", expires_in: 3600 });
+  };
+  expect(await publishAndSettle()).toMatchObject({ phase: "failed", errorCode: "youtube_channel_changed" });
+  expect(inits()).toHaveLength(1);
+  expect(getYouTubeStatus(workspace.ctx)).toMatchObject({ state: "connected", channel: { id: "second" } });
+});
+
+it("leaves a new sign-in connected when a previous upload is rejected", async () => {
+  onChunk = () => {
+    signIn({ channel: { id: "second", title: "Second" }, accessToken: "ya29.other" });
+    return json(401, {});
+  };
+  expect((await publishAndSettle()).phase).toBe("failed");
+  expect(getYouTubeStatus(workspace.ctx)).toMatchObject({ state: "connected", channel: { id: "second" } });
 });
 
 it("refreshes the sign-in once when YouTube turns down the first upload request", async () => {

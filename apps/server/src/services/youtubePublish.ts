@@ -24,7 +24,7 @@ import { badRequest, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import { recordYouTubeUploadFinished } from "../telemetry/events.js";
 import { actorFor, logActivity } from "./activity.js";
-import { getValidYouTubeAccessToken, getYouTubeStatus, markYouTubeNeedsReconnect } from "./youtubeAuth.js";
+import { getYouTubeStatus, getYouTubeUploadToken, markYouTubeNeedsReconnect } from "./youtubeAuth.js";
 
 const DEFAULT_UPLOAD_BASE = "https://www.googleapis.com";
 // Google resumable uploads require chunk sizes to be a multiple of 256 KiB (except the final chunk).
@@ -36,6 +36,7 @@ const FINAL_CHECK_MS = 5000;
 
 interface ActiveUpload {
   job: YouTubeUploadJob;
+  channelId?: string;
   controller: AbortController;
   renderOwner?: string;
 }
@@ -220,6 +221,7 @@ export function startYouTubePublish(
   user: User,
   projectId: string,
   req: YouTubePublishRequest,
+  authStatus = getYouTubeStatus(ctx),
 ): YouTubeUploadJob {
   const project = ctx.repos.projects.get(projectId);
   if (!project) throw notFound(`project ${projectId}`);
@@ -228,7 +230,6 @@ export function startYouTubePublish(
     throw badRequest("no_timeline", "There’s no edited video to publish yet.");
   }
 
-  const authStatus = getYouTubeStatus(ctx);
   if (authStatus.state !== "connected" || authStatus.needsReconnect) {
     throw new HttpError(
       401,
@@ -237,6 +238,10 @@ export function startYouTubePublish(
         ? "Your YouTube sign-in expired or was revoked. Reconnect your account in Settings."
         : "Connect your YouTube account in Settings before uploading.",
     );
+  }
+
+  if (req.expectedChannelId !== undefined && req.expectedChannelId !== authStatus.channel?.id) {
+    throw new HttpError(409, "youtube_channel_changed", "Your YouTube sign-in changed. Check the channel and start the upload again.");
   }
 
   // Prevent overlapping active uploads on the same project.
@@ -281,6 +286,7 @@ export function startYouTubePublish(
 
   const entry: ActiveUpload = {
     job,
+    channelId: authStatus.channel?.id,
     controller: new AbortController(),
     renderOwner,
   };
@@ -423,6 +429,7 @@ async function runPublishPipeline(
     };
 
     await uploadVideoResumable(ctx, {
+      channelId: entry.channelId,
       filePath: videoFile,
       fileSize: info.size,
       title: req.title,
@@ -482,6 +489,7 @@ async function runPublishPipeline(
 async function uploadVideoResumable(
   ctx: Ctx,
   opts: {
+    channelId?: string;
     filePath: string;
     fileSize: number;
     title: string;
@@ -515,7 +523,7 @@ async function uploadVideoResumable(
   });
 
   // 1. Initiate resumable session (refresh token once if 401).
-  let accessToken = await getValidYouTubeAccessToken(ctx);
+  let accessToken = await getYouTubeUploadToken(ctx, opts.channelId);
   let initRes: Response | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -536,7 +544,7 @@ async function uploadVideoResumable(
     }
     if (initRes.status === 401 && attempt === 0) {
       ctx.log("[youtube] upload session refused the access token: refreshing it once");
-      accessToken = await getValidYouTubeAccessToken(ctx, { forceRefresh: true });
+      accessToken = await getYouTubeUploadToken(ctx, opts.channelId, true);
       continue;
     }
     break;
@@ -545,7 +553,7 @@ async function uploadVideoResumable(
   if (!initRes || !initRes.ok) {
     const status = initRes?.status ?? 502;
     const parsed = initRes ? await parseGoogleError(initRes) : {};
-    if (status === 401) markYouTubeNeedsReconnect(ctx);
+    if (status === 401) markYouTubeNeedsReconnect(ctx, accessToken);
     const mapped = mapYouTubeApiError(status, parsed);
     throw new HttpError(status >= 400 && status < 600 ? status : 502, mapped.code, mapped.message);
   }
@@ -642,7 +650,7 @@ async function uploadVideoResumable(
       }
 
       const parsed = await parseGoogleError(putRes);
-      if (putRes.status === 401) markYouTubeNeedsReconnect(ctx);
+      if (putRes.status === 401) markYouTubeNeedsReconnect(ctx, accessToken);
       const mapped = mapYouTubeApiError(putRes.status, parsed);
       throw new HttpError(putRes.status >= 400 && putRes.status < 600 ? putRes.status : 502, mapped.code, mapped.message);
     }

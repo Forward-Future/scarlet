@@ -64,6 +64,11 @@ be shown, the camera inset, punch-ins, flashes at cuts and sync. Run it with `--
 `$SCARLET_EVAL_DATA/picture/` and follows the steps in [DIALOGUE.md](DIALOGUE.md). Its causes add `perception`: a
 reading of the picture (screen text, motion, cuts, faces, show areas) missing or wrong.
 
+When a model decision depends on supporting code or skill instructions, keep the entry's check as
+`trials` and put the command under `check.diagnostic` with `kind: "command"` and `run`. The ledger
+reports these checks separately. A failed diagnostic on a fixed entry fails the run. A passing
+diagnostic leaves the model outcome ungraded until a trial measures it.
+
 A command check that runs vitest with `-t` fails when no test matched the filter, so a renamed or removed test can't
 pass unseen.
 

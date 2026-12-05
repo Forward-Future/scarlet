@@ -17,7 +17,7 @@ import { savedSpeakerTurns } from "../services/recordingSpeakers.js";
 import { sourcePreviews } from "../services/sourcePreviews.js";
 import { createTask, saveTask } from "../services/tasks.js";
 import { editorFirst } from "../services/editorFirst.js";
-import { ingestMedia } from "../services/ingest.js";
+import { ingestMedia, recoverIngest } from "../services/ingest.js";
 import { buildHandoff } from "../services/handoff.js";
 import { storageProjects } from "../services/storage.js";
 import { removeTrashed } from "../services/trash.js";
@@ -664,6 +664,48 @@ it.each(["located again", "located again on the same file", "trashed"] as const)
   }[action]);
   // The press that came second already saved the file: the slow one saves nothing again.
   expect(relinked.mock.results.some(result => result.value)).toBe(false);
+});
+
+it.each(["a recovery sweep", "a second Locate", "a change of owner"] as const)("keeps one worker reading a large relocated recording during %s", async scenario => {
+  const { ctx } = workspace;
+  const path = join(directory, "moved.wav");
+  writeFileSync(path, "");
+  fs.truncateSync(path, 65 * 1024 ** 2);
+  ctx.repos.projects.putMedia(project.id, { id: "talk", name: "Talk", path: "old.wav", kind: "audio", duration: 120 }, "ready");
+  vi.spyOn(ctx.render, "probeMedia").mockResolvedValue({ kind: "audio", duration: 120, hasAudio: true });
+  const held = Promise.withResolvers<void>();
+  const hash = vi.spyOn(ctx.render, "hashFile").mockImplementation(async (_file, progress) => {
+    await held.promise;
+    progress?.(1024);
+    return "a".repeat(64);
+  });
+  const row = () => ctx.db.prepare("SELECT status, ingest_pid FROM media WHERE id = 'talk'").get();
+  try {
+    expect((await api("PUT", `/projects/${project.id}/media/talk/relink`, { path })).status).toBe(200);
+    await vi.waitFor(() => expect(hash).toHaveBeenCalledTimes(1));
+    if (scenario === "a recovery sweep") {
+      expect(row()).toEqual({ status: "ingesting", ingest_pid: process.pid });
+      ctx.track(recoverIngest(ctx));
+    } else if (scenario === "a second Locate") {
+      expect((await api("PUT", `/projects/${project.id}/media/talk/relink`, { path })).status).toBe(200);
+    } else {
+      // Another engine has taken over. The late reader must publish neither progress nor completion.
+      ctx.db.prepare("UPDATE media SET ingest_pid = ? WHERE id = 'talk'").run(process.pid + 1);
+    }
+  } finally {
+    held.resolve();
+    await settle();
+  }
+  expect(hash).toHaveBeenCalledTimes(1);
+  if (scenario === "a change of owner") {
+    expect(row()).toEqual({ status: "ingesting", ingest_pid: process.pid + 1 });
+    expect(ctx.repos.projects.getMedia("talk")?.preparation?.fraction).toBe(0);
+    // A genuinely interrupted Locate is still recoverable.
+    ctx.db.prepare("UPDATE media SET ingest_pid = NULL WHERE id = 'talk'").run();
+    await recoverIngest(ctx);
+    expect(hash).toHaveBeenCalledTimes(2);
+  }
+  expect(row()).toEqual({ status: "ready", ingest_pid: null });
 });
 
 it("detects missing linked media dynamically and relinks moved files safely", async () => {

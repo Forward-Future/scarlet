@@ -88,6 +88,63 @@ it("skips empty segments and blank words, and keeps one copy of a word two micro
   expect(words[0]!.speaker).toBeUndefined();
 });
 
+it("keeps camera speech around a separate microphone's words, preferring that microphone where they overlap", () => {
+  const camera = transcript([{ start: 0, end: 4, text: "one two three four" }]);
+  const mic = transcript([{ start: 1, end: 2, text: "Two!" }], "mic");
+  const tl = timeline([
+    track("video", [clip({ id: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 4 })]),
+    track("audio", [clip({ id: "a", mediaId: "mic", timelineIn: 0.01, sourceIn: 0, sourceOut: 3 })]),
+  ]);
+  const words = collectFinalTimelineWords(tl, new Map([["med_1", camera], ["mic", mic]]));
+  expect(words.map(w => [w.text, w.start])).toEqual([["one", 0], ["Two!", 1.01], ["three", 2], ["four", 3]]);
+});
+
+it("keeps a shorter mic timing once without dropping the next repetition on camera", () => {
+  const camera = transcript([{ start: 1, end: 3, text: "go go" }]);
+  const mic = transcript([{ start: 1.1, end: 1.4, text: "Go!" }], "mic");
+  const tl = timeline([
+    track("video", [clip({ id: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 3 })]),
+    track("audio", [clip({ id: "a", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 3 })]),
+  ]);
+  const words = collectFinalTimelineWords(tl, new Map([["med_1", camera], ["mic", mic]]));
+  expect(words.map(w => [w.text, w.start, w.end])).toEqual([["Go!", 1.1, 1.4], ["go", 2, 3]]);
+});
+
+it("leaves silent video and held frames out of chapter titles", () => {
+  const tr = transcript([{ start: 0, end: 4, text: "nothing to say here" }]);
+  const tl = timeline([track("video", [
+    clip({ id: "silent", timelineIn: 0, sourceIn: 0, sourceOut: 4, volume: 0 }),
+    clip({ id: "still", timelineIn: 4, sourceIn: 0, sourceOut: 4, freezeFrame: true }),
+  ])]);
+  expect(collectFinalTimelineWords(tl, new Map([["med_1", tr]]))).toEqual([]);
+});
+
+it("puts words on the edited clock through a speed ramp and reverse playback", () => {
+  const tr = transcript([
+    { start: 1.5, end: 4, text: "ramp" },
+    { start: 32, end: 34, text: "last" },
+    { start: 36, end: 38, text: "first" },
+  ]);
+  const tl = timeline([track("audio", [
+    clip({ id: "ramp", timelineIn: 1, sourceIn: 0, sourceOut: 7, speedKeyframes: [
+      { time: 0, speed: 1, ease: "linear" }, { time: 2, speed: 3, ease: "linear" },
+    ] }),
+    clip({ id: "backwards", timelineIn: 6, sourceIn: 30, sourceOut: 40, speed: 2, reverse: true }),
+  ])]);
+  const words = collectFinalTimelineWords(tl, new Map([["med_1", tr]]));
+  expect(words.map(w => [w.text, w.start, w.end])).toEqual([["ramp", 2, 3], ["first", 7, 8], ["last", 9, 10]]);
+});
+
+it("counts a word centered on a clip split only once", () => {
+  const tr = transcript([{ start: 1.5, end: 2.5, text: "joined" }]);
+  const tl = timeline([track("video", [
+    clip({ id: "left", timelineIn: 0, sourceIn: 0, sourceOut: 2 }),
+    clip({ id: "right", timelineIn: 2, sourceIn: 2, sourceOut: 4 }),
+  ])]);
+  const words = collectFinalTimelineWords(tl, new Map([["med_1", tr]]));
+  expect(words.map(w => [w.text, w.start, w.end])).toEqual([["joined", 2, 2.5]]);
+});
+
 it("fits words into the clip at its speed and drops those outside it", () => {
   const tr = transcript([{
     start: 0, end: 20, text: "x", words: [

@@ -13,11 +13,13 @@ import {
   planText,
   PROJECT_EDIT_TASK_KINDS,
   questionChoicesOf,
+  requestTargetKey,
   reviewItemPath,
   skillCommands,
   splitAgentTarget,
   taskDialogueOperation,
   TaskPlan,
+  taskSpotRange,
   type CompleteTaskRequest,
   type Task,
   type TaskEvent,
@@ -299,6 +301,12 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined,
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
+    // A layer check sees only the original request. An answer can broaden it, so those words alone can no
+    // longer establish that another whole-video edit is independent. Keep any known restriction on moving footage.
+    if (editsDialogue(task.kind) && !requestTargetKey(task) && !taskSpotRange(task)) {
+      for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
+      if (!next.context.layers?.includes("footage")) next.context = { ...next.context, layers: [] };
+    }
   } else if (ev.type === "change" && typeof ev.data?.changeId === "string") {
     const id = ev.data.changeId;
     if (!next.changeIds.includes(id)) next = { ...next, changeIds: [...next.changeIds, id] };
@@ -660,7 +668,7 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
   // The prompt quotes a request's notes beside its instruction, so a note left with the old words would ask them still.
   for (const id of task.kind === "revise" || task.kind === "note" ? task.context.noteIds ?? [] : []) {
     const note = ctx.repos.notes.get(id);
-    if (!note || note.text !== said) continue;
+    if (!note || note.projectId !== task.projectId || note.text !== said) continue;
     const reworded = ctx.repos.notes.put({ ...note, text, voiceTranscript: undefined, updatedAt: now() });
     ctx.bus.publish({ type: "note.updated", projectId: reworded.projectId, note: reworded });
   }
