@@ -22,6 +22,7 @@ const POLL: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 struct Reply {
+    check: Option<String>,
     restart: Option<String>,
     #[serde(rename = "expiresAt")]
     expires_at: Option<u64>,
@@ -69,6 +70,20 @@ fn installed_version(source: Source) -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
+/// Run the same check as the local Check button, using only this computer's configured updater.
+async fn check_now(app: AppHandle, source: Option<Source>, version: String) -> &'static str {
+    let latest = match source {
+        Some(Source::Release) => crate::updates::check_for_release(app).await,
+        Some(Source::Local) => crate::updates::latest_update_revision(app).await.map(Some),
+        None => return "unsupported",
+    };
+    match latest {
+        Ok(Some(found)) if found != version => "available",
+        Ok(_) => "current",
+        Err(_) => "failed",
+    }
+}
+
 pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
     if crate::is_demo(&app) { return; }
     let source = app.try_state::<Source>().map(|source| *source);
@@ -77,8 +92,14 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
         let mut api: Option<(String, String, Api)> = None;
         // Why the last restart asked from elsewhere didn't install, and which update it was about.
         let mut failed: Option<(String, String)> = None;
+        // A slow network check must not interrupt the periodic reports or restart requests.
+        let (results, mut replies) = tokio::sync::mpsc::channel(1);
+        let mut checked: Option<serde_json::Value> = None;
         loop {
-            tokio::time::sleep(POLL).await;
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {},
+                result = replies.recv() => checked = result,
+            }
             let status = engine.status();
             let (Some(url), Some(token)) = (status.url.as_deref(), status.token.as_deref()) else { continue };
             if status.state != "ready" {
@@ -94,6 +115,7 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
             }
             let mut report = json!({ "version": version, "release": source != Some(Source::Local) });
             if source == Some(Source::Local) { report["appVersion"] = json!(env!("CARGO_PKG_VERSION")); }
+            if let Some(result) = &checked { report["checked"] = result.clone(); }
             if let Some(ready) = &ready { report["ready"] = json!(ready); }
             if let Some(reason) = source.and_then(blocked) { report["blocked"] = json!(reason); }
             if let Some((_, error)) = &failed { report["error"] = json!(error); }
@@ -107,6 +129,15 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
                     continue;
                 }
             };
+            checked = None;
+            if let Some(id) = reply.check {
+                let check = check_now(app.clone(), source, version.clone());
+                let results = results.clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = tokio::time::timeout(Duration::from_secs(40), check).await.unwrap_or("failed");
+                    let _ = results.send(json!({ "id": id, "result": result })).await;
+                });
+            }
             let Some(revision) = reply.restart.filter(|asked| source.is_some() && Some(asked) == ready.as_ref()) else { continue };
             log::info!("[update] another of your computers asked this one to restart into {revision}");
             if let Err(error) = restart_if_clean(&app, &revision, reply.expires_at.unwrap_or(0)).await {

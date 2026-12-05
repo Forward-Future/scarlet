@@ -49,35 +49,35 @@ it("says what the button at the top right says, as it changes", async () => {
   expect(corner()!.textContent).toBe("Updating42%");
   expect(labels()).toEqual(["Updating 42%"]);
   expect(buttons()[0]!.disabled).toBe(true);
-  expect(said()).toBe("Updating to build bbbbbbb.");
+  expect(said()).toBe("Preparing update…");
   status.mockResolvedValue({ ready: first, building: null });
   await poll();
   expect(corner()!.textContent).toBe("Restart to update");
   expect(labels()).toEqual(["Restart to update", "Check for updates"]);
-  expect(said()).toBe("Build bbbbbbb is ready.");
+  expect(said()).toBe("Update ready");
   // A newer build takes over both while it is under way.
   status.mockResolvedValue({ ready: first, building: building(second) });
   await poll();
   expect(corner()!.textContent).toBe("Updating42%");
   expect(labels()).toEqual(["Updating 42%"]);
-  expect(said()).toBe("Updating to build ccccccc.");
+  expect(said()).toBe("Preparing update…");
 });
 
 it("drops what a check found once the updater has it under way, and doesn't bring it back", async () => {
   const latest = vi.spyOn(desktop, "latestUpdateRevision").mockResolvedValue(second);
   await open();
   await press("Check for updates");
-  expect(said()).toContain("Latest build: ccccccc.");
+  expect(said()).toBe(__SCARLET_REVISION__ ? "An update is available." : "Couldn’t identify the installed version.");
   status.mockResolvedValue({ ready: null, building: building(second) });
   await poll();
-  expect(said()).toBe("Updating to build ccccccc.");
+  expect(said()).toBe("Preparing update…");
   status.mockResolvedValue({ ready: second, building: null });
   await poll();
-  expect(said()).toBe("Build ccccccc is ready.");
+  expect(said()).toBe("Update ready");
   // Asked again, the newest build is the one that's ready.
   await press("Check for updates");
   expect(latest).toHaveBeenCalledTimes(2);
-  expect(said()).toBe("Build ccccccc is ready.");
+  expect(said()).toBe("Update ready");
   status.mockResolvedValue({ ready: null, building: null });
   await poll();
   expect(said()).toBe("");

@@ -70,6 +70,8 @@ export interface AppUpdateState {
   ready?: string;
   /** A release version rather than a build's revision. */
   release: boolean;
+  /** Last manual check on this computer, independent of whether an update is ready to install. */
+  check?: "checking" | "current" | "available" | "failed" | "unsupported";
   /** Why it can't restart into the update by itself, when it can't (Ubuntu asks for a password there). */
   blocked?: string;
   /** Why the last restart asked of it from another computer didn't install. */
@@ -86,6 +88,7 @@ export interface ComputerUpdate extends DeviceIdentity {
   release: boolean;
   blocked?: string;
   error?: string;
+  check?: AppUpdateState["check"];
   /** Asked from here to restart into it, and not back on the new version yet. */
   restarting?: boolean;
 }

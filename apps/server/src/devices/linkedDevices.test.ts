@@ -864,6 +864,54 @@ it("remembers a linked computer’s last build offline without offering its cach
   expect(await laptop.links.updates.others()).toEqual([expect.objectContaining({ version: "1.6.0", release: true })]);
 }, 60000);
 
+it("sends a fresh check to every linked app without asking any to restart", async () => {
+  const { studio, laptop, account } = await paired();
+  const mini = await machine("Mac mini", account);
+  await mini.links.signIn();
+  await linked(mini.links, laptop.links);
+  const release = { version: "1.4.0", release: true };
+  const local = { version: "abcdef1", appVersion: "1.4.0", release: false };
+  const report = async (machine: typeof studio, body: object) => {
+    const response = await fetch(machine.baseUrl + "/api/devices/app-update", {
+      method: "PUT", headers: { authorization: "Bearer " + machine.token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(response.ok).toBe(true);
+    return await response.json() as { restart: string | null; check?: string };
+  };
+  await report(studio, release);
+  await report(mini, local);
+  await laptop.links.updates.others();
+  expect(await report(studio, release)).toEqual({ restart: null });
+  const check = async () => {
+    const response = await fetch(laptop.baseUrl + "/api/devices/updates/check", {
+      method: "POST", headers: { authorization: "Bearer " + laptop.token },
+    });
+    expect(response.ok).toBe(true);
+    return (await response.json() as { computers: { check?: string }[] }).computers;
+  };
+  expect((await check()).map(c => c.check)).toEqual(["checking", "checking"]);
+  const a = await report(studio, release), b = await report(mini, local);
+  for (const answer of [a, b]) expect(answer).toEqual({ restart: null, check: expect.any(String) });
+  await check();
+  expect(await report(mini, local)).toEqual({ restart: null });
+  await report(studio, { ...release, checked: { id: a.check, result: "current" } });
+  await report(mini, { ...local, checked: { id: b.check, result: "available" } });
+  expect(await laptop.links.updates.others()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: studio.links.id, check: "current" }),
+    expect.objectContaining({ id: mini.links.id, check: "available" }),
+  ]));
+  await check();
+  const newer = await report(studio, release);
+  expect(newer.check).not.toBe(a.check);
+  await report(studio, { ...release, checked: { id: a.check, result: "current" } });
+  expect(studio.links.updates.current()?.check).toBe("checking");
+  await report(studio, { ...release, checked: { id: newer.check, result: "failed" } });
+  expect(studio.links.updates.current()?.check).toBe("failed");
+  await report(studio, { ...release, version: "1.5.0" });
+  expect(studio.links.updates.current()?.check).toBeUndefined();
+}, 60000);
+
 it("updates the editor's other computers from this one: lists what each has ready and restarts them into it", async () => {
   const { studio, laptop } = await paired();
   const call = async (m: typeof studio, method: string, path: string, body?: unknown) => {

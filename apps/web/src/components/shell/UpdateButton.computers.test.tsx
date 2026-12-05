@@ -10,11 +10,16 @@ import { UpdateSettings } from "./UpdateSettings";
 
 const requests: { ids: string[]; offers: unknown[] }[] = [];
 let disconnect = false;
+const checked = vi.fn();
 let listed: ComputerUpdate[] = [];
 vi.mock("../../lib/linkedDevices", () => ({
   devicesAvailable: true,
   cachedComputer: () => ({ name: "MacBook Pro", kind: "laptop" }),
   deviceCall: async (path: string, method?: string, body?: typeof requests[number]) => {
+    if (path === "/updates/check") {
+      expect(method).toBe("POST");
+      checked();
+    }
     if (path === "/updates/restart") {
       expect(method).toBe("POST");
       requests.push(body!);
@@ -49,6 +54,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   requests.length = 0;
+  checked.mockClear();
   disconnect = false;
   listed = [studio];
   status.mockResolvedValue({ ready: null, building: null, source: "release" });
@@ -68,15 +74,25 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("checks here and refreshes linked computers from one button in the heading", async () => {
+it("checks here and on linked computers, keeping Check all busy until each responds", async () => {
   listed = [{ ...studio, ready: undefined }];
   const check = vi.spyOn(desktop, "checkForRelease").mockResolvedValue(null);
   await open();
-  const button = named("Check for updates");
+  const button = named("Check all computers for updates");
   expect(button.closest("header")?.querySelector("h2")?.textContent).toBe("Scarlet updates");
   expect(container.querySelector(".computer-update-row button")).toBeNull();
-  listed = [studio];
+  expect(button.textContent).toBe("Check all");
+  expect(checked).not.toHaveBeenCalled();
+  listed = [{ ...studio, ready: undefined, check: "checking" }, { ...mini, ready: undefined, unavailable: "offline" }];
   await press(button);
+  expect(checked).toHaveBeenCalledTimes(1);
+  expect(button.disabled).toBe(true);
+  expect(container.textContent).toContain("Checking for updates…");
+  expect(container.textContent).toContain("Offline");
+  listed = [studio];
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(button.disabled).toBe(false);
+  expect(checked).toHaveBeenCalledTimes(1);
   expect(check).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain("Scarlet is up to date.");
   expect(named("Update Mac Studio")).not.toBeNull();
@@ -124,7 +140,7 @@ it("shows idle, offline and unknown versions and only offers live updates", asyn
   await open(true);
   expect(container.textContent).toContain("Last known v1.3.0Offline");
   expect(container.textContent).toContain("Older MacVersion unavailable");
-  expect(container.textContent).toContain("Desktopv1.2.0 · Build 1234567No update ready");
+  expect(container.textContent).toContain("Desktopv1.2.0No update ready");
   expect(named("Update Mac mini")).toBeNull();
   expect(named("Update Desktop")).toBeNull();
   expect(group()).toBeNull();
@@ -132,11 +148,34 @@ it("shows idle, offline and unknown versions and only offers live updates", asyn
   expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
 });
 
+it("shows each check result without showing build codes or treating an available update as ready", async () => {
+  enableUpdateStatus("local");
+  status.mockResolvedValue({ ready: null, building: null, source: "local" });
+  vi.spyOn(desktop, "latestUpdateRevision").mockResolvedValue("abcdef1234567");
+  listed = [
+    { ...studio, ready: undefined, check: "current" },
+    { ...mini, ready: undefined, check: "failed" },
+    { id: "dev", name: "Desktop", version: "123456789", appVersion: "1.2.0", release: false, check: "available" },
+    { id: "old", name: "Older Mac", version: "abc1234", release: false, check: "unsupported" },
+    { id: "ready", name: "Another Mac", version: "abc1234", appVersion: "1.3.0", release: false, ready: "abcdef1" },
+  ];
+  await open(true);
+  await press(named("Check all computers for updates"));
+  expect(container.textContent).toContain("Mac Studiov1.4.0Scarlet is up to date.");
+  expect(container.textContent).toContain("Mac miniv1.3.0Couldn’t check for updates.");
+  expect(container.textContent).toContain("Desktopv1.2.0An update is available.");
+  expect(container.textContent).toContain("Older MacVersion unavailableCheck on that computer.");
+  expect(container.textContent).toContain("Another Macv1.3.0Update ready");
+  expect(container.textContent).not.toMatch(/build|1234567|abc1234|abcdef1/i);
+  expect(named("Update Desktop")).toBeNull();
+  expect(named("Update Another Mac")).not.toBeNull();
+});
+
 it("lets About update just this computer or one linked computer, leaving the others alone", async () => {
   listed = [studio, mini];
   status.mockResolvedValue({ ready: "1.5.0", building: null });
   await open(true);
-  expect([...container.querySelectorAll("button")].filter(b => b.textContent?.startsWith("Check"))).toEqual([named("Check for updates")]);
+  expect([...container.querySelectorAll("button")].filter(b => b.textContent?.startsWith("Check"))).toEqual([named("Check all computers for updates")]);
   await press(named("Update this computer"));
   expect(desktop.restartForUpdate).toHaveBeenCalledWith("1.5.0");
   expect(requests).toEqual([]);
@@ -151,7 +190,7 @@ it("keeps a newer local download visible and updates all ready linked computers 
   status.mockResolvedValue({ ready: "1.4.0", building: { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 } });
   await open();
   expect(container.textContent).toContain("Preparing update · 42%");
-  expect(named("Check for updates").disabled).toBe(true);
+  expect(named("Check all computers for updates").disabled).toBe(false);
   expect(named("Update this computer")).toBeNull();
   expect(group().textContent).toBe("Update all");
   await press(group());

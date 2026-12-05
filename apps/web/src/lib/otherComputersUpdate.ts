@@ -4,6 +4,7 @@ import { deviceCall, devicesAvailable } from "./linkedDevices";
 
 /** How often the editor's other computers are asked what they have ready, and how often while one restarts. */
 const POLL_MS = 60_000;
+const CHECKING_POLL_MS = 2_000;
 const RESTARTING_POLL_MS = 4_000;
 
 type ReadyComputer = ComputerUpdate & { ready: string };
@@ -12,7 +13,7 @@ export function canUpdate(computer: ComputerUpdate): computer is ReadyComputer {
   return !!computer.ready && !computer.restarting && !computer.blocked && !computer.unavailable;
 }
 
-let state = { computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
+let state = { requestingCheck: false, computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
 let timer: ReturnType<typeof setTimeout> | undefined;
 let round = 0;
 const listeners = new Set<() => void>();
@@ -25,16 +26,32 @@ function publish(patch: Partial<typeof state>) {
 function schedule() {
   clearTimeout(timer);
   if (!listeners.size) return;
-  timer = setTimeout(poll, state.computers.some(computer => computer.restarting) ? RESTARTING_POLL_MS : POLL_MS);
+  const checking = state.computers.some(computer => computer.check === "checking");
+  timer = setTimeout(poll, checking ? CHECKING_POLL_MS
+    : state.computers.some(computer => computer.restarting) ? RESTARTING_POLL_MS : POLL_MS);
 }
 
-async function poll() {
-  if (state.pending.length) return;
+// Opening the panel only reads status. Only a deliberate Check asks each app to contact its updater.
+const poll = () => readComputers(false);
+async function readComputers(check: boolean) {
+  if (!devicesAvailable || state.pending.length || state.requestingCheck) return;
   const mine = ++round;
-  const next = await deviceCall<{ computers: ComputerUpdate[] }>("/updates").then(reply => reply.computers, () => state.computers);
-  if (mine !== round) return;
-  if (JSON.stringify(next) !== JSON.stringify(state.computers)) publish({ computers: next });
-  schedule();
+  if (check) publish({ requestingCheck: true, error: "" });
+  try {
+    const { computers } = await deviceCall<{ computers: ComputerUpdate[] }>(
+      check ? "/updates/check" : "/updates", check ? "POST" : "GET",
+    );
+    if (mine !== round) return;
+    if (check || JSON.stringify(computers) !== JSON.stringify(state.computers)) publish({ computers, requestingCheck: false });
+  } catch {
+    if (mine !== round) return;
+    if (check || state.computers.some(c => c.check === "checking")) {
+      publish({ requestingCheck: false, error: "Couldn’t check your other computers. Try again.",
+        computers: state.computers.map(c => c.check === "checking" ? { ...c, check: "failed" } : c) });
+    }
+  } finally {
+    if (mine === round) schedule();
+  }
 }
 
 function subscribe(listener: () => void) {
@@ -57,11 +74,13 @@ function subscribe(listener: () => void) {
  * downloaded and verified there, when asked from here.
  */
 export function useOtherComputersUpdate() {
-  const { computers: all, pending, error } = useSyncExternalStore(subscribe, () => state);
+  const { computers: all, pending, error, requestingCheck } = useSyncExternalStore(subscribe, () => state);
   const ready = all.filter(canUpdate);
   return {
     computers: all,
     refresh: poll,
+    check: () => readComputers(true),
+    checking: requestingCheck || all.some(computer => computer.check === "checking"),
     visible: all.length > 0 || !!error,
     /** Ready, and can restart into it when asked from here. */
     ready,
@@ -76,7 +95,7 @@ export function useOtherComputersUpdate() {
 
 /** A failed or missing target keeps the initiating app open so the editor can see what happened. */
 async function updateOtherComputers(selected: ReadyComputer[]): Promise<boolean> {
-  if (state.pending.length) return false;
+  if (state.pending.length || state.requestingCheck) return false;
   round++;
   clearTimeout(timer);
   publish({ pending: selected.map(computer => computer.id), error: "" });

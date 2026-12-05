@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AppUpdateState, ComputerUpdate } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { conflict } from "../errors.js";
@@ -8,9 +9,13 @@ const FRESH_MS = 20_000;
 /** How long a restart asked from here counts as under way before it reads as not having happened. */
 const RESTART_MS = 4 * 60_000;
 const ASK_TIMEOUT_MS = 5_000;
+// Allow a reporting interval on either side of the desktop's 40-second check.
+const CHECK_TIMEOUT_MS = 60_000;
+const CHECK_RESULT_MS = 5 * 60_000;
 
 const Version = z.string().min(1).max(64);
-export const AppUpdateReport = z.object({
+const CheckResult = z.enum(["current", "available", "failed", "unsupported"]);
+const UpdateState = z.object({
   version: Version,
   appVersion: Version.optional(),
   ready: Version.optional(),
@@ -18,6 +23,10 @@ export const AppUpdateReport = z.object({
   blocked: z.string().max(300).optional(),
   error: z.string().max(500).optional(),
 });
+export const AppUpdateReport = UpdateState.extend({
+  checked: z.object({ id: z.string().uuid(), result: CheckResult }).optional(),
+});
+const PeerUpdate = UpdateState.extend({ check: z.union([z.literal("checking"), CheckResult]).optional() });
 export const RestartAsk = z.object({ ready: Version });
 type Offer = { id: string; ready: string; release: boolean };
 type Installed = Pick<AppUpdateState, "version" | "appVersion" | "release">;
@@ -31,27 +40,48 @@ type RequestRecord = { ready: string; release: boolean; at: number; error?: stri
  * itself, where an edit it was working on picks up as after any restart.
  */
 export class AppUpdates {
+  // Keep reporting while the desktop checks. A late answer must never finish a newer check.
+  private check?: { id: string; at: number; sent: boolean; result?: z.infer<typeof CheckResult> };
   private state?: { update: AppUpdateState; at: number };
   /** A restart another computer asked for, until the desktop app hears of it. */
   private pending?: { ready: string; expiresAt: number };
 
   constructor(private readonly links: DeviceLinks) {}
 
-  /** The desktop app's report. The answer is a restart another computer asked for, given once. */
-  report(update: AppUpdateState) {
+  /** Each report can deliver one restart or manual check requested by a linked computer. */
+  report({ checked, ...update }: z.infer<typeof AppUpdateReport>) {
+    if (this.current()?.version !== update.version) this.check = undefined;
     this.state = { update, at: Date.now() };
+    if (this.check && checked?.id === this.check.id) this.check.result = checked.result;
     const pending = this.pending;
     this.pending = undefined;
     if (pending && pending.ready === update.ready && !update.blocked && Date.now() < pending.expiresAt) {
       delete update.error;
       return { restart: pending.ready, expiresAt: pending.expiresAt };
     }
+    if (this.check && !this.check.sent && Date.now() - this.check.at < FRESH_MS) {
+      this.check.sent = true;
+      return { restart: null, check: this.check.id };
+    }
     return { restart: null };
   }
 
   /** How this computer's update stands, while its desktop app keeps saying so. */
   current(): AppUpdateState | null {
-    return this.state && Date.now() - this.state.at < FRESH_MS ? this.state.update : null;
+    if (!this.state || Date.now() - this.state.at >= FRESH_MS) return null;
+    const { update } = this.state;
+    if (!this.check) return update;
+    const age = Date.now() - this.check.at;
+    if (age >= CHECK_RESULT_MS) return update;
+    return { ...update, check: this.check.result ?? (age >= CHECK_TIMEOUT_MS ? "failed" : "checking") };
+  }
+
+  /** A manual check never requests a restart. Concurrent callers share the same check. */
+  askCheck() {
+    const update = this.current();
+    if (!update || update.check === "checking") return update;
+    this.check = { id: randomUUID(), at: Date.now(), sent: false };
+    return this.current();
   }
 
   /** Another of the editor's computers asks this one to restart into the update it has ready. */
@@ -117,9 +147,9 @@ export class AppUpdates {
   }
 
   /** Keep the last known version through a restart or a lost link, never a cached offer to install. */
-  async others(): Promise<ComputerUpdate[]> {
+  async others(check = false): Promise<ComputerUpdate[]> {
     return Promise.all(this.links.peers().map(async (peer): Promise<ComputerUpdate> => {
-      const update = peer.online ? await this.peerUpdate(peer.id) : null;
+      const update = peer.online ? await this.peerUpdate(peer.id, check) : null;
       const db = this.links.ctx.db;
       const row = db.prepare("SELECT installed_version, update_request FROM device_peers WHERE id=?").get(peer.id) as
         { installed_version: string | null; update_request: string | null } | undefined;
@@ -135,6 +165,7 @@ export class AppUpdates {
       }
       const identity: ComputerUpdate = {
         id: peer.id, name: peer.name, kind: peer.kind, release: false, ...installed,
+        ...(update?.check && { check: update.check }),
         unavailable: update ? undefined : peer.online ? "unreported" : peer.status === "reconnecting" ? "reconnecting" : "offline",
       };
       if (row?.update_request) {
@@ -157,11 +188,19 @@ export class AppUpdates {
     }));
   }
 
-  private async peerUpdate(id: string): Promise<AppUpdateState | null> {
+  private async peerUpdate(id: string, check: boolean): Promise<AppUpdateState | null> {
     try {
-      const response = await this.links.request(id, "/app-update", { signal: AbortSignal.timeout(ASK_TIMEOUT_MS) }, { skipOfflineMark: true });
-      if (!response.ok) return null;
-      const parsed = AppUpdateReport.nullable().safeParse(((await response.json()) as { update?: unknown }).update ?? null);
+      const response = await this.links.request(id, check ? "/app-update/check" : "/app-update", {
+        method: check ? "POST" : "GET", signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
+      }, { skipOfflineMark: true });
+      if (!response.ok) {
+        await response.body?.cancel();
+        // Older peers can still report their version and any verified update.
+        if (!check || ![403, 404, 405].includes(response.status)) return null;
+        const previous = await this.peerUpdate(id, false);
+        return previous && { ...previous, check: "unsupported" };
+      }
+      const parsed = PeerUpdate.nullable().safeParse(((await response.json()) as { update?: unknown }).update ?? null);
       return parsed.success ? parsed.data : null;
     } catch {
       return null;

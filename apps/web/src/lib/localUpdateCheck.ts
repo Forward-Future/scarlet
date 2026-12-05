@@ -30,8 +30,7 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
       }
       const latest = await desktop.latestUpdateRevision();
       setAnswer({ found: latest, text: latest === __SCARLET_REVISION__ ? "Scarlet is up to date."
-        : __SCARLET_REVISION__ ? `An update is available. Latest build: ${latest.slice(0, 7)}.`
-          : `Latest build: ${latest.slice(0, 7)}. This build’s revision is unknown.` });
+        : __SCARLET_REVISION__ ? "An update is available." : "Couldn’t identify the installed version." });
       refreshUpdateStatus();
     } catch (error) {
       setAnswer({ text: error instanceof Error ? error.message : String(error) });
@@ -43,10 +42,10 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
   function message() {
     if (error) return error;
     if (restarting) return "";
-    if (updating) return release ? `Updating to version ${updating.revision}.` : `Updating to build ${updating.revision.slice(0, 7)}.`;
+    if (updating) return release ? `Updating to version ${updating.revision}.` : "Preparing update…";
     if (checking) return "Checking for updates…";
     if (answer && !(ready && answer.found === ready)) return answer.text;
-    if (ready) return release ? `Version ${ready} is ready.` : `Build ${ready.slice(0, 7)} is ready.`;
+    if (ready) return release ? `Version ${ready} is ready.` : "Update ready";
     return published ? `Scarlet ${published.version} is available.` : "";
   }
 

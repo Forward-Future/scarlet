@@ -999,6 +999,7 @@ export class DeviceLinks {
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req);
     // Updating this computer from another of the editor's: how its update stands, and restarting into it.
     if (url.pathname === "/app-update" && req.method === "GET") return Response.json({ update: this.updates.current() });
+    if (url.pathname === "/app-update/check" && req.method === "POST") return Response.json({ update: this.updates.askCheck() });
     if (url.pathname === "/app-update/restart" && req.method === "POST") {
       return Response.json(this.updates.ask(RestartAsk.parse(await smallJson(req)).ready), { status: 202 });
     }
