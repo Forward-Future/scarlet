@@ -62,6 +62,24 @@ afterEach(async () => {
 const settle = async () => { while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]); };
 const section = () => ({ projectId: project.id, version, kind: "segment", quality: "delivery", range: { start: 1, end: 3 } }) as const;
 
+it.each(["preview", "proxy"] as const)("rebuilds an older %s request that has no separate source key", async kind => {
+  const { ctx } = workspace;
+  const draw = vi.spyOn(ctx.render, "renderRange");
+  const input = { ...section(), kind, quality: "preview" as const };
+  const first = ctx.renders.request(input);
+  await settle();
+  const done = ctx.repos.renders.get(first.id)!;
+  expect(done.state).toBe("done");
+  expect(done.previewContentKey).toBeUndefined();
+  const old = ctx.repos.renders.put({ ...done, key: done.key.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "") });
+  expect(ctx.renders.isCurrent(old, project)).toBe(false);
+  const rebuilt = ctx.renders.request(input);
+  await settle();
+  expect(rebuilt.id).not.toBe(old.id);
+  expect(ctx.renders.request(input).id).toBe(rebuilt.id);
+  expect(draw).toHaveBeenCalledTimes(2);
+});
+
 it("keeps HDR playback separate from the SDR file, its cached pictures and exports", async () => {
   const { ctx, app } = workspace;
   const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => { writeFileSync(out, "movie"); });

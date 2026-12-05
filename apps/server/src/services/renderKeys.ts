@@ -135,25 +135,21 @@ export function isVideoExport(input: Pick<Render, "kind" | "quality">): boolean 
   return input.kind === "export" || (input.kind === "full" && input.quality === "delivery");
 }
 
-// An assembly can expire independently of its encoded picture sections.
-export function assemblyRevision(input: Pick<Render, "kind" | "quality">): string {
-  if (input.kind === "export" || input.kind === "full" || input.kind === "segment" || input.kind === "playback") {
-    return `-mix${DELIVERY_AUDIO_REVISION}`;
-  }
-  return "";
-}
+// Every render kind can carry mixed sound, even the older preview and proxy requests.
+// Expire those files independently of reusable picture sections.
+export const ASSEMBLY_REVISION = `-mix${DELIVERY_AUDIO_REVISION}`;
 
 export function withoutOldMix(key: string): string {
   return key.replace(/(?:-mix[345]|-pts1)(?=-clock\d+$|$)/, "");
 }
 
 // Old assemblies can be rebuilt against the same sources after a delivery mix or proxy clock upgrade.
-export function sameQueuedSource(previousKey: string, currentKey: string | undefined, assembly: string): boolean {
+export function sameQueuedSource(previousKey: string, currentKey: string | undefined): boolean {
   if (!currentKey) return false;
   if (currentKey === previousKey) return true;
-  const priorAssembly = assembly.startsWith("-mix") ? withoutOldMix(previousKey) : previousKey;
+  const priorAssembly = withoutOldMix(previousKey);
   const priorSourceKey = priorAssembly.replace(/-clock2$/, "");
-  return [currentKey, currentKey.replace(assembly, "")].some(key =>
+  return [currentKey, currentKey.replace(ASSEMBLY_REVISION, "")].some(key =>
     key === priorAssembly || key === priorSourceKey + `-clock${PROXY_CLOCK_REVISION}`);
 }
 
@@ -194,7 +190,7 @@ export function renderKeyFor(
       settings: { project: project.settings, ...format },
     }),
   );
-  return key + assemblyRevision(input);
+  return key + ASSEMBLY_REVISION;
 }
 
 export function resolveRenderVersion(
@@ -357,7 +353,7 @@ export function computeRenderContentKey(
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
       output, "export", legacyTransitions, sources, previousMix);
-    return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + assemblyRevision(input);
+    return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + ASSEMBLY_REVISION;
   }
   const full = input.kind === "full" && input.range === null;
   if (!full && ((input.kind !== "segment" && input.kind !== "playback") || input.quality !== "preview" || !input.range)) return undefined;
@@ -408,7 +404,7 @@ export function computeRenderContentKey(
     // per section slice: full renders mixed before it aren't reused (`resolveLoudness`).
     if (hasScopedLoudness(timeline)) material.push({ scopedLoudness: 1 });
     const prefix = local ? "local-v1-" : "full-v1-";
-    const assembly = mode === "export" ? "" : assemblyRevision(input);
+    const assembly = mode === "export" ? "" : ASSEMBLY_REVISION;
     const key = prefix + createHash("sha256").update(stableStringify(material)).digest("hex") + assembly + clockSuffix();
     return rememberLast(entry.fullKeys, signature, key, 4);
   }
@@ -417,5 +413,5 @@ export function computeRenderContentKey(
   const content = segmentKey(originals, timeline, range, drawn, undefined, legacyTransitions);
   return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : []),
     ...(input.temporaryLevels ? ["temporary-levels"] : [])])) +
-    assemblyRevision(input) + clockSuffix();
+    ASSEMBLY_REVISION + clockSuffix();
 }
