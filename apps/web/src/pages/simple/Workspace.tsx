@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
-import { ConversationHistory, ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
+import { ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
 import { scrubFrameUrl } from "../../components/review/thumbs";
 import { UpdatesDialog } from "../../components/shell/UpdateButton";
 import { ChatRail } from "../../components/shell/ChatRail";
@@ -253,7 +253,6 @@ export function Workspace() {
     const question = firstQuestionIn(thread);
     return question === thread.question ? thread : { ...thread, question };
   }) : ordered, [unified, ordered, questions, firstQuestionIn]);
-  const conversations = useConversations(unified, JSON.stringify([current.id, activeBranch, current.project.branchId]), conversationThreads);
   // Opening an edit clears what the message box was aimed at, also when it is the edit already open. This asks for the
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
@@ -334,7 +333,11 @@ export function Workspace() {
   rail.setDoneOpen(railOpen.done);
   rail.setRevisionDisplay(unified, sendingRevision);
   const railView = rail.view();
-  const railWorkingCount = railView.display.working;
+  const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
+  const threadsByRun = useMemo(() => unified ? indexThreadsByRun(threads, rootOf) : undefined, [unified, threads, rootOf]);
+  const conversations = useConversations(unified, JSON.stringify([current.id, activeBranch, current.project.branchId]),
+    conversationThreads, railView.display.sections, threadsByRun);
+  const railWorkingCount = railView.display.working + conversations.workingCount;
   const railDoneCount = railView.display.done + conversations.doneCount + (unified ? railView.display.sections.low.length : 0);
   const railLowCount = railView.optional + railView.display.sections.low.length;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
@@ -626,7 +629,7 @@ export function Workspace() {
   // A clip chosen in Media plays here. Before there is a cut, show the footage that came in.
   const [sourceChoice, setSourceChoice] = useState({ id: "", play: false });
   // Playing a clip from Media starts it once. It isn't a standing order: once the clip plays, a pause holds when its
-  // saved file takes over from the stream, and when Media, History or Export opens and closes over it.
+  // saved file takes over from the stream, and when Media or Export opens and closes over it.
   useEffect(() => {
     if (!sourceChoice.play) return;
     return usePlayerStore.subscribe((now, was) => { if (now.playing && !was.playing) setSourceChoice(c => c.play ? { ...c, play: false } : c); });
@@ -685,7 +688,6 @@ export function Workspace() {
   const [replyQuestion, setReplyQuestion] = useState<Task>();
   const replyThread = threads.find(t => t.id === replyTo);
   const conversation = notesMode ? undefined : conversations.active;
-  const browsingHistory = unified && !notesMode && conversations.history;
   const pendingQuestion = conversation?.question;
   const followUpDraft = conversation && "conversation/" + conversation.id;
   // Do not let a new question claim a follow-up already being typed or dictated.
@@ -714,11 +716,6 @@ export function Workspace() {
     setRewording(undefined);
     openDraft(current.id, replyTo);
     conversations.select(undefined);
-  }
-  function backToEdits() {
-    if (useUiStore.getState().speaking) return;
-    closeConversation();
-    conversations.showHistory(false);
   }
   function openConversation(id: string) {
     if (useUiStore.getState().speaking) return;
@@ -772,7 +769,7 @@ export function Workspace() {
   const dismissedAim = useRef<string | undefined>(undefined);
   /** Aim the message box at one cut, one edit or a whole proposal of a request, as the editor asked. */
   function aimAt(thread: Thread, target: AgentContext, label: string) {
-    backToEdits();
+    closeConversation();
     dismissedAim.current = undefined;
     aimForItem.current = itemIsOpen.current;
     countAim();
@@ -998,7 +995,6 @@ export function Workspace() {
   }
   /** Opening an edit takes whatever else had the player: a call, a suggestion, a clip from Media, the last visit's side and words. */
   function leaveForEdit() {
-    if (browsingHistory) backToEdits();
     setQuestionSpot(undefined);
     startVisit();
     player.pause();
@@ -1152,7 +1148,7 @@ export function Workspace() {
   function replyToThread(thread: Thread, questionTask?: Task) {
     // As Revise does, Answer waits for a message being spoken to go out: aiming the box now would drop it.
     if (useUiStore.getState().speaking) return;
-    backToEdits();
+    closeConversation();
     if (dismissedAim.current?.startsWith("ask:")) dismissedAim.current = undefined;
     const question = (questionTask && questions.find(q => q.id === questionTask.id)) ?? firstQuestionIn(thread);
     if (pass && question?.cutConflict?.range) {
@@ -2707,7 +2703,7 @@ export function Workspace() {
     }
     // While the editor is already answering a live waiting question and didn't navigate to another
     // cut/edit or mode, newly arriving questions join the back of the queue instead of switching away.
-    if ((conversation || browsingHistory) && navigated) backToEdits();
+    if (conversation && navigated) closeConversation();
     if (!navigated && liveAnsweredQuestionRef.current) return;
     settleAim.current("moved");
   }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone, conversation?.id]);
@@ -3012,8 +3008,6 @@ export function Workspace() {
   // moment before Scarlet picks it back up, instead of dropping into the conversation and coming back.
   const front = tasks.find(t => t.kind !== "transcribe" && (t.state === "claimed" || t.state === "running" || t.state === "waiting_for_user"))
     ?? tasks.find(t => t.kind !== "transcribe" && t.state === "queued" && !!t.startedAt && !(editingPaused && isProjectEditTask(t)));
-  const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
-  const threadsByRun = useMemo(() => unified ? indexThreadsByRun(threads, rootOf) : undefined, [unified, threads, rootOf]);
   // A request in the chat that Scarlet has, which has Stop. A new one waiting its turn is among the queued
   // bubbles instead.
   const editing = tasks.some(task => isProjectEditTask(task) && runIsActive(task) && !(waitingToStart(task) && rootOf(task) === task.id));
@@ -3948,16 +3942,11 @@ export function Workspace() {
         can overlap or slice chat text. */}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || browsingHistory || !!conversation}
+  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || !!conversation}
     conversations={unified ? {
       rows: conversations.rows, selected: conversation?.id, open: openConversation, close: closeConversation,
-      history: () => {
-        if (useUiStore.getState().speaking) return;
-        closeConversation();
-        conversations.showHistory(true);
-      },
       thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
-      threadForRun: run => threadsByRun?.get(run),
+      threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
     } : undefined}
     open={railOpen} onOpen={(section, open) => {
@@ -3995,10 +3984,8 @@ export function Workspace() {
               onRemove={note => void useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {})} />}
             {unified && !notesMode && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
             {unified && reviewList}
-            {browsingHistory && <ConversationHistory threads={ordered}
-              selected={conversation?.id} open={openConversation} back={backToEdits} />}
-            {unified ? <ConversationPanel thread={conversation} history={browsingHistory}
-              close={conversation ? closeConversation : backToEdits} finish={conversations.finish}
+            {unified ? <ConversationPanel thread={conversation}
+              close={closeConversation} finish={conversations.finish}
               cancelReword={composerProps.rewording?.onCancel}>
               {chatContent}
               {conversation && pendingQuestion && writingFollowUp && !rewordingItem &&

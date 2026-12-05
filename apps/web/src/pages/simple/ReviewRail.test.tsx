@@ -310,7 +310,7 @@ it("keeps the Done heading plain, offers safe review inside it and keeps both so
     store.setLowSort("request");
     const render = (done: boolean, low = false) => act(async () => root.render(
       <ReviewRail projectId={PRJ} store={store} open={{ working: false, done, low }} onOpen={onOpen}
-        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: t => `/frame/${t}`, threadForRun: () => undefined }} />,
+        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: t => `/frame/${t}`, threadForRow: () => undefined }} />,
     ));
     const sort = () => container.querySelector<HTMLElement>(".review-tier-sep [aria-label='Sort safe edits']")!;
     const selected = () => sort().querySelector('[aria-pressed="true"]')?.textContent;
@@ -357,7 +357,7 @@ it("confirms Keep over the picture only while leaving, then restores the thumbna
   try {
     update(false);
     await act(async () => root.render(<ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
-      conversations={{ rows: [], open: vi.fn(), close: vi.fn(), history: vi.fn(), thumbnail: () => "/frame", threadForRun: () => undefined }} />));
+      conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => "/frame", threadForRow: () => undefined }} />));
     expect(container.textContent).not.toContain("That’s everything for now");
     await act(async () => update(true));
     const row = container.querySelector('.review-rail-list li[data-lingering="done"]')!;

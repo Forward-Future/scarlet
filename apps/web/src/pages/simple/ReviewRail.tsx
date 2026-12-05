@@ -110,7 +110,11 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   if (lowSort !== undefined) store.setLowSort(lowSort, false);
   const activeLowSort = lowSort ?? store.getLowSort();
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
-  const host = useConversationListRef(conversations?.selected);
+  const { host, remember } = useConversationListRef(conversations?.selected);
+  const openConversation = (id: string, button: HTMLButtonElement) => {
+    remember(button);
+    conversations?.open(id);
+  };
   useLeavingRows(host);
   useArrivingRows(host);
   const tipEl = useRef<HTMLDivElement>(null);
@@ -120,12 +124,13 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const view = store.view();
   const { optional, pastHour, display } = view;
   const sections = display.sections;
-  const working = display.working;
-  const questions = (section: "you" | "done") => conversations?.rows
+  const conversationRows = (section: "you" | "working" | "done") => conversations?.rows
     .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
     .map(r => <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answerTime={r.answerTime}
-      selected={conversations.selected} open={conversations.open} />) ?? [];
-  const reviewQuestions = questions("you"), doneQuestions = questions("done");
+      selected={conversations.selected} open={openConversation} />) ?? [];
+  const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");
+  const workingConversations = conversationRows("working");
+  const working = display.working + workingConversations.length;
   // WebKit does not anchor scroll position when a new answer arrives above
   // the edit being read. Compensate only when the first edit was scrolled past.
   const combined = !!conversations;
@@ -387,8 +392,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           : row.rejected ? `${rowTime} ${row.label}, rejected`
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const inlineWork = !!conversations && key === "working";
-        const thread = inlineWork && row.workingRunId ? conversations.threadForRun(row.workingRunId) : undefined;
-        const request = !row.open ? thread : undefined;
+        const thread = conversations?.threadForRow(row);
+        const request = inlineWork && !row.open ? thread : undefined;
         const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations?.selected ? request?.id === conversations.selected : row.on;
         const kept = row.decided && !row.skipped && !row.rejected && !row.needs;
@@ -418,14 +423,13 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             aria-current={current || undefined}
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
-            disabled={!row.open && !row.showInChat}
+            disabled={!request && !row.open && !row.showInChat}
             data-row-tip={tipText}
             data-row-meta={tipMeta}
             data-row-detail={tipDetail}
             aria-label={inlineWork ? undefined : ariaLabel}
-            onClick={letGo(() => {
+            onClick={request ? event => openConversation(request.id, event.currentTarget) : letGo(() => {
               const fresh = freshRow(row.key);
-              if (request) return conversations?.open(request.id);
               if (fresh?.open) conversations?.close();
               if (!fresh?.open) return fresh?.showInChat?.();
               if (row.section === "working") setPressedInWorking(row.key);
@@ -466,8 +470,15 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
               {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
             </span>}
-            {poster && <Icon name="chevron" size={12} />}
+            {poster && (request || !thread) && <Icon name="chevron" size={12} />}
           </button>
+          {thread && !request && <span className="edit-conversation">
+            <button type="button" title="Open conversation" aria-label={`Open conversation for ${row.label}`}
+              aria-controls="conversation-panel" aria-expanded={conversations?.selected === thread.id}
+              onClick={event => openConversation(thread.id, event.currentTarget)}>
+              <Icon name="chat" size={15} />
+            </button>
+          </span>}
           {canStopRow && <span className="simple-row-stop"
             onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
             <button type="button" className="simple-stop" data-log-control="stop-working-edit"
@@ -593,16 +604,13 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       </button>
       <div className="review-sec-body" role="group" aria-label={name} hidden={!shown}>
         {key === "done" && combined && safeList}
-        {key === "done" && doneQuestions}
+        {key === "done" ? doneQuestions : workingConversations}
         {renderSectionList(key)}
       </div>
     </>;
   };
   const contents = <>
     {conversations ? <>
-      <header className="conversation-heading"><h2>Edits</h2>
-        <button type="button" onClick={conversations.history}><Icon name="history" size={14} />History</button>
-      </header>
       <h2 className={need ? "review-sec" : "review-sec is-none"} data-tauri-drag-region="deep">
         {sectionLabel("Needs review", need)}
       </h2>
