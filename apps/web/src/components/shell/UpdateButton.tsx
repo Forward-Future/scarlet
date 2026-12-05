@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { usePopoverDismiss } from "../../lib/uiHooks";
 import { Icon, Modal } from "../ui/primitives";
-import { CheckUpdatesButton, ComputerUpdates, readyCount, type UpdateTargets } from "./ComputerUpdates";
+import { UpdateActions, ComputerUpdates, readyCount, type UpdateTargets } from "./ComputerUpdates";
 import { useAppUpdate } from "../../lib/appUpdate";
 import { computerNames, useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { desktop } from "../../lib/desktop";
@@ -133,7 +133,7 @@ export function UpdatesDialog({ onClose }: { onClose: () => void }) {
   const check = useLocalUpdateCheck(local);
   const revision = local.updating?.revision ?? local.ready ?? others.ready[0]?.ready;
   return <Modal open title="Scarlet updates"
-    headerAction={<CheckUpdatesButton local={local} others={others} check={check} />}
+    headerAction={<UpdateActions local={local} others={others} check={check} />}
     onClose={() => { local.clearRefusal(); onClose(); }} focusSelf>
     <ComputerUpdates local={local} others={others} check={check} showHeading={false} />
     {revision && <div className="text-[12px] text-muted"><UpdateNews revision={revision} /></div>}

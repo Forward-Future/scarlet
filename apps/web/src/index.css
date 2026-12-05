@@ -256,10 +256,9 @@ input[type="range"] {
   .computer-update-info { @apply mt-1; font-variant-numeric: tabular-nums; }
   .computer-update-info > span:first-child { @apply text-fg; }
   .computer-update-info > span + span::before { content: "·"; margin-right: 8px; color: var(--color-dim); }
-  .computer-updates-check, .computer-update-row button { @apply min-h-7 min-w-16 shrink-0 rounded-md px-2.5 text-[12px]; }
+  .computer-update-actions { @apply flex items-center gap-2; }
+  .computer-update-actions button, .computer-update-row button { @apply min-h-7 min-w-16 shrink-0 rounded-md px-2.5 text-[12px]; }
   .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }
-  .computer-updates p { @apply border-t border-line pt-3 pb-2 text-[12px] text-muted; }
-  .computer-updates > button { @apply mt-1 mb-3 w-full; }
   .computer-updates [role="alert"] { @apply mb-2 text-[12px]; }
   .update-button-error {
     @apply absolute right-0 top-full mt-1 w-max max-w-[260px] rounded-md border border-line bg-panel px-2.5 py-1.5 text-[12px] leading-snug text-muted;

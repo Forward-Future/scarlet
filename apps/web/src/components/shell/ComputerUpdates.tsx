@@ -56,11 +56,16 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
 
 type UpdateControls = UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck> };
 
-export function CheckUpdatesButton({ local, others, check }: UpdateControls) {
-  return <button type="button" className="btn-ghost computer-updates-check"
-    aria-label={others.visible ? "Check for updates" : "Check this computer for updates"}
-    disabled={check.checking || local.restarting || !!local.updating || others.asking}
-    onClick={() => { void check.check(); if (others.visible) void others.refresh(); }}>Check</button>;
+export function UpdateActions({ local, others, check }: UpdateControls) {
+  const busy = local.restarting || others.asking;
+  return <div className="computer-update-actions">
+    <button type="button" className="btn-ghost"
+      aria-label={others.visible ? "Check for updates" : "Check this computer for updates"}
+      disabled={check.checking || busy || !!local.updating}
+      onClick={() => { void check.check(); if (others.visible) void others.refresh(); }}>Check</button>
+    {readyCount({ local, others }) > 1 && <button type="button" className="btn-primary" disabled={busy}
+      onClick={() => local.canInstall ? local.install(others.request) : others.request()}>Update all</button>}
+  </div>;
 }
 
 export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateControls & { showHeading?: boolean }) {
@@ -69,9 +74,6 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   const hereStatus = local.restarting ? "Restarting Scarlet…"
     : local.updating ? `Preparing update · ${local.percent}%`
     : check.message || "No update ready";
-  const groupLabel = count === 2
-    ? local.canInstall ? "Update both computers" : "Update both linked computers"
-    : local.canInstall ? `Update all ${count} computers` : `Update all ${count} linked computers`;
 
   function update(label: string, run: () => void) {
     return <button type="button" className={count === 1 ? "btn-primary" : "btn-ghost"}
@@ -81,7 +83,7 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   return <section className="computer-updates" aria-label="Scarlet updates">
     {showHeading && <header className="computer-updates-header">
       <h2>Scarlet updates</h2>
-      <CheckUpdatesButton local={local} others={others} check={check} />
+      <UpdateActions local={local} others={others} check={check} />
     </header>}
     <ComputerRow device={cachedComputer()} here status={hereStatus} working={local.restarting || !!local.updating}
       installed={local.release ? `v${__SCARLET_VERSION__}` : versionLabel(__SCARLET_REVISION__ || __SCARLET_VERSION__, false, __SCARLET_VERSION__)}>
@@ -97,9 +99,6 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
         {canUpdate(computer) && update(`Update ${name}`, () => { local.clearRefusal(); void others.requestOne(computer); })}
       </ComputerRow>;
     })}
-    {count > 0 && <p>Scarlet will restart on each computer you update.</p>}
-    {count > 1 && <button type="button" className="btn-primary" disabled={busy}
-      onClick={() => local.canInstall ? local.install(others.request) : others.request()}>{groupLabel}</button>}
     {others.error && <div role="alert">
       {others.error}
       <button type="button" className="btn-quiet" onClick={others.clearError}>Dismiss</button>
