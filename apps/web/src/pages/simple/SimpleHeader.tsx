@@ -62,7 +62,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const skillConflict = useSkillConflict();
 
   const updates = useUpdateMenu();
-  // Updates marks its own visible pill beside ⋯ whenever ready, active, or errored, so ⋯ only flags items tucked inside it.
+  // Updates marks its own inline status beside ⋯ whenever ready, active, or errored, so ⋯ only flags items tucked inside it.
   const warnings = [menuSays, exportWarning, skillConflict].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
   const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
@@ -110,7 +110,7 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   </Dropdown>;
 
   return <>
-    {updates.visible && <UpdateShortcut updates={updates} onClick={openUpdates} />}
+    <UpdateShortcut updates={updates} />
     {menu}
   </>;
 }

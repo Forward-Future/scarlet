@@ -47,21 +47,21 @@ it("says what the button at the top right says, as it changes", async () => {
   status.mockResolvedValue({ ready: null, building: building(first) });
   await poll();
   expect(shortcut().textContent).toBe("Updating 42%");
-  expect(shortcut().title).toBe("Preparing Scarlet update · 42%");
+  expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 42%");
   expect(labels()).toEqual(["Check", "Update"]);
   expect(buttons()[0]!.disabled).toBe(true);
   expect(said()).toBe("Preparing 42%");
   status.mockResolvedValue({ ready: first, building: null });
   await poll();
   expect(shortcut().textContent).toBe("Update Scarlet");
-  expect(shortcut().title).toBe("Scarlet update is ready to install");
+  expect(shortcut().getAttribute("aria-description")).toBe("Scarlet update is ready to install");
   expect(labels()).toEqual(["Check", "Update"]);
   expect(said()).toBe("Update ready");
   // A newer build takes over both while it is under way.
   status.mockResolvedValue({ ready: first, building: building(second) });
   await poll();
   expect(shortcut().textContent).toBe("Updating 42%");
-  expect(shortcut().title).toBe("Preparing Scarlet update · 42%");
+  expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 42%");
   expect(labels()).toEqual(["Check", "Update"]);
   expect(said()).toBe("Preparing 42%");
 });
@@ -116,10 +116,10 @@ it("shows restart progress and errors both in About and on the shortcut", async 
   expect(said()).toBe("An edit is running.");
   expect(shortcut().classList.contains("is-warn")).toBe(true);
   expect(shortcut().textContent).toBe("Update issue");
-  expect(shortcut().title).toBe("An edit is running.");
+  expect(shortcut().getAttribute("aria-description")).toBe("An edit is running.");
   await press("Update");
   expect(shortcut().textContent).toBe("Restarting…");
-  expect(shortcut().title).toBe("Restarting Scarlet to install update…");
+  expect(shortcut().getAttribute("aria-description")).toBe("Restarting Scarlet to install update…");
   expect(labels()).toEqual(["Check"]);
   expect(said()).toBe("Restarting Scarlet…");
   expect(buttons()[0]!.disabled).toBe(true);

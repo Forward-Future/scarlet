@@ -696,7 +696,7 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
     expect(shortcut().nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
     expect(shortcut().getAttribute("aria-haspopup")).toBe("dialog");
     expect(shortcut().textContent).toBe("Updating 60%");
-    expect(shortcut().title).toBe("Preparing Scarlet update · 60%");
+    expect(shortcut().getAttribute("aria-description")).toBe("Preparing Scarlet update · 60%");
     expect(shortcut().querySelector(".update-button-ring")).not.toBeNull();
 
     status.mockResolvedValue({ ready: revision, building: null });
@@ -706,8 +706,8 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
     expect(shortcut().classList.contains("is-ready")).toBe(true);
     expect(shortcut().querySelector(".update-button-ring")).toBeNull();
     await act(async () => shortcut().click());
-    expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
-    expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+    expect(document.querySelector('.update-popover[role="dialog"] h2')?.textContent).toBe("Scarlet updates");
+    expect(document.querySelector('.update-popover[role="dialog"] button[aria-label="Update this computer"]')).not.toBeNull();
     expect(restart).not.toHaveBeenCalled();
   } finally {
     await act(() => root.unmount());

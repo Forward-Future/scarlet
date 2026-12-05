@@ -15,15 +15,16 @@ export function readyCount({ local, others }: UpdateTargets) {
   return others.ready.length + Number(local.canInstall);
 }
 
-function ComputerRow({ device, here, installed, nextVersion, status, warn, working, children }: {
+function ComputerRow({ device, here, installed, nextVersion, status, warn, working, progress, children }: {
   device: Pick<ComputerUpdate, "name" | "kind" | "unavailable">; here?: boolean; installed: string; nextVersion?: string | null;
-  status: UpdateStatusText; warn?: boolean; working?: boolean; children?: ReactNode;
+  status: UpdateStatusText; warn?: boolean; working?: boolean; progress?: number; children?: ReactNode;
 }) {
   const unnamed = here && device.name === "This device";
   const ready = typeof status !== "string";
   const targetVersion = (ready ? status.readyVersion : null) ?? nextVersion ?? null;
+  const clamped = progress != null ? Math.max(0, Math.min(100, progress)) : undefined;
   return <div className="computer-update-row">
-    <ComputerIcon device={device} size={21} connected={!here && device.unavailable !== "offline" && device.unavailable !== "reconnecting"} />
+    <ComputerIcon device={device} size={18} connected={!here && device.unavailable !== "offline" && device.unavailable !== "reconnecting"} />
     <div className="computer-update-details">
       <strong className="computer-update-name">{unnamed ? "This computer" : device.name}</strong>
       <div className="computer-update-info">
@@ -31,6 +32,9 @@ function ComputerRow({ device, here, installed, nextVersion, status, warn, worki
         {here && !unnamed && <span>This computer</span>}
         <span aria-live="polite" className={ready || !status ? "sr-only" : warn ? "computer-update-status is-warn" : undefined}>{ready ? "Update ready" : status}</span>
       </div>
+      {clamped != null && <div className="computer-update-progress" role="progressbar" aria-label="Update progress" aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100}>
+        <span style={{ width: `${clamped > 0 ? Math.max(2, clamped) : 0}%` }} />
+      </div>}
     </div>
     {working ? <span aria-hidden="true" className="computer-update-spinner" /> : children}
   </div>;
@@ -85,6 +89,9 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   const herePublished = !local.canInstall && !local.updating && !local.restarting && !check.waiting ? check.published : null;
   const hereWarn = !local.restarting && (!!local.error || check.failed);
 
+  const hereNextVersion = local.updating && local.release ? local.updating.revision : herePublished?.version;
+  const hereProgress = local.updating ? local.percent : undefined;
+
   function update(label: string, run?: () => void) {
     return <button type="button" className={run && count === 1 ? "btn-primary" : "btn-ghost"}
       aria-label={label} disabled={busy || !run} onClick={run}>Update</button>;
@@ -96,7 +103,7 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
       <UpdateActions local={local} others={others} check={check} />
     </header>}
     <ComputerRow device={cachedComputer()} here status={hereStatus} warn={hereWarn} working={local.restarting}
-      installed={`v${__SCARLET_VERSION__}`} nextVersion={herePublished?.version}>
+      installed={`v${__SCARLET_VERSION__}`} nextVersion={hereNextVersion} progress={hereProgress}>
       {local.canInstall ? update("Update this computer", () => local.install())
         : local.updating || check.waiting ? update("Update this computer")
         : herePublished && <button type="button" className={count === 0 ? "btn-primary" : "btn-ghost"} onClick={check.download}>Download</button>}
@@ -106,8 +113,11 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
       const pending = others.pending.includes(id);
       const installed = release ? version : appVersion;
       const peerWarn = !computer.restarting && !pending && (!!computer.error || !!computer.blocked || computer.check === "failed");
+      const peerProgress = !computer.ready && !computer.restarting && !pending && !unavailable && !computer.blocked && !computer.error
+        && computer.preparingPercent != null ? computer.preparingPercent : undefined;
       return <ComputerRow key={id} device={computer} status={peerStatus(computer, pending)} warn={peerWarn}
-        installed={installed ? `${unavailable ? "Last known " : ""}v${installed}` : "Version unavailable"} working={computer.restarting || pending}>
+        installed={installed ? `${unavailable ? "Last known " : ""}v${installed}` : "Version unavailable"}
+        working={computer.restarting || pending} progress={peerProgress}>
         {canUpdate(computer) ? update(`Update ${name}`, () => { local.clearRefusal(); void others.requestOne(computer); })
           : waitingForUpdate(computer) && update(`Update ${name}`)}
       </ComputerRow>;

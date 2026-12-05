@@ -23,21 +23,32 @@ it("shows a release downloading by how much of it is here, then restarts into it
     status.mockResolvedValue({ ready: null, building: download, source: "release" });
     await poll();
     const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
+    const popover = () => document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
     expect(button().textContent).toBe("Updating 42%");
-    expect(button().title).toBe("Downloading Scarlet v0.2.0 · 42%");
-    expect(button().getAttribute("aria-description")).toBe(button().title);
+    expect(button().getAttribute("aria-description")).toBe("Downloading Scarlet v0.2.0 · 42%");
+    // Hovering shows version transition and live progress bar.
+    await act(async () => { button().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    const hover = document.querySelector<HTMLElement>(".update-hover-card")!;
+    expect(hover.textContent).toContain("Downloading Scarlet");
+    expect(hover.textContent).toContain(`v${__SCARLET_VERSION__}→v0.2.0`);
+    expect(hover.textContent).toContain("42%");
+    // Clicking opens the anchored popover with the live row progress bar and target version.
+    await act(async () => button().click());
+    expect(popover().textContent).toContain("→ v0.2.0");
+    expect(popover().querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
+    await act(async () => button().click());
     // The figure is the download's own: it doesn't move between reports.
     await act(async () => vi.advanceTimersByTimeAsync(4000).then(() => undefined));
-    expect(button().title).toBe("Downloading Scarlet v0.2.0 · 42%");
+    expect(button().getAttribute("aria-description")).toBe("Downloading Scarlet v0.2.0 · 42%");
     status.mockResolvedValue({ ready: "0.2.0", building: null, source: "release" });
     await poll();
     expect(button().textContent).toBe("Update Scarlet");
     expect(button().classList.contains("is-ready")).toBe(true);
-    expect(button().title).toBe("Scarlet v0.2.0 is ready to install");
+    expect(button().getAttribute("aria-description")).toBe("Scarlet v0.2.0 is ready to install");
     await act(async () => button().click());
     expect(restart).not.toHaveBeenCalled();
-    expect(container.querySelector("dialog")!.textContent).toContain("0.2.0");
-    await act(async () => container.querySelector<HTMLButtonElement>('dialog button[aria-label="Update this computer"]')!.click());
+    expect(popover().textContent).toContain("0.2.0");
+    await act(async () => popover().querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')!.click());
     expect(restart).toHaveBeenCalledWith("0.2.0");
   } finally {
     await act(async () => root.unmount());

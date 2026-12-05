@@ -200,69 +200,213 @@ input[type="range"] {
     @apply inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded border border-current/30 text-[10.5px] font-mono leading-none opacity-80;
   }
   .update-trigger {
-    @apply inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium leading-none whitespace-nowrap transition-colors select-none cursor-pointer;
+    @apply inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-[12px] leading-none whitespace-nowrap transition-colors select-none cursor-pointer;
     font-variant-numeric: tabular-nums;
   }
-  .update-trigger.is-ready {
-    border-color: color-mix(in srgb, var(--color-ok) 38%, transparent);
-    background: color-mix(in srgb, var(--color-ok) 15%, transparent);
-    color: var(--color-ok);
-  }
-  .update-trigger.is-ready:hover {
-    border-color: color-mix(in srgb, var(--color-ok) 58%, transparent);
-    background: color-mix(in srgb, var(--color-ok) 24%, transparent);
-  }
-  .update-trigger.is-warn {
-    border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
-    background: color-mix(in srgb, var(--color-warn) 14%, transparent);
-    color: var(--color-warn);
-  }
-  .update-trigger.is-warn:hover {
-    border-color: color-mix(in srgb, var(--color-warn) 58%, transparent);
-    background: color-mix(in srgb, var(--color-warn) 22%, transparent);
+  .update-trigger-text {
+    @apply inline-flex items-baseline;
   }
   .update-trigger.is-busy {
-    border-color: var(--color-line);
-    background: color-mix(in srgb, var(--color-raised) 65%, transparent);
     color: var(--color-muted);
+    font-weight: 450;
+  }
+  .update-trigger.is-busy .update-trigger-label {
+    color: var(--color-dim);
+    transition: color 120ms ease;
+  }
+  .update-trigger.is-busy .update-trigger-pct {
+    font-family: var(--font-time);
+    font-weight: 500;
+    color: var(--color-muted);
+    transition: color 120ms ease;
   }
   .update-trigger.is-busy:hover {
-    border-color: var(--color-dim);
-    background: var(--color-raised);
+    background: rgb(255 255 255 / 4.5%);
     color: var(--color-fg);
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .update-trigger {
-      animation: update-trigger-in 160ms ease-out;
+  .update-trigger.is-busy[aria-expanded="true"] {
+    background: rgb(255 255 255 / 7.5%);
+    color: var(--color-fg);
+  }
+  .update-trigger.is-busy:hover .update-trigger-label,
+  .update-trigger.is-busy[aria-expanded="true"] .update-trigger-label {
+    color: var(--color-muted);
+  }
+  .update-trigger.is-busy:hover .update-trigger-pct,
+  .update-trigger.is-busy[aria-expanded="true"] .update-trigger-pct {
+    color: var(--color-fg);
+  }
+  .update-trigger.is-ready {
+    color: var(--color-ok);
+    font-weight: 500;
+  }
+  .update-trigger.is-ready:hover {
+    background: color-mix(in srgb, var(--color-ok) 12%, transparent);
+  }
+  .update-trigger.is-ready[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--color-ok) 16%, transparent);
+  }
+  .update-trigger.is-warn {
+    color: var(--color-warn);
+    font-weight: 500;
+  }
+  .update-trigger.is-warn:hover {
+    background: color-mix(in srgb, var(--color-warn) 12%, transparent);
+  }
+  .update-trigger.is-warn[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--color-warn) 16%, transparent);
+  }
+  .update-trigger-spinner { @apply size-3 shrink-0 rounded-full border-[1.5px] border-current/20 border-t-current motion-safe:animate-spin; }
+  .update-button-ring { @apply size-3.5 shrink-0; transform: rotate(-90deg); }
+  .update-button-ring-track { fill: none; stroke: rgb(255 255 255 / 13%); stroke-width: 1.5; transition: stroke 120ms ease; }
+  .update-button-ring-arc { fill: none; stroke: rgb(255 255 255 / 78%); stroke-width: 1.5; stroke-linecap: round; transition: stroke-dashoffset 450ms ease-out, stroke 120ms ease, opacity 180ms ease; }
+  .update-trigger:hover .update-button-ring-track,
+  .update-trigger[aria-expanded="true"] .update-button-ring-track { stroke: rgb(255 255 255 / 20%); }
+  .update-trigger:hover .update-button-ring-arc,
+  .update-trigger[aria-expanded="true"] .update-button-ring-arc { stroke: var(--color-fg); }
+  .update-hover-card {
+    position: fixed;
+    z-index: 60;
+    width: 288px;
+    max-width: calc(100vw - 16px);
+    padding: 11px 13px;
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+    background: var(--color-panel);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 52%), inset 0 1px 0 rgb(255 255 255 / 4%);
+    color: var(--color-fg);
+    pointer-events: none;
+  }
+  .update-hover-head { @apply flex items-center justify-between gap-3; }
+  .update-hover-title { @apply inline-flex min-w-0 items-center gap-2 text-[12.5px] font-semibold leading-snug text-fg; }
+  .update-hover-dot { @apply size-1.5 shrink-0 rounded-full; }
+  .update-hover-dot.is-ok { background: var(--color-ok); }
+  .update-hover-dot.is-warn { background: var(--color-warn); }
+  .update-hover-badge {
+    @apply shrink-0 text-[12px] font-semibold leading-none text-fg;
+    font-family: var(--font-time);
+    font-variant-numeric: tabular-nums;
+  }
+  .update-hover-badge.is-ok { color: var(--color-ok); font-weight: 500; }
+  .update-hover-bar {
+    @apply mt-2.5 h-[3px] w-full overflow-hidden rounded-full;
+    background: rgb(255 255 255 / 10%);
+  }
+  .update-hover-bar > span {
+    @apply block h-full rounded-full;
+    background: rgb(255 255 255 / 82%);
+    transition: width 350ms ease-out;
+  }
+  .update-hover-bar.is-indeterminate > span {
+    width: 35%;
+    animation: update-bar-slide 1.2s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .update-trigger,
+    .update-trigger .update-trigger-label,
+    .update-trigger .update-trigger-pct,
+    .update-button-ring-track,
+    .update-button-ring-arc,
+    .update-hover-bar > span,
+    .computer-update-progress > span {
+      transition: none;
     }
-    @keyframes update-trigger-in {
-      from { opacity: 0; transform: scale(0.96); }
-      to { opacity: 1; transform: scale(1); }
+    .update-hover-bar.is-indeterminate > span {
+      width: 100%;
+      opacity: 0.45;
+      animation: none;
     }
   }
-  .update-trigger-spinner { @apply size-3 shrink-0 rounded-full border-[1.5px] border-current/25 border-t-current motion-safe:animate-spin; }
-  .update-button-ring { @apply size-3.5 shrink-0; transform: rotate(-90deg); }
-  .update-button-ring circle { fill: none; stroke: rgb(255 255 255 / 16%); stroke-width: 1.6; }
-  .update-button-ring circle + circle { stroke: var(--color-fg); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
-  .update-hint-news { @apply mt-1 mb-2.5 flex flex-col gap-1.5 border-t border-line pt-3 text-[12.5px] leading-relaxed text-muted; }
-  .update-hint-news-title { @apply text-[12px] font-medium text-fg; }
+  @keyframes update-bar-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+  .update-hover-version {
+    @apply mt-2 inline-flex items-center gap-1.5 text-[11.5px] leading-none text-dim;
+    font-family: var(--font-time);
+    font-variant-numeric: tabular-nums;
+  }
+  .update-hover-arrow { color: var(--color-dim); opacity: 0.7; }
+  .update-hover-version .is-ok { color: var(--color-ok); font-weight: 500; }
+  .update-hover-version .is-next { color: var(--color-fg); font-weight: 500; }
+  .update-hover-detail { @apply mt-1.5 text-[12px] leading-[1.45] text-muted; }
+  .update-hover-peers {
+    @apply mt-2 flex flex-col gap-1 border-t border-white/[0.06] pt-2 text-[11.5px] text-muted;
+    font-variant-numeric: tabular-nums;
+  }
+  .update-hover-peers li { @apply flex items-center justify-between gap-2; }
+  .update-hover-peers li > span:first-child { @apply truncate text-fg; }
+  .update-hover-peers li > span:last-child { @apply shrink-0 text-dim; font-family: var(--font-time); }
+  .update-hover-foot { @apply mt-2.5 border-t border-white/[0.06] pt-2 text-[11px] leading-none text-dim; }
+  .update-popover {
+    position: fixed;
+    z-index: 50;
+    width: min(400px, calc(100vw - 16px));
+    max-height: min(520px, calc(100dvh - 76px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 12px;
+    box-shadow: 0 18px 44px rgb(0 0 0 / 54%), inset 0 1px 0 rgb(255 255 255 / 4%);
+    outline: none;
+  }
+  .update-popover-head { @apply flex items-center justify-between gap-3 border-b border-line px-3.5 py-2; }
+  .update-popover-title { @apply text-[13px] font-semibold text-fg; }
+  .update-popover-head-actions { @apply flex items-center gap-1; }
+  .update-popover-close { @apply size-7; }
+  .update-popover-body { @apply overflow-y-auto px-3.5 py-0.5; }
+  .update-panel-note { @apply border-t border-white/[0.06] px-3.5 py-2 text-[11px] leading-snug text-dim; }
+  dialog .update-panel-note { @apply mt-1 border-t border-line px-0 pb-0 pt-2.5; }
+  @media (prefers-reduced-motion: no-preference) {
+    .update-trigger {
+      animation: update-trigger-in 140ms ease-out;
+    }
+    .update-hover-card {
+      animation: update-panel-in 110ms ease-out;
+    }
+    .update-popover {
+      animation: update-panel-in 130ms ease-out;
+    }
+    @keyframes update-trigger-in {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes update-panel-in {
+      from { opacity: 0; transform: translateY(-3px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  }
+  .update-hint-news { @apply mt-0.5 mb-2 flex flex-col gap-1 border-t border-line pt-2.5 text-[12px] leading-relaxed text-muted; }
+  .update-hint-news-title { @apply text-[11.5px] font-medium text-fg; }
   .update-hint-news ul { @apply flex list-disc flex-col gap-1 pl-4; }
+  .update-hint-news.is-compact { @apply mt-2.5 mb-0 gap-1 border-white/[0.06] pt-2 text-[11.5px] leading-[1.4]; }
+  .update-hint-news.is-compact .update-hint-news-title { @apply text-[11px] font-medium text-dim; }
+  .update-hint-news-more { @apply text-[11px] text-dim; }
   .computer-updates { @apply w-full text-left text-[13px] leading-snug text-fg; overflow-wrap: anywhere; }
   .computer-updates-header { @apply flex items-center justify-between gap-3 border-b border-line py-2; }
   .computer-updates-header h2 { @apply text-[14px] font-semibold; }
-  .computer-update-row { @apply flex items-center gap-3 py-3 text-[12px] text-muted; }
+  .computer-update-row { @apply flex items-center gap-2.5 py-2 text-[11.5px] text-muted; }
   .computer-update-row + .computer-update-row { @apply border-t border-line; }
   .computer-update-row > .computer-icon { margin: 0; }
   .computer-update-details { @apply min-w-0 flex-1; }
-  .computer-update-name { @apply block text-[13px] font-medium text-fg; }
+  .computer-update-name { @apply block text-[12.5px] font-medium leading-tight text-fg; }
   .computer-update-next { @apply font-medium text-ok; }
   .computer-update-status.is-warn { @apply text-warn; }
   /* Keep the separator in the gap, so a wrapped line never starts with a dot. */
-  .computer-update-info { @apply mt-0.5 flex flex-wrap items-baseline gap-x-3.5 overflow-clip; font-variant-numeric: tabular-nums; }
+  .computer-update-info { @apply mt-0.5 flex flex-wrap items-baseline gap-x-2.5 overflow-clip leading-tight; font-variant-numeric: tabular-nums; }
   .computer-update-info > span:not(.sr-only) { position: relative; }
-  .computer-update-info > span + span:not(.sr-only)::before { content: "·"; position: absolute; left: -9px; color: var(--color-dim); }
+  .computer-update-info > span + span:not(.sr-only)::before { content: "·"; position: absolute; left: -7px; color: var(--color-dim); }
+  .computer-update-progress {
+    @apply mt-1.5 h-[2.5px] w-full overflow-hidden rounded-full;
+    background: rgb(255 255 255 / 10%);
+  }
+  .computer-update-progress > span {
+    @apply block h-full rounded-full;
+    background: rgb(255 255 255 / 78%);
+    transition: width 350ms ease-out;
+  }
   .computer-update-actions { @apply flex items-center gap-2; }
-  .computer-update-actions button, .computer-update-row button { @apply min-h-7 min-w-16 shrink-0 rounded-md px-2.5 text-[12px]; }
+  .computer-update-actions button, .computer-update-row button { @apply min-h-[26px] min-w-[58px] shrink-0 rounded-md px-2.5 text-[11.5px]; }
   .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }
   .computer-updates-error { @apply mt-2 flex items-center justify-between gap-2 rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-[12px] text-bad; }
   .computer-updates-error button { @apply shrink-0 px-2 py-1 text-[12px]; }
