@@ -3,11 +3,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, Task } from "@scarlet/shared";
+import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTrack } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
+import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { player } from "../../lib/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
@@ -100,6 +101,89 @@ describe("the workspace and its column of edits", () => {
 
     return { db, data };
   }
+
+  it.each(["undo conflict", "ordinary stop"])("keeps a saved revision in its conversation after an %s", async reason => {
+    const { data } = setupReview();
+    const conflict = reason === "undo conflict";
+    const original = data.changes.find(c => c.id === "chg_approved_1")!;
+    const revised = data.changes.find(c => c.id === "chg_approved_2")!;
+    const owner = Task.parse({
+      id: "demos", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Review the demos",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [original.id],
+      createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+    });
+    const message = "Use the screen recording’s audio and remove my camera.";
+    const range = { start: 2, end: 4 };
+    const task = Task.parse({
+      ...owner, id: conflict ? "undo-revision" : "stopped-revision", instruction: message, state: "cancelled",
+      context: { threadId: owner.id, changeId: original.id, editIndex: 0, time: 2, end: 4, message },
+      changeIds: [revised.id], createdAt: "2026-11-24T10:02:00.000Z", startedAt: "2026-11-24T10:02:01.000Z", finishedAt: "2026-11-24T10:03:00.000Z",
+    });
+    const edits = ["Removed both cameras", "Switched to screen audio"].map((label, spot) => ({
+      label, spot, changeId: revised.id, range, kind: "overlay" as const, check: "Check the demos.", previous: [{ changeId: original.id, spot }],
+    }));
+    const changes = [
+      { ...revised, taskId: task.id, threadId: owner.id, ranges: [range],
+        timelineEdits: edits.map(e => ({ label: e.label, range, replaces: e.previous[0] })) },
+      { ...original, taskId: owner.id, threadId: owner.id, ranges: [range],
+        timelineEdits: [{ label: "Camera", range }, { label: "Audio", range }] },
+    ];
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits });
+    const createTask = vi.fn().mockResolvedValue({ task });
+    const retryTask = vi.fn().mockResolvedValue({ task });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    useProjectStore.setState({ current: { ...data, changes, tasks: [task, owner], notes: [], taskEvents: {} }, createTask, retryTask });
+    if (conflict) {
+      const listening = Task.parse({ ...task, id: "sound", kind: "listen_check", state: "running",
+        context: { checksTaskId: task.id, listenCheck: { version: revised.toVersion, from: 1, to: 5, question: "How does this sound?" } } });
+      const project = { changes, tasks: [{ ...task, state: "running" as const }, owner], handOffs: [listening] };
+      vi.spyOn(api, "cancelTask").mockResolvedValue({ task });
+      recordUndo({ kind: "revision", projectId: PRJ, taskId: task.id });
+      const revert = vi.fn().mockRejectedValue(new ScarletApiError(409, "revert_conflict",
+        "Couldn’t keep “Trim” while undoing this edit: a later edit also depends on the timing of this edit. The edit is unchanged."));
+      await undoLast(PRJ, project, revert, undefined, { getProject: () => project });
+      expect(api.cancelTask).toHaveBeenCalledWith(task.id, false, true);
+      expect(revert).toHaveBeenCalledOnce();
+      useUndoStore.setState({ error: undefined, notice: undefined });
+    }
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const list = container.querySelector(".review-rail-list")!;
+    expect(list.querySelectorAll(".with-poster")).toHaveLength(2);
+    expect(list.querySelector(".subunit")).toBeNull();
+    expect(list.textContent).not.toContain(message);
+    const dots = () => list.querySelectorAll<HTMLButtonElement>(".edit-conversation button[data-undo-notice]");
+    expect(dots()).toHaveLength(1);
+    expect(dots()[0]!.getAttribute("aria-label")).toContain("Removed both cameras");
+    await act(async () => dots()[0]!.click());
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    expect(panel.textContent).toContain(message);
+    expect(panel.textContent).toContain("Both edits are still applied");
+    expect(panel.textContent).toContain("Review 2 edits");
+    expect(panel.textContent).not.toContain("Made 2 edits");
+    const button = (label: string) => [...panel.querySelectorAll("button")].find(b => b.textContent === label);
+    if (conflict) {
+      expect(panel.textContent).toContain("Couldn’t undo these edits");
+      expect(panel.textContent).toContain("a later edit depends on their timing");
+      expect(button("Resume")).toBeUndefined();
+      await act(async () => button("Finish audio check")!.click());
+      expect(createTask).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({
+        instruction: expect.stringContaining("leave the edit unchanged"),
+        context: expect.objectContaining({ threadId: owner.id, time: 1, end: 5, version: data.project.head }),
+      }));
+      expect(button("Finish audio check")).toBeUndefined();
+      expect(retryTask).not.toHaveBeenCalled();
+    } else {
+      expect(panel.textContent).toContain("Request stopped");
+      expect(panel.textContent).not.toContain("Couldn’t undo");
+      expect(panel.textContent).not.toContain("audio check");
+      expect(button("Resume")).toBeTruthy();
+    }
+    await act(async () => button("Review 2 edits")!.click());
+    expect(list.querySelectorAll('li[data-spotlight="match"]')).toHaveLength(2);
+    expect(list.querySelector("button.is-on")).toBeTruthy();
+    if (!panel.hidden) await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+    expect(dots()).toHaveLength(0);
+  });
 
   it("opens edits and conversations in one column by default", async () => {
     setupReview();

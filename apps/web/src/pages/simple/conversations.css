@@ -166,3 +166,16 @@
 .request-stages strong { font-weight: 600; color: #e7e7e7; }
 .request-stages .completed-result { color: #c8c8c8; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .request-stages .req-now-text { width: fit-content; max-width: 100%; margin-top: 6px; }
+
+[data-conversations] .edit-conversation button[data-undo-notice] { position: relative; }
+[data-conversations] .edit-conversation button[data-undo-notice]::after {
+  content: ""; position: absolute; top: 5px; right: 5px; border-radius: 50%; width: 7px; height: 7px;
+  background: var(--color-warn); box-shadow: 0 0 0 1.5px #191919; pointer-events: none;
+}
+[data-conversations] .undo-explanation { margin: 15px 0 0; color: #c8c8c8; font-size: 13.5px; line-height: 1.55; }
+[data-conversations] .undo-outcome { display: flex; align-items: center; gap: 7px; font-weight: 550; color: var(--color-fg); }
+[data-conversations] .undo-outcome svg { color: var(--color-warn); }
+[data-conversations] .undo-explanation p { margin: 4px 0 11px; max-width: 54ch; }
+[data-conversations] .undo-choices { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+[data-conversations] .undo-choices button { display:inline-flex; gap: 6px; align-items:center; justify-content:center; min-height: 28px; padding: 3px 11px; border: 1px solid var(--color-line); background: #242424; border-radius: 7px; color: #e0e0e0; font-weight: 500; font-size: 12.5px; }
+[data-conversations] .undo-choices button:hover { background:#333; }

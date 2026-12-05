@@ -10,6 +10,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - In Working, Stop and Remove no longer overlap the Open conversation button.
 - Scarlet keeps the motion in your saved designs and catches screenshots cropped too tightly to stay sharp.
 - Undo after dragging an edge no longer takes back an earlier edit if the drag is still saving or couldn’t be saved.
+- When a revision stops, an amber dot on its conversation button takes you to what stayed applied and what you can do next, without making the edit row taller.
 
 ## December 4, 2026
 

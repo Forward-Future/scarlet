@@ -1,6 +1,8 @@
 import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
+import { showRequestInChat } from "../../components/review/TimelineWorking";
+import { recordRevisionReceipt, useRevisionReceipt } from "../../lib/revisionNotices";
 import { AimRow, AimWords } from "../../components/review/AimRow";
 import { EditVersion, RejectedMark } from "../../components/review/ThreadEdits";
 import { ChatRail } from "../../components/shell/ChatRail";
@@ -13,7 +15,7 @@ import { isWorkingTask } from "../../lib/taskRun";
 import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
 import { doneInTimelineOrder, type RailSection, type RailStore, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
-import { letGo, type HoveredReviewRow } from "./types";
+import { letGo, type HoveredReviewRow, type Nest } from "./types";
 import { WorkSpin } from "./WorkSpin";
 
 /**
@@ -71,6 +73,29 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
     left,
     ...(below ? { top: Math.round(rowRect.bottom + 6) } : { bottom: Math.round(window.innerHeight - rowRect.top + 6) }),
   };
+}
+
+function InterruptedConversation({ projectId, notice, label, selected, open }: {
+  projectId: string; notice: NonNullable<Nest["interruption"]>; label: string; selected?: string;
+  open(id: string, button: HTMLButtonElement): void;
+}) {
+  const receipt = useRevisionReceipt(projectId, notice.taskId);
+  const opened = selected === notice.threadId;
+  const requested = useRef(false);
+  useEffect(() => {
+    if (!opened || !requested.current) return;
+    requested.current = false;
+    showRequestInChat(notice.root);
+    recordRevisionReceipt(projectId, notice.taskId, { read: true });
+  }, [opened, projectId, notice.root, notice.taskId]);
+  const reason = receipt?.conflict ? "Couldn’t undo" : "Request interrupted";
+  return <button type="button" data-undo-notice={!receipt?.read || undefined}
+    title={receipt?.read ? "Open conversation" : `${reason} · Open conversation`}
+    aria-label={`Open conversation for ${label}${receipt?.read ? "" : ", " + reason}`}
+    aria-controls="conversation-panel" aria-expanded={opened}
+    onClick={event => { requested.current = true; open(notice.threadId, event.currentTarget); }}>
+    <Icon name="chat" size={15} />
+  </button>;
 }
 
 function ReviewPoster({ src, chat, kept }: { src?: string; chat?: boolean; kept?: boolean }) {
@@ -404,6 +429,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           : `${rowTime}: ${row.label}${statusWord ? `, ${statusWord.replace(/…$/, "").toLowerCase()}` : row.decided ? (row.isMarker ? ", done" : ", kept") : needTime ? ", needs you" : ""}`);
         const inlineWork = !!conversations && key === "working";
         const thread = conversations?.threadForRow(row);
+        const notice = row.nests.find(n => n.interruption)?.interruption;
         const request = inlineWork && !row.open ? thread : undefined;
         const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
         const current = conversations?.selected ? request?.id === conversations.selected : row.on;
@@ -481,11 +507,13 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             {poster && (request || !thread) && <Icon name="chevron" size={12} />}
           </button>
           {thread && !request && <span className="edit-conversation">
-            <button type="button" title="Open conversation" aria-label={`Open conversation for ${row.label}`}
+            {notice ? <InterruptedConversation projectId={projectId} notice={notice} label={row.label}
+              selected={conversations?.selected} open={openConversation} />
+              : <button type="button" title="Open conversation" aria-label={`Open conversation for ${row.label}`}
               aria-controls="conversation-panel" aria-expanded={conversations?.selected === thread.id}
               onClick={event => openConversation(thread.id, event.currentTarget)}>
               <Icon name="chat" size={15} />
-            </button>
+            </button>}
           </span>}
           {canStopRow && <span className="simple-row-stop"
             onPointerEnter={() => onHover?.(row.mark, row.hover)} onPointerLeave={() => onHover?.()}>
