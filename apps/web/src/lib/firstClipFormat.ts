@@ -18,6 +18,16 @@ const rank = (format: Format) => {
 const better = (current: Format, other: Format) =>
   rank(other) < rank(current) || (rank(other) === rank(current) && other.width! * other.height! > current.width! * current.height!);
 
+/** The best project format among a batch of imported media, or undefined when none is a video with dimensions. */
+export function bestVideoFormat(media: readonly MediaAsset[]): Format | undefined {
+  let best: Format | undefined;
+  for (const item of media) {
+    const format = videoFormat(item);
+    if (format && (!best || better(best, format))) best = format;
+  }
+  return best;
+}
+
 /** A new project's format, chosen from every video of its first files once they are all in. */
 export interface FormatMatch {
   /** A file of the batch that reached the project. */

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import type { SourceCacheStatus, Task } from "@scarlet/shared";
-import type { MediaAsset } from "@scarlet/timeline";
+import { createProject, type MediaAsset } from "@scarlet/timeline";
 import * as client from "../lib/client";
 import { desktop } from "../lib/desktop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
@@ -928,4 +928,130 @@ it("spans a lone raw clip full width and places Preparing N files beside Pause i
     expect(head.textContent).toContain("Preparing 1 file");
     expect(head.querySelector('button[title="Pause media processing"]')?.textContent).toBe("Pause");
   });
+});
+
+it("offers adding videos already on the remote computer from Media and marks ones already in the project", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  const existing = fixtureVideo({ id: "med_in_here", name: "Already here.mp4", hash: "hash-here" });
+  useProjectStore.setState({
+    current: { id: PRJ, project: { ...project, media: [existing] }, timeline: null, media: [existing], changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [] },
+  });
+  localStorage.setItem("scarlet.device.11111111-1111-4111-8111-111111111111", "Mac Studio");
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("11111111-1111-4111-8111-111111111111");
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+  vi.spyOn(api, "libraryMedia").mockResolvedValue({
+    projects: [
+      { id: PRJ, name: project.name, files: [{ id: "med_in_here", name: "Already here.mp4", kind: "video", duration: 12, storage: "library", hash: "hash-here" }] },
+      {
+        id: "prj_other", name: "Studio Raw", files: [
+          { id: "med_same_hash", name: "Already here copy.mp4", kind: "video", duration: 12, storage: "library", hash: "hash-here" },
+          { id: "med_pick", name: "B-cam.mov", kind: "video", duration: 95, size: 4_000_000, storage: "library", hash: "hash-b" },
+        ],
+      },
+    ],
+  });
+  const importedAsset = fixtureVideo({ id: "med_added", name: "B-cam.mov", hash: "hash-b" });
+  const importMedia = vi.spyOn(api, "importMedia").mockResolvedValue({ media: importedAsset });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+      </MemoryRouter>,
+    ));
+    const fromStudio = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("From Mac Studio"))!;
+    expect(fromStudio).toBeTruthy();
+
+    await act(async () => fromStudio.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    const rows = [...container.querySelectorAll(".remote-video-row")];
+    // Excludes the open project itself, puts selectable B-cam first, and marks the matching hash as already in project.
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("B-cam.mov");
+    expect(rows[1]!.textContent).toContain("Already here copy.mp4");
+    expect(rows[1]!.textContent).toContain("Already in project");
+
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('.remote-video-row input[type="checkbox"]')];
+    expect(boxes[0]!.disabled).toBe(false);
+    expect(boxes[1]!.disabled).toBe(true);
+
+    await act(async () => boxes[0]!.click());
+    const addBtn = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Add 1 video")!;
+    await act(async () => addBtn.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(importMedia).toHaveBeenCalledWith(PRJ, expect.objectContaining({ mediaId: "med_pick" }));
+    expect(useProjectStore.getState().current?.media.map(m => m.id)).toContain("med_added");
+    expect(container.querySelector("dialog[open]")).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers From <computer> in an empty remote Media drawer and matches format on first added video", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const db = buildDb();
+  const blank = createProject("Blank remote");
+  const updateProject = vi.fn().mockResolvedValue(blank);
+  useProjectStore.setState({
+    current: { id: blank.id, project: blank, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [] },
+    updateProject,
+  });
+  localStorage.setItem("scarlet.device.22222222-2222-4222-8222-222222222222", "Mac Studio");
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue("22222222-2222-4222-8222-222222222222");
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+  vi.spyOn(api, "libraryMedia").mockResolvedValue({
+    projects: [{ id: "prj_src", name: "Source", files: [{ id: "med_4k", name: "Master.mov", kind: "video", duration: 60, storage: "library" }] }],
+  });
+  vi.spyOn(api, "importMedia").mockResolvedValue({
+    media: fixtureVideo({ id: "med_added_4k", name: "Master.mov", width: 3840, height: 2160, fps: 24 }),
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <MediaPage uploads={{ items: [], start: vi.fn(), dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+      </MemoryRouter>,
+    ));
+    const labels = [...container.querySelectorAll("button")].map(b => b.textContent?.trim());
+    expect(labels).toContain("Choose files");
+    expect(labels.some(l => l?.includes("From Mac Studio"))).toBe(true);
+
+    const fromStudio = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("From Mac Studio"))!;
+    await act(async () => fromStudio.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    await act(async () => container.querySelector<HTMLInputElement>('.remote-video-row input[type="checkbox"]')!.click());
+    const addBtn = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Add 1 video")!;
+    await act(async () => addBtn.click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(updateProject).toHaveBeenCalledWith(
+      { settings: { aspect: "16:9", width: 3840, height: 2160, fps: 24 }, expectedFormat: { settings: blank.settings, head: blank.head } },
+      blank.id,
+    );
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });

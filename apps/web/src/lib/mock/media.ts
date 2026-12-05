@@ -18,7 +18,18 @@ export function uploadMedia(store: MockStore, projectId: string, file: Blob, nam
 }
 
 /** A file imported by path or link, ingesting. */
-export function addImportedMedia(store: MockStore, projectId: string, body: { path?: string; url?: string; kind?: string; importId?: string }): MediaAsset {
+export function addImportedMedia(store: MockStore, projectId: string, body: { path?: string; url?: string; mediaId?: string; kind?: string; name?: string; importId?: string }): MediaAsset {
+  if (body.mediaId) {
+    const existing = Object.values(store.db.media).flat().find(m => m.id === body.mediaId);
+    if (!existing) throw notFound("Media");
+    const { id: _id, importId: _imp, addedAt: _a, ...rest } = existing;
+    const media: MediaAsset = { ...rest, id: newId("med"), importId: body.importId, name: body.name ?? existing.name, status: "ingesting" };
+    (store.db.media[projectId] ??= []).push(media);
+    store.projectById(projectId).media = store.db.media[projectId] ?? [];
+    store.refreshCounts(projectId);
+    void simulateIngest(store, projectId, media, 50_000_000);
+    return media;
+  }
   const src = body.url ?? body.path ?? "import";
   const name = decodeURIComponent(src.split(/[\\/?#]/).filter(Boolean).pop() ?? "import.mp4").slice(0, 60) || "import.mp4";
   const guessed = /\.(wav|mp3|aac|m4a|flac|ogg)$/i.test(name) ? "audio" : /\.(png|jpe?g|webp|gif)$/i.test(name) ? "image" : "video";

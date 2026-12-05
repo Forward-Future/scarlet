@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { encodeWaveformCache, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
-import { ScarletClient } from "@scarlet/shared";
+import { ATTEMPT_HEADER, ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -943,4 +943,100 @@ it("records when a file was added on the row without storing addedAt in the asse
   const stored = ctx.db.prepare("SELECT json FROM media WHERE id = ?").get("med_sponsor") as { json: string };
   expect(JSON.parse(stored.json).addedAt).toBeUndefined();
   expect(ctx.repos.projects.listMedia(project.id)[0]).toMatchObject({ id: "med_sponsor", addedAt: added.addedAt });
+});
+
+it("imports an existing library video into another project by mediaId as an independent copy and enforces guards", async () => {
+  const { ctx } = workspace;
+  const external = mkdtempSync(join(tmpdir(), "scarlet-library-import-"));
+  try {
+    const srcA = join(external, "Studio A.mp4");
+    const srcLinked = join(external, "External B.mp4");
+    await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=160x90:d=1", "-c:v", "libx264", "-y", srcA]);
+    await ffmpeg(["-f", "lavfi", "-i", "color=green:size=160x90:d=1", "-c:v", "libx264", "-y", srcLinked]);
+
+    // Source project holds one library-copied video and one linked external video.
+    ctx.repos.settings.update({ mediaStorage: "copy" });
+    const first = await api("POST", `/projects/${project.id}/media/import`, { path: srcA });
+    expect(first.status).toBe(201);
+    const libVideo = (await first.json() as { media: { id: string } }).media;
+
+    ctx.repos.settings.update({ mediaStorage: "link" });
+    const second = await api("POST", `/projects/${project.id}/media/import`, { path: srcLinked });
+    expect(second.status).toBe(201);
+    const linkedVideo = (await second.json() as { media: { id: string } }).media;
+    await settle();
+
+    // Even when mediaStorage is "link", reusing a library-owned copy from another project creates an independent library copy.
+    const dest = ctx.repos.projects.insert(createProject("New remote project"));
+    const importId = crypto.randomUUID();
+    const reused = await api("POST", `/projects/${dest.id}/media/import`, { mediaId: libVideo.id, importId });
+    expect(reused.status).toBe(201);
+    const reusedMedia = (await reused.json() as { media: { id: string; name: string; storage?: string; path: string } }).media;
+    expect(reusedMedia.name).toBe("Studio A.mp4");
+    expect(reusedMedia.storage).toBeUndefined();
+    expect(reusedMedia.path).toMatch(/^med_.*\.mp4$/);
+
+    // Repeating with the same importId returns the existing media idempotently.
+    const repeat = await api("POST", `/projects/${dest.id}/media/import`, { mediaId: libVideo.id, importId });
+    expect(repeat.status).toBe(201);
+    expect((await repeat.json() as { media: { id: string } }).media.id).toBe(reusedMedia.id);
+
+    // Reusing an externally linked file keeps its link to the external original.
+    const reusedLinked = await api("POST", `/projects/${dest.id}/media/import`, { mediaId: linkedVideo.id });
+    expect(reusedLinked.status).toBe(201);
+    expect((await reusedLinked.json() as { media: { name: string; storage?: string; path: string } }).media).toMatchObject({
+      name: "External B.mp4",
+      storage: "linked",
+      path: realpathSync.native(srcLinked),
+    });
+
+    // Deleting the original project leaves the new project's library copy intact.
+    ctx.repos.projects.softDelete(project.id);
+    const deletedRow = ctx.repos.projects.listDeleted().find(p => p.id === project.id)!;
+    await removeTrashed(ctx, [{ id: project.id, deletedAt: deletedRow.deletedAt }]);
+    expect(existsSync(join(ctx.paths.media(dest.id), reusedMedia.path))).toBe(true);
+
+    // Guards: trashed project media, graphics, Scarlet-made audio, unreadable files, missing files, and agent attempts are refused.
+    const other = ctx.repos.projects.insert(createProject("Other"));
+    ctx.paths.ensureProject(other.id);
+    writeFileSync(join(ctx.paths.media(other.id), "g.png"), "x");
+    writeFileSync(join(ctx.paths.media(other.id), "sfx.wav"), "x");
+    writeFileSync(join(ctx.paths.media(other.id), "bad.mp4"), "x");
+    ctx.repos.projects.putMedia(other.id, { id: "med_gfx", name: "Title.png", path: "g.png", kind: "graphic" }, "ready");
+    ctx.repos.projects.putMedia(other.id, { id: "med_sfx", name: "Hit.wav", path: "sfx.wav", kind: "audio", provenance: { by: "scarlet" } }, "ready");
+    ctx.repos.projects.putMedia(other.id, { id: "med_bad", name: "Broken.mp4", path: "bad.mp4", kind: "video" }, "failed", "corrupt");
+    ctx.repos.projects.putMedia(other.id, { id: "med_gone", name: "Gone.mp4", path: "gone.mp4", kind: "video" }, "ready");
+
+    expect((await api("POST", `/projects/${dest.id}/media/import`, { mediaId: "med_gfx" })).status).toBe(404);
+    expect((await api("POST", `/projects/${dest.id}/media/import`, { mediaId: "med_sfx" })).status).toBe(404);
+    expect((await api("POST", `/projects/${dest.id}/media/import`, { mediaId: "med_bad" })).status).toBe(400);
+    const gone = await api("POST", `/projects/${dest.id}/media/import`, { mediaId: "med_gone" });
+    expect(gone.status).toBe(404);
+    expect(JSON.stringify(await gone.json())).not.toContain(directory);
+
+    const trashed = ctx.repos.projects.insert(createProject("Trashed"));
+    ctx.paths.ensureProject(trashed.id);
+    writeFileSync(join(ctx.paths.media(trashed.id), "t.mp4"), "x");
+    ctx.repos.projects.putMedia(trashed.id, { id: "med_trashed", name: "Old.mp4", path: "t.mp4", kind: "video" }, "ready");
+    ctx.repos.projects.softDelete(trashed.id);
+    expect((await api("POST", `/projects/${dest.id}/media/import`, { mediaId: "med_trashed" })).status).toBe(404);
+
+    const startedAt = new Date().toISOString();
+    const task = createTask(ctx, { projectId: dest.id, kind: "edit", agent: "api", instruction: "edit", createdBy: { type: "scarlet", name: "Scarlet" }, state: "running" });
+    saveTask(ctx, { ...task, state: "running", startedAt });
+    const agentRes = await workspace.app.request(`/api/projects/${dest.id}/media/import`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken(ctx)}`,
+        "Content-Type": "application/json",
+        [TASK_HEADER]: task.id,
+        [ATTEMPT_HEADER]: startedAt,
+      },
+      body: JSON.stringify({ mediaId: reusedMedia.id }),
+    });
+    expect(agentRes.status).toBe(403);
+    await settle();
+  } finally {
+    rmSync(external, { recursive: true, force: true });
+  }
 });

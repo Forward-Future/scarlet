@@ -29,6 +29,8 @@ import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
 import { ingestMedia, relinkMedia, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
+import { isEditorMedia } from "../services/libraryMedia.js";
+import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -43,13 +45,14 @@ const ImportRequest = z
     path: z.string().optional(),
     url: z.string().url().optional(),
     attachmentId: z.string().optional(),
+    mediaId: z.string().min(1).max(128).optional(),
     kind: MediaKind.optional(),
     name: z.string().optional(),
     importId: z.string().uuid().optional(),
     deferFormat: z.boolean().optional(),
     provenance: Provenance.optional(),
   })
-  .refine((b) => [b.path, b.url, b.attachmentId].filter(Boolean).length === 1, { message: "provide `path`, `url`, or `attachmentId`" });
+  .refine((b) => [b.path, b.url, b.attachmentId, b.mediaId].filter(Boolean).length === 1, { message: "provide `path`, `url`, `attachmentId`, or `mediaId`" });
 
 /** How large a captured page can be. A full-page capture of a long article is a few megabytes; drawn at 8K (`web_capture` scale 4) a long one can reach a hundred or more. */
 const CAPTURE_BYTES = 256 * 1024 * 1024;
@@ -344,15 +347,28 @@ export function mediaRoutes(ctx: Ctx) {
     }
     let sourcePath = body.path;
     let sourceName = body.name;
+    let forceLibraryCopy = false;
+    let hideSourcePath = fromLinkedComputer();
     if (body.attachmentId) {
       const found = await findAttachment(ctx, project.id, body.attachmentId);
       if (!found) throw notFound("attachment");
       sourcePath = found.path;
       sourceName = sourceName ?? found.attachment.name;
+    } else if (body.mediaId) {
+      if (attempt) throw forbidden("Only the editor can add videos from another project.");
+      const found = ctx.repos.projects.getMedia(body.mediaId);
+      if (!found || !ctx.repos.projects.header(found.projectId) || !isEditorMedia(found)) throw notFound("media");
+      if (found.status === "failed") throw badRequest("unreadable_media", `“${found.name}” couldn’t be read in its original project.`);
+      const resolved = await resolveMediaFileAsync(ctx.paths.media(found.projectId), found);
+      if (!resolved) throw notFound(`source file for ${found.name}`);
+      sourcePath = resolved;
+      sourceName = sourceName ?? found.name;
+      forceLibraryCopy = found.storage !== "linked";
+      hideSourcePath = true;
     }
     const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);
     const importing = ingestMedia(ctx, project, source, {
-      name: sourceName, transcription, deferFormat: body.deferFormat,
+      name: sourceName, transcription, deferFormat: body.deferFormat, forceLibraryCopy, hideSourcePath,
       checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
       kind: body.kind,
       by: body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human", name: c.var.user.name, createdAt: now() },

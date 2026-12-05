@@ -9,13 +9,13 @@ import type { MediaWithStatus } from "../repo/projects.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { checkedProjectDir } from "./storage.js";
 
-const editorFile = (m: MediaWithStatus) => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human");
+export const isEditorMedia = (m: MediaWithStatus) => m.kind !== "graphic" && (!m.provenance || m.provenance.by === "human");
 
 /** Recheck the exact video and the action the editor confirmed, including when a Locate or import just finished. */
 export function checkLibraryVideo(ctx: Ctx, projectId: string, media: MediaWithStatus, confirmed: Pick<LibraryMediaFile, "name" | "storage">) {
   const { id, path, name } = media;
   const changed = () => conflict("media_changed", "This video changed. Refresh All media and try again.");
-  if (!ctx.repos.projects.header(projectId) || !editorFile(media) || media.kind !== "video" ||
+  if (!ctx.repos.projects.header(projectId) || !isEditorMedia(media) || media.kind !== "video" ||
       name !== confirmed.name || (media.storage ?? "library") !== confirmed.storage) throw changed();
   const cache = ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(id) as { worker_pid: number | null } | undefined;
   if ((media.status !== "ready" && media.status !== "failed") || (cache?.worker_pid && engineIsAlive(ctx, cache.worker_pid)) ||
@@ -47,7 +47,7 @@ export async function libraryMedia(ctx: Ctx): Promise<LibraryMediaProject[]> {
     .all() as { id: string; name: string; updatedAt: string }[];
   return Promise.all(rows.map(async row => {
     const root = ctx.paths.media(row.id);
-    const assets = ctx.repos.projects.listMedia(row.id).filter(editorFile);
+    const assets = ctx.repos.projects.listMedia(row.id).filter(isEditorMedia);
     const files = await Promise.all(assets.map(async (m): Promise<LibraryMediaFile> => {
       const found = await resolveMediaFileAsync(root, m);
       const size = found ? await stat(found).then(s => s.size, () => undefined) : undefined;
@@ -60,6 +60,8 @@ export async function libraryMedia(ctx: Ctx): Promise<LibraryMediaProject[]> {
         ...(m.addedAt && { addedAt: m.addedAt }),
         storage: m.storage === "linked" ? "linked" : "library",
         ...(!found && { missing: true }),
+        ...(m.status === "failed" && { failed: true }),
+        ...(m.hash && { hash: m.hash }),
         ...(local && { file: found ?? mediaFilePath(root, m) }),
       };
     }));

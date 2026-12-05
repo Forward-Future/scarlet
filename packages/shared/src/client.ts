@@ -280,7 +280,7 @@ export class ScarletClient extends ClientTransport {
   expandMediaPaths(paths: string[], signal?: AbortSignal) {
     return this.request<ExpandMediaPathsResponse>("POST", "/media/expand-paths", { paths }, { signal });
   }
-  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
+  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
     return this.request<{ media: MediaAsset }>("POST", `/projects/${projectId}/media/import`, body, { signal });
   }
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
