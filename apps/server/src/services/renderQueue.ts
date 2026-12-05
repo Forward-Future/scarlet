@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
@@ -74,8 +75,8 @@ interface RenderJob {
   playback: boolean;
   previewSegment: boolean;
   /** A background preview interrupted by playback rests briefly before trying again. */
-  interruptions?: number;
-  resumeAt?: number;
+  restartDelay?: number;
+  rest?: { timer?: AbortController };
 }
 
 function jobFor(render: Render): RenderJob {
@@ -99,7 +100,6 @@ export class RenderQueue {
   private readonly running = new Map<string, { job: RenderJob; controller: AbortController; release?: () => void }>();
   private readonly owners = new Map<string, Map<string, "viewer" | "preparation">>();
   private readonly backgroundCaches = new Set<string>();
-  private resumeTimer?: ReturnType<typeof setTimeout>;
   private readonly versions = new Map<string, RenderVersion>();
   /** The source files looked up for the keys being worked out now (`withSources`). */
   private sources?: SourceStats;
@@ -107,7 +107,6 @@ export class RenderQueue {
   constructor(private readonly ctx: Ctx) {
     this.levels = new PlaybackLevels(ctx);
     ctx.shutdown.addEventListener("abort", () => {
-      clearTimeout(this.resumeTimer);
       // An export waits for the next launch. Playback fragments and preview caches end with their viewer.
       for (const id of this.owners.keys()) if (!this.ctx.repos.renders.get(id)?.export) this.cancel(id);
       for (const job of this.queue.splice(0)) this.releaseWorker(job.id);
@@ -543,7 +542,7 @@ export class RenderQueue {
     if (!render) return null;
     const i = this.queue.findIndex(job => job.id === renderId);
     if (!orphaned && i < 0 && !this.running.has(renderId) && workerAlive(this.ctx, workerPid(render))) return render;
-    if (i >= 0) this.queue.splice(i, 1);
+    if (i >= 0) this.queue.splice(i, 1)[0]!.rest?.timer?.abort();
     this.running.get(renderId)?.controller.abort();
     if (render.state === "queued" || render.state === "running") {
       return this.finish(renderId, { state: "cancelled", finishedAt: now() });
@@ -624,20 +623,14 @@ export class RenderQueue {
   private pump() {
     // Keep waiting jobs durable during shutdown. Recovery reuses their original IDs.
     if (this.ctx.shutdown.aborted) return;
-    clearTimeout(this.resumeTimer);
     const concurrency = Math.max(1, this.ctx.settings().render.concurrency);
-    const now = performance.now();
-    let wake = Infinity;
     while (this.queue.length) {
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
       let index = -1, priority = Priority.FullCache;
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
-        if (rank === Priority.FullCache && job.resumeAt && job.resumeAt > now) {
-          wake = Math.min(wake, job.resumeAt);
-          continue;
-        }
+        if (rank === Priority.FullCache && job.rest?.timer) continue;
         if (index >= 0 && rank >= priority) continue;
         index = i;
         priority = rank;
@@ -648,8 +641,22 @@ export class RenderQueue {
         this.yieldFor(priority, this.queue[index]!.id);
         break;
       }
-      const job = this.queue.splice(index, 1)[0]!;
+      const job = this.queue[index]!;
       const { id, projectId, key } = job;
+      if (priority === Priority.FullCache && job.rest) {
+        // Start the grace period once a worker is free. A long playback request shouldn't
+        // exhaust it. Later seeks never extend the timer, so the cache still makes progress.
+        job.rest.timer = new AbortController();
+        const signal = AbortSignal.any([job.rest.timer.signal, this.ctx.shutdown]);
+        void this.ctx.track(delay(job.restartDelay, undefined, { signal }).then(() => {
+          delete job.rest;
+          this.pump();
+        }, () => {}), projectId);
+        continue;
+      }
+      this.queue.splice(index, 1);
+      job.rest?.timer?.abort(); // An explicit request promoted the preview during its delay.
+      delete job.rest;
       this.activeKeys.add(key);
       const ac = new AbortController();
       const worker = { job, controller: ac, release: priority === Priority.Playback ? editorFirst.hold() : undefined };
@@ -670,10 +677,8 @@ export class RenderQueue {
                   this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=higher_priority`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
                   if (this.backgroundCaches.has(id)) {
-                    // Coalesce a burst of seeks. A fixed deadline, never extended by new requests, lets
-                    // the cache use the next free slot even if the editor keeps moving the playhead.
-                    job.interruptions = Math.min(4, (job.interruptions ?? 0) + 1);
-                    job.resumeAt = performance.now() + 200 * 2 ** (job.interruptions - 1);
+                    job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
+                    job.rest = {};
                   }
                   this.queue.push(job);
                 }
@@ -689,10 +694,6 @@ export class RenderQueue {
           }),
         projectId,
       );
-    }
-    if (wake < Infinity) {
-      this.resumeTimer = setTimeout(() => this.pump(), Math.max(1, Math.ceil(wake - performance.now())));
-      this.resumeTimer.unref();
     }
   }
 
@@ -793,7 +794,7 @@ export class RenderQueue {
         } : {};
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: Math.max(1, this.ctx.settings().render.concurrency),
-          shortPreviewRuns: this.backgroundCaches.has(id) && !!job.interruptions,
+          shortPreviewRuns: this.backgroundCaches.has(id) && !!job.restartDelay,
           onCachedRanges: render.kind === "full" && render.quality === "preview" ? publishProgress : undefined,
           // The renderer reports this just before the progress it accounts for, which saves both.
           onReused: value => { reused = value; },

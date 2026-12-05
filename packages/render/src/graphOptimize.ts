@@ -32,6 +32,7 @@ export async function adjacentPictureReads(
   fps: number,
   covered: (track: number, placement: Placement) => boolean,
   getProbe: (asset: MediaAsset) => Promise<ProbeResult | undefined>,
+  useOriginal?: (clip: MediaClip, asset: MediaAsset, p: Placement, effects?: readonly Effect[]) => Promise<boolean>,
 ): Promise<Map<MediaClip, SharedPictureRead>> {
   const reads = new Map<MediaClip, SharedPictureRead>();
   for (const [trackIndex, track] of timeline.tracks.entries()) {
@@ -48,6 +49,11 @@ export async function adjacentPictureReads(
       const first = (clip.sourceIn + p.local0) * fps, last = first + p.vis * fps;
       const start = Math.round(first), end = Math.round(last);
       if (Math.abs(start - first) > 1e-6 || Math.abs(end - last) > 1e-6) continue;
+      // A prepared copy or moving transition separates the runs on either side.
+      if (useOriginal && !await useOriginal(clip, asset, p, track.effects)) {
+        group = undefined;
+        continue;
+      }
       if (group && group.first.mediaId === clip.mediaId && start >= group.end && start - group.end <= 1.5 * fps &&
           end - group.start <= Math.min(10 * fps, 300) && group.count < 6) {
         group.end = end;

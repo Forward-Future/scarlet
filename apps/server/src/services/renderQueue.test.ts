@@ -184,6 +184,31 @@ it("yields a speculative fragment to playback, then finishes it before resuming 
   for (const render of [full, warm, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
 });
 
+it.each(["promote", "cancel"])("lets a request %s a preview while it waits to restart", async action => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const draw = vi.spyOn(ctx.render, "renderFullCached")
+    .mockImplementationOnce(async (_p, _t, _c, _file, { signal }) => {
+      await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+    })
+    .mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "done"); });
+  const preview = { projectId: project.id, version, kind: "full", quality: "preview", range: null } as const;
+  const full = ctx.renders.request(preview, "cache");
+  ctx.renders.request({ ...preview, kind: "playback", range: { start: 0, end: 4 } }, "viewer");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(ctx.repos.renders.get(full.id)?.state).toBe("queued");
+  if (action === "promote") {
+    expect(ctx.renders.request(preview).id).toBe(full.id);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(draw.mock.calls[1]![4].shortPreviewRuns).toBe(false);
+  } else {
+    ctx.renders.release(full.id, "cache");
+  }
+  await settle();
+  expect(ctx.repos.renders.get(full.id)?.state).toBe(action === "promote" ? "done" : "cancelled");
+  expect(draw).toHaveBeenCalledTimes(action === "promote" ? 2 : 1);
+});
+
 it("lets Play interrupt a long inspection preview and resumes it under the same request", async () => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });

@@ -248,30 +248,36 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
     // While dragging a file, the monitor is already decoding the exact frame. Share it instead of launching
     // a second decode. A different clock, a slow seek or a lost decoder uses the ordinary still for this drag.
     let monitor: HTMLVideoElement | undefined;
+    let presented: number | undefined;
     let monitorWait: number | undefined;
     let useStills = false;
     function stopFollowing() {
-      monitor?.removeEventListener("seeked", readMonitor);
-      monitor = undefined;
+      if (presented !== undefined) monitor?.cancelVideoFrameCallback(presented);
+      monitor = presented = undefined;
       window.clearTimeout(monitorWait);
       monitorWait = undefined;
     }
-    function readMonitor() {
-      if (!monitor || !file || time === undefined || monitor !== player.scrubVideo(file) ||
-          monitor.seeking || monitor.readyState < 2 || !monitor.videoWidth || !monitor.videoHeight) return false;
-      // Some decoders round the media time. Check the actual frame identity near frame edges.
-      if (monitor.currentTime !== time) {
-        const wanted = frameSource.current(time, true);
-        if (!wanted || wanted !== frameSource.current(monitor.currentTime, true)) return false;
-      }
-      draw(monitor);
-      window.clearTimeout(monitorWait);
-      monitorWait = undefined;
-      return true;
+    function watchFrame(el: HTMLVideoElement) {
+      presented = el.requestVideoFrameCallback((_, { mediaTime }) => {
+        if (monitor !== el || time === undefined || !file) return;
+        presented = undefined;
+        // A seek can report its new time before the picture changes. Match the compositor's timestamp
+        // to the exact frame the engine would return, including rounding at fractional frame rates.
+        if (el !== player.scrubVideo(file)) return;
+        const requested = frameSource.current(time, true);
+        if (el.seeking || el.readyState < 2 || !el.videoWidth || !el.videoHeight ||
+            !requested || requested !== frameSource.current(mediaTime, true)) {
+          watchFrame(el);
+          return;
+        }
+        draw(el);
+        window.clearTimeout(monitorWait);
+        monitorWait = undefined;
+      });
     }
     function followMonitor() {
       const active = file && !useStills && player.scrubVideo(file);
-      if (!active) {
+      if (!active || !active.requestVideoFrameCallback) {
         stopFollowing();
         useStills = true;
         return false;
@@ -279,9 +285,9 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       if (active !== monitor) {
         stopFollowing();
         monitor = active;
-        monitor.addEventListener("seeked", readMonitor);
       }
-      if (!readMonitor()) monitorWait ??= window.setTimeout(() => {
+      if (presented === undefined) watchFrame(active);
+      monitorWait ??= window.setTimeout(() => {
         stopFollowing();
         useStills = true;
         sample();

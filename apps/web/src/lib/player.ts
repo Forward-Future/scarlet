@@ -733,7 +733,7 @@ export const player = {
   /** Only the same paused file on the timeline's own clock can supply its exact drag picture. */
   scrubVideo(file: string) {
     if (!video?.paused || clock || stream || borrower || !usePlayerStore.getState().scrubGesture) return;
-    if (video.getAttribute("src") === file && (!video.currentSrc || video.currentSrc === video.src)) return video;
+    if (video.getAttribute("src") === file && video.currentSrc && video.currentSrc === video.src) return video;
   },
   /** Whether playback is running on the attached player or a clip borrowing the playhead (Before). */
   isPlaying() {

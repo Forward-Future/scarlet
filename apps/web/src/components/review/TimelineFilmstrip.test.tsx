@@ -99,6 +99,14 @@ it("reveals the first ready picture and replaces held slots one at a time withou
   expect(strip().querySelector(".filmstrip-held[data-leaving]")).toBeNull();
   await load(0);
   expect(strip().querySelector(".filmstrip-held[data-leaving]")).toBeTruthy();
+
+  // Resizing as the next edit arrives changes the slot count. A stalled sheet
+  // must not leave the entire previous grid covering the newly loaded sheet.
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(960);
+  await show(62);
+  expect(images()).toHaveLength(10);
+  await load(0);
+  expect(strip().querySelector(".filmstrip-held[data-leaving]")).toBeTruthy();
 });
 
 it("keeps its pictures up when the video's finished render takes over from single frames, until the render's own are in", async () => {

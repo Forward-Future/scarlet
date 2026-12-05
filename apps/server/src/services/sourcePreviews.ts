@@ -283,9 +283,11 @@ const proxyQueue = new WeakMap<Ctx, ProxyQueue>();
 // never let a stale seek hold up the rest of a recording or survive an engine restart.
 const positions = new WeakMap<Ctx, Map<string, { time: number; until: number }>>();
 function takePriorityTime(ctx: Ctx, id: string) {
-  const hints = positions.get(ctx), hint = hints?.get(id);
+  const hints = positions.get(ctx);
+  if (!hints) return;
+  const hint = hints.get(id);
   if (!hint) return;
-  hints!.delete(id);
+  hints.delete(id);
   if (performance.now() < hint.until) return hint.time;
 }
 
@@ -311,11 +313,17 @@ export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, reque
       for (let i = 0; i < ids.length && !ctx.shutdown.aborted; i += 8) {
         const missing = await Promise.all(ids.slice(i, i + 8).map(async id => {
           if (proxyQueue.get(ctx)?.queued.has(id)) return;
-          const media = ctx.repos.projects.getMedia(id);
-          if (media?.kind !== "video" || media.status !== "ready" || !media.duration) return;
-          if (!await sourcePreviews.fullFile(ctx, media)) return id;
+          try {
+            const media = ctx.repos.projects.getMedia(id);
+            if (media?.kind !== "video" || media.status !== "ready" || !media.duration) return;
+            if (ctx.mediaSignal(media.projectId).aborted || !await sourcePreviews.fullFile(ctx, media)) return id;
+          } catch {
+            // Let the normal worker retry and report this file without dropping the others in its batch.
+            return id;
+          }
         }));
-        queueSourceProxies(ctx, missing.filter((id): id is string => id !== undefined));
+        const pending = missing.filter((id): id is string => id !== undefined);
+        if (pending.length) queueSourceProxies(ctx, pending);
       }
     })
     .catch(error => { if (!ctx.shutdown.aborted) ctx.log(`[media] couldn’t check for a GPU to prepare ${ids.length} source ${ids.length === 1 ? "proxy" : "proxies"}: ${error}`); }));

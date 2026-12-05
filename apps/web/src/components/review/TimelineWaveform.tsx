@@ -181,7 +181,11 @@ function sourceWindows(spans: Span[], start: number, end: number) {
 
 function addWindow(results: PeakMap, { id, track }: PeakWindow, wave: WaveformResponse) {
   const recording = results.get(id) ?? { track, windows: [] };
+  // A broad overview can cover both excerpts while only one has a finer read. Use the finest
+  // available samples for that excerpt regardless of window order or which request finished first.
+  if (recording.windows.includes(wave)) return;
   recording.windows.push(wave);
+  if (recording.windows.length > 1) recording.windows.sort((a, b) => b.peaks.length / (b.to - b.from) - a.peaks.length / (a.to - a.from));
   results.set(id, recording);
 }
 

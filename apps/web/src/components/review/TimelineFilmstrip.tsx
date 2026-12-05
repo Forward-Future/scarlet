@@ -128,9 +128,9 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   const ownPictured = useMemo(() => stills.flatMap(still => Array<boolean>(still.span).fill(!!still.src && settled.get(still.src) === true)),
     [stills, settled]);
   // Held stills that line up with the lane's slots go one by one as the lane's own cover them, and the rest once every
-  // still has settled. Mismatched grids must stay intact until their replacements are ready.
+  // still has settled. After a resize the grids no longer match, so uncover the new grid on its first picture.
   const aligned = !!held && held.cells.length === ownPictured.length;
-  const reveal = !waiting && complete;
+  const reveal = !waiting && (complete || (!aligned && hasPicture));
   useLayoutEffect(() => {
     const el = overlay.current;
     if (el && held && held.cells.some(cell => cell.parentElement !== el)) {

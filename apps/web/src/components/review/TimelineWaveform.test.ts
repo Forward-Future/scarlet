@@ -236,6 +236,19 @@ it("shares adjacent excerpts but preserves detail on distant, reordered and reve
   } finally { read.mockRestore(); }
 });
 
+it("uses a finer cached excerpt even when a coarse overview covers both excerpts", async () => {
+  const id = "sparse-overview";
+  const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 1000) =>
+    ({ mediaId, from, to, peaks: new Array(points).fill(from ? .75 : .25) }));
+  const span = { id, track: 0 as const, gain: 1, fadeIn: 0, fadeOut: 0, speed: 1 };
+  const spans = [{ ...span, start: 0, end: 2, sourceIn: 0 }, { ...span, start: 2, end: 4, sourceIn: 3600 }];
+  try {
+    await sourcePeaks(id, 0, 3602);
+    await sourcePeaks(id, 3600, 3602);
+    expect([...waveformBars(spans, cachedPeaks(spans, 0, 4), 0, 4, 4).peaks]).toEqual([.25, .25, .75, .75]);
+  } finally { read.mockRestore(); }
+});
+
 it("drops an in-flight read when a recording switches audio tracks", async () => {
   let finishFirst!: (wave: WaveformResponse) => void;
   const first = new Promise<WaveformResponse>(resolve => { finishFirst = resolve; });
