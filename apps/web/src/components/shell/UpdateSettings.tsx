@@ -10,7 +10,7 @@ export function UpdateSettings() {
   const check = useLocalUpdateCheck(local);
   const { restarting, updating, percent, install, clearRefusal } = local;
   const restartable = restarting || local.canInstall;
-  const showCheck = !updating && !restarting && (!others.visible || local.canInstall);
+  const showCheck = !others.visible && !updating && !restarting;
 
   return <div className="about-updates" onPointerLeave={others.visible ? undefined : clearRefusal}>
     {others.visible ? <ComputerUpdates local={local} others={others} check={check} />
@@ -18,7 +18,7 @@ export function UpdateSettings() {
         {restarting ? "Restarting…" : "Restart to update"}
       </button> : updating && <button type="button" className="btn-primary" disabled>Updating {percent}%</button>}
     {showCheck && <button type="button" className={restartable ? "btn-ghost" : "btn-primary"}
-      disabled={check.checking} onClick={check.check}>{others.visible ? "Check this computer for updates" : "Check for updates"}</button>}
+      disabled={check.checking} onClick={check.check}>Check for updates</button>}
     {!others.visible && check.published && <button type="button" className="btn-ghost" onClick={check.download}>
       Get Scarlet {check.published.version}
     </button>}

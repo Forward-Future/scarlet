@@ -54,7 +54,16 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
   return ready ? `${versionLabel(ready, release)} ready` : "No update ready";
 }
 
-export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck>; showHeading?: boolean }) {
+type UpdateControls = UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck> };
+
+export function CheckUpdatesButton({ local, others, check }: UpdateControls) {
+  return <button type="button" className="btn-ghost computer-updates-check"
+    aria-label={others.visible ? "Check for updates" : "Check this computer for updates"}
+    disabled={check.checking || local.restarting || !!local.updating || others.asking}
+    onClick={() => { void check.check(); if (others.visible) void others.refresh(); }}>Check</button>;
+}
+
+export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateControls & { showHeading?: boolean }) {
   const count = readyCount({ local, others });
   const busy = local.restarting || others.asking;
   const hereStatus = local.restarting ? "Restarting Scarlet…"
@@ -70,14 +79,14 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   }
 
   return <section className="computer-updates" aria-label="Scarlet updates">
-    {showHeading && <h2>Scarlet updates</h2>}
+    {showHeading && <header className="computer-updates-header">
+      <h2>Scarlet updates</h2>
+      <CheckUpdatesButton local={local} others={others} check={check} />
+    </header>}
     <ComputerRow device={cachedComputer()} here status={hereStatus} working={local.restarting || !!local.updating}
       installed={local.release ? `v${__SCARLET_VERSION__}` : versionLabel(__SCARLET_REVISION__ || __SCARLET_VERSION__, false, __SCARLET_VERSION__)}>
       {local.canInstall ? update("Update this computer", () => local.install())
-        : check.published
-          ? <button type="button" className="btn-ghost" onClick={check.download}>Download</button>
-          : <button type="button" className="btn-ghost" aria-label="Check this computer for updates"
-            disabled={check.checking || busy} onClick={check.check}>Check</button>}
+        : check.published && <button type="button" className="btn-ghost" onClick={check.download}>Download</button>}
     </ComputerRow>
     {others.computers.map(computer => {
       const { id, name, version, release, appVersion, unavailable } = computer;
