@@ -228,8 +228,16 @@ export function bulkSweepFromOps(
   const span = spanOf(ranges);
   if (!span) return undefined;
 
-  // It never reads a sweep the timelines wouldn't: a removal's ops don't say which track each clip was on (the main
-  // footage never sweeps), so removals wait for the timelines, as does switching clips off or on.
+  // A removal's ops don't say which track each clip was on. The lists read without timelines go by this, so removals
+  // still read as one sweep here; the main footage is taken out with ripples, not clip removals.
+  if (ops.every(op => op.op === "removeClip" && typeof op.clipId === "string")) {
+    const ids = new Set(ops.map(op => op.clipId as string));
+    if (ids.size >= MIN_SWEEP_CLIPS) return { kind: "remove", count: ids.size, ...span };
+    return undefined;
+  }
+
+  // Updates read as a sweep only when the ops show it is one: one patch for every clip. Switching clips off or on
+  // waits for the timelines, which say whether they are the main footage.
   if (ops.every(op => op.op === "updateClip" && typeof op.clipId === "string" && op.patch && typeof op.patch === "object")) {
     const ids = new Set(ops.map(op => op.clipId as string));
     if (ids.size !== ops.length || ids.size < MIN_SWEEP_CLIPS) return undefined;

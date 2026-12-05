@@ -172,11 +172,10 @@ describe("bulkSweepOnly", () => {
     expect(bulkSweepOnly(before, crossKind)).toBeUndefined();
   });
 
-  it("detects uniform updates from ops fallback, and leaves what it can't check to the timelines", () => {
+  it("detects bulk removal and uniform updates from ops fallback, and leaves what it can't check to the timelines", () => {
     const ranges = [{ start: 1, end: 1.2 }, { start: 5, end: 5.3 }, { start: 20, end: 20.4 }];
-    // A removal's ops don't say which track each clip was on, and the main footage never sweeps.
     expect(bulkSweepFromOps([{ op: "removeClip", clipId: "a" }, { op: "removeClip", clipId: "b" }, { op: "removeClip", clipId: "c" }], ranges))
-      .toBeUndefined();
+      .toEqual({ kind: "remove", count: 3, start: 1, end: 20.4 });
     expect(bulkSweepFromOps(["a", "b", "c"].map(clipId => ({ op: "updateClip", clipId, patch: { volume: 0.5 } })), ranges))
       .toEqual({ kind: "audio", count: 3, start: 1, end: 20.4 });
     // Separate fixes, or switching clips off, aren't a sweep it can read from the ops.
