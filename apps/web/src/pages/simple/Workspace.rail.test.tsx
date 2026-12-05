@@ -573,6 +573,32 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("steps through applied and kept edits in video order in Done", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const edits = ["Intro", "Pause", "Wrap"].map((label, spot) => ({
+      changeId: change.id, spot, label, range: { start: spot * 5 + 1, end: spot * 5 + 3 }, previous: [],
+    }));
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: data.project.head!, edits: id === change.id ? edits : [],
+    }));
+    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    const { keepEdits } = await import("../../lib/keptEdits");
+    keepEdits(PRJ, change.id, [edits[1]!], data.project.head!);
+    useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
+    const done = container.querySelector('.review-sec-body[aria-label="Done"]')!;
+    expect([...done.querySelectorAll(".review-poster-meta")].map(m => m.textContent))
+      .toEqual(["0:01 · Applied", "0:06 · Kept", "0:11 · Applied"]);
+    await act(async () => done.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
+    for (const [key, label] of [["ArrowDown", "Pause"], ["ArrowDown", "Wrap"], ["ArrowUp", "Pause"]]) {
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+      expect(done.querySelector('[aria-current="true"]')?.textContent).toContain(label);
+    }
+  });
+
   it.each(["review", "safe", "done"])("moves a submitted %s edit to Working before acknowledgment, rolls back failure, and stays there when queued", async source => {
     const { db, data } = setupReview();
     const oldHosts = useHostsStore.getState();
@@ -598,24 +624,21 @@ describe("the workspace and its column of edits", () => {
       });
     const click = (sel: string) => act(async () => container.querySelector<HTMLButtonElement>(sel)!.click());
     const working = () => container.querySelector('.review-sec-body[aria-label="Working"] button.simple-edit');
-    const origin = source === "review" ? ".review-rail-list" : source === "safe" ? ".review-low-body" : '.review-sec-body[aria-label="Done"]';
+    const origin = source === "review" ? ".review-rail-list" : '.review-sec-body[aria-label="Done"]';
     try {
       useHostsStore.setState({ hosts: db.hosts });
       useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] }, createTask });
       useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const done = ".review-rail-foot > .review-sec:last-of-type";
+      if (source !== "review") await click(done);
+      if (source === "safe") expect(container.querySelector(origin + " .review-poster-meta")?.textContent).toContain("Applied");
+      await click(origin + " button.simple-edit");
       if (source === "safe") {
-        const done = ".review-rail-foot > .review-sec:last-of-type";
-        await click(done);
-        await click(".review-safe-toggle");
         await click(done);
         expect(container.querySelector(done)?.getAttribute("aria-expanded")).toBe("false");
         expect(container.querySelector(".edit-card")?.textContent).toContain("Opening");
         await click(done);
-        await click(".review-safe-toggle");
-      } else {
-        if (source === "done") await click(".review-rail-foot .review-sec:last-of-type");
-        await click(origin + " button.simple-edit");
       }
       // The edit itself still opens its card. Its separate chat control reopens
       // the request without adding another copy of the conversation to Done.

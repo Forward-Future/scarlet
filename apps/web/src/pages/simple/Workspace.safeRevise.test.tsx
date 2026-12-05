@@ -46,7 +46,7 @@ describe("a revision sent from a safe edit", () => {
     vi.unstubAllGlobals();
   });
 
-  it("goes on to the next of the request's safe edits, each a row of its own, not back to the first", async () => {
+  it("revises the selected applied edit in Done and closes its card", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const baseTimeline = structuredClone(db.timelines[project.head!]!);
@@ -105,10 +105,11 @@ describe("a revision sent from a safe edit", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    const safeRows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
+    const appliedRows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')];
     // Every title is a row of its own: open the second, "Sonnet title".
-    expect(safeRows().map(r => r.querySelector(".simple-pass-words")?.firstChild?.textContent)).toEqual(["Haiku title", "Sonnet title", "Hydrogen title", "Neon title"]);
-    await act(async () => safeRows()[1]!.click());
+    expect(appliedRows().map(r => r.querySelector(".simple-pass-words")?.firstChild?.textContent)).toEqual(["Haiku title", "Sonnet title", "Hydrogen title", "Neon title"]);
+    await act(async () => appliedRows()[1]!.click());
     await act(async () => {});
     expect(container.querySelector(".composer-aim-row")?.textContent).toContain("Sonnet title");
 
@@ -186,12 +187,13 @@ describe("a revision sent from a safe edit", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    const safeRows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
+    const appliedRows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')];
     const aim = () => container.querySelector(".composer-aim-row")?.textContent ?? "";
-    expect(safeRows()).toHaveLength(3);
+    expect(appliedRows()).toHaveLength(3);
 
     // Open the second safe edit, "Rocket b-roll", from its row.
-    const rocket = safeRows().find(r => r.textContent?.includes("Rocket b-roll"))!;
+    const rocket = appliedRows().find(r => r.textContent?.includes("Rocket b-roll"))!;
     await act(async () => rocket.click());
     await act(async () => {});
     expect(aim()).toContain("Rocket b-roll");

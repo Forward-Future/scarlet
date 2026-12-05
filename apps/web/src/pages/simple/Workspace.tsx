@@ -79,7 +79,7 @@ import { savedOpenLists, saveOpenLists, savedSafeEditsSort, saveSafeEditsSort } 
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
 import { useRevisionMotion } from "./useRevisionMotion";
 import { REVIEW_RAIL_MIN, ReviewRail, sideRailWidth } from "./ReviewRail";
-import { RailStore, ReviewRailContext, type RailRow, type RailSection, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
+import { doneInTimelineOrder, RailStore, ReviewRailContext, type RailRow, type RailSection, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
 import { runNow } from "../../lib/runNow";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
@@ -331,7 +331,7 @@ export function Workspace() {
       || (item.task.resumeRootId && item.task.resumeRootId === selectedPendingSpot.taskId));
     if (!inList) setSelectedPendingSpot(undefined);
   }, [selectedPendingSpot, pendingRequests]);
-  rail.setLowOpen(railOpen.low);
+  rail.setLowOpen(!unified && railOpen.low);
   rail.setDoneOpen(railOpen.done);
   rail.setRevisionDisplay(unified, sendingRevision);
   const railView = rail.view();
@@ -365,15 +365,12 @@ export function Workspace() {
   }, [railWorkingCount, pendingRequests.length, railDoneCount, railLowCount, sendingRevision]);
   // Navigation respects a folded Done, including the safe edits inside it.
   function revealRailSections(sections: RailSection[]) {
-    const low = sections.includes("low");
+    const low = !unified && sections.includes("low");
     const working = sections.includes("working");
     if (!low && !working) return;
-    setRailOpen(was => {
-      const revealLow = low && (!unified || was.done);
-      return (revealLow && !was.low) || (working && !was.working)
-        ? { ...was, low: was.low || revealLow, working: was.working || working }
-        : was;
-    });
+    setRailOpen(was => (low && !was.low) || (working && !was.working)
+      ? { ...was, low: was.low || low, working: was.working || working }
+      : was);
   }
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
@@ -1887,7 +1884,9 @@ export function Workspace() {
     const whereAt = reviewingEdit ? (reviewingEdit.at ?? reviewingEdit.range.start)
       : openCall ? (listedAt.get(openCall.index) ?? openCall.start)
       : 0;
-    const list = view.sections[section].filter(isSteppableRailRow);
+    const rows = unified && (section === "low" || section === "done")
+      ? doneInTimelineOrder(view.sections) : view.sections[section];
+    const list = rows.filter(isSteppableRailRow);
     let next: UnifiedRailRow | undefined;
     if (!reviewingEdit && !openCall) {
       next = delta > 0 ? list[0] : list.at(-1);
@@ -1905,6 +1904,7 @@ export function Workspace() {
       next.open?.();
       return;
     }
+    if (unified) return;
     // Past the end of flagged rows, ↓ continues into Safe edits only when Safe edits is already open;
     // above Safe edits, ↑ goes back into flagged rows. Working and Done stay within their own unified lists.
     if (section === "you" && delta > 0 && railOpen.low) view.sections.low.find(isSteppableRailRow)?.open?.();
@@ -2161,7 +2161,7 @@ export function Workspace() {
       ?? (reviewingEdit ? view.findOpen() : undefined);
     const whereAt = reviewingEdit ? (reviewingEdit.at ?? reviewingEdit.range.start) : 0;
     const section = current?.section ?? (onLowRisk ? "low" : "you");
-    if (section === "done") return undefined;
+    if (section === "done" || (unified && section === "low")) return undefined;
     if (section === "low") {
       const lows = view.sections.low.filter(isSteppableRailRow);
       const idx = current ? lows.findIndex(r => r.key === current.key) : -1;
@@ -3960,7 +3960,7 @@ export function Workspace() {
     lowSort={lowSort} onLowSort={chooseLowSort}
     selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
-    onDoneLow={keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />;
+    onDoneLow={unified ? undefined : keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />;
   const page = <>
     <main className="min-h-0 flex flex-1 flex-col" data-workspace="" data-conversations={unified ? "" : undefined}>
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
