@@ -6,13 +6,14 @@ import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
 import { clock } from "../../lib/format";
 import { aboutOne, aimOf, threadRuns } from "../../lib/requestRuns";
+import type { RailDisplayView, UnifiedRailRow } from "./railStore";
 import "./conversations.css";
 
 type Receipt = { answer: string; done: boolean };
 type Receipts = Record<string, Receipt>;
 export type ConversationRow = {
   thread: Thread;
-  section: "you" | "done";
+  section: "you" | "working" | "done";
   status?: string;
   answer?: string;
   answerTime?: string;
@@ -22,7 +23,7 @@ export type ConversationRow = {
 const typedRequest = (t: Task) => t.createdBy.type === "human" && !isAddRequest(t) && !isRejectRequest(t);
 
 // A question about an edit shares the original request's thread. Keep the topic
-// through follow-ups without renaming the original in History or changing its ID.
+// through follow-ups without changing the original request or its ID.
 export function editConversation(thread: Thread, request?: Task): Thread {
   const topic = thread.question ?? request ?? thread.tasks.findLast(t => t.state !== "cancelled" && typedRequest(t) &&
     (t.context.editIndex !== undefined || t.context.cutIndex !== undefined));
@@ -75,26 +76,42 @@ function loadReceipts(key: string): Receipts {
   } catch { return {}; }
 }
 
-export function useConversations(enabled: boolean, scope: string, threads: readonly Thread[]) {
+export function useConversations(enabled: boolean, scope: string, threads: readonly Thread[],
+  sections: RailDisplayView["sections"], threadsByRun?: ReadonlyMap<string, Thread>) {
   const key = "scarlet.conversations." + scope;
   const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: enabled ? loadReceipts(key) : {} }));
   const [selected, select] = useState<string>();
-  const [history, showHistory] = useState(false);
   useLayoutEffect(() => {
     select(undefined);
-    showHistory(false);
     if (enabled) save({ key, receipts: loadReceipts(key) });
   }, [enabled, key]);
-  const selectedThread = enabled && saved.key === key ? threads.find(t => t.id === selected) : undefined;
-  const rows = useMemo(() => enabled ? threads.flatMap(thread => {
+  const byId = useMemo(() => new Map(enabled ? threads.map(t => [t.id, t]) : []), [enabled, threads]);
+  const threadForRow = useCallback((row: UnifiedRailRow) =>
+    (row.section === "working" && row.workingRunId ? threadsByRun?.get(row.workingRunId) : undefined)
+      ?? byId.get(row.threadId), [byId, threadsByRun]);
+  // Only count the conversation that each row actually opens. When several requests
+  // share one edit, the others still need a way back in, as do requests with no edits.
+  const linked = useMemo(() => {
+    const ids = new Set<string>();
+    if (enabled) for (const group of Object.values(sections)) for (const edit of group) {
+      const thread = threadForRow(edit);
+      if (thread) ids.add(thread.id);
+    }
+    return ids;
+  }, [enabled, sections, threadForRow]);
+  const rows = useMemo(() => enabled && saved.key === key ? threads.flatMap<ConversationRow>(thread => {
     const row = conversationRow(thread, saved.receipts[thread.id]);
-    return row ? [row] : [];
-  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, threads, saved]);
+    if (row) return [row];
+    if (linked.has(thread.id)) return [];
+    return [{ thread, section: thread.status === "working" ? "working" : "done" }];
+  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, key, threads, saved, linked]);
+  const selectedThread = selected && saved.key === key ? byId.get(selected) : undefined;
   const current = rows.find(row => row.thread.id === selectedThread?.id);
   const active = useMemo(() => {
-    if (!selectedThread || (history && !selectedThread.question)) return selectedThread;
+    if (!selectedThread) return;
     return current?.thread ?? editConversation(selectedThread);
-  }, [selectedThread, history, current]);
+  }, [selectedThread, current]);
+  const workingCount = rows.filter(row => row.section === "working").length;
   const doneCount = rows.filter(row => row.section === "done").length;
   function record(id: string, answer: string, finished: boolean) {
     save(prev => prev.key !== key ? prev : { key, receipts: { ...prev.receipts, [id]: { answer, done: finished } } });
@@ -110,7 +127,7 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
     if (current && answer && unread) record(current.thread.id, answer, false);
   }, [current, answer, unread, key]);
   return {
-    active, history, showHistory, select, rows, doneCount, unread, markRead,
+    active, threadForRow, select, rows, workingCount, doneCount, unread, markRead,
     finish: answer && current?.section === "you" ? () => record(current.thread.id, answer, true) : undefined,
   };
 }
@@ -159,9 +176,8 @@ export interface ConversationList {
   selected?: string;
   open(id: string): void;
   close(): void;
-  history(): void;
   thumbnail(time: number): string | undefined;
-  threadForRun(run: string): Thread | undefined;
+  threadForRow(row: UnifiedRailRow): Thread | undefined;
   callTime?(changeId: string, cutIndex: number): number | undefined;
 }
 
@@ -174,11 +190,11 @@ export function WorkingStep({ task, thread, callTime }: {
 }
 
 export function ConversationButton({ thread, status, answerTime, selected, open }: {
-  thread: Thread; status?: string; answerTime?: string; selected?: string; open(id: string): void;
+  thread: Thread; status?: string; answerTime?: string; selected?: string; open(id: string, button: HTMLButtonElement): void;
 }) {
   const expanded = selected === thread.id;
   return <button type="button" className="conversation-row" title={thread.title}
-    aria-expanded={expanded} aria-controls={expanded ? "conversation-panel" : undefined} onClick={() => open(thread.id)}>
+    aria-expanded={expanded} aria-controls={expanded ? "conversation-panel" : undefined} onClick={event => open(thread.id, event.currentTarget)}>
     <span className="review-poster"><Icon name="chat" size={19} /></span>
     <span className="conversation-label">
       <span>{thread.title}</span>
@@ -190,51 +206,32 @@ export function ConversationButton({ thread, status, answerTime, selected, open 
   </button>;
 }
 
-function Back({ to, onClick }: { to: "Edits" | "History"; onClick(): void }) {
-  return <button type="button" className="conversation-back" title={`Back to ${to} (Esc)`} aria-label={`Back to ${to}`} onClick={onClick}>
-    <Icon name="chevron" size={13} />{to}
-  </button>;
-}
-
-// Both lists stay mounted. Return keyboard focus to the original row without
-// moving the list, unless the answer has since moved to another section.
+// Return to the exact control that opened the conversation, even when several
+// edits share the same request. Leave the scroll position alone.
 export function useConversationListRef(selected?: string) {
   const list = useRef<HTMLElement>(null);
   const last = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     if (selected) {
-      last.current = list.current?.querySelector<HTMLButtonElement>(
-        '.conversation-row[aria-expanded="true"], [data-run] > button[aria-current="true"]',
+      // Undo and timeline shortcuts can open a conversation without clicking its row.
+      last.current ??= list.current?.querySelector<HTMLButtonElement>(
+        '.conversation-row[aria-expanded="true"], [data-run] > button[aria-current="true"], .edit-conversation button[aria-expanded="true"]',
       ) ?? null;
     } else {
       if (!list.current?.hidden) last.current?.focus({ preventScroll: true });
       last.current = null;
     }
   }, [selected]);
-  return list;
-}
-
-export function ConversationHistory({ threads, selected, open, back }: {
-  threads: readonly Thread[]; selected?: string; open(id: string): void; back(): void;
-}) {
-  const list = useConversationListRef(selected);
-  return <section ref={list} className="conversation-history" aria-label="History" hidden={!!selected}>
-    <header className="conversation-heading"><Back to="Edits" onClick={back} /><h2>History</h2>
-    </header>
-    <div>{[...threads].reverse().map(thread =>
-      <ConversationButton key={thread.id} thread={thread} selected={selected} open={open} />)}
-      {!threads.length && <p>No conversations yet.</p>}
-    </div>
-  </section>;
+  return { host: list, remember: (button: HTMLButtonElement) => { last.current = button; } };
 }
 
 // Keep the real turns mounted even when the panel is closed. They supply the edit
 // list, pending decisions, timeline markers and the same message history as classic chat.
-export function ConversationPanel({ thread, history, close, finish, cancelReword, children }: {
-  thread?: Thread; history: boolean; close(): void; finish?: () => void; cancelReword?: () => void; children: ReactNode;
+export function ConversationPanel({ thread, close, finish, cancelReword, children }: {
+  thread?: Thread; close(): void; finish?: () => void; cancelReword?: () => void; children: ReactNode;
 }) {
   useEffect(() => {
-    if (!thread && !history) return;
+    if (!thread) return;
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || useUiStore.getState().speaking ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-escape-owner]:not(#conversation-panel), [data-shortcut-overlay], .composer-skill-pick, .composer-input [aria-expanded="true"]')) return;
@@ -244,11 +241,13 @@ export function ConversationPanel({ thread, history, close, finish, cancelReword
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, [thread, history, close, cancelReword]);
+  }, [thread, close, cancelReword]);
   return <section id="conversation-panel" aria-label="Conversation" hidden={!thread}
-    data-escape-owner={thread || history ? "" : undefined}>
+    data-escape-owner={thread ? "" : undefined}>
     {thread && <header className="conversation-heading" data-tauri-drag-region="deep">
-      <Back to={history ? "History" : "Edits"} onClick={close} />
+      <button type="button" className="conversation-back" title="Back to Edits (Esc)" aria-label="Back to Edits" onClick={close}>
+        <Icon name="chevron" size={13} />Edits
+      </button>
       <h2 title={thread.title}>{thread.title}</h2>
       {finish && <button type="button" title="Move this conversation to Done" onClick={() => { finish(); close(); }}>
         <Icon name="check" size={14} />Done
