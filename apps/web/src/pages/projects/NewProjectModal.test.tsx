@@ -43,10 +43,19 @@ it("labels the linked-computer picker 'Work from' and remembers the chosen compu
   expect(trigger.textContent).toBe("This device");
 
   await act(async () => trigger.click());
-  const option = [...container.querySelectorAll('[role="option"]')].find(el => el.textContent?.trim() === "Mac Studio") as HTMLElement;
+  const options = [...container.querySelectorAll<HTMLElement>('[role="option"]')];
+  const localOption = options.find(el => el.textContent?.trim() === "This device")!;
+  const option = options.find(el => el.textContent?.trim() === "Mac Studio")!;
+  expect(localOption.querySelector(".computer-icon")?.getAttribute("title")).toBe("Laptop");
+  expect(localOption.querySelector(".computer-connected")).toBeNull();
   expect(option).toBeTruthy();
+  expect(option.querySelector(".computer-icon")?.getAttribute("title")).toBe("Mac Studio");
+  expect(option.querySelector(".computer-icon .computer-connected")).toBeNull();
+  expect(option.querySelector(".computer-connected")).not.toBeNull();
   await act(async () => option.click());
 
   expect(trigger.textContent).toBe("Mac Studio");
+  expect(trigger.querySelector(".computer-icon .computer-connected")).toBeNull();
+  expect(trigger.querySelector(".computer-connected")).not.toBeNull();
   expect(localStorage.getItem("scarlet.newProjectDevice")).toBe("dev-studio");
 });

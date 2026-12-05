@@ -27,5 +27,10 @@ export function ComputerIcon({ device, size = 14, connected }: { device: Compute
 }
 
 export function computerChoice(value: string, device: Computer, { label = device.name, connected = false } = {}) {
-  return { value, label, icon: <ComputerIcon device={device} connected={connected} /> };
+  return {
+    value,
+    label,
+    icon: <ComputerIcon device={device} />,
+    ...(connected && { status: <ConnectedDot /> }),
+  };
 }
