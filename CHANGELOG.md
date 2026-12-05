@@ -8,11 +8,11 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - The circular arrow in Projects and Settings opens the same Updates window as in the editor, shows progress on hover and turns green when an update is ready.
 
+- Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
+
 - Scarlet prepares nearby footage in both directions and gives the spot you click priority when you jump or switch between Before and After.
 
 - Jump into long cuts sooner during review, with less waiting for layered video and large screen recordings.
-
-- Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
 
 - Switching YouTube channels while Scarlet prepares an upload now stops it before it can go to the wrong channel.
 - YouTube chapters keep dialogue from both the camera and a separate microphone and follow changes in playback speed and direction.

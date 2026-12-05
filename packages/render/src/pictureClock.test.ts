@@ -83,8 +83,10 @@ it("reads a held screen and a bordered, shadowed inset from smaller copies on th
   asset.width = 256;
   asset.height = 144;
   const source = path.join(dir, asset.path), copy = path.join(dir, "screen.mp4");
-  // One flat colour per frame. Resizing changes no pixels, while the wrong source tick would.
-  await ff("-f", "lavfi", "-i", "nullsrc=s=256x144:r=30000/1001:d=3,geq=lum='30+2*N':cb=105:cr=122",
+  // Adjacent frames differ by at least 43 luma levels. Scaling and compositing
+  // at different input sizes can round by a couple of levels on x86.
+  const luma = (frame: number) => 40 + (43 * frame) % 160;
+  await ff("-f", "lavfi", "-i", "nullsrc=s=256x144:r=30000/1001:d=3,geq=lum='40+mod(43*N,160)':cb=105:cr=122",
     "-c:v", "ffv1", source);
   await ff("-i", source, "-vf", "scale=128:72", "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
     "-c:v", "libx264", "-qp", "0", "-bf", "0", copy);
@@ -114,8 +116,22 @@ it("reads a held screen and a bordered, shadowed inset from smaller copies on th
   expect(fast.inputs).toEqual([copy, copy]);
   expect(fast.requests[0]).toEqual([0.754, 1.254, 36]);
   expect(fast.requests[1]?.[2]).toBe(18);
-  expect(fast.pixels.length).toBe(30 * width * height * 1.5);
-  expect(fast.pixels.equals(full.pixels)).toBe(true);
+  const stride = width * height * 1.5;
+  for (const { pixels } of [full, fast]) {
+    expect(pixels.length).toBe(30 * stride);
+    for (let i = 0; i < 30; i++) {
+      // The screen holds the first frame at or after 0.754 s. The inset
+      // starts at the first frame at or after 1.01 s and advances each tick.
+      expect(Math.abs(pixels[i * stride + 4 * width + 4]! - luma(23)), `screen at frame ${i}`).toBeLessThanOrEqual(3);
+      expect(Math.abs(pixels[i * stride + 25 * width + 44]! - luma(31 + i)), `inset at frame ${i}`).toBeLessThanOrEqual(3);
+    }
+  }
+  // Check the entire composition, including the border, shadow and chroma.
+  let largestDifference = 0;
+  for (let i = 0; i < full.pixels.length; i++) {
+    largestDifference = Math.max(largestDifference, Math.abs(full.pixels[i]! - fast.pixels[i]!));
+  }
+  expect(largestDifference).toBeLessThanOrEqual(3);
 
   timeline.tracks.pop();
   expect((await draw(0.2)).inputs).toEqual([source]);
