@@ -23,7 +23,7 @@ import { transcriptReader } from "../services/transcriptReader.js";
 import { otherInputReader } from "../services/otherInput.js";
 import { afterAudioTrackChange } from "../services/audioTrackChange.js";
 import { sourceCacheStatuses, sourcePreviews, wantSourceProxy } from "../services/sourcePreviews.js";
-import { frameDecoder, frameGoesToGpu, framePriority, pictureLane } from "../services/pictureWork.js";
+import { FrameCache, frameDecoder, frameGoesToGpu, framePriority, pictureLane, type PicturePriority } from "../services/pictureWork.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { expandMediaPaths } from "../services/folderMedia.js";
 import { findAttachment } from "../services/graphics.js";
@@ -89,8 +89,7 @@ export function mediaRoutes(ctx: Ctx) {
   const readSources = transcriptSourceReader(ctx);
   const transcripts = transcriptReader(ctx);
   const r = new Hono<AppEnv>();
-  // The picture lane alone decides how many frames decode at once, and keeps a slot for the editor's.
-  const frames = new AnalysisCache<Buffer>(frame => frame.length, undefined, Infinity);
+  const frames = new FrameCache();
   // A window reads the recording's one decode and runs the detector, so a few at once don't contend for ffmpeg.
   const speech = new AnalysisCache<Awaited<ReturnType<typeof recordingSpeechActivity>>>(spans => 48 * spans.length, 1024 * 1024, 4);
   const imports = new Map<string, ReturnType<typeof ingestMedia>>();
@@ -647,8 +646,7 @@ export function mediaRoutes(ctx: Ctx) {
     if (lutName && (!lut || !/\.(cube|3dl)$/i.test(lut))) throw badRequest("bad_lut", "lut is a .cube or .3dl file of this project's or a saved LUT's, as lut_create, asset_add or the LUT list gave it.");
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, w, preview, area, !!grid, hdr,
       ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
-    const frame = async (demand: AbortSignal) => {
-      const signal = AbortSignal.any([demand, ctx.projectSignal(media.projectId)]);
+    const frame = async (signal: AbortSignal, priority: PicturePriority) => {
       if (preview && !area && !grid && media.fps && media.width && media.height) {
         const minimumHeight = Math.ceil(w * media.height / media.width);
         const picture = await previewPictures(ctx.paths.media(media.projectId), { signal })(media, t, t + 1 / media.fps, minimumHeight);
@@ -675,9 +673,7 @@ export function mediaRoutes(ctx: Ctx) {
     // An agent's frame that goes to the GPU while the editor looks may run past the lane's slots then.
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
     try {
-      const jpeg = await frames.get(key, signal => ctx.track(pictureLane(ctx).run(() => frame(signal), { priority, signal, gpu }), media.projectId), {
-        priority, signal: c.req.raw.signal,
-      });
+      const jpeg = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
       return new Response(new Uint8Array(jpeg), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" } });
     } catch (error) {
       if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });

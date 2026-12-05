@@ -230,7 +230,30 @@ it("lets Play interrupt a long inspection preview and resumes it under the same 
   for (const render of [inspection, next, playing]) expect(ctx.repos.renders.get(render.id)?.state).toBe("done");
 });
 
-it.each(["delivery", "saved preview", "requested full preview"] as const)("never interrupts an explicit %s for playback", async mode => {
+it("keeps the next section in flight when an inspection can yield to the playhead instead", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const inspect = vi.spyOn(ctx.render, "renderRange").mockImplementationOnce(async (_p, _t, _r, _file, opts) => {
+    await Promise.race([ready, new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }))]);
+  });
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    await ready;
+    writeFileSync(file, "fragment");
+  });
+  const input = { projectId: project.id, version, quality: "preview", kind: "playback" } as const;
+  ctx.renders.request({ ...section(), quality: "preview" });
+  ctx.renders.request({ ...input, range: { start: 4, end: 8 }, playbackPriority: "ahead" }, "next");
+  ctx.renders.request({ ...input, range: { start: 0, end: 4 } }, "play");
+  try {
+    expect(inspect.mock.calls[0]![4].signal!.aborted).toBe(true);
+    expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+  } finally { finish(); await settle(); }
+  expect(draw).toHaveBeenCalledTimes(2);
+});
+
+it.each(["delivery", "saved preview", "requested full preview", "YouTube preview"] as const)("never interrupts an explicit %s for playback", async mode => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });
   let finish!: () => void;
@@ -243,7 +266,7 @@ it.each(["delivery", "saved preview", "requested full preview"] as const)("never
   const input = { projectId: project.id, version, kind: "full", range: null,
     quality: mode === "delivery" ? "delivery" : "preview" } as const;
   const render = mode === "requested full preview" ? ctx.renders.request(input)
-    : ctx.renders.request(input, crypto.randomUUID(), { ticket: 2, name: "Movie.mp4" });
+    : ctx.renders.request(input, crypto.randomUUID(), mode === "YouTube preview" ? "youtube" : { ticket: 2, name: "Movie.mp4" });
   const playing = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" }, "viewer");
   try {
     expect(encode.mock.calls[0]![4].signal?.aborted).toBe(false);
@@ -280,6 +303,299 @@ it("promotes the same preparation when its viewer arrives and preserves playback
   await settle();
   expect(encode).toHaveBeenCalledTimes(2);
   expect(ctx.repos.renders.get(warm.id)?.state).toBe("done");
+});
+
+it("serves the visible frame before two earlier waits, then the next section, then the parked decoder", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
+    quality: "preview" as const, range: { start, end: start + 4 } });
+  const order: number[] = [];
+  let free!: () => void;
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file) => {
+    order.push(range.start);
+    if (!range.start) await new Promise<void>(resolve => { free = resolve; });
+    writeFileSync(file, "fragment");
+  });
+  ctx.renders.request(input(0), "occupied");
+  const parked = ctx.renders.request(input(4), "parked");
+  ctx.renders.setPlaybackPriority(parked.id, "parked", "standby");
+  ctx.renders.request({ ...input(8), playbackPriority: "ahead" }, "next");
+  const requested = ctx.renders.request({ ...input(12), playbackPriority: "standby" }, "visible");
+  ctx.renders.setPlaybackPriority(requested.id, "visible", "playback");
+  free();
+  await settle();
+  expect(order).toEqual([0, 12, 8, 4]);
+});
+
+it("never interrupts a full cache for standby, but a promoted viewer can take its slot from lookahead", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const input = { projectId: project.id, version, quality: "preview" } as const;
+  const order: string[] = [];
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const full = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => {
+    order.push("cache");
+    await ready;
+    writeFileSync(file, "preview");
+  });
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file, opts) => {
+    order.push(String(range.start));
+    if (order.length === 2) await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+    if (!opts.signal!.aborted) writeFileSync(file, "fragment");
+  });
+  ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+  const wait = (start: number) => ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 4 }, playbackPriority: "standby" }, String(start));
+  const next = wait(4), visible = wait(8);
+  try { expect(full.mock.calls[0]![4].signal!.aborted).toBe(false); } finally { finish(); }
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+  ctx.renders.setPlaybackPriority(next.id, "4", "ahead");
+  ctx.renders.setPlaybackPriority(visible.id, "8", "ahead");
+  expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+  ctx.renders.setPlaybackPriority(visible.id, "8", "playback");
+  expect(draw.mock.calls[0]![5].signal!.aborted).toBe(true);
+  await settle();
+  expect(order).toEqual(["cache", "4", "8", "4"]);
+});
+
+it.each(["played", "demoted", "exported", "cancelled", "shared"])("pauses new batches of an active cache during playback until %s", async action => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  const input = { projectId: project.id, version, quality: "preview" } as const;
+  let next!: () => void, finish!: () => void;
+  const firstBatch = new Promise<void>(resolve => { next = resolve; });
+  const picture = new Promise<void>(resolve => { finish = resolve; });
+  let resumed = false;
+  const full = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file, opts) => {
+    await firstBatch;
+    await opts.beforePictureBatch!(opts.signal!);
+    resumed = true;
+    if (!opts.signal!.aborted) writeFileSync(file, "preview");
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    await picture;
+    writeFileSync(file, "fragment");
+  });
+  const preview = { ...input, kind: "full", range: null } as const;
+  const cache = ctx.renders.request(preview, "cache");
+  const section = { ...input, kind: "playback", range: { start: 0, end: 4 } } as const;
+  const play = ctx.renders.request({ ...section, playbackPriority: action === "shared" ? "standby" : "playback" }, "view");
+  if (action === "shared") {
+    // A reader on a later revision borrows the active worker to make the same section.
+    const other = storeVersion(ctx, project.id, { ...ctx.repos.versions.get(project.id, version)!.timeline, name: "New cut" },
+      { parent: version, changeId: "new-edit" }).version;
+    const alias = ctx.renders.request({ ...section, version: other }, "other");
+    expect(alias.previewContentKey).toBe(play.previewContentKey);
+    ctx.renders.release(play.id, "view");
+  }
+  try {
+    next();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(resumed).toBe(false);
+    expect(full.mock.calls[0]![4].signal!.aborted).toBe(false);
+    if (action === "played" || action === "shared") finish();
+    if (action === "demoted") ctx.renders.setPlaybackPriority(play.id, "view", "ahead");
+    if (action === "exported") ctx.renders.request(preview, crypto.randomUUID(), { ticket: 1, name: "Interview.mp4" });
+    if (action === "cancelled") ctx.renders.release(cache.id, "cache");
+    await vi.waitFor(() => expect(resumed).toBe(true));
+  } finally { next(); finish(); await settle(); }
+  expect(full).toHaveBeenCalledTimes(1);
+  expect(ctx.repos.renders.get(cache.id)?.state).toBe(action === "cancelled" ? "cancelled" : "done");
+});
+
+it("keeps the final copy and lends at most one extra slot to the playhead during assembly", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const input = { projectId: project.id, version, quality: "preview" } as const;
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const full = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file, opts) => {
+    opts.onAssembling!();
+    await ready;
+    writeFileSync(file, "preview");
+  });
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file) => {
+    await ready;
+    writeFileSync(file, "fragment");
+  });
+  ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+  const play = (start: number, playbackPriority: "ahead" | "playback") =>
+    ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 4 }, playbackPriority }, "view");
+  try {
+    play(0, "ahead");
+    expect(draw).not.toHaveBeenCalled();
+    play(4, "playback");
+    play(8, "playback");
+    expect(draw.mock.calls.map(call => call[2].start)).toEqual([4]);
+    expect(full.mock.calls[0]![4].signal!.aborted).toBe(false);
+  } finally { finish(); await settle(); }
+  expect(full).toHaveBeenCalledTimes(1);
+  expect(draw).toHaveBeenCalledTimes(3);
+});
+
+it("lets the playhead pass a pending neighbor, keeps the neighbor when another slot is freeing and resumes it at normal priority", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
+    quality: "preview" as const, range: { start, end: start + 4 } });
+  let releaseAhead!: () => void, releasePlay!: () => void, releaseStandby!: () => void;
+  let background!: () => boolean;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file, opts) => {
+    if (range.start === 0) {
+      background = editorFirst.current()!;
+      await new Promise<void>(resolve => { releaseAhead = resolve; });
+    } else if (range.start === 4) {
+      await new Promise<void>(resolve => { releaseStandby = resolve; });
+    } else await new Promise<void>(resolve => { releasePlay = resolve; });
+    if (!opts.signal!.aborted) writeFileSync(file, "fragment");
+  });
+  ctx.renders.request({ ...input(0), playbackPriority: "ahead" }, "next");
+  const standby = ctx.renders.request({ ...input(4), playbackPriority: "standby" }, "parked");
+  expect(background()).toBe(false);
+  ctx.renders.request(input(8), "play");
+  expect(draw.mock.calls[1]![5].signal!.aborted).toBe(true);
+  expect(background()).toBe(true);
+  // Releasing the parked owner pumps again while that encoder is closing its file.
+  ctx.renders.release(standby.id, "parked");
+  expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+  releaseStandby();
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3));
+  releasePlay();
+  await vi.waitFor(() => expect(background()).toBe(false));
+  releaseAhead();
+  await settle();
+  expect(draw.mock.calls.map(call => call[2].start)).toEqual([0, 4, 8]);
+});
+
+it("keeps lookahead when the next play request arrives in the completion notification", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
+    quality: "preview" as const, range: { start, end: start + 4 } });
+  let finish!: () => void;
+  const untilReady = new Promise<void>(resolve => { finish = resolve; });
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, file, opts) => {
+    if (range.start === 4) await untilReady;
+    if (!opts.signal!.aborted) writeFileSync(file, "fragment");
+  });
+  ctx.bus.once("render.finished", () => ctx.renders.request(input(8), "play"));
+  ctx.renders.request(input(0), "play");
+  ctx.renders.request({ ...input(4), playbackPriority: "ahead" }, "next");
+  try {
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3));
+    expect(draw.mock.calls[1]![5].signal!.aborted).toBe(false);
+  } finally { finish(); await settle(); }
+  expect(draw).toHaveBeenCalledTimes(3);
+});
+
+it.each(["finish", "leave"] as const)("shares an in-flight fragment across revisions until the last interested reader can %s", async action => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const other = storeVersion(ctx, project.id, { ...ctx.repos.versions.get(project.id, version)!.timeline, name: "Revised" },
+    { parent: version, changeId: "new-edit" }).version;
+  const input = { projectId: project.id, version, kind: "playback", quality: "preview", range: { start: 0, end: 4 } } as const;
+  let finish!: () => void, background!: () => boolean;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementationOnce(async (_p, _t, _r, _c, out, opts) => {
+    background = editorFirst.current()!;
+    await new Promise<void>(resolve => { finish = resolve; opts.signal!.addEventListener("abort", () => resolve(), { once: true }); });
+    if (!opts.signal!.aborted) writeFileSync(out, "shared fragment");
+  });
+  const warm = ctx.renders.request({ ...input, speculative: true }, "warm");
+  const play = ctx.renders.request({ ...input, version: other }, "view");
+  try {
+    expect(play.id).not.toBe(warm.id);
+    expect(play.previewContentKey).toBe(warm.previewContentKey);
+    expect(background()).toBe(false);
+    ctx.renders.release(warm.id, "warm");
+    expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+    if (action === "leave") {
+      ctx.renders.release(play.id, "view");
+      expect(draw.mock.calls[0]![5].signal!.aborted).toBe(true);
+    }
+  } finally { finish(); await settle(); }
+  expect(draw).toHaveBeenCalledTimes(1);
+  const served = ctx.repos.renders.get(play.id)!;
+  expect(served.state).toBe(action === "finish" ? "done" : "cancelled");
+  expect(served.path).toBe(ctx.repos.renders.get(warm.id)!.path);
+});
+
+it("promotes a parked HTTP read in place, scopes tickets to the project, and retires them on release", async () => {
+  const { ctx, app } = workspace;
+  const other = ctx.repos.projects.insert(createProject("Other"));
+  const ticket = crypto.randomUUID();
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
+  const reprioritize = (priority: string, revision: number, id = project.id, auth: Record<string, string> = headers) =>
+    app.request(`/api/projects/${id}/renders/priority`, { method: "POST", headers: auth, body: JSON.stringify({ ticket, priority, revision }) });
+  const post = (signal?: AbortSignal) => app.request(`/api/projects/${project.id}/renders?wait=1&priority=standby&ticket=${ticket}`, {
+    method: "POST", headers, signal, body: JSON.stringify({ kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } }),
+  });
+  let finish!: () => void, background!: () => boolean;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, file, opts) => {
+    background = editorFirst.current()!;
+    await new Promise<void>(resolve => { finish = resolve; opts.signal!.addEventListener("abort", () => resolve(), { once: true }); });
+    if (!opts.signal!.aborted) writeFileSync(file, "promoted");
+  });
+  const active = post();
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+  try {
+    expect(background()).toBe(true);
+    expect((await reprioritize("playback", 8, other.id)).status).toBe(204);
+    expect((await reprioritize("playback", 8, project.id, {})).ok).toBe(false);
+    expect((await reprioritize("playback", 8, project.id, { ...headers, "X-Scarlet-Task": "unknown" })).ok).toBe(false);
+    expect((await reprioritize("standby", 0)).status).toBe(400);
+    expect((await post()).status).toBe(409);
+    expect(background()).toBe(true);
+    expect((await reprioritize("ahead", 1)).status).toBe(204);
+    expect(background()).toBe(false);
+    expect((await reprioritize("playback", 2)).status).toBe(204);
+    const shared = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview",
+      range: { start: 0, end: 4 } }, "other viewer");
+    expect((await reprioritize("standby", 4)).status).toBe(204);
+    expect((await reprioritize("playback", 3)).status).toBe(204);
+    expect(background()).toBe(false);
+    ctx.renders.release(shared.id, "other viewer");
+    expect(background()).toBe(true);
+    expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+  } finally { finish(); }
+  expect(await (await active).text()).toBe("promoted");
+  expect(await (await post()).text()).toBe("promoted");
+  expect(draw).toHaveBeenCalledTimes(1);
+});
+
+it("honors the latest early priority without starting work on the hint alone, and drops it when the request leaves", async () => {
+  const { ctx, app } = workspace;
+  const ticket = crypto.randomUUID();
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json" };
+  const url = `/api/projects/${project.id}/renders`;
+  const stop = new AbortController();
+  const input = { projectId: project.id, kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } } as const;
+  let background!: () => boolean;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _r, _c, _file, opts) => {
+    background = editorFirst.current()!;
+    await new Promise<void>(resolve => opts.signal!.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  for (const [priority, revision] of [["playback", 2], ["standby", 1]]) {
+    const response = await app.request(url + "/priority", { method: "POST", headers, body: JSON.stringify({ ticket, priority, revision }) });
+    expect(response.status).toBe(204);
+  }
+  expect(draw).not.toHaveBeenCalled();
+  const active = app.request(url + "?wait=1&priority=standby&ticket=" + ticket,
+    { method: "POST", headers, signal: stop.signal, body: JSON.stringify(input) });
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+  // A second playhead would interrupt a merely ahead request on a single worker.
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const other = ctx.renders.request({ ...input, range: { start: 4, end: 8 } }, "viewer");
+  try {
+    expect(background()).toBe(false);
+    expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
+  } finally {
+    ctx.renders.release(other.id, "viewer");
+    stop.abort();
+  }
+  expect((await active).status).toBe(499);
+  await settle();
+  expect(draw.mock.calls[0]![5].signal!.aborted).toBe(true);
 });
 
 it.each(["joined", "released"])("keeps the latest export destination when a running render's save is %s", async state => {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fullRenderContext, type ThreadEdit } from "@scarlet/shared";
-import { cutPlaybackWindow, firstIndex, mergeRanges, CUT_LEAD_SECONDS, snapToFrame, timelineDuration, type Change, type CutAssessment, type CutReview, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { cutPlaybackWindow, firstIndex, firstIndexBy, mergeRanges, CUT_LEAD_SECONDS, planPlaybackSegments, snapToFrame, timelineDuration, type Change, type CutAssessment, type CutReview, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { appliedCutClock, appliedCutSource } from "../../lib/appliedCutPlayback";
 import { api, IS_MOCK } from "../../lib/client";
 import { readTimeline } from "../../lib/timelineCache";
@@ -9,7 +9,7 @@ import { besides, removedSince } from "../../lib/removedSince";
 import { rebaseCut } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
-import type { ReviewTarget } from "./reviewPlayback";
+import { beforeBatches, focusBefore, type PlaybackBatch, type ReviewTarget } from "./reviewPlayback";
 import { singleCutDraft, type SingleCutDrafts } from "./useCutReview";
 
 type Version = Timeline | string;
@@ -91,7 +91,10 @@ export interface PreparedCut {
   after: { version: string; timeline: Timeline; start: number; end: number; file?: string; window?: CutPlaybackWindow; clock: NonNullable<ReturnType<typeof cutAuditionClock>> };
 }
 
+interface Middle { batches: PlaybackBatch[]; sections: TimeRange[] }
+
 interface PreparedMedia {
+  sections(timeline: Timeline): TimeRange[];
   timelines: Map<string, Timeline>;
   /** A lookup still on its way is shared by the decisions prepared beside it. */
   files: Map<string, { checked: number; url?: string; lookup?: Promise<string | undefined> }>;
@@ -105,7 +108,7 @@ function remember<T>(cache: Map<string, T> | undefined, key: string, value: T) {
 }
 
 export async function prepareCut(projectId: string, fps: number, target: CutToPrepare, signal: AbortSignal,
-  drafts?: SingleCutDrafts, onPlan?: (cut: PreparedCut) => void, media?: PreparedMedia) {
+  drafts?: SingleCutDrafts, onPlan?: (cut: PreparedCut) => void, media?: PreparedMedia, onMiddle?: (middle: Middle) => void) {
   const current = useProjectStore.getState().current;
   const read = async (version: Version) => {
     if (typeof version !== "string") return version;
@@ -206,6 +209,20 @@ export async function prepareCut(projectId: string, fps: number, target: CutToPr
   const prepareBefore = async () => {
     const original = cutAudition(cut, "before", duration, { whole: target.applied });
     if (await prepareWindow("before", original.end, beforeDuration)) return;
+    if (media && !cutPlaybackWindow(original.start, original.end, beforeDuration, fps)) {
+      const sections = media.sections(before);
+      const { edges, middle } = beforeBatches(before.version, sections, original, cut);
+      if (edges.length) {
+        for (const batch of edges) {
+          signal.throwIfAborted();
+          const ready = api.preparePlayback(projectId, before.version, batch.times, signal);
+          // A jump can happen while either end or the other side is still rendering.
+          if (batch === edges[0] && middle.length) onMiddle?.({ batches: middle, sections });
+          await ready;
+        }
+        return;
+      }
+    }
     const times = [original.start, cut.end, cut.start].filter(t => t < beforeDuration);
     if (times.length) await api.preparePlayback(projectId, before.version, times, signal);
   };
@@ -229,12 +246,12 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
   const queue = useMemo(() => targets.map(target => ({ target, key: "times" in target ? target.key : JSON.stringify([target.key, idOf(target.before), target.after && idOf(target.after.version),
     target.cut.start, target.cut.end, target.single, target.nearby]) })), [targets]);
   const order = useMemo(() => JSON.stringify(queue.map(entry => entry.key)), [queue]);
-  const latest = useRef({ queue, openCut });
-  latest.current = { queue, openCut };
+  const latest = useRef({ queue, openCut, project });
+  latest.current = { queue, openCut, project };
   const reconcile = useRef<() => void>(undefined);
   const [parked, setParked] = useState<{ key: string; context: string; plan: PreparedCut }>();
   const [, refreshOpen] = useState(0);
-  const openKey = openCut && JSON.stringify([openCut.version, openCut.removed.start, openCut.removed.end]);
+  const openKey = openCut && JSON.stringify([openCut.key, openCut.version, openCut.removed.start, openCut.removed.end]);
   const { id, mediaPaused, settings: { fps } } = project;
   useEffect(() => {
     if (mediaPaused || IS_MOCK) return;
@@ -251,12 +268,50 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
     const prepared = new Set<string>();
     const failures = new Map<string, number>();
     // Several calls often use the same Before/After versions. Reuse those reads across their preparations.
-    const media: PreparedMedia = { timelines: new Map(), files: new Map(), windows: new Map() };
+    const tails = new Map<string, Middle>();
+    const sections = new WeakMap<Timeline, TimeRange[]>();
+    const media: PreparedMedia = {
+      timelines: new Map(), files: new Map(), windows: new Map(),
+      sections(timeline) {
+        const cached = sections.get(timeline);
+        if (cached) return cached;
+        const ranges = planPlaybackSegments(latest.current.project, timeline);
+        sections.set(timeline, ranges);
+        return ranges;
+      },
+    };
+    function* unprepared(batches: PlaybackBatch[], first = 0) {
+      for (let n = 0; n < batches.length; n++) {
+        const target = batches[(first + n) % batches.length]!;
+        if (!prepared.has(target.key)) yield { key: target.key, target };
+      }
+    }
+    function* candidates(queue: typeof latest.current.queue, time: number) {
+      const open = latest.current.openCut;
+      const active = open?.key ? queue.find(entry => entry.target.key === open.key) : undefined;
+      // Inside the removal the transport is on Before. Outside it, prepare
+      // from the start in case the editor switches back to the original.
+      const middle = active && tails.get(active.key);
+      const section = open && middle && middle.batches[0]?.version === open.version && time >= open.removed.start && time < open.removed.end
+        ? middle.sections[firstIndexBy(middle.sections, s => s.end > time)] : undefined;
+      const focus = middle && section ? focusBefore(middle.batches, section.start, key => prepared.has(key) || running.has(key)) : -1;
+      if (active) yield active;
+      // Keep the open comparison going. A jump into the middle can get ahead
+      // of the next row while either end or the other side is still rendering.
+      const follow = active && middle && (focus >= 0 || prepared.has(active.key)) ? unprepared(middle.batches, Math.max(0, focus)) : undefined;
+      const nearest = follow?.next().value;
+      if (nearest) yield nearest;
+      yield* queue; // Leave a slot for a hovered or adjacent decision before filling more of this cut.
+      if (follow) yield* follow;
+      for (const entry of queue) {
+        if (entry !== active && prepared.has(entry.key)) yield* unprepared(tails.get(entry.key)?.batches ?? []);
+      }
+    }
     const schedule = () => {
       if (closed) return;
       const { queue, openCut } = latest.current;
-      const { playing, playbackReady } = usePlayerStore.getState();
-      const available = !document.hidden && (!playing || playbackReady);
+      const { playing, playbackReady, scrubGesture, time } = usePlayerStore.getState();
+      const available = !document.hidden && !scrubGesture && (!playing || playbackReady);
       if (document.hidden) finishHandoff();
       const upcoming = queue.find(entry => !("times" in entry.target) && (!openCut?.key || entry.target.key !== openCut.key));
       const first = upcoming?.key;
@@ -268,19 +323,20 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
 
       // The same cut under another key waits for the first: it then reuses that one's files.
       const wanted: typeof queue = [];
-      for (const entry of available ? queue : []) {
+      for (const entry of available ? candidates(queue, time) : []) {
         if (wanted.length >= PREPARING_AT_ONCE) break;
         if (!prepared.has(entry.key) && !wanted.some(other => sameTarget(other.target, entry.target))) wanted.push(entry);
       }
       for (const [key, { controller, target }] of running) {
         if (wanted.some(entry => entry.key === key)) continue;
-        // A cold Play can take ownership of these same sections. Leave them with the engine
-        // while the player connects. Its queue yields unrelated work to the viewer.
-        if ("times" in target && !available && !document.hidden && queue.some(entry => entry.key === key)) continue;
-        running.delete(key);
         // The engine and source time map can disagree by a fraction of a frame on a moved call.
         const sameCut = !("times" in target) && (openCut?.key && target.key ? openCut.key === target.key : openCut && idOf(target.before) === openCut.version &&
           target.cut.start === openCut.removed.start && target.cut.end === openCut.removed.end);
+        // A cold Play can take ownership of these same sections. Leave them with the engine
+        // while the player connects. Its queue yields unrelated work to the viewer.
+        if (!available && !document.hidden && (scrubGesture || "times" in target || sameCut) &&
+          queue.some(entry => entry.key === key || tails.get(entry.key)?.batches.some(batch => batch.key === key))) continue;
+        running.delete(key);
         // Give the foreground stream time to acquire its own owner on an in-flight render.
         if (sameCut && !document.hidden && !queue.some(entry => entry.key === key)) {
           finishHandoff();
@@ -307,7 +363,11 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
       };
       const work = "times" in target
         ? api.preparePlayback(id, target.version, target.times, controller.signal)
-        : prepareCut(id, fps, target, controller.signal, drafts, onPlan, media);
+        : prepareCut(id, fps, target, controller.signal, drafts, onPlan, media, middle => {
+          if (running.get(key)?.controller !== controller || closed) return;
+          if (!tails.has(key)) tails.set(key, middle);
+          schedule();
+        });
       void work.then(() => true, () => false).then(done => {
         if (running.get(key)?.controller !== controller || closed) return;
         prepared.add(key);
@@ -325,7 +385,10 @@ export function usePrepareReview(project: Project, settingsRevision: number | un
     // Give all of this commit's mounts a chance to settle before starting speculative work.
     queueMicrotask(schedule);
     const unsubscribe = usePlayerStore.subscribe((state, prior) => {
-      if (state.playing !== prior.playing || state.playbackReady !== prior.playbackReady) schedule();
+      // Follow a committed seek or drag release. Never churn requests for each
+      // pointer move or video frame. Completed batches pick up the latest time.
+      if (state.playing !== prior.playing || state.playbackReady !== prior.playbackReady || state.scrubGesture !== prior.scrubGesture ||
+          (state.seeks !== prior.seeks && !state.scrubGesture && tails.size && latest.current.openCut)) schedule();
     });
     document.addEventListener("visibilitychange", schedule);
     return () => {

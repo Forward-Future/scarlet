@@ -61,6 +61,9 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
   const size = outputSize(project.settings, "preview", height);
   return timeline.tracks.some(track => track.kind === "video" && !track.hidden && track.clips.some(clip => {
     if (clip.kind !== "media" || clip.enabled === false) return false;
+    // Those renderers always read the original for these layers. Their cached pictures
+    // cannot have the old proxy timing error, even though they can use a copy today.
+    if (clip.effects.length || clip.freezeFrame || clip.transform?.borderWidth || clip.transform?.shadow) return false;
     const asset = assets.get(clip.mediaId);
     if (!asset || asset.hasAlpha !== false || !asset.fps || !asset.height || !isMovingAsset(asset)) return false;
     const placement = clipPlacement(clip, range, 0.5 / project.settings.fps);

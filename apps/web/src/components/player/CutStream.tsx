@@ -37,7 +37,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   const [status, setStatus] = useState<"idle" | "waiting" | "ready">("idle");
   const [preroll, setPreroll] = useState<AbortSignal>();
   const [prerollProgress, setPrerollProgress] = useState<{ done: number; total: number }>();
-  const poster = usePoster(project, parkedAt === undefined ? timeline : undefined, version, formatKey, joins);
+  const poster = usePoster(video, project, parkedAt === undefined ? timeline : undefined, version, formatKey, joins);
   const [error, setError] = useState<string>();
 
   const session = useRef<ReturnType<typeof openCutStream>>(undefined);
@@ -69,7 +69,11 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       setStatus("waiting");
       try {
         el.playbackRate = usePlayerStore.getState().rate;
-        session.current = openCutStream(el, ranges, start, playbackLoader(project.id, version), failed, undefined, () => parkedFrame.current);
+        session.current = openCutStream(el, ranges, start, playbackLoader(project.id, version), failed, undefined,
+          () => parkedFrame.current, {
+            end: () => player.reviewBufferEnd(el),
+            resume: (from, boundary) => player.reviewResume(el, from, boundary),
+          });
       } catch (reason) {
         playbackLog("stream open-failed", { version, sections: ranges.length, error: String(reason) });
         failed(reason);
@@ -80,6 +84,9 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       const outgoing = wasActive.current;
       wasActive.current = false;
       if (!session.current) prepare(decoderLeadIn(parkedAt));
+      // Yield outstanding reads even if this decoder is still waiting for
+      // metadata and cannot seek to its parked position yet.
+      else if (outgoing) session.current.finishSeek();
       return parkVideo(el, parkedAt, project.settings.fps, time => {
         session.current?.seek(time);
         el.currentTime = time;
@@ -150,7 +157,7 @@ let shownPoster: { project: string; branch: string; time: number; picture: Blob 
  * frame, so the picture changed while the editor watched it paused, each time a pass saved (2026-11-20). A new
  * version shows the last picture until its own is in, so a save doesn't flash the monitor black.
  */
-function usePoster(project: Project, timeline: Timeline | undefined, version: string, formatKey: string, joins?: JoinClock) {
+function usePoster(video: React.RefObject<HTMLVideoElement | null>, project: Project, timeline: Timeline | undefined, version: string, formatKey: string, joins?: JoinClock) {
   const branch = project.branch ?? "main";
   const wanted = useMemo(() => {
     const time = usePlayerStore.getState().time;
@@ -167,14 +174,22 @@ function usePoster(project: Project, timeline: Timeline | undefined, version: st
   const { url, time } = wanted;
   useEffect(() => {
     if (!url) return setPicture(undefined);
+    // A decoded video no longer shows its poster. Give the connection back to playback.
+    const el = video.current;
+    if (el && el.readyState >= 2) return;
     const request = new AbortController();
+    const cancel = () => request.abort();
+    el?.addEventListener("loadeddata", cancel, { once: true });
     void fetchFrame(url, request.signal).then(picture => {
       if (request.signal.aborted) return;
       shownPoster = { project: project.id, branch, time, picture };
       setPicture(picture);
     }).catch(() => { if (!request.signal.aborted) setPicture(undefined); });
-    return () => request.abort();
-  }, [url, time, project.id, branch]);
+    return () => {
+      el?.removeEventListener("loadeddata", cancel);
+      cancel();
+    };
+  }, [url, time, project.id, branch, video]);
 
   // A remounted player can reuse the last picture. Only this video owns its temporary address.
   const [poster, setPoster] = useState<string>();

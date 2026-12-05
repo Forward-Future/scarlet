@@ -77,6 +77,71 @@ it("keeps a preview chunk's source origin and falls back if it starts too late",
   expect((await render(133, 253, { file: "missing", start: 5 })).equals(expected)).toBe(true);
 });
 
+it("reads a held screen and a bordered, shadowed inset from smaller copies on the same frames", async () => {
+  const { project, timeline, asset, clip } = fixture(30000 / 1001);
+  asset.path = "screen.mkv";
+  asset.width = 256;
+  asset.height = 144;
+  const source = path.join(dir, asset.path), copy = path.join(dir, "screen.mp4");
+  // Adjacent frames differ by at least 43 luma levels. Scaling and compositing
+  // at different input sizes can round by a couple of levels on x86.
+  const luma = (frame: number) => 40 + (43 * frame) % 160;
+  await ff("-f", "lavfi", "-i", "nullsrc=s=256x144:r=30000/1001:d=3,geq=lum='40+mod(43*N,160)':cb=105:cr=122",
+    "-c:v", "ffv1", source);
+  await ff("-i", source, "-vf", "scale=128:72", "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
+    "-c:v", "libx264", "-qp", "0", "-bf", "0", copy);
+  Object.assign(clip, { sourceIn: 0.754, sourceOut: 2.754, timelineIn: 0, freezeFrame: true });
+  const inset = makeMediaClip(asset.id, 1.01, 2.51, 0, {
+    transform: { x: 0.2, y: 0.2, scale: 0.5, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0,
+      shadow: true, borderWidth: 8 },
+    effects: [{ type: "saturation", enabled: true, params: { value: 0.5 } }],
+  });
+  timeline.tracks.push({ ...timeline.tracks[0]!, id: "inset", clips: [inset] });
+  const draw = async (start?: number) => {
+    const requests: number[][] = [];
+    const graph = await buildFilterGraph(project, timeline, { start: 0, end: 30 / fps }, {
+      mediaRoot: dir, width, height, pictureOnly: true, indexedInputs: true,
+      pictureSource: start === undefined ? undefined : async (_, from, to, size) => {
+        requests.push([from, to, size]);
+        return { file: copy, start };
+      },
+    });
+    try {
+      const pixels = await ff(...graph.args, "-pix_fmt", "yuv420p", "-f", "rawvideo", "-");
+      return { pixels, inputs: graph.inputs, requests };
+    } finally { await graph.cleanup(); }
+  };
+  const full = await draw(), fast = await draw(0);
+  expect(full.inputs).toEqual([source, source]);
+  expect(fast.inputs).toEqual([copy, copy]);
+  expect(fast.requests[0]).toEqual([0.754, 1.254, 36]);
+  expect(fast.requests[1]?.[2]).toBe(18);
+  const stride = width * height * 1.5;
+  for (const { pixels } of [full, fast]) {
+    expect(pixels.length).toBe(30 * stride);
+    for (let i = 0; i < 30; i++) {
+      // The screen holds the first frame at or after 0.754 s. The inset
+      // starts at the first frame at or after 1.01 s and advances each tick.
+      expect(Math.abs(pixels[i * stride + 4 * width + 4]! - luma(23)), `screen at frame ${i}`).toBeLessThanOrEqual(3);
+      expect(Math.abs(pixels[i * stride + 25 * width + 44]! - luma(31 + i)), `inset at frame ${i}`).toBeLessThanOrEqual(3);
+    }
+  }
+  // Check the entire composition, including the border, shadow and chroma.
+  let largestDifference = 0;
+  for (let i = 0; i < full.pixels.length; i++) {
+    largestDifference = Math.max(largestDifference, Math.abs(full.pixels[i]! - fast.pixels[i]!));
+  }
+  expect(largestDifference).toBeLessThanOrEqual(3);
+
+  timeline.tracks.pop();
+  expect((await draw(0.2)).inputs).toEqual([source]);
+  clip.sourceIn = 16 / asset.fps; // a rounding difference could hold the adjacent frame
+  expect((await draw(0)).requests).toEqual([]);
+  clip.sourceIn = 0.754;
+  asset.previewClock.videoStart = 0.1;
+  expect((await draw(0)).requests).toEqual([]);
+});
+
 it("retires only affected pictures and keeps the old fingerprint for interrupted jobs", () => {
   const { project, timeline, clip, asset } = fixture(30);
   const range = { start: 4 / fps, end: 182 / fps };

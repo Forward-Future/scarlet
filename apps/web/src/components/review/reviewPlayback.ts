@@ -3,7 +3,47 @@ import type { ThreadEdit } from "@scarlet/shared";
 import { editPlaybackRange } from "../../lib/editPlaybackRange";
 import type { CutToPrepare } from "./usePrepareNextCut";
 
-export type ReviewTarget = CutToPrepare | { key: string; version: string; times: number[] };
+export interface PlaybackBatch { key: string; version: string; times: number[] }
+export type ReviewTarget = CutToPrepare | PlaybackBatch;
+
+function playbackBatch(version: string, times: number[]): PlaybackBatch {
+  return { key: JSON.stringify(["passage", version, times]), version, times };
+}
+
+/** Prepare what the default Before actually plays first. A staged long cut
+ * jumps to the last few seconds inside the cut, which can be a different
+ * section from the join. Its skipped middle remains available for seeks. */
+export function beforeBatches(version: string, sections: readonly TimeRange[], range: TimeRange & { skips: readonly TimeRange[] }, cut: TimeRange) {
+  const at = (time: number) => firstIndexBy(sections, section => section.end > time);
+  const first = at(range.start);
+  const end = firstIndexBy(sections, section => section.start >= range.end);
+  const skip = range.skips[0];
+  const indices = new Set([first, at(skip?.end ?? cut.end)]);
+  if (skip) {
+    for (let i = first; i < end && sections[i]!.start < skip.start; i++) indices.add(i);
+    for (let i = at(skip.end); i < end; i++) indices.add(i);
+  } else indices.add(at(cut.start));
+  const edgeCount = Math.ceil(indices.size / 3);
+  for (let i = first; i < end; i++) indices.add(i);
+  const times = Array.from(indices).filter(i => i < end).map(i => sections[i]!.start);
+  const batches: PlaybackBatch[] = [];
+  for (let i = 0; i < times.length; i += 3) batches.push(playbackBatch(version, times.slice(i, i + 3)));
+  return { edges: batches.slice(0, edgeCount), middle: batches.slice(edgeCount) };
+}
+
+/** Prioritize the section under a settled playhead and those ahead of it. Split an
+ * untouched batch if it would start by preparing earlier footage. Keep the array
+ * in time order for the next seek, and never split work already owned or finished. */
+export function focusBefore(batches: PlaybackBatch[], section: number, started: (key: string) => boolean) {
+  const index = firstIndexBy(batches, batch => batch.times[0]! > section) - 1;
+  const batch = batches[index];
+  if (!batch) return -1;
+  const at = batch.times.indexOf(section);
+  if (at < 0) return -1; // Already covered by the default listen.
+  if (!at || started(batch.key)) return index;
+  batches.splice(index, 1, playbackBatch(batch.version, batch.times.slice(0, at)), playbackBatch(batch.version, batch.times.slice(at)));
+  return index + 1;
+}
 
 /** Ordinary edits play the working timeline, including the lead-in and tail used by the player. */
 export function reviewPassage(edit: ThreadEdit, duration: number, range = edit.range, check?: TimeRange) {
@@ -26,8 +66,8 @@ export function reviewPlaybackQueue(version: string, sections: readonly TimeRang
       times.push(sections[i]!.start);
     }
     if (!times.length) return;
-    const key = JSON.stringify(["passage", version, times]);
-    targets.set(key, { key, version, times });
+    const target = playbackBatch(version, times);
+    targets.set(target.key, target);
   }
   return {
     addCut(key: string, target: CutToPrepare) {

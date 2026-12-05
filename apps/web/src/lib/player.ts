@@ -501,9 +501,9 @@ export const player = {
     playbackLog("transport seek", { to: clamped, media: clock ? media : undefined, asked: t === clamped ? undefined : t, playing: isPlaying(),
       scrub: !!st.scrubGesture || undefined, ready: video?.readyState }, "transport seek");
     st.setTime(clamped, true);
-    // Keyboard steps and edit links are committed positions. Only a moving
-    // pointer needs the decoder's debounce before preparing a missing frame.
-    if (previewFrame && !st.scrubGesture) stream?.finishSeek?.();
+    // Transcript clicks, keyboard steps and edit links are committed positions.
+    // Only a moving pointer needs the delay before preparing a missing frame.
+    if (!st.scrubGesture) stream?.finishSeek?.();
     if (resume) this.play();
   },
   prepare() { stream?.prepare(); },
@@ -748,6 +748,29 @@ export const player = {
     clock = joins;
     playbackLog("transport joins", { el: logId(el), removed: joins?.removed.map(r => [r.start, r.end]), duration: joins?.duration });
     usePlayerStore.getState().setDuration(mediaDuration(el));
+  },
+  /** Stop fetching at a review's last frame. Include the next frame so a stop on a
+   * section boundary can land, and release the limit when playback continues. */
+  reviewBufferEnd(el: HTMLVideoElement) {
+    const review = audition ?? passage;
+    if (!review || through || el !== video) return;
+    return this.mediaTime(review.end) + 1 / review.fps;
+  },
+  /** If playback will jump across this media boundary, fetch where it lands.
+   * Keep a frame past the departure so the native clock can cross it. A scrub
+   * cancels a shortened listen's jump but still respects actual removals. */
+  reviewResume(el: HTMLVideoElement, from: number, boundary: number) {
+    if (el !== video || (!audition && !passage?.skipsAt)) return;
+    const at = this.viewTime(boundary);
+    const departure = at - 1 / frameRate();
+    // The buffer can see a clock tick just across the jump before the transport
+    // handles that same tick. An explicit seek clears lastClock.
+    const before = Math.min(this.viewTime(from), lastClock ?? Infinity);
+    const skip = audition
+      ? (through ? audition.all : audition.local)(at).find(s =>
+        s.start < departure && (s.removed || (!through && before < s.start)))
+      : passage?.skipsAt?.(at).find(s => s.start < departure);
+    if (skip) return this.mediaTime(skip.end);
   },
   /** Where the attached media should be for transport time `t`. */
   mediaTime(t: number) {

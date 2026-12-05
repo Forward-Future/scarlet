@@ -7,12 +7,16 @@ import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
 import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
 import { toneMapFilters } from "./hdr.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
+
+const encodeWithSeek = (args: string[], opts: RunFfmpegOptions) =>
+  withStreamInfoFallback(args, opts.signal, input => runFfmpeg(input, opts));
 
 /** A preview copy's sound: stereo AAC at the proxy bitrate. */
 const PROXY_AUDIO = ["-c:a", "aac", "-b:a", PROXY_AUDIO_BITRATE, "-ac", "2"];
@@ -192,7 +196,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     async function makePart(part: Part, inputArgs: string[], signal: AbortSignal | undefined) {
       const temp = part.path + "." + randomUUID() + ".part.mp4";
       try {
-        await runFfmpeg(["-y", ...inputArgs, "-ss", String(part.start), ...LOCAL_MEDIA_INPUT, "-i", input,
+        await encodeWithSeek(["-y", ...inputArgs, "-ss", String(part.start), ...await seekInput(input, part.start, { signal, ffmpegPath: opts.ffmpegPath }),
           "-t", String(part.end - part.start), "-map", "0:v:0", ...video!.output, "-movie_timescale", "1000000", "-an", temp], {
           ffmpegPath: opts.ffmpegPath, signal,
           onProgress: t => {
@@ -296,7 +300,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   }
   const args = ["-y", ...(video?.input ?? [])];
   if (opts.range) args.push("-ss", String(opts.range.start));
-  args.push(...LOCAL_MEDIA_INPUT, "-i", input);
+  args.push(...await seekInput(input, opts.range?.start ?? 0, opts));
   if (opts.range) args.push("-t", String(opts.range.end - opts.range.start));
   if (video) args.push("-map", "0:v:0", ...video.output);
   else args.push("-vn");
@@ -310,7 +314,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
 
   const duration = opts.range ? opts.range.end - opts.range.start : probe.duration;
   try {
-    await runFfmpeg(args, {
+    await encodeWithSeek(args, {
       ffmpegPath: opts.ffmpegPath,
       signal: opts.signal,
       onProgress: opts.onProgress

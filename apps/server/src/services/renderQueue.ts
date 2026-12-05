@@ -66,7 +66,15 @@ async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): 
     signal.removeEventListener("abort", onAbort);
   }
 }
-enum Priority { Playback, Requested, Preparation, FullCache }
+enum Priority { Playback, Requested, Ahead, Inspection, Preparation, Standby, FullCache }
+
+const playbackRanks = { standby: Priority.Standby, ahead: Priority.Ahead, playback: Priority.Playback };
+
+function readerPriority(input: RenderInput, exporting: boolean): Priority {
+  if (!exporting && isFullPreview(input)) return Priority.FullCache;
+  if (input.speculative) return Priority.Preparation;
+  return input.kind === "playback" ? playbackRanks[input.playbackPriority ?? "playback"] : Priority.Requested;
+}
 
 interface RenderJob {
   id: string;
@@ -77,6 +85,15 @@ interface RenderJob {
   /** A background preview interrupted by playback rests briefly before trying again. */
   restartDelay?: number;
   rest?: { timer?: AbortController };
+}
+
+interface Worker {
+  job: RenderJob;
+  controller: AbortController;
+  priority: Priority;
+  release?: () => void;
+  finishing?: boolean;
+  assembling?: boolean;
 }
 
 function jobFor(render: Render): RenderJob {
@@ -97,9 +114,10 @@ export class RenderQueue {
   private readonly levels: PlaybackLevels;
   private readonly queue: RenderJob[] = [];
   private readonly activeKeys = new Set<string>();
-  private readonly running = new Map<string, { job: RenderJob; controller: AbortController; release?: () => void }>();
-  private readonly owners = new Map<string, Map<string, "viewer" | "preparation">>();
-  private readonly backgroundCaches = new Set<string>();
+  private readonly running = new Map<string, Worker>();
+  private readonly owners = new Map<string, Map<string, Priority>>();
+  private waitingForPicture = false;
+  private readonly pausedBatches = new Set<() => void>();
   private readonly versions = new Map<string, RenderVersion>();
   /** The source files looked up for the keys being worked out now (`withSources`). */
   private sources?: SourceStats;
@@ -218,7 +236,7 @@ export class RenderQueue {
         const queued = this.ctx.repos.renders.put({ ...render, state: "queued", progress: 0, queuePid: process.pid, ...(owner && { demandPid: process.pid }) });
         this.ctx.db.afterCommit(() => {
           this.ctx.log(`[render] recovered render=${logId(queued.id)} project=${logId(queued.projectId)} outcome=queued reason=worker_gone`);
-          if (owner) this.owners.set(queued.id, new Map([[owner, "viewer"]]));
+          if (owner) this.owners.set(queued.id, new Map([[owner, Priority.Requested]]));
           this.queue.push(jobFor(queued));
         });
       }
@@ -385,11 +403,11 @@ export class RenderQueue {
     const format = renderOutputFormat(this.ctx, project, input);
     const key = this.keyFor(project, input, format);
     const previewContentKey = this.renderContentKey(project, input, format);
-    const enqueue = () => this.enqueue(project, input, format, key, previewContentKey, owner, kept);
+    const enqueue = () => this.enqueue(project, input, format, key, readerPriority(input, !!destination), previewContentKey, owner, kept);
     return this.ctx.db.inTransaction ? enqueue() : this.ctx.db.transaction(enqueue, "immediate")();
   }
 
-  private enqueue(project: Project, input: RenderInput, format: RenderFormat, key: string, previewContentKey?: string, owner?: string, kept?: Render["export"]): Render {
+  private enqueue(project: Project, input: RenderInput, format: RenderFormat, key: string, priority: Priority, previewContentKey?: string, owner?: string, kept?: Render["export"]): Render {
     const existing = this.ctx.repos.renders.select("key = ? AND version = ? AND state IN ('queued','running','done')", [key, input.version], "created_at DESC");
     const found = existing.find(r =>
       (!r.demandPid || r.state === "done" || this.owners.has(r.id)) &&
@@ -401,9 +419,6 @@ export class RenderQueue {
       // The export follows whichever render supplies its file, including one already finished.
       const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
       const same = kept ? this.ctx.repos.renders.put({ ...found, export: kept }) : found;
-      if (kept) this.ctx.db.afterCommit(() => {
-        if (this.backgroundCaches.delete(found.id)) this.pump();
-      });
       // A finished local export can acquire a verified hash after the import completes.
       const updated = same.previewContentKey !== previewContentKey
         ? this.ctx.repos.renders.put({ ...same, previewContentKey })
@@ -415,26 +430,17 @@ export class RenderQueue {
       if (same.previewContentKey !== previewContentKey) return updated;
       if (updated.state !== "done" && !workerAlive(this.ctx, workerPid(updated))) this.ctx.db.afterCommit(() => this.recover());
       const owners = this.owners.get(updated.id);
-      if (owners && owner) this.ctx.db.afterCommit(() => owners.set(owner, input.speculative ? "preparation" : "viewer"));
+      if (owners && owner) this.ctx.db.afterCommit(() => {
+        owners.set(owner, Math.min(owners.get(owner) ?? Priority.FullCache, priority));
+        this.pump();
+      });
       else if (owners) {
         // An explicit long-lived request now needs the same bytes, even if every viewer leaves.
         this.ctx.db.afterCommit(() => {
           this.owners.delete(updated.id);
-          if (this.backgroundCaches.delete(updated.id)) this.pump();
-        });
-        return this.ctx.repos.renders.put({ ...updated, demandPid: undefined });
-      }
-      if (owner && !input.speculative && input.kind === "playback" && updated.state !== "done") {
-        this.ctx.db.afterCommit(() => {
-          // A viewer taking over a running preparation should keep the work already done,
-          // and its encoder should get the same priority as a fresh Play.
-          const worker = this.running.get(updated.id);
-          if (worker && !worker.release) {
-            worker.release = editorFirst.hold();
-            editorFirst.check();
-          }
           this.pump();
         });
+        return this.ctx.repos.renders.put({ ...updated, demandPid: undefined });
       }
       return updated;
     }
@@ -484,13 +490,20 @@ export class RenderQueue {
       return render;
     }
     this.ctx.db.afterCommit(() => {
-      if (owner) this.owners.set(render.id, new Map([[owner, input.speculative ? "preparation" : "viewer"]]));
-      if (owner && !kept && isFullPreview(input)) this.backgroundCaches.add(render.id);
-      if (owner && input.kind === "playback" && !input.speculative) editorFirst.touch();
+      if (owner) this.owners.set(render.id, new Map([[owner, priority]]));
       this.queue.push(jobFor(render));
       this.pump();
     });
     return render;
+  }
+
+  /** Change just this reader. Its original HTTP request still owns its response and cancellation. */
+  setPlaybackPriority(id: string, owner: string, priority: keyof typeof playbackRanks) {
+    const owners = this.owners.get(id);
+    const next = playbackRanks[priority];
+    if (!owners?.has(owner) || owners.get(owner) === next) return;
+    owners.set(owner, next);
+    this.pump();
   }
 
   /** The owner no longer needs this render: it saved the file, gave up, or the editor cancelled. */
@@ -500,22 +513,14 @@ export class RenderQueue {
     // Cancel before clearing `export` when the last owner leaves so cancellation telemetry knows this was an export.
     if (owners?.delete(owner)) {
       if (!owners.size) {
-        this.cancel(id);
+        // Another version waiting on these exact bytes still needs the running encoder.
+        const active = this.running.get(id);
+        if (active?.job.playback && !active.controller.signal.aborted && this.queue.some(job => job.key === active.job.key)) this.pump();
+        else this.cancel(id);
         return;
       }
-      if (hadExportOwner) {
-        const remaining = this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
-        if (remaining && isFullPreview(remaining)) this.backgroundCaches.add(id);
-      }
-      if (this.preparingOnly(id)) {
-        const worker = this.running.get(id);
-        if (worker?.release) {
-          worker.release();
-          worker.release = undefined;
-          editorFirst.check();
-        }
-        this.pump();
-      }
+      if (hadExportOwner) this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
+      this.pump();
       return;
     }
     if (hadExportOwner) {
@@ -545,7 +550,10 @@ export class RenderQueue {
     if (i >= 0) this.queue.splice(i, 1)[0]!.rest?.timer?.abort();
     this.running.get(renderId)?.controller.abort();
     if (render.state === "queued" || render.state === "running") {
-      return this.finish(renderId, { state: "cancelled", finishedAt: now() });
+      const cancelled = this.finish(renderId, { state: "cancelled", finishedAt: now() });
+      // Removing a queued version can also release or demote the encoder it was waiting for.
+      if (i >= 0 && render.kind === "playback") this.pump();
+      return cancelled;
     }
     return render;
   }
@@ -554,9 +562,17 @@ export class RenderQueue {
     const hadExport = Boolean(this.ctx.repos.renders.get(id)?.export);
     const saved = this.update(id, () => ({ ...outcome, remainingSeconds: undefined, queuePid: undefined, demandPid: undefined,
       ...(outcome.state === "cancelled" && { export: undefined }) }));
+    // A completion listener may ask for the next section before this worker's finally returns its slot.
+    const worker = this.running.get(id);
+    if (worker) worker.finishing = true;
     this.owners.delete(id);
-    this.backgroundCaches.delete(id);
     if (!saved) return null;
+    // Let equivalent readers revalidate and pick up their now-ready file before another
+    // request of equal urgency starts encoding. Keep the normal order among all other jobs.
+    if (outcome.state === "done" && saved.kind === "playback" && saved.previewContentKey) {
+      const next = this.queue.findIndex(job => job.key === saved.previewContentKey && this.priority(job) === Priority.Playback);
+      if (next > 0) this.queue.unshift(this.queue.splice(next, 1)[0]!);
+    }
     this.ctx.bus.publish({ type: "render.updated", projectId: saved.projectId, render: saved });
     this.ctx.bus.renderFinished({ renderId: saved.id, projectId: saved.projectId, state: outcome.state });
     recordRenderFinished(this.ctx, saved, { exported: hadExport });
@@ -586,43 +602,97 @@ export class RenderQueue {
     });
   }
 
-  private preparingOnly(id: string): boolean {
-    const owners = this.owners.get(id);
-    return !!owners?.size && ![...owners.values()].includes("viewer");
-  }
-
   private priority(job: RenderJob): Priority {
-    if (this.backgroundCaches.has(job.id)) return Priority.FullCache;
-    if (this.preparingOnly(job.id)) return Priority.Preparation;
-    return job.playback && this.owners.has(job.id) ? Priority.Playback : Priority.Requested;
+    const owners = this.owners.get(job.id);
+    if (!owners) return job.previewSegment ? Priority.Inspection : Priority.Requested;
+    let rank = Priority.FullCache;
+    for (const owner of owners.values()) if (owner < rank) rank = owner;
+    return rank;
   }
 
-  /** Inspection previews can occupy every slot for minutes. Only actual playback may interrupt
-   * these requests. Exports, deliveries and previews with a viewer keep their workers. */
-  private backgroundPreview(job: RenderJob) {
-    return job.previewSegment && !this.owners.has(job.id);
+  /** Separate versions have separate render records and validate their own sources. While one
+   * worker makes their identical fragment, lend it the highest priority of all its readers. */
+  private updatePlaybackPriority() {
+    const waiting = new Map<string, Priority>();
+    for (const job of this.queue) {
+      if (!job.playback) continue;
+      waiting.set(job.key, Math.min(waiting.get(job.key) ?? Priority.FullCache, this.priority(job)));
+    }
+    this.waitingForPicture = [...waiting.values()].includes(Priority.Playback);
+    for (const [id, worker] of this.running) {
+      if (!worker.job.playback || worker.finishing || worker.controller.signal.aborted) continue;
+      const other = waiting.get(worker.job.key);
+      if (other === undefined && this.owners.get(id)?.size === 0) {
+        this.cancel(id);
+        continue;
+      }
+      worker.priority = Math.min(this.priority(worker.job), other ?? Priority.FullCache);
+      if (worker.priority === Priority.Playback) this.waitingForPicture = true;
+      if (worker.priority === Priority.Playback || worker.priority === Priority.Ahead) worker.release ??= editorFirst.hold();
+      else if (worker.release) {
+        worker.release();
+        worker.release = undefined;
+      }
+    }
+    if (this.waitingForPicture) editorFirst.touch();
+    editorFirst.check();
+  }
+
+  // A full preview can start several encoders inside one queue slot. Let each finish
+  // its batch, then make room for the picture being watched before it starts another.
+  // A promotion to an explicit export or cancellation must also release the wait.
+  private beforeCacheBatch(job: RenderJob, signal: AbortSignal) {
+    // Only wait on a running reader. A queued reader may itself be waiting for this slot.
+    const paused = () => this.priority(job) === Priority.FullCache && !signal.aborted &&
+      [...this.running.values()].some(w => w.priority === Priority.Playback && !w.finishing && !w.controller.signal.aborted);
+    if (!paused()) return;
+    return new Promise<void>(resolve => {
+      const resume = () => {
+        if (paused()) return;
+        this.pausedBatches.delete(resume);
+        signal.removeEventListener("abort", resume);
+        resolve();
+      };
+      this.pausedBatches.add(resume);
+      signal.addEventListener("abort", resume, { once: true });
+    });
+  }
+
+  private preparingOnly(id: string): boolean {
+    const worker = this.running.get(id);
+    if (!worker) return false;
+    const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
+    return rank === Priority.Preparation || rank === Priority.Standby;
   }
 
   private yieldFor(priority: Priority, blocker: string) {
-    if (priority === Priority.FullCache) return;
+    // Passive neighbors can fill idle slots but must never restart an active cache.
+    if (priority >= Priority.Standby) return;
     let victim: string | undefined;
     let lowest: Priority = priority;
-    for (const [id, { controller, job }] of this.running) {
-      if (controller.signal.aborted) return; // A slot is already on its way.
-      const rank = this.priority(job);
-      if (rank <= lowest || (rank === Priority.Requested && !this.backgroundPreview(job))) continue;
+    for (const [id, { controller, job, priority: active, finishing, assembling }] of this.running) {
+      if (finishing || controller.signal.aborted) return; // A slot is already on its way.
+      if (assembling) continue;
+      const rank = job.playback ? active : this.priority(job);
+      if (rank <= lowest || rank === Priority.Requested) continue;
+      // Only an actual viewer may interrupt an inspection or the next section of playback.
+      if ((rank === Priority.Ahead || rank === Priority.Inspection) && priority !== Priority.Playback) continue;
       victim = id;
       lowest = rank;
     }
     if (victim) {
       this.ctx.log(`[render] preempted render=${logId(victim)} blocker=${logId(blocker)} reason=higher_priority`);
-      this.running.get(victim)!.controller.abort(yieldCacheWorker);
+      // A borrowed worker with no readers on its own version needn't restart. The waiting
+      // version will run under its own identity if it still needs the file when a slot opens.
+      if (this.owners.get(victim)?.size === 0) this.cancel(victim);
+      else this.running.get(victim)!.controller.abort(yieldCacheWorker);
     }
   }
 
   private pump() {
     // Keep waiting jobs durable during shutdown. Recovery reuses their original IDs.
     if (this.ctx.shutdown.aborted) return;
+    this.updatePlaybackPriority();
     const concurrency = Math.max(1, this.ctx.settings().render.concurrency);
     while (this.queue.length) {
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
@@ -630,14 +700,17 @@ export class RenderQueue {
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
-        if (rank === Priority.FullCache && job.rest?.timer) continue;
+        if (rank === Priority.FullCache && (job.rest?.timer || this.waitingForPicture)) continue;
         if (index >= 0 && rank >= priority) continue;
         index = i;
         priority = rank;
         if (rank === Priority.Playback) break;
       }
       if (index < 0) break;
-      if (this.running.size >= concurrency) {
+      // Assembly only copies finished picture and sound. Allow at most one extra
+      // playhead job here so a seek needn't throw away that last copy or wait for it.
+      const spare = priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
+      if (this.running.size >= concurrency + (spare ? 1 : 0)) {
         this.yieldFor(priority, this.queue[index]!.id);
         break;
       }
@@ -659,10 +732,14 @@ export class RenderQueue {
       delete job.rest;
       this.activeKeys.add(key);
       const ac = new AbortController();
-      const worker = { job, controller: ac, release: priority === Priority.Playback ? editorFirst.hold() : undefined };
+      const worker = { job, controller: ac, priority,
+        release: priority === Priority.Playback || priority === Priority.Ahead ? editorFirst.hold() : undefined };
       this.running.set(id, worker);
       // Recheck ownership while encoding: a preparation can become the section being watched.
-      const background = () => this.backgroundCaches.has(id) || this.preparingOnly(id) || this.backgroundPreview(job);
+      const background = () => {
+        const rank = job.playback ? worker.priority : this.priority(job);
+        return rank >= Priority.Inspection || (rank === Priority.Ahead && this.waitingForPicture);
+      };
       this.ctx.track(
         editorFirst.run(background, () => this.run(job, AbortSignal.any([ac.signal, this.ctx.shutdown])))
           .catch((e) => this.ctx.log(`[render] ${id} crashed: ${errorMessage(e)}`))
@@ -676,7 +753,7 @@ export class RenderQueue {
                 if (queued) {
                   this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=higher_priority`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
-                  if (this.backgroundCaches.has(id)) {
+                  if (this.priority(job) === Priority.FullCache) {
                     job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
                     job.rest = {};
                   }
@@ -695,6 +772,8 @@ export class RenderQueue {
         projectId,
       );
     }
+    // Recheck after filling the available slots, including a handoff to the next playhead.
+    for (const check of this.pausedBatches) check();
   }
 
   private async run(job: RenderJob, signal: AbortSignal) {
@@ -794,7 +873,12 @@ export class RenderQueue {
         } : {};
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: Math.max(1, this.ctx.settings().render.concurrency),
-          shortPreviewRuns: this.backgroundCaches.has(id) && !!job.restartDelay,
+          shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
+          beforePictureBatch: isFullPreview(render) ? signal => this.beforeCacheBatch(job, signal) : undefined,
+          onAssembling: isFullPreview(render) ? () => {
+            const worker = this.running.get(id);
+            if (worker) worker.assembling = true;
+          } : undefined,
           onCachedRanges: render.kind === "full" && render.quality === "preview" ? publishProgress : undefined,
           // The renderer reports this just before the progress it accounts for, which saves both.
           onReused: value => { reused = value; },

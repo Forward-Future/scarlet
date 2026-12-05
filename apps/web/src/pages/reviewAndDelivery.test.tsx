@@ -17,7 +17,8 @@ import { api } from "../lib/client";
 import { buildDb, mc, PRJ } from "../lib/mock/fixtures";
 import { joinClock } from "../lib/joinClock";
 import { player } from "../lib/player";
-import { scrubFrameUrl } from "../components/review/thumbs";
+import { cutFrameUrl, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
+import { fetchFrame } from "../components/review/previewFrame";
 import { dispatchWsEvent } from "../lib/realtime";
 import { useProjectStore, type ProjectData } from "../stores/project";
 import { useUiStore } from "../stores/ui";
@@ -1038,6 +1039,24 @@ it("fits the monitor to the video window and places play, speed, and full screen
   }
 }, 120_000);
 
+it("shares the paused frame with the loading overlay when both need the same picture", async () => {
+  const frames = vi.fn<typeof fetch>(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", frames);
+  await drawPlayerFormat();
+  const controller = new AbortController();
+  try {
+    const sharp = interactiveFrameUrl(cutFrameUrl(data.project, data.timeline, 1, true, true))!;
+    void fetchFrame(sharp, controller.signal).catch(() => {});
+    await act(() => labeled("Position in the video").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+    expect(container.querySelector('img[alt="Selected edit frame"]')).toBeTruthy();
+    const requests = frames.mock.calls.filter(([url]) => new URL(String(url)).searchParams.get("view") === "monitor");
+    expect(requests.map(([url]) => String(url))).toEqual([sharp]);
+    controller.abort();
+    // The paused frame still needs the same response.
+    expect(requests[0]![1]!.signal!.aborted).toBe(false);
+  } finally { controller.abort(); }
+});
+
 it("uses the full monitor for landscape and fits the picture to the project or selected source", async () => {
   vi.spyOn(api, "sourceCache").mockResolvedValue({ state: "ready", fileKey: "source" });
   const expectMonitor = (aspect: number, landscape: boolean) => {
@@ -1049,9 +1068,8 @@ it("uses the full monitor for landscape and fits the picture to the project or s
   vi.stubGlobal("fetch", frames);
   const frame = () => {
     expect(container.querySelector('img[alt="Selected edit frame"]')).toBeTruthy();
-    // The selected frame is fetched directly. The stream's own poster carries an interactive priority.
     const selected = frames.mock.calls.map(([url]) => new URL(String(url)).searchParams)
-      .findLast(params => params.get("view") === "monitor" && !params.has("priority"));
+      .findLast(params => params.get("view") === "monitor" && params.get("priority") === "interactive");
     expect(selected).toBeDefined();
     return selected!;
   };

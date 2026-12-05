@@ -36,10 +36,12 @@ it("asks for the original picture, not a smaller copy, under a track effect that
   // A blur's reach is in pixels of the picture it is given: on a copy a quarter the size it would be four times as strong.
   for (const type of ["blur", "spotBlur", "pixelate", "sharpen", "grain", "videoDenoise"]) {
     expect(proxyHeightForClip(clip, asset, 960, 540, on(type)), type).toBeUndefined();
+    expect(proxyHeightForClip({ ...clip, effects: on(type) }, asset, 960, 540), type).toBeUndefined();
   }
   // A look that is the same at any size, a track's sound, and an effect switched off leave the copy usable.
   for (const effects of [on("color"), on("lut"), on("vignette"), on("flip"), on("compressor"), on("blur", false), []]) {
     expect(proxyHeightForClip(clip, asset, 960, 540, effects)).toBe(540);
+    expect(proxyHeightForClip({ ...clip, effects }, asset, 960, 540)).toBe(540);
   }
 });
 

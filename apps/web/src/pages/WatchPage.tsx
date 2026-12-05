@@ -407,8 +407,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const atSelectedFrame = usePlayerStore(s => selectedTime !== undefined && Math.abs(selectedTime - s.time) < 0.5 / fps);
   useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id, shownCut.branch]);
   const monitorTimeline = joined?.timeline ?? displayedTimeline;
+  // Use the same URL as the poster and loading overlay so all three share one in-flight frame.
   const selectedFrameUrl = useMemo(() => selectedTime === undefined ? undefined
-    : cutFrameUrl(current.project, monitorTimeline, joined?.clock.toMedia(selectedTime) ?? selectedTime, true, true),
+    : interactiveFrameUrl(cutFrameUrl(current.project, monitorTimeline, joined?.clock.toMedia(selectedTime) ?? selectedTime, true, true)),
   [current.project, monitorTimeline, joined?.clock, selectedTime]);
   const selectTime = (time: number, how: "seek" | "n" | "pause" | "add" = "seek") => {
     const at = Math.min(time, lastFrame);
@@ -728,7 +729,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
     const sharpTimeline = activeJoined?.timeline ?? displayedTimeline ?? laneTimeline;
     const sharpTime = activeJoined ? activeJoined.clock.toMedia(targetTime) : targetTime;
     const sharp = source ? undefined : interactiveFrameUrl(cutFrameUrl(current.project, sharpTimeline, sharpTime, true, true));
-    return { fast, sharp };
+    return { fast: interactiveFrameUrl(fast), sharp };
   }, [openingJoin, reviewCut, lastFrame, pairTimeline, laneTimeline, source, current.media, current.project, editedSide?.joined, joined, displayedTimeline]);
   const transitionKey = `${reviewCut?.key ?? selection ?? ""}:${reviewCut?.side ?? ""}`;
 

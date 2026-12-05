@@ -69,6 +69,7 @@ it.each([
   ["POST", "/projects/p1/tasks"],
   ["POST", "/tasks/t1/complete"],
   ["POST", "/projects/p1/renders"],
+  ["POST", "/projects/p1/renders/priority"],
   ["POST", "/hosts/register"],
   ["POST", "/projects/p1/media/import-frame"],
   ["POST", "/projects/p1/media/m1/prepare"],
@@ -111,6 +112,7 @@ it("names each feature once, as area.action", () => {
 const NOT_FEATURES = new Set([
   "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh",
   "POST /projects/:x/tasks", "POST /tasks/:x/complete", "POST /projects/:x/renders", "DELETE /renders/:x/owners/:x",
+  "POST /projects/:x/renders/priority",
   "POST /projects/:x/edit-reviews", "POST /projects/:x/thread-edits",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",

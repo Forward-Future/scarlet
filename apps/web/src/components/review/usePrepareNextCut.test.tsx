@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createProject, timelineFromKeepRanges, type Change, type CutAssessment, type CutReview, type TimeRange } from "@scarlet/timeline";
+import { createProject, planPlaybackSegments, timelineFromKeepRanges, type Change, type CutAssessment, type CutReview, type TimeRange } from "@scarlet/timeline";
 import type { Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { player } from "../../lib/player";
@@ -33,14 +33,14 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
   root = createRoot(host);
-  usePlayerStore.setState({ playing: false, playbackReady: false });
+  usePlayerStore.setState({ time: 0, seeks: 0, scrubGesture: undefined, playing: false, playbackReady: false });
   vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
   vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
   vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("No standalone file"));
 });
 afterEach(async () => {
   await act(() => root.unmount());
-  usePlayerStore.setState({ playing: false, playbackReady: false });
+  usePlayerStore.setState({ time: 0, seeks: 0, scrubGesture: undefined, playing: false, playbackReady: false });
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -199,7 +199,109 @@ it("keeps long Before listens on the timeline stream and clips a file to the act
   expect(window.mock.calls.map(([, version, range]) => [version, range])).toEqual([
     [edit.version, { start: 1126 / 30, end: 41 }],
   ]);
-  expect(vi.mocked(api.preparePlayback).mock.calls.map(([, version]) => version)).toEqual([original.version]);
+  expect(vi.mocked(api.preparePlayback).mock.calls.map(([, version, times]) => [version, times])).toEqual([
+    [original.version, [36, 56, 40]], [original.version, [44, 48, 52]],
+  ]);
+});
+
+it.each([0, 0.5])("prepares both audible ends of a staged 78-second Before, then every skipped section once (offset %s)", async offset => {
+  const before = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 3.7, end: 1673.56 }]), version: "earlier" };
+  const cut = { start: 518.518 + offset, end: 596.162 + offset };
+  await act(() => root.render(<Review upcoming={[{ key: "seekable", cut, before }]} />));
+  const batches = vi.mocked(api.preparePlayback).mock.calls.map(([, , times]) => times);
+  const sections = planPlaybackSegments(project, before).filter(s => s.end > cut.start - 2 && s.start < cut.end + 2);
+  expect(batches.every(times => times.length <= 3)).toBe(true);
+  expect(batches.flat().sort((a, b) => a - b)).toEqual(sections.map(s => s.start));
+  const landing = sections.find(s => s.end > cut.end - 3)!.start;
+  const join = sections.find(s => s.end > cut.end)!.start;
+  expect(landing === join).toBe(offset === 0);
+  expect(batches[0]!.slice(0, 2)).toEqual([sections[0]!.start, landing]);
+  // Both short passages play before the editor needs any of the skipped middle.
+  const audible = sections.filter(s => s.start < cut.start + 3 || s.end > cut.end - 3);
+  expect(batches.flat().slice(0, audible.length).sort((a, b) => a - b)).toEqual(audible.map(s => s.start));
+});
+
+it("keeps an open cut's work through cold Play, fills it beside other decisions and cancels stale batches", async () => {
+  const long = { key: "long", cut: { start: 3, end: 54 }, before: original, applied: true };
+  const opened = { key: long.key, removed: long.cut, version: original.version };
+  const next = { key: "next", version: "edited", times: [20] };
+  const later = { key: "later", version: "edited", times: [24] };
+  const waiting: (() => void)[] = [];
+  const calls = vi.mocked(api.preparePlayback).mockImplementation(() => new Promise<void>(done => { waiting.push(done); }));
+  await act(() => root.render(<Review upcoming={[long, next, later, { key: "last", version: "edited", times: [28] }]} opened={opened} />));
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => usePlayerStore.setState({ playing: true, playbackReady: false }));
+  expect(calls.mock.calls.every(call => !call[3].aborted)).toBe(true);
+  await act(async () => { for (const done of waiting.splice(0)) done(); });
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => usePlayerStore.setState({ playbackReady: true }));
+  expect(calls.mock.calls.slice(2).map(([, version, times]) => [version, times])).toEqual([
+    [original.version, [8, 12, 16]], ["edited", later.times],
+  ]);
+  await act(async () => usePlayerStore.setState({ playbackReady: false }));
+  expect(calls.mock.calls[2]![3].aborted).toBe(false);
+  await act(() => root.render(<Review upcoming={[later]} />));
+  expect(calls.mock.calls[2]![3].aborted).toBe(true);
+  expect(calls.mock.calls[3]![3].aborted).toBe(false);
+  await act(async () => { for (const done of waiting.splice(0)) done(); });
+  await act(async () => usePlayerStore.setState({ playbackReady: true }));
+  expect(calls).toHaveBeenCalledTimes(4);
+});
+
+it("follows a settled jump before either end or After finishes, then fills forward without revisiting completed sections", async () => {
+  const cut = { start: 3, end: 54 };
+  const edited = { ...timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 3 }, { start: 54, end: 60 }]), version: "short" };
+  const long = { key: "long", cut, before: original, applied: true, after: { version: edited, removed: [cut] } };
+  const opened = { key: long.key, removed: cut, version: original.version };
+  let finishAfter!: () => void;
+  const files = vi.mocked(api.cutPlaybackFile).mockImplementation(async (_, version, range) => {
+    await new Promise<void>(resolve => { finishAfter = resolve; });
+    return { url: version, ...range };
+  });
+  const ready: (() => void)[] = [];
+  const calls = vi.mocked(api.preparePlayback).mockImplementation(() => new Promise<void>(done => { ready.push(done); }));
+  const batches = () => calls.mock.calls.map(([, , times]) => times);
+  await act(() => root.render(<Review upcoming={[long]} opened={opened} />));
+  expect(batches()).toEqual([[0, 52, 4]]);
+  const gesture = new AbortController();
+  await act(() => {
+    usePlayerStore.setState({ scrubGesture: gesture.signal });
+    for (let t = 11; t <= 37; t++) usePlayerStore.getState().setTime(t, true);
+  });
+  expect(calls).toHaveBeenCalledTimes(1);
+  await act(() => usePlayerStore.setState({ scrubGesture: undefined }));
+  expect(batches()).toEqual([[0, 52, 4], [36, 40]]);
+  expect(files.mock.calls[0]![3].aborted).toBe(false);
+  expect(calls.mock.calls[0]![3].aborted).toBe(false);
+  await act(() => {
+    for (let t = 37; t < 47; t += 1 / 30) usePlayerStore.getState().setTime(t);
+  });
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => ready[1]!());
+  expect(batches()[2]).toEqual([44, 48]);
+  await act(async () => { finishAfter(); ready[0]!(); });
+  for (let n = 2; n < ready.length; n++) await act(async () => ready[n]!());
+  expect(batches().flat().sort((a, b) => a - b)).toEqual(Array.from({ length: 14 }, (_, i) => i * 4));
+  expect(plans.get(long.key)?.after.window?.url).toBe(edited.version);
+});
+
+it("moves one slot to a deep seek, keeps the adjacent review, and ignores repeated seeks within a running batch", async () => {
+  const long = { key: "long", cut: { start: 3, end: 54 }, before: original, applied: true };
+  const opened = { key: long.key, removed: long.cut, version: original.version };
+  const next = { key: "next", version: "next", times: [20] };
+  const calls = vi.mocked(api.preparePlayback).mockImplementation((_, version, times) =>
+    version === original.version && times[0] === 0 ? Promise.resolve() : new Promise(() => {}));
+  await act(() => root.render(<Review upcoming={[long, next]} opened={opened} />));
+  expect(calls).toHaveBeenCalledTimes(3);
+  const adjacent = calls.mock.calls.find(([, version]) => version === next.version)!;
+  const old = calls.mock.calls.find(([, , times]) => times[0] === 8)!;
+  await act(() => usePlayerStore.getState().setTime(33, true));
+  expect(old[3].aborted).toBe(true);
+  expect(adjacent[3].aborted).toBe(false);
+  expect(calls.mock.calls[3]![2]).toEqual([32, 36, 40]);
+  await act(() => usePlayerStore.getState().setTime(40.1, true));
+  expect(calls).toHaveBeenCalledTimes(4);
+  expect(calls.mock.calls[3]![3].aborted).toBe(false);
 });
 
 it("retains the next review candidate while the currently open cut gets its own file, dropping a superseded response", async () => {

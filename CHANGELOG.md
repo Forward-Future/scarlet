@@ -11,6 +11,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
 
+- Scarlet prepares nearby footage in both directions and gives the spot you click priority when you jump or switch between Before and After.
+
+- Jump into long cuts sooner during review, with less waiting for layered video and large screen recordings.
+
 - Switching YouTube channels while Scarlet prepares an upload now stops it before it can go to the wrong channel.
 - YouTube chapters keep dialogue from both the camera and a separate microphone and follow changes in playback speed and direction.
 - The transcript follows speed changes and reverse playback, and skips words during a freeze frame.

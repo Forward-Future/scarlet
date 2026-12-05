@@ -38,6 +38,7 @@ import {
 import { planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
+import { seekInput } from "./matroskaSeek.js";
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
@@ -334,12 +335,12 @@ async function writeFilterGraph(
   const inputs: string[] = [];
   const inputArgs: string[] = [];
   const opened = new Map<string, number>();
-  const addInput = (pre: string[], file: string): number => {
+  const addInput = (pre: string[], file: string, source: string[] = [...LOCAL_MEDIA_INPUT, "-i", file]): number => {
     const key = JSON.stringify([file, pre]);
     const previous = opened.get(key);
     if (previous !== undefined) return previous;
     opened.set(key, inputs.length);
-    inputArgs.push(...pre, ...LOCAL_MEDIA_INPUT, "-i", file);
+    inputArgs.push(...pre, ...source);
     inputs.push(file);
     return inputs.length - 1;
   };
@@ -846,10 +847,6 @@ async function writeFilterGraph(
         : srcStart;
       const seek = opts.singleFrame && asset.fps && singleTarget >= firstPicture
         ? firstPicture + Math.floor((singleTarget - firstPicture) * asset.fps + 1e-7) / asset.fps : singleTarget;
-      // Import records carry the probed video codec in their playback MIME type.
-      const codec = /\bcodecs="(avc1|hvc1)[.,"]/i.exec(asset.originalPlaybackType ?? "")?.[1]?.toLowerCase();
-      const accelerate = opts.decoder && wantVideo && asset.kind === "video" && codec &&
-        (opts.decoder !== "videotoolbox-hevc" || codec === "hvc1");
       const hdr = wantVideo && !still ? await hdrOf(asset) : undefined;
       if (hdr) hasHdrSource = true;
       // Camera Log converted to ordinary colour before the clip's own effects: the file's curve, or the clip's own
@@ -860,30 +857,18 @@ async function writeFilterGraph(
         warn(`clip ${clip.id}: fromLog with a curve or gamut Scarlet doesn't know, or on a file that names none, ignored`);
       }
       const pictureEffects = ownLog ? clipEffects.filter(e => e.type !== "fromLog") : clipEffects;
-      // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
-      const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
-        !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-        !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
-        (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
       const shared = sharedReads?.get(clip);
       const indexedPicture = opts.indexedInputs && !includeAudio;
       let indexedOriginal = !!asset.previewClock && hasIndexedAvc(asset);
-      // Decided once per clip, so the clip's picture and sound still share one input.
-      const rowThreads = !!opts.rowThreads && wantVideo && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
-      // A still needs just one output frame. Limit AVC frame-thread lookahead on high-core
-      // Macs so a 4K original doesn't decode extra pictures after the requested frame.
-      const shortAvc = opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
-        (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
-      const open = (input: string, start: number, hardware: boolean, duration = p.vis * speed) => addInput([
+      // Use the same decoder arguments for the picture and sound so matching reads share one input.
+      let originalDecode: readonly string[] = [];
+      const open = async (input: string, start: number, duration = p.vis * speed) => addInput([
         ...(indexedPicture && (input !== file || shared || indexedOriginal) ? INDEXED_MP4_INPUT : []),
-        ...(hardware && cudaScale ? CUDA_FRAMES_INPUT :
-          hardware && accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
-          rowThreads && input === file ? ["-thread_type", "slice"] :
-          shortAvc && input === file ? ["-threads", "8"] : []),
+        ...originalDecode,
         ...(start > 0 ? ["-ss", fnum(start)] : []), "-t", fnum(duration),
-      ], input);
+      ], input, await seekInput(input, start, opts));
       const pictureDelay = (still || freeze || reversed || ramped) ? 0 : Math.max(0, firstPicture - srcStart) / speed;
       if (wantVideo && pictureDelay < p.vis) {
         const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
@@ -891,15 +876,42 @@ async function writeFilterGraph(
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
         const clock = opts.singleFrame ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
         const pictureSeek = clock ? clock.start / clock.rate : Math.max(seek, firstPicture);
-        const pictureDuration = clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
+        const pictureDuration = freeze ? Math.max(0.5, 4 / (asset.fps || fps))
+          : clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
         let proxy: { file: string; start: number } | undefined;
-        if (!hdrOutput && opts.pictureSource && !still && !freeze && !reversed && !ramped) {
+        if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
           if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
             : await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
           // A chunk that begins after the requested read cannot supply its clock origin.
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
+          // A held picture needs the recording's own time origin, not a partial copy's offset.
+          if (freeze && proxy && proxy.start !== 0) proxy = undefined;
         }
+        // Import records carry the probed video codec in their playback MIME type.
+        const codec = /\bcodecs="(avc1|hvc1)[.,"]/i.exec(asset.originalPlaybackType ?? "")?.[1]?.toLowerCase();
+        // Matroska's playback MIME type does not name its codec. Let the selected
+        // hardware decoder handle supported originals here too, with the same CPU retry.
+        // Don't initiate a full duration scan just to choose a decoder for an old import.
+        const mkvCodec = !proxy && !codec && opts.decoder && /\.mkv$/i.test(file) &&
+          (probes.has(asset.id) || (asset.fingerprintStamp && asset.duration))
+          ? (await verifiedProbe(asset))?.videoCodec : undefined;
+        const hardwareCodec = codec ?? (mkvCodec === "hevc" ? "hvc1" : mkvCodec === "h264" ? "avc1" : undefined);
+        const accelerate = !proxy && opts.decoder && asset.kind === "video" && hardwareCodec &&
+          (opts.decoder !== "videotoolbox-hevc" || hardwareCodec === "hvc1");
+        // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
+        const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
+          !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
+          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
+          (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
+        const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
+        // A still needs just one output frame. Limit AVC frame-thread lookahead on high-core
+        // Macs so a 4K original doesn't decode extra pictures after the requested frame.
+        const shortAvc = !proxy && opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
+          (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
+        originalDecode = cudaScale ? CUDA_FRAMES_INPUT :
+          accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
+          rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] : [];
         // Older imports lack a saved picture clock. Validate the current file once
         // before allowing header-only seeks for stills. Probe results follow file changes.
         if (opts.singleFrame && indexedPicture && !asset.previewClock && !proxy && hasIndexedAvc(asset)) {
@@ -913,18 +925,16 @@ async function writeFilterGraph(
         // read and decoded the file again for every frame, to the same picture. A GIF, a HEIC or AVIF photo and a movie
         // holding one picture have no such loop anyway.
         const held = still;
-        const readDur = freeze
-          ? Math.max(0.5, 4 / (asset.fps || fps))
-          : opts.singleFrame && (reversed || ramped)
-            ? Math.max(0.2, 4 / (asset.fps || fps))
-            : pictureDuration;
+        const readDur = opts.singleFrame && (reversed || ramped)
+          ? Math.max(0.2, 4 / (asset.fps || fps))
+          : pictureDuration;
         const idx = held ? addInput(["-t", fnum(p.vis)], file)
-          : shared ? open(file, shared.start / fps, true, (shared.end - shared.start) / fps)
-          : open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), !proxy, readDur);
+          : shared ? await open(file, shared.start / fps, (shared.end - shared.start) / fps)
+          : await open(proxy?.file ?? file, Math.max(0, pictureSeek - (proxy?.start ?? 0)), readDur);
         const firstLayer = stack === "[base]";
         await videoForMedia(clip, idx, visible, {
           still,
-          cudaScale: cudaScale && !proxy,
+          cudaScale,
           clock,
           sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
           held,
@@ -979,7 +989,7 @@ async function writeFilterGraph(
         const inputDuration = readAudioDur + (audioSeek - input.start) + (input.readAhead ?? 0);
         audioForMedia(
           clip,
-          open(file, input.start, true, inputDuration),
+          await open(file, input.start, inputDuration),
           audio,
           input.skip,
           audioTrack,

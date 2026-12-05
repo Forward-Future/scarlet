@@ -17,6 +17,7 @@ import { savedSpeakerTurns } from "../services/recordingSpeakers.js";
 import { sourcePreviews } from "../services/sourcePreviews.js";
 import { createTask, saveTask } from "../services/tasks.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { FrameCache, pictureLane } from "../services/pictureWork.js";
 import { ingestMedia, recoverIngest } from "../services/ingest.js";
 import { buildHandoff } from "../services/handoff.js";
 import { storageProjects } from "../services/storage.js";
@@ -216,6 +217,66 @@ it("shows the last frame for a time past the end of a video, not an engine error
     expect([t, res.status, res.headers.get("Content-Type")]).toEqual([t, 200, "image/jpeg"]);
   }
   expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
+});
+
+it("lets a scrub take over a queued timeline thumbnail before any background decoder finishes", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  writeFileSync(join(ctx.paths.media(project.id), "clip.mp4"), "fixture");
+  ctx.repos.projects.putMedia(project.id, { id: "clip", name: "Clip", path: "clip.mp4", kind: "video",
+    duration: 1, fps: 25, width: 160, height: 90, hasAudio: false, color: { read: 2 } }, "ready");
+  const decode = vi.spyOn(ctx.render, "extractFrame").mockResolvedValue(Buffer.from("shared"));
+  const lane = pictureLane(ctx);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const busy = Array.from({ length: lane.slots }, () => lane.run(() => held));
+  try {
+    const thumbnail = api("GET", "/media/clip/frame?t=0.4&w=160&priority=timeline");
+    await vi.waitFor(() => expect(lane.queued).toBe(1));
+    const scrub = api("GET", "/media/clip/frame?t=0.4&w=160&priority=interactive");
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
+    for (const response of await Promise.all([thumbnail, scrub])) expect(await response.text()).toBe("shared");
+    expect(lane.queued).toBe(0);
+  } finally {
+    release();
+    await Promise.all(busy);
+  }
+});
+
+it("puts the monitor ahead of hovers and returns a shared frame to the timeline when its hover leaves", async () => {
+  const { ctx } = workspace;
+  const lane = pictureLane(ctx), cache = new FrameCache();
+  let release!: () => void, releaseEditor!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const editor = new Promise<void>(resolve => { releaseEditor = resolve; });
+  const busy = Array.from({ length: lane.slots }, () => lane.run(() => held));
+  const active = lane.run(() => editor, { priority: true });
+  const order: string[] = [];
+  const read = (key: string, priority: true | "monitor" | "timeline", signal = new AbortController().signal) =>
+    cache.get(ctx, project.id, key, priority, signal, async (_, actual) => {
+      order.push(key + "/" + actual);
+      return Buffer.from(key);
+    });
+  try {
+    const thumbnail = read("shared", "timeline");
+    const away = new AbortController();
+    const obsolete = read("shared", true, away.signal);
+    const hover = read("hover", true);
+    const monitor = read("monitor", "monitor");
+    expect(lane.queued).toBe(3);
+    away.abort();
+    await expect(obsolete).rejects.toMatchObject({ name: "AbortError" });
+    releaseEditor();
+    await Promise.all([active, monitor, hover]);
+    expect(order).toEqual(["monitor/monitor", "hover/true"]);
+    release();
+    await thumbnail;
+    expect(order.at(-1)).toBe("shared/timeline");
+  } finally {
+    releaseEditor();
+    release();
+    await Promise.all([...busy, active]);
+  }
 });
 
 it("has background work yield while the editor looks at a source's frames, not while the agent does", async () => {

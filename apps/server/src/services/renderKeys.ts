@@ -57,6 +57,8 @@ export interface RenderInput {
   quality: "preview" | "delivery";
   /** A viewer may need this playback fragment next. Its bytes are identical to an opened fragment. */
   speculative?: boolean;
+  /** The urgency of this reader can change while playback is in flight. It never changes the bytes. */
+  playbackPriority?: "standby" | "ahead" | "playback";
   hdrPreview?: true;
   temporaryLevels?: true;
   changeId?: string;

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { createProject, makeMediaClip, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
+import { collectCanvasCovers } from "./graphOptimize.js";
 import { probeMedia } from "./probe.js";
 import { renderRange, snapRange } from "./render.js";
 
@@ -44,6 +45,18 @@ const graph = (timeline: Timeline, opts?: Partial<GraphOptions>) => buildFilterG
   mediaRoot: dir, tempDir: dir, pictureOnly: true, verifyCoverEdges: true, ...opts,
 });
 const raw = ["-pix_fmt", "yuv420p", "-f", "rawvideo", "-"];
+
+it("avoids probing originals to check whether an inset or fade can hide the screen", async () => {
+  const media = new Map(project.media.map(asset => [asset.id, asset]));
+  for (const changes of [
+    { transform: { x: 0, y: 0, scale: 0.4, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } },
+    { opacity: 0.4 }, { videoFadeIn: 0.5 }, { freezeFrame: true },
+  ]) {
+    const covers = await collectCanvasCovers(edit(changes), range, media, 64, 36, fps, () => [],
+      async () => { throw new Error("unexpected original read"); });
+    expect(covers).toEqual([]);
+  }
+});
 
 it("skips the matching hidden picture, checks just the two edges and preserves every decoded pixel", async () => {
   const full = await graph(edit(), { verifyCoverEdges: false });

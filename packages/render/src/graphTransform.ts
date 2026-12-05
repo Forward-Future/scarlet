@@ -28,7 +28,7 @@ import type {
 } from "@scarlet/timeline";
 import { hasPixelSizedEffect } from "./effects.js";
 import { even, ffmpegFilters, fnum } from "./exec.js";
-import { isMovingAsset } from "./probe.js";
+import { isMovingAsset, parseRate } from "./probe.js";
 
 /** Where a clip sits inside the render range. */
 export interface Placement {
@@ -76,14 +76,22 @@ export function videoClockStart(
 }
 
 /**
- * Smallest source picture that preserves the layer at this canvas size. None when the clip needs its original: a
- * clip with effects of its own, or on a track whose effects work in pixels (`trackEffects`), which a smaller copy
- * would show several times stronger than the export. A track's colour look and its sound effects leave the copy usable.
+ * Smallest source picture that preserves the layer at this canvas size. Pixel-sized effects run before scaling,
+ * so they need the original. A border or shadow is drawn after fitting the layer, in canvas pixels, and a
+ * colour adjustment or sound effect can use the same picture on a clip as on its track.
  */
 export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number, trackEffects?: readonly Effect[]): number | undefined {
-  if (!asset.width || !asset.height || clip.keyframes?.length || clip.effects.length || hasPixelSizedEffect(trackEffects) ||
-      clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length ||
-      clip.transform?.borderWidth || clip.transform?.shadow) return;
+  if (!asset.width || !asset.height || clip.keyframes?.length || hasPixelSizedEffect(clip.effects) || hasPixelSizedEffect(trackEffects) ||
+      clip.reverse || clip.speedKeyframes?.length) return;
+  if (clip.freezeFrame) {
+    // A seek on the boundary of two pictures can pick a different one once the timestamp is rounded
+    // to the recording's millisecond clock and again in the copy. Never hold that ambiguity for the
+    // whole freeze. Keep the original for unknown clocks and near a frame boundary (except frame 0).
+    const clock = asset.previewClock, rate = asset.fps;
+    if (!rate || clock?.startPts !== 0 || clock.videoStart !== 0 || parseRate(clock.frameRate) !== rate) return;
+    const tick = clip.sourceIn * rate;
+    if (clip.sourceIn !== 0 && Math.abs(tick - Math.round(tick)) <= 0.002 * rate) return;
+  }
   const t = clip.transform;
   // Crops that add up to the whole frame or more leave the 1 percent the render draws (`transformChain`), not less.
   const croppedWidth = Math.max(0.01, 1 - (t?.cropLeft ?? 0) - (t?.cropRight ?? 0));
@@ -799,11 +807,14 @@ function shadowFilter(shadow: boolean | LayerShadow | undefined, H: number, next
   const opacity = baseOpacity * rgba.alpha;
   if (opacity <= 1e-4) return undefined;
   const pad = even(Math.max(4, Math.ceil(blur * 3 + Math.max(Math.abs(ox), Math.abs(oy)) + 4)));
+  // lutrgb makes every colour sample of a black shadow zero, including the
+  // transparent padding. Only its alpha can change under the Gaussian blur.
+  const planes = rgba.r === 0 && rgba.g === 0 && rgba.b === 0 ? ":planes=8" : "";
   const n = nextName();
   return [
     `format=rgba,split[${n}fg][${n}sh0]`,
     `[${n}fg]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad}:y=${pad}:color=black@0[${n}fgp]`,
-    `[${n}sh0]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad + ox}:y=${pad + oy}:color=black@0,lutrgb=r=${rgba.r}:g=${rgba.g}:b=${rgba.b},colorchannelmixer=aa=${fnum(opacity, 4)},gblur=sigma=${fnum(blur)}:steps=2[${n}sh]`,
+    `[${n}sh0]pad=w=iw+${2 * pad}:h=ih+${2 * pad}:x=${pad + ox}:y=${pad + oy}:color=black@0,lutrgb=r=${rgba.r}:g=${rgba.g}:b=${rgba.b},colorchannelmixer=aa=${fnum(opacity, 4)},gblur=sigma=${fnum(blur)}:steps=2${planes}[${n}sh]`,
     `[${n}sh][${n}fgp]overlay=0:0:format=auto,format=yuva420p`,
   ].join(";");
 }

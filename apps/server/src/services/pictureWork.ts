@@ -1,4 +1,6 @@
 import { availableParallelism } from "node:os";
+import type { Ctx } from "../context.js";
+import { AnalysisCache } from "./analysisCache.js";
 import { logElapsed, logRender, resolveVideoEncoder, type HwAccel } from "@scarlet/render";
 // Whether the machine is too busy to give a CPU decode its cores. The renderer asks it too, for the editor's own pictures.
 export { machineBusy } from "@scarlet/render";
@@ -10,20 +12,20 @@ export { machineBusy } from "@scarlet/render";
  * and the editor's own requests (the monitor, a frame being scrubbed) go ahead of the agent's.
  */
 /**
- * Whose picture it is. The editor's own (the monitor, a frame being scrubbed) has a slot kept for it; the timeline's
+ * The monitor goes ahead of hover pictures. Both share a slot kept for the editor. The timeline's
  * stills go ahead of the agent's but take no kept slot, so a scrub still finds one free. On 2026-11-21 a pass's frames
  * held the lane for a whole pass and the timeline's stills, each 1m40s in line, never landed between its saves.
  * "background" is the rest of a recording, read once any of it was asked about: it goes behind everything asked for.
  * On 2026-11-22 a pass's own frames and contact sheets stood in line with eight such readings of two 4K recordings.
  */
-export type PicturePriority = boolean | "timeline";
+export type PicturePriority = boolean | "timeline" | "monitor";
 /** A turn in the lane: a request's priority, or "background" for what no request asked for. */
 export type LanePriority = PicturePriority | "background";
 /** A frame request's `priority`: "interactive" for the editor's own, "timeline" for the timeline's stills. */
 export function framePriority(query: string | undefined): PicturePriority {
   return query === "interactive" ? true : query === "timeline" ? "timeline" : false;
 }
-const rankOf = (priority: LanePriority = false) => priority === true ? 2 : priority === "timeline" ? 1 : priority === "background" ? -1 : 0;
+const rankOf = (priority: LanePriority = false) => priority === "monitor" ? 3 : priority === true ? 2 : priority === "timeline" ? 1 : priority === "background" ? -1 : 0;
 
 /** How long after the editor's last picture they still count as looking: the gap between two frames of a scrub. */
 const EDITOR_LOOKING_MS = 5_000;
@@ -33,7 +35,57 @@ const EDITOR_LOOKING_MS = 5_000;
  * how much the decode. On 2026-11-29 an editor's frames took 1m50s each, and the log couldn't say which it was.
  */
 const SLOW_PICTURE_MS = 10_000;
-const whose = (rank: number) => rank === 2 ? "editor" : rank === 1 ? "timeline" : rank === -1 ? "background" : "agent";
+const whose = (rank: number) => rank >= 2 ? "editor" : rank === 1 ? "timeline" : rank === -1 ? "background" : "agent";
+
+/** One JPEG can be requested by several readers. While it is queued, follow the
+ * highest priority still waiting for it. An abandoned hover must give its slot
+ * back to the next scrub even if the timeline still wants the same picture. */
+interface FrameDemand {
+  readers: Set<{ signal: AbortSignal; priority: PicturePriority }>;
+  priority: PicturePriority;
+  changed?: () => void;
+}
+
+function wanted(demand: FrameDemand): PicturePriority {
+  let best: PicturePriority = false;
+  for (const { signal, priority } of demand.readers) {
+    if (!signal.aborted && rankOf(priority) > rankOf(best)) best = priority;
+  }
+  return best;
+}
+
+export class FrameCache {
+  // The lane alone limits concurrency. This cache shares work and retains recent JPEGs.
+  private readonly frames = new AnalysisCache<Buffer>(jpeg => jpeg.length, undefined, Infinity);
+  private readonly pending = new Map<string, FrameDemand>();
+
+  async get(ctx: Pick<Ctx, "paths" | "track" | "projectSignal">, projectId: string, key: string,
+    priority: PicturePriority, signal: AbortSignal, decode: (signal: AbortSignal, priority: PicturePriority) => Promise<Buffer>, gpu = false) {
+    signal.throwIfAborted();
+    const demand: FrameDemand = this.pending.get(key) ?? { readers: new Set(), priority };
+    const reader = { signal, priority };
+    this.pending.set(key, demand);
+    demand.readers.add(reader);
+    const update = () => demand.changed?.();
+    update();
+    try {
+      const response = this.frames.get(key, shared => {
+        const stop = AbortSignal.any([shared, ctx.projectSignal(projectId)]);
+        // If every previous reader left in this turn, its aborted worker has already lost its place.
+        demand.priority = wanted(demand);
+        return ctx.track(pictureLane(ctx).run(() => decode(stop, demand.priority), { demand, signal: stop, gpu }), projectId);
+      }, { signal });
+      // Lower a queued frame synchronously when its last interactive reader leaves.
+      signal.addEventListener("abort", update, { once: true });
+      return await response;
+    } finally {
+      signal.removeEventListener("abort", update);
+      demand.readers.delete(reader);
+      if (!demand.readers.size) this.pending.delete(key);
+      else demand.changed?.();
+    }
+  }
+}
 
 export class PictureLane {
   private active = 0;
@@ -50,7 +102,7 @@ export class PictureLane {
    */
   constructor(readonly slots: number, readonly reserved = 1, private readonly now = () => performance.now()) {}
 
-  private room(rank: number) { return this.active < this.slots + (rank === 2 ? this.reserved : 0); }
+  private room(rank: number) { return this.active < this.slots + (rank >= 2 ? this.reserved : 0); }
 
   /**
    * Room past the slots for one agent's decode that goes to the GPU while the editor looks. Each takes a little longer
@@ -73,57 +125,76 @@ export class PictureLane {
    * `gpu`: the job decodes on the GPU while the editor looks, so it may then run past the slots. Only a job that checks
    * `editorLooking()` as it starts and goes to the GPU when it holds should say so.
    */
-  async run<T>(job: () => Promise<T>, options: { priority?: LanePriority; signal?: AbortSignal; gpu?: boolean } = {}): Promise<T> {
-    const { signal } = options;
-    const rank = rankOf(options.priority);
+  async run<T>(job: () => Promise<T>, options: { priority?: LanePriority; signal?: AbortSignal; gpu?: boolean; demand?: FrameDemand } = {}): Promise<T> {
+    const { signal, demand } = options;
+    const turn = { rank: rankOf(demand?.priority ?? options.priority), gpu: !!options.gpu };
     signal?.throwIfAborted();
     const asked = this.now();
-    if (rank === 2) {
+    if (turn.rank >= 2) {
       this.editorRunning++;
       // The editor has started looking: the agent's waiting GPU decodes can go now.
       this.admit();
     }
     let started: number | undefined;
+    // Undefined if the caller leaves while queued. An admitted job always releases its slot.
+    let extra: boolean | undefined;
     try {
-      return await this.take(job, rank, !!options.gpu && rank === 0, signal, () => { started = this.now(); });
+      if (this.room(turn.rank)) { this.active++; extra = false; }
+      else if (this.extraRoom(turn.gpu && turn.rank === 0)) { this.extraActive++; extra = true; }
+      else extra = await this.wait(turn, signal, demand);
+      signal?.throwIfAborted();
+      started = this.now();
+      return await job();
     } finally {
-      if (rank === 2) { this.editorRunning--; this.editorLast = this.now(); }
+      if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }
+      if (extra !== undefined) {
+        if (extra) this.extraActive--; else this.active--;
+        this.admit();
+      }
       const done = this.now();
       if (started !== undefined && done - asked >= SLOW_PICTURE_MS) {
         const waited = Math.round(started - asked), ran = Math.round(done - started);
-        logRender(() => `[media] picture_slow who=${whose(rank)} waited_ms=${waited} ran_ms=${ran} waiting=${this.waiting.length} running=${this.active + this.extraActive}` +
-          ` (${logElapsed(waited)} in line, ${logElapsed(ran)} decoding)`, `picture-slow:${whose(rank)}`);
+        logRender(() => `[media] picture_slow who=${whose(turn.rank)} waited_ms=${waited} ran_ms=${ran} waiting=${this.waiting.length} running=${this.active + this.extraActive}` +
+          ` (${logElapsed(waited)} in line, ${logElapsed(ran)} decoding)`, `picture-slow:${whose(turn.rank)}`);
       }
     }
   }
 
-  private async take<T>(job: () => Promise<T>, rank: number, gpu: boolean, signal: AbortSignal | undefined, onStart: () => void = () => {}): Promise<T> {
-    let extra = false;
-    if (this.room(rank)) this.active++;
-    else if (this.extraRoom(gpu)) { this.extraActive++; extra = true; }
-    else {
-      extra = await new Promise<boolean>((resolve, reject) => {
-        const entry = { rank, gpu, start: (past: boolean) => { signal?.removeEventListener("abort", cancel); resolve(past); } };
-        const cancel = () => {
-          const index = this.waiting.indexOf(entry);
-          if (index >= 0) this.waiting.splice(index, 1);
-          reject(signal!.reason);
-        };
-        // Each request goes after earlier ones of its own rank, ahead of lower ones: the editor's, the timeline's, the
-        // agent's, then what nobody asked for.
-        const index = this.waiting.findIndex(w => w.rank < rank);
+  private wait(turn: { rank: number; gpu: boolean }, signal?: AbortSignal, demand?: FrameDemand) {
+    return new Promise<boolean>((resolve, reject) => {
+      const entry = {
+        get rank() { return turn.rank; },
+        get gpu() { return turn.gpu && turn.rank === 0; },
+        start: (past: boolean) => {
+          if (demand) demand.changed = undefined;
+          signal?.removeEventListener("abort", cancel);
+          resolve(past);
+        },
+      };
+      const cancel = () => {
+        if (demand) demand.changed = undefined;
+        this.waiting.splice(this.waiting.indexOf(entry), 1);
+        reject(signal!.reason);
+      };
+      // Keep FIFO order within each priority, including when a shared request changes priority.
+      const insert = () => {
+        const index = this.waiting.findIndex(w => w.rank < turn.rank);
         this.waiting.splice(index < 0 ? this.waiting.length : index, 0, entry);
-        signal?.addEventListener("abort", cancel, { once: true });
-      });
-    }
-    try {
-      signal?.throwIfAborted();
-      onStart();
-      return await job();
-    } finally {
-      if (extra) this.extraActive--; else this.active--;
-      this.admit();
-    }
+      };
+      insert();
+      if (demand) demand.changed = () => {
+        const next = wanted(demand);
+        if (next === demand.priority) return;
+        this.waiting.splice(this.waiting.indexOf(entry), 1);
+        if (turn.rank >= 2) { this.editorRunning--; this.editorLast = this.now(); }
+        demand.priority = next;
+        turn.rank = rankOf(next);
+        if (turn.rank >= 2) this.editorRunning++;
+        insert();
+        this.admit();
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
   }
 
   /** Start what has room: the editor's while any slot is free, the others' while one of their own is, then GPU decodes past them. */

@@ -2,7 +2,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "../stores/player";
 import { joinClock } from "./joinClock";
-import { openCutStream } from "./cutStream";
+import { openCutStream, playbackLoader } from "./cutStream";
+import { api } from "./client";
 import { pauseForScrub, player } from "./player";
 
 afterEach(() => {
@@ -51,7 +52,7 @@ it("requests an unbuffered keyboard selection immediately and coalesces a moving
     fixture.media.dispatchEvent(new Event("sourceopen"));
     await vi.advanceTimersByTimeAsync(0);
     load.mockClear();
-    player.seek(32, true);
+    player.seek(32); // Transcript clicks don't request a separate poster frame.
     expect(load.mock.calls.map(([r]) => r.start)).toEqual([30]);
     const gesture = new AbortController();
     const finish = pauseForScrub(gesture.signal);
@@ -133,7 +134,7 @@ it.each([
     readiness.mockReturnValue(1);
     endListen = player.audition({ start: next, end: next + 7, skips: [] }, 30);
     expect(video.currentTime).toBe(next);
-    expect(load).toHaveBeenCalledWith(ranges[section / 4], expect.anything());
+    expect(load).toHaveBeenCalledWith(ranges[section / 4], expect.anything(), "playback");
 
     if (arrivesFirst === "new section") {
       supply(bytes);
@@ -361,7 +362,7 @@ it.each([41, 44.2])("limits standby reads to the lead-in through %s, then restor
   stream.dispose();
 });
 
-it("warms one adjacent section after settling and reuses recently visited sections", async () => {
+it("appends the next section and keeps earlier neighbors compressed until needed", async () => {
   const fixture = mediaFixture();
   const { video, offsets } = fixture;
   vi.spyOn(video, "paused", "get").mockReturnValue(true);
@@ -382,10 +383,69 @@ it("warms one adjacent section after settling and reuses recently visited sectio
   await jump(2, 0);
   await jump(82, 0);
   expect(offsets).toEqual([0, 70, 80, 0, 80]);
-  expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 70, 80]);
+  expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 70, 80, 60, 50]);
   stream.dispose();
   await vi.advanceTimersByTimeAsync(1000);
-  expect(load).toHaveBeenCalledTimes(3);
+  expect(load).toHaveBeenCalledTimes(5);
+});
+
+it("serves four successive backward clicks from spare work without another request at any click", async () => {
+  const fixture = mediaFixture();
+  const { video, offsets } = fixture;
+  vi.spyOn(video, "readyState", "get").mockReturnValue(4);
+  // A real review ended at 453.48. The editor then worked backward from
+  // 444.09 to 436.06, just across a different section boundary each time.
+  const edges = [424, 428, 432.165, 436.169, 438.571, 441.808, 445.812, 450.45, 455.521, 458.324];
+  const ranges = edges.slice(1).map((end, i) => ({ start: edges[i]!, end }));
+  const reads: [number, string][] = [];
+  let end: number | undefined = 453.52;
+  const stream = openCutStream(video, ranges, 448.483, async (range, _, priority) => {
+    reads.push([range.start, priority]);
+    return new ArrayBuffer(1);
+  }, vi.fn(), undefined, undefined, { end: () => end });
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(offsets).toEqual([445.812, 450.45]);
+    expect(reads.slice(2)).toEqual([[441.808, "standby"], [438.571, "standby"]]);
+    video.currentTime = 453.483;
+    video.dispatchEvent(new Event("timeupdate"));
+    vi.spyOn(video, "paused", "get").mockReturnValue(true);
+    end = undefined;
+    for (const [at, section] of [[444.086, 441.808], [440.425, 438.571], [438.017, 436.169], [436.06, 432.165]] as const) {
+      const count = reads.length;
+      stream.seek(at);
+      video.currentTime = at;
+      stream.finishSeek();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(offsets.at(-1)).toBe(section);
+      expect(reads).toHaveLength(count);
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(new Set(reads.map(([start]) => start)).size).toBe(reads.length);
+  } finally { stream.dispose(); }
+});
+
+it("promotes an unfinished earlier neighbor on a click without cancelling and restarting it", async () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  vi.spyOn(video, "paused", "get").mockReturnValue(true);
+  const setPriority = vi.fn();
+  const load = Object.assign(vi.fn(async (range: { start: number }, _signal: AbortSignal) =>
+    range.start === 4 ? new Promise<ArrayBuffer>(() => {}) : new ArrayBuffer(1)), { setPriority });
+  const ranges = Array.from({ length: 6 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const stream = openCutStream(video, ranges, 9, load, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(500);
+    const signal = load.mock.calls.find(([r]) => r.start === 4)![1];
+    stream.seek(6);
+    video.currentTime = 6;
+    stream.finishSeek();
+    expect(signal.aborted).toBe(false);
+    expect(setPriority).toHaveBeenCalledExactlyOnceWith(signal, "playback");
+    expect(load.mock.calls.filter(([r]) => r.start === 4)).toHaveLength(1);
+  } finally { stream.dispose(); }
 });
 
 it("evicts old fragments by total bytes and retries failed idle work on demand", async () => {
@@ -532,4 +592,239 @@ it("sweeps prior seam margins during continuous forward playback so orphaned sli
   } finally {
     stream.dispose();
   }
+});
+
+it("keeps rendering ahead when the second section beats the playhead, with only two requests in flight", async () => {
+  const fixture = mediaFixture();
+  const ranges = Array.from({ length: 8 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const pending = new Map<number, () => void>();
+  const stream = openCutStream(fixture.video, ranges, 2, range => new Promise(resolve => {
+    pending.set(range.start, () => {
+      pending.delete(range.start);
+      resolve(new ArrayBuffer(1));
+    });
+  }), vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    expect([...pending.keys()]).toEqual([0, 4]);
+    pending.get(4)!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([...pending.keys()]).toEqual([0, 8]);
+    expect(fixture.offsets).toEqual([]);
+    pending.get(0)!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.offsets).toEqual([0, 4]);
+    expect([...pending.keys()]).toEqual([8, 12]);
+  } finally { stream.dispose(); }
+});
+
+it("keeps neighboring renders through a nearby seek but frees a slot for a missing earlier section", async () => {
+  const fixture = mediaFixture();
+  const ranges = Array.from({ length: 8 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const load = vi.fn((_range: { start: number }, _signal: AbortSignal) => new Promise<ArrayBuffer>(() => {}));
+  const stream = openCutStream(fixture.video, ranges, 5, load, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    const starts = () => load.mock.calls.map(([range]) => range.start);
+    stream.seek(26); // The pointer crosses a distant section and returns before settling.
+    stream.seek(7);
+    stream.finishSeek();
+    expect(starts()).toEqual([4, 8]);
+    expect(load.mock.calls.every(([, signal]) => !signal.aborted)).toBe(true);
+    stream.seek(1);
+    stream.finishSeek();
+    expect(starts()).toEqual([4, 8, 0]);
+    expect(load.mock.calls.map(([, signal]) => signal.aborted)).toEqual([false, true, false]);
+  } finally { stream.dispose(); }
+});
+
+it("frees a slot when the next review jump changes while both old sections are still loading", async () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  vi.spyOn(video, "readyState", "get").mockReturnValue(4);
+  const ranges = Array.from({ length: 14 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const load = vi.fn(async (r: { start: number }, _signal: AbortSignal, _priority: string) =>
+    r.start === 0 ? new ArrayBuffer(1) : new Promise<ArrayBuffer>(() => {}));
+  let resume = 20;
+  const stream = openCutStream(video, ranges, 1, load, vi.fn(), undefined, undefined,
+    { end: () => 55, resume: (_, boundary) => boundary === 4 ? resume : undefined });
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load.mock.calls.map(([r]) => r.start)).toEqual([0, 20, 24]);
+    resume = 40;
+    video.currentTime = 3.5;
+    video.dispatchEvent(new Event("timeupdate"));
+    expect(load.mock.calls[1]![1].aborted).toBe(true);
+    expect(load.mock.lastCall).toEqual([ranges[10], expect.anything(), "playback"]);
+  } finally { stream.dispose(); }
+});
+
+it.each(["joined", "passage"])("limits foreground lookahead to the %s review, then resumes it on a scrub", async mode => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  vi.spyOn(video, "paused", "get").mockRestore();
+  const ranges = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const load = vi.fn(async (range: { start: number }) => new ArrayBuffer(1));
+  const starts = () => load.mock.calls.map(([range]) => range.start);
+  const stream = openCutStream(video, ranges, 2, load, vi.fn(), undefined, undefined, {
+    end: () => player.reviewBufferEnd(video), resume: (from, boundary) => player.reviewResume(video, from, boundary),
+  });
+  player.attach(video, { duration: 48, prepare() {}, seek: stream.seek, finishSeek: stream.finishSeek, bufferThrough: stream.bufferThrough });
+  if (mode === "joined") player.setJoins(video, joinClock([{ start: 4, end: 14 }], 58));
+  const release = mode === "joined" ? player.audition({ start: 2, end: 17, skips: [{ start: 4, end: 14, removed: true }] }, 30)
+    : player.previewRange({ start: 2, end: 8 }, 30);
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(1000);
+    // The join ends at 7 on the media clock. The passage stops on the first frame of the next fragment.
+    expect(starts()).toEqual(mode === "joined" ? [0, 4] : [0, 4, 8]);
+    const gesture = new AbortController();
+    const finish = pauseForScrub(gesture.signal);
+    player.seek(2, true);
+    gesture.abort();
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(starts()).toEqual([0, 4, 8, 12, 16]);
+  } finally { release(); player.detach(); stream.dispose(); }
+});
+
+it("reorders one outstanding request as the decoder becomes visible, pauses and catches up, without reloading it", async () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  let parked: number | undefined = 2;
+  let paused = false;
+  vi.spyOn(video, "paused", "get").mockImplementation(() => paused);
+  vi.spyOn(video, "readyState", "get").mockReturnValue(3);
+  vi.spyOn(api, "fileUrl").mockImplementation(path => "https://scarlet.invalid/api" + path);
+  const calls: { url: URL; body: Record<string, unknown> }[] = [];
+  const release: (() => void)[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: URL | string, init: RequestInit) => {
+    const url = new URL(input);
+    calls.push({ url, body: JSON.parse(String(init.body)) });
+    if (url.pathname.endsWith("/priority")) return new Response(null, { status: 204 });
+    await new Promise<void>(done => release.push(done));
+    return new Response(new Uint8Array([1]));
+  }));
+  const ranges = [{ start: 0, end: 4 }, { start: 4, end: 8 }];
+  const stream = openCutStream(video, ranges, 2, playbackLoader("project", "cut"), vi.fn(), undefined, () => parked);
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    expect(calls[0]!.url.searchParams.get("priority")).toBe("standby");
+    const first = calls[0]!.url.searchParams.get("ticket");
+    parked = undefined;
+    video.dispatchEvent(new Event("play"));
+    expect(calls[1]!.body).toEqual({ ticket: first, priority: "playback", revision: 1 });
+    expect(calls[2]!.url.searchParams.get("priority")).toBe("ahead");
+    const next = calls[2]!.url.searchParams.get("ticket");
+    expect(next).not.toBe(first);
+    expect(calls[2]!.url.searchParams.get("stream")).toBe(calls[0]!.url.searchParams.get("stream"));
+    release[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    paused = true;
+    video.dispatchEvent(new Event("pause"));
+    paused = false;
+    video.dispatchEvent(new Event("play"));
+    video.dispatchEvent(new Event("timeupdate"));
+    stream.seek(5);
+    video.currentTime = 5;
+    stream.finishSeek();
+    expect(calls.slice(3).map(c => c.body)).toEqual([
+      { ticket: next, priority: "standby", revision: 1 },
+      { ticket: next, priority: "ahead", revision: 2 },
+      { ticket: next, priority: "playback", revision: 3 },
+    ]);
+    expect(calls.filter(c => c.url.pathname.endsWith("/renders"))).toHaveLength(2);
+    release[1]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.offsets).toEqual([0, 4]);
+  } finally { for (const done of release) done(); stream.dispose(); }
+});
+
+it.each(["shortened", "removed", "passage"])("prepares the actual landing of a %s skip and can still scrub the middle", async mode => {
+  const fixture = mediaFixture();
+  const { video, offsets } = fixture;
+  vi.spyOn(video, "paused", "get").mockRestore();
+  const ranges = Array.from({ length: 25 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const starts: number[] = [];
+  const stream = openCutStream(video, ranges, 8, async range => {
+    starts.push(range.start);
+    return new ArrayBuffer(1);
+  }, vi.fn(), undefined, undefined, {
+    end: () => player.reviewBufferEnd(video), resume: (from, boundary) => player.reviewResume(video, from, boundary),
+  });
+  player.attach(video, { duration: 100, prepare() {}, seek: stream.seek, finishSeek: stream.finishSeek, sourceTime: stream.sourceTime });
+  const skip = { start: 13, end: 67, removed: mode === "removed" };
+  const range = { start: 8, end: 71 };
+  const release = mode === "passage" ? player.previewRange(range, 30, undefined, false, false, [skip])
+    : player.audition({ ...range, skips: [skip] }, 30);
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    // Both sides are already appended when playback reaches the jump. Nothing
+    // within the omitted 54 seconds occupies either foreground worker.
+    expect(starts).toEqual([8, 12, 64, 68]);
+    expect(offsets).toEqual(starts);
+    video.currentTime = 12.95;
+    video.dispatchEvent(new Event("timeupdate"));
+    video.currentTime = 13.01;
+    video.dispatchEvent(new Event("timeupdate"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(video.currentTime).toBe(67);
+    expect(starts).toEqual([8, 12, 64, 68]);
+    if (mode === "shortened") {
+      const gesture = new AbortController();
+      const finish = pauseForScrub(gesture.signal);
+      player.seek(33, true);
+      gesture.abort();
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(starts.slice(4, 6)).toEqual([32, 36]);
+    }
+  } finally { release(); player.detach(); stream.dispose(); }
+});
+
+it("gives a stalled seam priority even when the clock is still on the previous frame", async () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  const state = vi.spyOn(video, "readyState", "get").mockReturnValue(3);
+  const setPriority = vi.fn();
+  const load = Object.assign(vi.fn(async (range: { start: number }, _signal: AbortSignal) =>
+    range.start ? new Promise<ArrayBuffer>(() => {}) : new ArrayBuffer(1)), { setPriority });
+  const stream = openCutStream(video, [{ start: 0, end: 4 }, { start: 4, end: 8 }], 1, load, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setPriority).not.toHaveBeenCalled();
+    video.currentTime = 3.98;
+    state.mockReturnValue(2);
+    video.dispatchEvent(new Event("waiting"));
+    expect(setPriority).toHaveBeenCalledExactlyOnceWith(load.mock.calls[1]![1], "playback");
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally { stream.dispose(); }
+});
+
+it("accounts for playback speed and retries a failed neighbor before the clock runs out", async () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  vi.spyOn(video, "readyState", "get").mockReturnValue(4);
+  const attempts: string[] = [];
+  const fail = vi.fn();
+  const stream = openCutStream(video, [{ start: 0, end: 4 }, { start: 4, end: 8 }], 2.4, async (range, _, priority) => {
+    if (range.start) {
+      attempts.push(priority);
+      throw new Error("missing");
+    }
+    return new ArrayBuffer(1);
+  }, fail);
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toEqual(["ahead"]);
+    video.playbackRate = 2;
+    video.dispatchEvent(new Event("ratechange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toEqual(["ahead", "playback"]);
+    expect(fail).toHaveBeenCalledTimes(1);
+  } finally { stream.dispose(); }
 });
