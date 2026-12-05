@@ -9,7 +9,7 @@ import { usePlayerStore } from "../src/stores/player";
 import { renderToString } from "react-dom/server";
 import { Change, emptyTimeline, makeMediaClip, makeTrack, type MediaAsset } from "@scarlet/timeline";
 import { changeEdits } from "@scarlet/shared";
-import { readPeaks, TimelineWaveform, waveformBars } from "../src/components/review/TimelineWaveform";
+import { audioSpans, indexWaveformClips, readPeaks, TimelineWaveform, waveformBars } from "../src/components/review/TimelineWaveform";
 import { api } from "../src/lib/client";
 import { originalClipAt } from "../src/components/review/thumbs";
 
@@ -46,6 +46,22 @@ describe("one hour of dialogue with 1,800 two-second clips", () => {
 });
 
 describe("waveform while moving the timeline", () => {
+  const retimed = { ...timeline, tracks: [{ ...track, clips: track.clips.map((clip, i) => i % 12 ? clip : {
+    ...clip, speedKeyframes: [{ time: 0, speed: .5, ease: "linear" as const }, { time: 2, speed: 1.5, ease: "linear" as const }],
+  }) }] };
+  for (const [name, edit] of [["ordinary cuts", timeline], ["some speed ramps", retimed]] as const) {
+    const samples = new Map([["video", { mediaId: "video", from: 0, to: 5400, peaks: Array(8192).fill(.5) }]]);
+    for (const mode of ["scan", "index"]) {
+      bench(`pan a 30-second waveform for 60 frames through 1,800 clips with ${name} (${mode})`, () => {
+        const visible = mode === "index" ? indexWaveformClips() : undefined;
+        for (let i = 0; i < 60; i++) {
+          const start = 1200 + i / 4;
+          const spans = audioSpans({ timeline: edit, media }, start, start + 30, visible);
+          if (!waveformBars(spans, samples, start, 30, 500).body[0]) throw Error("Missing waveform");
+        }
+      }, options);
+    }
+  }
   const audio = { sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0, track: 0 as const };
   const waves = new Map([["music", { mediaId: "music", from: 0, to: 3600,
     peaks: Array(8192).fill(.55), rms: Array(8192).fill(.15) }]]);

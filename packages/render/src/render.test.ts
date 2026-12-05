@@ -175,6 +175,12 @@ async function probeOut(file: string) {
   return { duration: p.duration, width: p.width, height: p.height, hasAudio: p.hasAudio, fps: p.fps };
 }
 
+async function decoded(file: string) {
+  return (await runCapture(resolveFfmpeg(), [
+    "-v", "error", "-i", file, "-map", "0:v", "-map", "0:a", "-f", "framemd5", "-",
+  ])).stdout;
+}
+
 async function longestKeyframeGap(file: string, duration: number) {
   const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "v:0", "-show_packets",
     "-show_entries", "packet=pts_time,flags", "-of", "json", file]);
@@ -786,6 +792,24 @@ describe("pure helpers", () => {
 });
 
 describe("render", () => {
+  it("reuses pictures outside captions when their project style changes", async () => {
+    const { project, timeline } = fixture();
+    timeline.tracks = [
+      { ...timeline.tracks[0]!, clips: [makeMediaClip("m1", 0, 6, 0)] },
+      { ...timeline.tracks[2]!, clips: [{ id: "title", kind: "caption", enabled: true, timelineIn: 2, timelineOut: 4, text: "Title" }] },
+    ];
+    const options = { mediaRoot: dir, quality: "delivery" as const, hwaccel: "none" as const, captionRenderer: "drawtext" as const, segmentSeconds: 2 };
+    const render = (cache: string, name: string) => renderFullCached(project, timeline, path.join(dir, cache), path.join(dir, name + ".mp4"), options);
+    const first = await render("style-cache", "initial");
+    timeline.captionStyle = { ...timeline.captionStyle, color: "#00ff00" };
+    const edited = await render("style-cache", "restyled");
+    expect(edited.segments.map(s => s.cached)).toEqual([true, false, true]);
+    const fresh = await render("fresh-style-cache", "fresh-restyled");
+    const actual = await decoded(edited.output);
+    expect(actual).not.toEqual(await decoded(first.output));
+    expect(actual).toEqual(await decoded(fresh.output));
+  });
+
   it("re-renders only the sections that use a LUT when its file changes, though the cut list did not", async () => {
     const mediaRoot = await fs.mkdtemp(path.join(dir, "lut-cache-"));
     await fs.copyFile(src, path.join(mediaRoot, "src.mp4"));
@@ -2443,6 +2467,24 @@ describe("render", () => {
     for (const [start, end] of [[300, 345], [3000, 3012], [9000, 9090]]) expect(rerendered(start, end)).toBeLessThan(10);
   });
 
+  it("keys preview pictures by project caption style only where captions show, preserving job identity checks", () => {
+    const { project, timeline } = fixture();
+    const range = { start: 1, end: 2 };
+    const changed = { ...timeline, captionStyle: { color: "#00ff00" } };
+    const changesKey = (format: Parameters<typeof segmentKey>[3]) =>
+      segmentKey(project, timeline, range, format) !== segmentKey(project, changed, range, format);
+    const captions = timeline.tracks[2]!;
+    for (const captionRenderer of ["drawtext", "chrome"] as const) {
+      const picture = { quality: "preview" as const, pictureOnly: true, captionRenderer };
+      captions.hidden = false;
+      expect(changesKey(picture)).toBe(true);
+      captions.hidden = true;
+      expect(changesKey(picture)).toBe(false);
+    }
+    expect(changesKey("preview")).toBe(true);
+    expect(changesKey({ quality: "preview", previousMix: 5 })).toBe(true);
+  });
+
   it("reuses shifted sound only when the same source samples fall in the window", () => {
     const { project, timeline } = fixture();
     project.media[0]!.hash = "stable-recording";
@@ -2487,9 +2529,6 @@ describe("render", () => {
     expect(ripple.segments.map(s => s.cached)).toEqual([true, true]);
     const clean = path.join(dir, "fresh-ripple.mp4");
     await renderFullCached(project, timeline, path.join(dir, "fresh-ripple"), clean, opts);
-    const decoded = async (file: string) => (await runCapture(resolveFfmpeg(), [
-      "-v", "error", "-i", file, "-map", "0:v", "-map", "0:a", "-f", "framemd5", "-",
-    ])).stdout;
     expect(await decoded(out)).toEqual(await decoded(clean));
     // Removing the head of one continuous clip also changes its sourceIn and
     // clip-local clock. An ordinary kept source window should still match.

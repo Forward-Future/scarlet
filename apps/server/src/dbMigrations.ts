@@ -505,6 +505,12 @@ const LOOKUP_INDEXES: Record<string, string> = {
   tasks_by_resume_root: "ON tasks(json_extract(json, '$.resumeRootId')) WHERE json_extract(json, '$.resumeRootId') IS NOT NULL",
   changes_state: "ON changes(state)",
   renders_export: "ON renders(created_at) WHERE json_extract(json, '$.export.owner') IS NOT NULL",
+  // A scrub checks which finished preview covers this frame. Keep the bounds in the
+  // index so each seek only reads the full records of matching sections.
+  renders_covering_preview: `ON renders(project_id, version, json_extract(json, '$.height'), kind,
+    json_extract(json, '$.range.start'), json_extract(json, '$.range.end'))
+    WHERE state = 'done' AND kind IN ('full', 'playback', 'segment')
+      AND json_extract(json, '$.quality') = 'preview' AND json_extract(json, '$.hdrPreview') IS NULL`,
   changes_left_out_unread: `ON changes(created_at) WHERE state = 'approved' AND json_extract(json, '$.leftOut') IS NULL
     AND json_array_length(coalesce(json_extract(json, '$.ops'), '[]')) > 0
     AND json_array_length(coalesce(json_extract(json, '$.cutReasons'), '[]')) = 0`,

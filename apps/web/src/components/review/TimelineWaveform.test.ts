@@ -2,13 +2,32 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { emptyTimeline, makeMediaClip, type MediaAsset, type Timeline } from "@scarlet/timeline";
+import { emptyTimeline, makeMediaClip, makeTrack, type MediaAsset, type Timeline } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { api } from "../../lib/client";
-import { TimelineWaveform, CLIP_THRESHOLD, audioSpans, cachedPeaks, readPeaks, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
+import { TimelineWaveform, CLIP_THRESHOLD, audioSpans, cachedPeaks, indexWaveformClips, readPeaks, sourcePeaks, waveformBars, waveformPaths, waveformScale } from "./TimelineWaveform";
 
 describe("the source clock of the waveform", () => {
   const media: MediaAsset[] = [{ id: "take", kind: "video", name: "take", path: "take.mp4", hasAudio: true }];
+
+  it.each([false, true])("matches the full scan while moving across cuts, overlapping layers and a new edit (original: %s)", original => {
+    const track = makeTrack("video", "picture");
+    track.clips = [
+      makeMediaClip("take", 20, 24, 6, { reverse: true }),
+      makeMediaClip("take", 0, 8, 0, { speedKeyframes: [
+        { time: 0, speed: .5, ease: "linear" }, { time: 8, speed: 1.5, ease: "linear" },
+      ] }),
+      makeMediaClip("take", 30, 34, 10),
+    ];
+    const second = { ...makeTrack("audio", "other"), clips: [makeMediaClip("take", 50, 53, 7)] };
+    const visible = indexWaveformClips();
+    for (const tracks of [[track, second], [{ ...track, clips: track.clips.slice(1) }, { ...second, muted: true }]]) {
+      const input = { timeline: { ...emptyTimeline("project"), tracks }, media, original };
+      for (const [from, to] of [[6, 10], [9, 10], [10, 11], [3.5, 8.5], [0, 14], [14, 15]] as const) {
+        expect(audioSpans(input, from, to, visible)).toEqual(audioSpans(input, from, to));
+      }
+    }
+  });
 
   it.each([false, true])("reverses the peaks, levels and clipping marks (original: %s)", original => {
     const timeline = emptyTimeline("project");
