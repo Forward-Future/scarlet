@@ -97,11 +97,10 @@ function correction(clock: Clock | undefined, start: number, lead: number): stri
 }
 
 export async function planAudioSeek(file: string, track: ResolvedAudioTrack, seek: number, firstPicture: number,
-  opts: { ffprobePath?: string; signal?: AbortSignal; sampleRate?: number }): Promise<{ start: number; skip: number; filters?: string[] }> {
+  opts: { ffprobePath?: string; signal?: AbortSignal; sampleRate?: number }): Promise<{ start: number; skip: number; filters?: string[]; readAhead?: number }> {
   const { signal } = opts;
   signal?.throwIfAborted();
-  if (seek <= firstPicture) return { start: 0, skip: seek };
-  const normal = { start: seek, skip: 0 };
+  const normal = seek <= firstPicture ? { start: 0, skip: seek } : { start: seek, skip: 0 };
   const info = await stat(file, { bigint: true }).catch(error => {
     if (error.code === "ENOENT") return undefined;
     throw error;
@@ -120,8 +119,11 @@ export async function planAudioSeek(file: string, track: ResolvedAudioTrack, see
   const rates = [outputRate, ...inputs.map(input => input.rate)];
   const grid = rates.every(rate => rate % 10 === 0) ? 10 : 5;
   if (!rates.every(rate => rate % grid === 0)) return normal;
+  // A precise output trim needs the same following samples for the resampler even when reading
+  // from zero. Stopping the input at a rounded packet time can otherwise leave silence at the join.
+  const readAhead = 0.1;
   const start = (Math.floor(seek * grid) - 2) / grid;
-  if (start <= firstPicture) return { start: 0, skip: seek };
+  if (start <= Math.max(0, firstPicture)) return { start: 0, skip: seek, readAhead };
   const lead = 1 / grid;
-  return { start, skip: seek - start - lead, filters: inputs.map(input => correction(input.clock, start, lead)) };
+  return { start, skip: seek - start - lead, filters: inputs.map(input => correction(input.clock, start, lead)), readAhead };
 }

@@ -954,8 +954,8 @@ async function writeFilterGraph(
           : ramped
             ? sound.duration + lateSrc
             : (audio.vis + late) * speed;
-        // Read past a rounded final packet too. The graph trims the exact source span after restoring its clock.
-        const inputDuration = readAudioDur + (audioSeek - input.start) + (input.filters ? 0.1 : 0);
+        // The graph trims the exact source span after restoring the clock and resampling.
+        const inputDuration = readAudioDur + (audioSeek - input.start) + (input.readAhead ?? 0);
         audioForMedia(
           clip,
           open(file, input.start, true, inputDuration),

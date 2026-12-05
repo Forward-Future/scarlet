@@ -42,6 +42,27 @@ it("leaves accurate clocks alone and shares one bounded probe across seeks", asy
   await expect(planAudioSeek(file, first, 1, 0, { signal: abort.signal })).rejects.toBe(abort.signal.reason);
 });
 
+it("keeps one unchanged picture and sound read from zero on accurate same-rate AAC and PCM", async () => {
+  const camera = join(dir, "camera.mp4"), pcm = join(dir, "camera-pcm.mov");
+  await runFfmpeg(["-i", camera, "-map", "0:v", "-map", "0:a:0", "-c:v", "copy", "-c:a", "pcm_s16le", pcm]);
+  const project = createProject("Shared camera read");
+  const timeline = emptyTimeline(project.id);
+  timeline.tracks[0]!.clips = [makeMediaClip("source", 0, 1, 0)];
+  const graphs = [];
+  for (const file of [camera, pcm]) {
+    expect(await planAudioSeek(file, first, 0, 0, { sampleRate: rate })).toEqual({ start: 0, skip: 0 });
+    project.media = [{ id: "source", name: "camera", path: file, kind: "video", hasAudio: true }];
+    const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir });
+    try {
+      expect(graph.inputs).toEqual([file]);
+      expect(graph.args.slice(0, 2)).toEqual(["-t", "1"]);
+      expect(graph.graph).toContain("[0:a]aresample=first_pts=0,atrim=start=0:duration=1,asetpts=PTS-STARTPTS");
+      graphs.push(graph.graph);
+    } finally { await graph.cleanup(); }
+  }
+  expect(graphs[1]).toBe(graphs[0]);
+});
+
 it("keeps a same-rate PCM read shared and does not require a local file for a virtual input", async () => {
   const wave = join(dir, "raw.wav");
   await runFfmpeg(["-f", "lavfi", "-i", "sine=duration=1:r=48000", wave]);
@@ -152,7 +173,12 @@ it("aligns a rounded 11,025 Hz track alone and when mixing it with a 48 kHz trac
   for (const track of [0, "all"] as const) {
     const { read } = await decodedSection(file, 0, track);
     const split = Math.round(1.1 * rate);
-    expectAligned((await read(0)).samples, (await read(split)).samples, split);
+    const full = (await read(0)).samples, tail = (await read(split)).samples;
+    expectAligned(full, tail, split);
+    // The last few samples used to become padding on a read from zero. Check that edge on its own.
+    const edge = tail.slice(-64);
+    expect(Math.max(...edge.map(Math.abs))).toBeGreaterThan(0.01);
+    expect(Math.max(...edge.map((value, i) => Math.abs(value - full[full.length - 64 + i]!)))).toBeLessThan(0.0001);
   }
 });
 
