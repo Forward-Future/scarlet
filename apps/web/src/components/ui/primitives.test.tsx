@@ -159,3 +159,21 @@ it("puts away an open list on a press outside the dialog, and the dialog only on
   await pointer(dialog, "click", 400);
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it("frames fields and active rows evenly instead of drawing single-edge accent bars", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const srcRoot = join(import.meta.dirname, "../..");
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? walk(join(dir, entry.name)) : entry.name.endsWith(".css") ? [join(dir, entry.name)] : []);
+  const files = walk(srcRoot);
+  expect(files.length).toBeGreaterThan(0);
+  const sheets = files.map(file => [file.slice(srcRoot.length + 1), readFileSync(file, "utf8")] as const);
+  expect(sheets.filter(([, css]) => /border-bottom-color\s*:/.test(css)).map(([f]) => f)).toEqual([]);
+  expect(sheets.filter(([, css]) => /box-shadow\s*:[^;]*inset\s+-?[2-9]px\s+0/.test(css)).map(([f]) => f)).toEqual([]);
+  const indexCss = readFileSync(join(srcRoot, "index.css"), "utf8");
+  expect(indexCss).toMatch(/\.field\s*\{[^}]*@apply[^;]*\bborder\b[^;]*\bborder-line\b[^;]*;[\s\S]*?&:focus-within\s*\{\s*border-color:\s*var\(--color-muted\);/);
+  const workspaceCss = readFileSync(join(srcRoot, "pages/simple/simpleWorkspace.css"), "utf8");
+  expect(workspaceCss).not.toMatch(/\.composer-aim-line[^{]*\{[^}]*border-left/);
+  expect(workspaceCss).not.toMatch(/\[data-spotlight="match"\][^;{]*::before/);
+});

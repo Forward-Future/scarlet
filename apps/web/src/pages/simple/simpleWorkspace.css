@@ -2,8 +2,8 @@
    the other pages that share simple.css, such as the skill editor, stay as they are. */
 
 /* Workspace composer additions (single-line row-named aim line, timestamp chips, question panel over the box). */
-[data-workspace]:not([data-conversations]) .composer-aim-line:has(.composer-aim-badge) { border-color: rgba(255, 255, 255, .14); border-left: 2px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .045); }
-[data-workspace]:not([data-conversations]) .composer-aim-line:has(.composer-aim-badge):has(.is-need) { border-left-color: rgba(237, 194, 133, .65); }
+[data-workspace]:not([data-conversations]) .composer-aim-line:has(.composer-aim-badge) { border-color: rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .045); }
+[data-workspace]:not([data-conversations]) .composer-aim-line:has(.composer-aim-badge):has(.is-need) { border-color: color-mix(in srgb, var(--color-warn) 25%, var(--color-panel)); }
 [data-workspace] .composer-aim-name { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-wrap { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }
@@ -288,21 +288,13 @@
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight] { transition: opacity .15s ease; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="dim"] { opacity: .34; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="dim"]:is(:hover, :focus-within) { opacity: .72; }
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] { position: relative; }
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"]::before {
-  content: ""; position: absolute; left: -5px; top: 5px; bottom: 5px; width: 2px; border-radius: 999px;
-  background: rgb(255 255 255 / 32%); pointer-events: none;
-}
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"]:has(> button.is-on)::before {
-  background: rgb(255 255 255 / 85%);
-}
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button,
 [data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button {
   color: var(--color-fg);
 }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on),
 [data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button:not(.is-on) {
-  background: rgb(255 255 255 / 3.5%);
+  background: rgb(255 255 255 / 5%);
   border-radius: 8px;
 }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on):is(:hover, :focus-visible),

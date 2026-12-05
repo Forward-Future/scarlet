@@ -710,7 +710,7 @@
   .task-model-pick { grid-column: 1; grid-row: 2; }
   .task-model-delete { grid-column: 2; grid-row: 1; }
 }
-.talking-to-you-field { display: block; box-sizing: border-box; width: calc(100% - 40px); margin: 0 20px 12px; padding: 10px 12px; border: 1px solid var(--color-line); font-size: 13px; line-height: 1.5; resize: vertical; min-height: 88px; }
+.talking-to-you-field { display: block; box-sizing: border-box; width: calc(100% - 40px); margin: 0 20px 12px; padding: 10px 12px; font-size: 13px; line-height: 1.5; resize: vertical; min-height: 88px; }
 .about-settings { display: grid; gap: 20px; }
 .about-build {
   display: flex;
@@ -976,7 +976,7 @@
 .skill-find-feedback { display: flex; flex: none; justify-content: space-between; align-items: center; padding: 7px 16px;
   font-size: 12px; color: var(--color-muted); border-top: 1px solid var(--color-line); }
 .skill-find-match { color: inherit; background: #ffffff29; }
-.skill-find-match[data-active] { background: #edc28555; box-shadow: inset 0 -1px var(--color-warn); }
+.skill-find-match[data-active] { background: #edc28555; box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-warn) 55%, transparent); }
 /* A skill's instructions: the field's own text is clear over the same words drawn under it, where each /skill of the
    editor's has a faint fill that doesn't move the text. */
 .skill-instructions { position: relative; display: flex; flex: 1; min-height: 0; }
@@ -1000,12 +1000,9 @@
 .skill-version-said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--color-muted); }
 .skill-details > .skill-version-text { grid-column: 1 / -1; }
 .skill-version-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.skill-version-text [data-changed] { box-shadow: -10px 0 0 -8px var(--color-muted); }
 /* Under each change another computer made to the same lines, the choice. */
 .skill-choose { display: flex; gap: 14px; padding: 4px 0 10px; font-family: var(--font-sans); font-size: 12.5px; }
 .skill-choose .simple-link { color: var(--color-fg); }
-/* "When to use it" is one line in a field: its marks say enough without the bar. */
-.skill-details > .skill-version-text [data-changed] { box-shadow: none; }
 .skill-version-text ins { text-decoration: none; border-radius: 2px; background: rgb(126 212 179 / 16%); }
 .skill-version-text del { color: var(--color-bad); text-decoration-color: rgb(255 160 156 / 70%); opacity: .8; }
 
@@ -2590,7 +2587,6 @@
 }
 .sg-item-row.is-active {
   background: var(--color-raised);
-  box-shadow: inset 2px 0 0 var(--color-fg);
 }
 .sg-item-main {
   flex: 1;
@@ -3458,7 +3454,7 @@
 /* Settings → Shortcuts: preset picker + timeline scrolling + click-to-rebind key table in Scarlet's achromatic studio palette. */
 .shortcuts-preset-actions, .shortcuts-preset-actions form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .shortcuts-preset-actions { padding: 0 20px 16px; }
-.shortcuts-preset-actions .field { width: 220px; min-height: 32px; padding: 5px 10px; font-size: 12.5px; border: 1px solid var(--color-line); }
+.shortcuts-preset-actions .field { width: 220px; min-height: 32px; padding: 5px 10px; font-size: 12.5px; }
 .shortcuts-preset-actions [role="alert"] { font-size: 12px; color: var(--color-warn); }
 .shortcuts-scroll-top {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
@@ -3481,7 +3477,7 @@
 .shortcuts-cat-pill:hover { color: var(--color-fg); }
 .shortcuts-cat-pill[aria-pressed="true"] { background: var(--color-raised); color: var(--color-fg); border-color: var(--color-line); }
 .shortcuts-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.shortcuts-search { width: 175px; min-height: 32px; padding: 5px 10px; font-size: 12.5px; border: 1px solid var(--color-line); }
+.shortcuts-search { width: 175px; min-height: 32px; padding: 5px 10px; font-size: 12.5px; }
 .shortcuts-body { padding: 6px 20px 14px; }
 .shortcuts-group + .shortcuts-group { margin-top: 10px; }
 .shortcuts-group-head {
@@ -3620,8 +3616,7 @@
 .export-range-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; grid-column: 2; }
 .export-range-field { display: grid; gap: 4px; }
 .export-range-field label { font-size: 11px; color: var(--color-dim); }
-.export-range-field .field { min-height: 34px; padding: 6px 10px; border: 1px solid var(--color-line); }
-.export-range-field .field:focus-visible { border-color: var(--color-muted); }
+.export-range-field .field { min-height: 34px; padding: 6px 10px; }
 .export-divider { border-top: 1px solid var(--color-line); padding-top: 14px; }
 
 .export-result {
