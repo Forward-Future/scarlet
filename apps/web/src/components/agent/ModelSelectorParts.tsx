@@ -123,7 +123,7 @@ export function ModelSearch({ inputRef, value, onChange, onClose }: {
         ref={inputRef}
         aria-label="Search models"
         placeholder="Search models…"
-        className="min-w-0 flex-1 border-b-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-dim"
+        className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-dim"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />

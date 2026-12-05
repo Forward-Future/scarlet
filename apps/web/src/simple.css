@@ -96,7 +96,7 @@
 .transcript-gap-break::after { content: ""; flex: 1; height: 1px;
   background: linear-gradient(90deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .02)); }
 .transcript-words .reading-turn:hover { background: rgba(255, 255, 255, .028); }
-.transcript-words .reading-turn:has([data-current]) { background: rgba(255, 255, 255, .048); box-shadow: inset 2px 0 0 rgba(244, 244, 245, .55); }
+.transcript-words .reading-turn:has([data-current]) { background: rgba(255, 255, 255, .06); }
 .transcript-words .reading-turn-head { display: flex; justify-content: flex-end; align-items: baseline; gap: 0; margin-bottom: 0; min-width: 0; }
 .transcript-words .reading-turn-body { min-width: 0; }
 .transcript-words .reading-speaker { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: 11.5px; font-weight: 600;
@@ -1196,7 +1196,6 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .transcript-search-field > svg { flex: none; }
 .transcript-search input { flex: 1; min-width: 0; padding: 5px 0; border: 0; outline: none; background: none; color: var(--color-fg);
   font: 12.5px var(--font-sans); }
-.transcript-search input:focus-visible { border-bottom-color: transparent; }
 .transcript-search input::placeholder { color: var(--color-dim); }
 .transcript-search input::-webkit-search-cancel-button { display: none; }
 .transcript-search-count { flex: none; font-size: 11px; color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

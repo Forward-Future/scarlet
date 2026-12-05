@@ -123,14 +123,6 @@ body {
   }
 }
 
-:where(input:not([type]), input[type="text"], input[type="password"], input[type="search"], input[type="number"], textarea, select) {
-  border-bottom: 2px solid transparent;
-
-  &:focus-visible {
-    border-bottom-color: var(--color-focus);
-  }
-}
-
 .time-ms {
   font-size: .85em;
   opacity: .55;
@@ -181,7 +173,10 @@ input[type="range"] {
     @apply inline-flex items-center justify-center rounded-md size-8 text-muted hover:text-fg hover:bg-raised transition-colors disabled:opacity-40 disabled:hover:bg-transparent;
   }
   .field {
-    @apply w-full rounded-lg bg-bg px-3 py-2 text-[13px] text-fg placeholder:text-dim disabled:opacity-50;
+    @apply w-full rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg placeholder:text-dim disabled:opacity-50 transition-colors;
+    &:focus-within {
+      border-color: var(--color-muted);
+    }
   }
   .label {
     @apply block text-[12px] font-medium text-muted mb-1.5;
