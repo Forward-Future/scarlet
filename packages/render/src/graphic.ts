@@ -34,6 +34,7 @@ import {
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
+import { stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
 import { isAllowedPublicRequestUrl, startPublicWebProxy } from "./publicWebProxy.js";
 
@@ -1301,8 +1302,14 @@ const PAGE_FACTS = String.raw`(() => {
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
 export const MAX_PAGE_CAPTURE_PIXELS = 160_000_000;
-/** The tallest page capture, in pixels, so a long page drawn sharp stays one picture Chrome can encode. */
+/** The tallest page capture, in pixels, so a long page drawn sharp stays one picture of a size other programs open. */
 export const MAX_PAGE_CAPTURE_HEIGHT = 60_000;
+/**
+ * The tallest picture of a page taken in one go, in pixels. Past its GPU's largest texture (16,384 pixels on a Mac,
+ * 8,192 on some machines) an installed Chrome draws the top of the page over again instead of what is further down,
+ * so a taller picture is taken in pieces this tall and joined.
+ */
+export const PAGE_CAPTURE_PIECE_HEIGHT = 8192;
 
 /**
  * Open a page on the web in headless Chrome and take its picture: the window, or the whole page down to its end. The
@@ -1348,11 +1355,22 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       const quotes = opts.locate?.length
         ? await evaluate<PageCapture["quotes"]>(browser, page, `(${QUOTE_BOXES})(${JSON.stringify(opts.locate)}, ${opts.width}, ${height})`)
         : undefined;
-      const { data } = await browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!opts.fullPage,
-        clip: { x: 0, y: 0, width: opts.width, height, scale: 1 } }, page.sessionId) as { data: string };
+      const shoot = async (top: number, tall: number) => Buffer.from((await browser.send("Page.captureScreenshot", { format: "png",
+        captureBeyondViewport: !!opts.fullPage, clip: { x: 0, y: top, width: opts.width, height: tall, scale: 1 } }, page.sessionId) as { data: string }).data, "base64");
+      let png: Buffer;
+      if (height * used <= PAGE_CAPTURE_PIECE_HEIGHT) png = await shoot(0, height);
+      else {
+        // Each piece a whole number of CSS pixels that is a whole number of the picture's, at any scale in quarter steps.
+        const step = Math.max(4, Math.floor(PAGE_CAPTURE_PIECE_HEIGHT / used / 4) * 4);
+        const pieces: Buffer[] = [];
+        for (let top = 0; top < height; top += step) {
+          opts.signal?.throwIfAborted();
+          pieces.push(await shoot(top, Math.min(step, height - top)));
+        }
+        png = await stackPngs(pieces);
+      }
       const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
         left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
-      const png = Buffer.from(data, "base64");
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),

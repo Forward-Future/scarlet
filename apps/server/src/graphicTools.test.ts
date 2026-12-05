@@ -195,6 +195,26 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(textOf(result)).toContain("80×53 source pixels in view for 240×160 video pixels");
   });
 
+  it("checks an uploaded picture whose name a web address spells another way", async () => {
+    const work = await mkdtemp(join(dir, "names-"));
+    const small = join(work, "small.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=60x30", "-frames:v", "1", small]);
+    const { styleGuide } = await api.createStyleGuide({ name: "named-captures", instructions: "Show the page." });
+    await api.updateStyleGuide(styleGuide.id, { graphics: [{
+      id: "gfx_named", name: "Named", kind: "graphic", editableText: true, duration: 0.4, width: 320, height: 180,
+      html: `<!doctype html><body style="margin:0"><img src="{{image}}" style="width:240px;height:120px"></body>`,
+    }] });
+    const data = await readFile(small);
+    const names = [["Screenshot 1.png", "Screenshot 1.png"], ["Café capture.png", "Café capture.png"], ["shots/small.png", "./shots/small.png"]];
+    const said = await Promise.all(names.map(async ([asset, field]) => {
+      const form = new FormData();
+      form.append("options", JSON.stringify({ styleGuideId: styleGuide.id, graphicId: "gfx_named", fields: { image: field }, fps: 2 }));
+      form.append("asset", new Blob([data]), asset);
+      return await api.renderGraphic(projectId, form).then(() => "drawn with no check", (e: Error) => /^\S.*? has \d+×\d+ source pixels in view for \d+×\d+ video pixels/.exec(e.message)?.[0] ?? e.message);
+    }));
+    expect(said).toEqual(["Screenshot 1.png", "Café capture.png", "small.png"].map(name => `${name} has 60×30 source pixels in view for 240×120 video pixels`));
+  });
+
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
     const STEPPED_CLIP = "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);";
     const ARTICLE_TEMPLATE = `<!doctype html><html><head><title>Article</title><style>
