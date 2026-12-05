@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { LinkedDevicesView } from "@scarlet/shared";
+import type { FileSend, LinkedDevicesView } from "@scarlet/shared";
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -10,6 +10,8 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 const state = vi.hoisted(() => ({ reply: null as LinkedDevicesView | null, calls: [] as (string | undefined)[] }));
 vi.mock("../../lib/linkedDevices", () => ({
   deviceCall: vi.fn(),
+  cachedComputer: () => studio,
+  changeFileSend: vi.fn(),
   reconnectDevice: vi.fn(async (id?: string) => { state.calls.push(id); return state.reply; }),
 }));
 const { ProjectCard } = await import("./ProjectCard");
@@ -31,6 +33,25 @@ afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
   vi.unstubAllGlobals();
+});
+
+it("keeps transfers in the project row with controls separate from opening or selecting it", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  const send: FileSend = { id: "s1", projectId: PRJ, destination: studio.id, state: "sending", name: "a.mp4", file: 1, files: 4, sent: 1, total: 100 };
+  const onSelect = vi.fn();
+  const show = (sends: FileSend[], selecting = false) => act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={selecting} onSelect={onSelect} sends={sends} />
+  </MemoryRouter>));
+
+  await show([send]);
+  expect(el.querySelector(".project-entry > .project-sends progress")).not.toBeNull();
+  expect(button("Pause")!.closest(".project-link")).toBeNull();
+  await show([send, { ...send, id: "s2", state: "paused", name: "b.mp4" }], true);
+  expect(el.querySelectorAll(".project-entry > .project-sends progress")).toHaveLength(2);
+  await act(async () => button("Resume")!.click());
+  expect(onSelect).not.toHaveBeenCalled();
+  await show([]);
+  expect(el.querySelector(".project-sends")).toBeNull();
 });
 
 it.each(["local", "remote"] as const)("offers moves involving this computer for a %s project", async source => {

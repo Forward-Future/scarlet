@@ -109,10 +109,9 @@
   .grid .project-actions:has([aria-expanded="true"]) { opacity: 1; }
 }
 /* The list leads each row with a still big enough to tell projects apart by their footage. */
-.project-collection { --row-columns: 192px minmax(0, 1fr) minmax(120px, 16%) minmax(84px, 11%) 28px; }
-.project-columns, .list .project-link {
-  display: grid;
-  grid-template-columns: var(--row-columns);
+.project-columns, .list .project-link { display: grid; }
+.project-columns, .list .project-link, .list .project-entry:has(> .project-sends) {
+  grid-template-columns: 192px var(--project-details, minmax(0, 1fr) minmax(120px, 16%)) minmax(84px, 11%) 28px;
   align-items: center;
   column-gap: 22px;
 }
@@ -131,6 +130,33 @@
 .project-columns, .list .project-link { padding-left: 48px; }
 .list .project-link:hover, .list .project-link:focus-visible { background: var(--color-panel); }
 .list .is-selected .project-link { background: var(--color-raised); }
+/* Share the row with the transfer, keeping its buttons outside the project link. */
+@media (min-width: 900px) {
+  .list .project-entry:has(> .project-sends) {
+    display: grid;
+    --project-details: minmax(0, 1fr) minmax(0, 2fr) fit-content(140px);
+    padding-inline: 48px 14px;
+  }
+  .list .project-entry:has(> .project-sends) .project-link {
+    grid-area: 1 / 1 / 2 / -1;
+    grid-template-columns: subgrid;
+    margin-inline: -48px -14px;
+  }
+  .list .project-entry:has(> .project-sends) .project-review { grid-column: 4; }
+  .list .project-entry:has(> .project-sends) h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list .project-sends { grid-area: 1 / 3; }
+  /* A busy project or several sends can scroll within the 16:9 still's height. */
+  .list .project-entry:has(> .project-sends) .project-caption, .list .project-sends {
+    max-height: 108px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  .list .project-sends .file-send { padding: 0; }
+  .list .project-sends [role="status"] { text-wrap: balance; }
+  .list .project-sends .file-send + .file-send { margin-top: 8px; }
+  .list .file-send:not(:only-child) .file-send-head { margin-bottom: 0; }
+  .list .file-send:not(:only-child) .activity-progress { margin-top: 1px; }
+}
 .project-still {
   position: relative;
   overflow: hidden;
