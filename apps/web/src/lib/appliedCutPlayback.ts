@@ -88,7 +88,10 @@ export function appliedCutClock(before: Timeline, after: Timeline, saved: TimeRa
     : toAfter(cut.start, "left") ?? toAfter(cut.end, "right");
   const mediaMin = probeStart ?? (cutJoin !== null ? Math.max(0, cutJoin - (cut.start - listen.start)) : 0);
   const mediaMax = probeEnd ?? (cutJoin !== null ? Math.min(mediaDuration, cutJoin + (listen.end - cut.end)) : mediaDuration);
-  const localOmissions = allOmissions.filter(j =>
+  // Use the same removals for the listen and for playing on. A cut that wraps a later join
+  // can contain footage reused as a demo. Treating it as locally removed would seek back to
+  // this cut each time the demo plays. Let After use the current video's own clock instead.
+  const localOmissions = cleanOmissions.filter(j =>
     j.at >= mediaMin - edge && j.at <= mediaMax + edge
     && j.removed.end > listen.start && j.removed.start < listen.end
     && (covers(j.removed, cut) || (Math.min(j.removed.end, listen.end) - Math.max(j.removed.start, listen.start) > tolerance))
