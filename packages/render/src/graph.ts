@@ -553,6 +553,13 @@ async function writeFilterGraph(
           chain.push(`setpts=(PTS-STARTPTS)${div}`);
         }
         if (localStart > 0) chain.push(`setpts=PTS${offset(localStart)}`);
+      } else if (clock?.graphicOffset !== undefined) {
+        // Bound the source before extending its final frame: a trim must never pull in the
+        // next picture. One extra tick supplies the fps filter's lookahead at EOF, including
+        // at slow speeds. The overlay window still owns the exact end, and alpha is preserved.
+        clipTime.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`,
+          `trim=end_pts=${clock.end}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
+          `setpts=PTS${div}${signed(clock.graphicOffset, "/TB")}`);
       } else if (clock) {
         // Recover the source tick from each timestamp, including millisecond-rounded recordings
         // and their finer-clocked preview copies. Never count decoded frames across a gap.
@@ -588,7 +595,10 @@ async function writeFilterGraph(
     // held until the next, and the last to the end of its stream.
     const onCanvasFrames = filled && !smooth && !(ramped && !opts.singleFrame);
     if (onCanvasFrames) chain.push(onFrames);
-    if (clock) chain.push(`setpts=PTS${signed(clock.shift)}`, "trim=start_pts=0");
+    if (clock) {
+      if (clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
+      chain.push("trim=start_pts=0");
+    }
     const check = onCanvasFrames ? coverChecks.get(clip) : undefined;
     const rawLbl = label("v");
     if (check) {

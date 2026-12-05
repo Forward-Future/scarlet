@@ -22,6 +22,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Pressing a Working row while a cut is open goes to that row’s time.
 - Marking a stretch on the ruler while a cut plays no longer makes it play on past its stop.
 - Fast-forward with L keeps its speed through long raw files.
+- Graphics now hold through the cut without a brief flash of the camera between them.
 
 - Opening a new project while its footage is still being sent to another computer now shows each file arriving, with Pause and Cancel, and opens the editor once everything is there.
 - After Scarlet zooms, crops or adds a picture, it now checks the edges of the frame for thin lines, like a sliver of black or a recording's own border, so it can fix them.

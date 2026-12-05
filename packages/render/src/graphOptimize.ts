@@ -8,7 +8,7 @@ import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@
 import { effectKind, escapeFilterPath } from "./effects.js";
 import { fnum } from "./exec.js";
 import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
-import { hasIndexedAvc, matchesCanvasFormat, parseRate, sampleAspectRatio, type ProbeResult } from "./probe.js";
+import { hasIndexedAvc, isMovingAsset, matchesCanvasFormat, parseRate, sampleAspectRatio, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
 
 export function hasIndexedClock(source: ProbeResult | undefined, fps: number | undefined): source is ProbeResult {
@@ -149,15 +149,28 @@ export function onCanvasClock(clip: Clip, asset: MediaAsset | undefined, fps: nu
 /**
  * A seek between two source pictures discards the first, then resetting timestamps at the
  * section's first decoded picture starts the frame-rate conversion over. Keep its phase on
- * the clip instead. Only plain, frame-aligned takes with a known source clock use this path.
+ * the clip instead. Only use a measured clock, with no other filter changing the timing.
  */
 export function sectionPictureClock(clip: MediaClip, asset: MediaAsset | undefined, p: Placement, fps: number,
   trackEffects?: readonly Effect[]) {
   const rate = asset?.fps;
   // Only imports with matching measured and declared rates have a preview clock.
   if (!rate || asset?.previewClock?.startPts !== 0 || parseRate(asset.previewClock.frameRate) !== rate ||
-      asset.hasAlpha !== false || !plainRateConversion(clip, asset, fps) ||
       clip.effects.some(e => effectKind(e.type) !== "audio") || trackEffects?.some(e => effectKind(e.type) !== "audio")) return;
+  // At a fractional section boundary the graphic may already be showing its final picture.
+  // Include the picture that spans the seek, even for a trimmed or retimed animation. Keep
+  // the fractional placement until after the speed change, rather than rounding to source ticks.
+  if (asset.kind === "graphic" && isMovingAsset(asset) && asset.previewClock.videoStart === 0 &&
+      fillsFrames(clip, asset, fps) && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
+      !clip.keyframes?.length && !clip.mask && !clip.videoFadeIn && !clip.videoFadeOut) {
+    const speed = clip.speed ?? 1;
+    const at = clip.sourceIn + p.local0 * speed;
+    const start = Math.max(0, Math.floor(at * rate) - 1);
+    const end = Math.ceil(Math.min(clip.sourceOut, at + p.vis * speed) * rate - 1e-7);
+    if (end <= start) return;
+    return { rate, start, end, graphicOffset: p.pos - at / speed };
+  }
+  if (asset.hasAlpha !== false || !plainRateConversion(clip, asset, fps)) return;
   const position = (p.pos - p.local0) * fps;
   const shift = Math.round(position);
   if (Math.abs(position - shift) > 1e-6) return;
