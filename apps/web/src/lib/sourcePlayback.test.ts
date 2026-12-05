@@ -190,3 +190,20 @@ it.each([
   expect(fetchChunk).toHaveBeenCalledTimes(1);
   session.dispose();
 });
+
+it("says playback carries on when a prepared section ends with another after it, and not at the file's end", () => {
+  const { video, session, event } = open(true);
+  session.prepare(); event("loadedmetadata");
+  let ended = true;
+  vi.spyOn(video, "ended", "get").mockImplementation(() => ended);
+  // The transport hears the end after the section player has switched to the next section.
+  const heard: boolean[] = [];
+  video.addEventListener("ended", () => heard.push(session.continues()));
+  event("ended");
+  ended = false; event("loadedmetadata");
+  // The final section ends: nothing carries on.
+  session.seek(65); event("loadedmetadata");
+  ended = true; event("ended");
+  expect(heard).toEqual([true, false]);
+  session.dispose();
+});

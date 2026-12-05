@@ -945,3 +945,92 @@ it("reports isPlaying across the main player and a clip borrowing the playhead",
   expect(player.isPlaying()).toBe(false);
   takeBack();
 });
+
+it("leaves a press on the timeline paused once the editor paused a passage they had played on past its end", () => {
+  release = player.previewRange({ start: 40, end: 50 }, FPS);
+  reach(49);
+  reach(50.02);
+  expect(video.paused).toBe(true);
+  // Space plays on from the end, then the editor pauses.
+  player.toggle();
+  expect(video.paused).toBe(false);
+  reach(55);
+  reach(56);
+  player.toggle();
+  expect(video.paused).toBe(true);
+  // Paused by the editor, a press only moves.
+  press(60);
+  expect(video.currentTime).toBe(60);
+  expect(video.paused).toBe(true);
+});
+
+it("steps over footage removed beyond the listen when the editor paused before its stop and played on from past its end", () => {
+  release = player.audition({ ...AFTER, beyond: [{ start: 100, end: 110 }] }, FPS);
+  reach(71);
+  player.toggle();
+  expect(video.paused).toBe(true);
+  // → held past the listen's end, then Space.
+  for (let t = 72; t <= 80; t++) player.seek(t, true);
+  player.toggle();
+  expect(video.paused).toBe(false);
+  reach(99.9);
+  reach(100.02);
+  expect(video.currentTime).toBe(110);
+  expect(video.paused).toBe(false);
+});
+
+it("steps over footage removed before a listen started from a point picked before it", () => {
+  release = player.audition({ ...AFTER, from: 2, beyond: [{ start: 4, end: 6 }] }, FPS);
+  expect(video.currentTime).toBe(2);
+  reach(3.9);
+  reach(4.02);
+  expect(video.currentTime).toBe(6);
+  expect(video.paused).toBe(false);
+  // The listen still stops once after its join.
+  reach(9.9);
+  reach(9.96);
+  reach(9.99);
+  expect(video.currentTime).toBe(70);
+  reach(72);
+  reach(73.02);
+  expect(video.paused).toBe(true);
+  expect(usePlayerStore.getState().time).toBe(73);
+});
+
+it("still stops a playing listen at its end after the editor marks a range on the ruler", () => {
+  release = player.audition(AFTER, FPS);
+  reach(9.9);
+  reach(9.96);
+  reach(9.99);
+  expect(video.currentTime).toBe(70);
+  expect(video.paused).toBe(false);
+  // A drag on the ruler marks a stretch to talk about; the listen plays on as it was.
+  press(71, true);
+  expect(video.paused).toBe(false);
+  reach(72);
+  reach(73.02);
+  expect(video.paused).toBe(true);
+  expect(usePlayerStore.getState().time).toBe(73);
+});
+
+it("keeps the forward shuttle's speed when a raw file's prepared section ends and the next carries on", () => {
+  release = undefined;
+  player.detach();
+  let carries = true;
+  player.attach(video, { prepare() {}, seek() { return true; }, continues: () => carries });
+  player.seek(20, true);
+  player.shuttleForward();
+  player.shuttleForward();
+  expect(usePlayerStore.getState().shuttleRate).toBe(2);
+  expect(video.playbackRate).toBe(2);
+  // The section ends: the stream carries on in the next one.
+  video.dispatchEvent(new Event("ended"));
+  expect(usePlayerStore.getState().shuttleRate).toBe(2);
+  expect(video.playbackRate).toBe(2);
+  expect(usePlayerStore.getState().playing).toBe(true);
+  // The real end of the file stops it as before.
+  carries = false;
+  video.dispatchEvent(new Event("ended"));
+  expect(usePlayerStore.getState().shuttleRate).toBe(0);
+  expect(usePlayerStore.getState().playing).toBe(false);
+});
