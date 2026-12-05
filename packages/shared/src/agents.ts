@@ -16,7 +16,7 @@ export const ModelTuning = z.object({
  * `custom` are model providers rather than harnesses: their runs go through Claude Code pointed at the provider
  * (`EXTRA_PROVIDERS`).
  */
-export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "custom"]);
+export const AgentId = z.enum(["claude", "codex", "gemini", "api", "ollama", "lmstudio", "openrouter", "deepseek", "minimax", "custom"]);
 export type AgentId = z.infer<typeof AgentId>;
 
 /** What each agent is called, in the interface and in the sentences the engine keeps in a project's history. */
@@ -28,16 +28,19 @@ export const AGENT_LABEL: Record<AgentId, string> = {
   ollama: "Ollama",
   lmstudio: "LM Studio",
   openrouter: "OpenRouter",
+  deepseek: "DeepSeek",
+  minimax: "MiniMax",
   custom: "Custom endpoint",
 };
 
 /**
- * Providers beside the three plans: two that run models on this computer, one that routes to many hosted models, and
- * a custom endpoint, any server or proxy the editor names that speaks Anthropic's API (a company gateway, LiteLLM).
+ * Providers beside the three plans: two that run models on this computer, one that routes to many hosted models,
+ * two Chinese models reached through their own Anthropic-compatible API, and a custom endpoint, any server or proxy
+ * the editor names that speaks Anthropic's API (a company gateway, LiteLLM).
  * Each is offered only once it is set up (its server running, or its key or address saved), and Claude Code runs the
  * agent loop against its Anthropic-compatible endpoint, so Scarlet's tools and prompt are the same as for any other model.
  */
-export const EXTRA_PROVIDERS = ["ollama", "lmstudio", "openrouter", "custom"] as const satisfies readonly AgentId[];
+export const EXTRA_PROVIDERS = ["ollama", "lmstudio", "openrouter", "deepseek", "minimax", "custom"] as const satisfies readonly AgentId[];
 export type ExtraProvider = typeof EXTRA_PROVIDERS[number];
 
 export function isExtraProvider(agent: string | undefined): agent is ExtraProvider {
@@ -92,6 +95,19 @@ export const PROVIDER_DEFAULT_URL: Record<Exclude<ExtraProvider, "custom">, stri
   ollama: "http://127.0.0.1:11434",
   lmstudio: "http://127.0.0.1:1234",
   openrouter: "https://openrouter.ai/api",
+  // Claude Code adds `/v1/messages` itself.
+  deepseek: "https://api.deepseek.com/anthropic",
+  minimax: "https://api.minimaxi.com/anthropic",
+};
+
+/**
+ * The models each hosted provider's Anthropic-compatible endpoint serves when it doesn't list them itself. DeepSeek's
+ * and MiniMax's Anthropic endpoints may answer `/v1/models` with 404 or an empty list, so these keep a saved key
+ * usable; a server that does list its models replaces them.
+ */
+export const PROVIDER_PRESET_MODELS: Partial<Record<ExtraProvider, readonly string[]>> = {
+  deepseek: ["deepseek-flash", "deepseek-v4-pro"],
+  minimax: ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
 };
 
 /**
@@ -102,6 +118,8 @@ export const ProviderSettings = z.object({
   ollama: z.object({ url: z.string().url().optional() }).optional(),
   lmstudio: z.object({ url: z.string().url().optional() }).optional(),
   openrouter: z.object({ apiKey: z.string().optional() }).optional(),
+  deepseek: z.object({ apiKey: z.string().optional() }).optional(),
+  minimax: z.object({ apiKey: z.string().optional() }).optional(),
   custom: z.object({ url: z.string().url().optional(), apiKey: z.string().optional() }).optional(),
 });
 export type ProviderSettings = z.infer<typeof ProviderSettings>;

@@ -39,6 +39,8 @@ export interface ProvidersConfig {
   ollama?: { url?: string; disabled?: boolean };
   lmstudio?: { url?: string; disabled?: boolean };
   openrouter?: { apiKey?: string; disabled?: boolean };
+  deepseek?: { apiKey?: string; disabled?: boolean };
+  minimax?: { apiKey?: string; disabled?: boolean };
   custom?: { url?: string; apiKey?: string; disabled?: boolean };
 }
 

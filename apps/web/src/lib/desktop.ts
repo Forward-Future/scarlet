@@ -47,12 +47,14 @@ export interface ProviderSettingsView {
   ollama: { url: string | null; disabled: boolean };
   lmstudio: { url: string | null; disabled: boolean };
   openrouter: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
+  deepseek: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
+  minimax: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
   /** Its address (saved, else SCARLET_CUSTOM_URL) and whether it has a key; never the key. */
   custom: { url: string | null; urlFromEnv: boolean; hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
 }
 
 export interface ProviderSettingsChange {
-  provider: "ollama" | "lmstudio" | "openrouter" | "custom";
+  provider: "ollama" | "lmstudio" | "openrouter" | "deepseek" | "minimax" | "custom";
   url?: string | null;
   apiKey?: string | null;
   disabled?: boolean | null;

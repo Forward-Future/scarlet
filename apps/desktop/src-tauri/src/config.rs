@@ -216,6 +216,8 @@ enum EditorAgent {
     Ollama,
     Lmstudio,
     Openrouter,
+    Deepseek,
+    Minimax,
     Custom,
 }
 
@@ -537,7 +539,7 @@ mod tests {
         let replacement = serde_json::json!({"agent": "claude", "model": "opus"});
         next.save_editor_model(&serde_json::from_value(replacement.clone()).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(first.editor_model()).unwrap(), replacement);
-        for (agent, model) in [("ollama", "qwen3:30b"), ("lmstudio", "qwen/qwen3-8b"), ("openrouter", "anthropic/claude-sonnet-4.5"), ("custom", "claude-sonnet-4-5")] {
+        for (agent, model) in [("ollama", "qwen3:30b"), ("lmstudio", "qwen/qwen3-8b"), ("openrouter", "anthropic/claude-sonnet-4.5"), ("deepseek", "deepseek-flash"), ("minimax", "MiniMax-M3"), ("custom", "claude-sonnet-4-5")] {
             let pick = serde_json::json!({"agent": agent, "model": model});
             next.save_editor_model(&serde_json::from_value(pick.clone()).unwrap()).unwrap();
             assert_eq!(serde_json::to_value(first.editor_model()).unwrap(), pick);
@@ -555,6 +557,8 @@ mod tests {
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-v1-abc".into()), disabled: false },
+            deepseek: KeySettings::default(),
+            minimax: KeySettings::default(),
             custom: CustomSettings { url: Some("http://127.0.0.1:10100".into()), api_key: Some("sk-gw-abc".into()), disabled: false },
         };
         paths.save_provider_settings(&saved).unwrap();
@@ -564,6 +568,7 @@ mod tests {
         // camelCase, and what is unset is left out.
         assert_eq!(on_disk, serde_json::json!({
             "ollama": { "url": "http://gpu:11434" }, "lmstudio": { "disabled": true }, "openrouter": { "apiKey": "sk-or-v1-abc" },
+            "deepseek": {}, "minimax": {},
             "custom": { "url": "http://127.0.0.1:10100", "apiKey": "sk-gw-abc" },
         }));
         #[cfg(unix)]

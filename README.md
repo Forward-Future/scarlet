@@ -65,7 +65,7 @@ Scarlet is built around a simple split: **AI agents edit the cut list, Scarlet r
 ### Bring your own AI—and match models to tasks
 
 - **Use the subscription you already pay for:** Sign in to **Claude Code**, **Codex**, or **Gemini** in **Settings → General**. Scarlet runs your agent locally over MCP with no separate AI billing or terminal setup.
-- **Local & custom model providers:** Connect **Ollama**, **LM Studio**, or **OpenRouter** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready. A **Custom endpoint** takes any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM, a self-hosted router): give its address and, if it needs one, a key.
+- **Local & custom model providers:** Connect **Ollama**, **LM Studio**, **OpenRouter**, **DeepSeek** or **MiniMax** models in **Settings → Models** (run through Claude Code) once you have tool-capable models ready. DeepSeek and MiniMax use their own Anthropic-compatible endpoints, so a key is all they need. A **Custom endpoint** takes any server or proxy that speaks Anthropic’s API (a company gateway, LiteLLM, a self-hosted router): give its address and, if it needs one, a key.
 - **Task models (`Settings → Models`):** Assign a specific model to each kind of work—such as Cutting, Motion graphics, or your own custom tasks—and let your chat model hand that work off automatically.
 - **Listening model (`Settings → Models`):** When editing with a model that can't hear audio, let a hearing model (such as Gemini) automatically listen to cuts to catch stumbles and clipped words that transcripts miss.
 

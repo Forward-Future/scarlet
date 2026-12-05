@@ -5,7 +5,15 @@ import type { ProviderSettingsView } from "../../lib/desktop";
 import { providerStatus } from "./ProviderSettings";
 
 const noCustom = { url: null, urlFromEnv: false, hasKey: false, keyFromEnv: false, disabled: false };
-const settings: ProviderSettingsView = { ollama: { url: null, disabled: false }, lmstudio: { url: null, disabled: true }, openrouter: { hasKey: false, keyFromEnv: false, disabled: false }, custom: noCustom };
+const noKey = { hasKey: false, keyFromEnv: false, disabled: false };
+const settings: ProviderSettingsView = {
+  ollama: { url: null, disabled: false },
+  lmstudio: { url: null, disabled: true },
+  openrouter: noKey,
+  deepseek: noKey,
+  minimax: noKey,
+  custom: noCustom,
+};
 const claude: AgentAvailability = { id: "claude", installed: true, loggedIn: true };
 
 it("says in a few words where each provider stands", () => {
@@ -20,6 +28,12 @@ it("says in a few words where each provider stands", () => {
   const keyed = { ...settings, openrouter: { hasKey: true, keyFromEnv: false, disabled: false } };
   expect(providerStatus("openrouter", { id: "openrouter", installed: true, loggedIn: false }, claude, keyed)).toBe("OpenRouter didn’t accept this key.");
   expect(providerStatus("openrouter", { id: "openrouter", installed: true, loggedIn: true, models: ["a/b", "c/d", "e/f"] }, claude, keyed)).toMatch(/^3 models\. Turn on/);
+  // DeepSeek and MiniMax are key-only providers whose models are listed without opting in.
+  expect(providerStatus("deepseek", { id: "deepseek", installed: false }, claude, settings)).toBe("Add your DeepSeek key to use its models.");
+  const deepseek = { ...settings, deepseek: { hasKey: true, keyFromEnv: false, disabled: false } };
+  expect(providerStatus("deepseek", { id: "deepseek", installed: true, loggedIn: true, models: ["deepseek-flash", "deepseek-v4-pro"] }, claude, deepseek))
+    .toBe("2 models ready");
+  expect(providerStatus("minimax", { id: "minimax", installed: true, loggedIn: false }, claude, settings)).toBe("Add your MiniMax key to use its models.");
   // A custom endpoint: its address first, then whether it answered, took the key and lists models.
   expect(providerStatus("custom", { id: "custom", installed: false }, claude, settings)).toBe("Add the address of a server or proxy that speaks Anthropic’s API.");
   const gateway = { ...settings, custom: { ...noCustom, url: "http://127.0.0.1:10100" } };

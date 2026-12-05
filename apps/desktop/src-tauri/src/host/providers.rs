@@ -1,7 +1,7 @@
-//! Ollama, LM Studio, OpenRouter and a custom endpoint (any server or proxy the editor names that speaks Anthropic's
-//! API): model servers the editor's runs reach through Claude Code, pointed at each one's Anthropic-compatible address.
-//! Their settings (Settings › Models, kept in `providers.json`), finding them and their models, and the environment a
-//! run on one of them gets.
+//! Ollama, LM Studio, OpenRouter, DeepSeek, MiniMax and a custom endpoint (any server or proxy the editor names that
+//! speaks Anthropic's API): model servers the editor's runs reach through Claude Code, pointed at each one's
+//! Anthropic-compatible address. Their settings (Settings › Models, kept in `providers.json`), finding them and their
+//! models, and the environment a run on one of them gets.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex as StdMutex;
@@ -19,6 +19,13 @@ pub const OLLAMA_DEFAULT_URL: &str = "http://127.0.0.1:11434";
 pub const LMSTUDIO_DEFAULT_URL: &str = "http://127.0.0.1:1234";
 /// Claude Code adds `/v1/messages` itself.
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api";
+/// DeepSeek's Anthropic-compatible endpoint (`/v1/messages`).
+pub const DEEPSEEK_URL: &str = "https://api.deepseek.com/anthropic";
+/// MiniMax's Anthropic-compatible endpoint, the platform for mainland China.
+pub const MINIMAX_URL: &str = "https://api.minimaxi.com/anthropic";
+/// The models each one serves when its endpoint lists no models of its own.
+pub const DEEPSEEK_MODELS: [&str; 2] = ["deepseek-flash", "deepseek-v4-pro"];
+pub const MINIMAX_MODELS: [&str; 5] = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"];
 const OLLAMA_PORT: u16 = 11434;
 const LMSTUDIO_PORT: u16 = 1234;
 
@@ -26,17 +33,26 @@ const LMSTUDIO_PORT: u16 = 1234;
 const OLLAMA_OFF: &str = "SCARLET_OLLAMA_DISABLED";
 const LMSTUDIO_OFF: &str = "SCARLET_LMSTUDIO_DISABLED";
 const OPENROUTER_OFF: &str = "SCARLET_OPENROUTER_DISABLED";
+const DEEPSEEK_OFF: &str = "SCARLET_DEEPSEEK_DISABLED";
+const MINIMAX_OFF: &str = "SCARLET_MINIMAX_DISABLED";
 const CUSTOM_OFF: &str = "SCARLET_CUSTOM_DISABLED";
 /// A custom endpoint's address and key: from Settings, else the editor's own environment. Scarlet's own names, so
 /// every CLI's environment leaves them out (`workspace_env`), and the key reaches Claude Code only as a custom
 /// endpoint run's token.
 const CUSTOM_URL: &str = "SCARLET_CUSTOM_URL";
 const CUSTOM_KEY: &str = "SCARLET_CUSTOM_API_KEY";
+/// A hosted provider's key, from Settings or the editor's own environment (`DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`).
+const DEEPSEEK_KEY: &str = "DEEPSEEK_API_KEY";
+const MINIMAX_KEY: &str = "MINIMAX_API_KEY";
 /// Set when OPENROUTER_API_KEY came from Settings rather than the editor's own environment: only an OpenRouter run
 /// gets it then.
 const KEY_SAVED: &str = "SCARLET_OPENROUTER_KEY_SAVED";
+const DEEPSEEK_KEY_SAVED: &str = "SCARLET_DEEPSEEK_KEY_SAVED";
+const MINIMAX_KEY_SAVED: &str = "SCARLET_MINIMAX_KEY_SAVED";
 
 pub const NO_OPENROUTER_KEY: &str = "Add an OpenRouter key in Settings › Models to use OpenRouter.";
+pub const NO_DEEPSEEK_KEY: &str = "Add a DeepSeek key in Settings › Models to use DeepSeek.";
+pub const NO_MINIMAX_KEY: &str = "Add a MiniMax key in Settings › Models to use MiniMax.";
 pub const NO_CUSTOM_URL: &str = "Add the custom endpoint's address in Settings › Models to use it.";
 
 /// A Claude Code login or cloud setting that would send a provider's run somewhere else.
@@ -58,7 +74,7 @@ const MODEL_VARS: [&str; 6] = [
     "CLAUDE_CODE_SUBAGENT_MODEL",
 ];
 
-/// Ollama, LM Studio, OpenRouter or a custom endpoint.
+/// Ollama, LM Studio, OpenRouter, DeepSeek, MiniMax or a custom endpoint.
 pub fn is_extra_provider(id: &str) -> bool {
     EXTRA_PROVIDERS.contains(&id)
 }
@@ -78,6 +94,8 @@ pub fn label(id: &str) -> &str {
         "ollama" => "Ollama",
         "lmstudio" => "LM Studio",
         "openrouter" => "OpenRouter",
+        "deepseek" => "DeepSeek",
+        "minimax" => "MiniMax",
         "custom" => "Custom endpoint",
         other => other,
     }
@@ -94,6 +112,8 @@ pub struct ProviderSettings {
     pub ollama: LocalSettings,
     pub lmstudio: LocalSettings,
     pub openrouter: KeySettings,
+    pub deepseek: KeySettings,
+    pub minimax: KeySettings,
     pub custom: CustomSettings,
 }
 
@@ -155,6 +175,8 @@ pub struct SettingsView {
     pub ollama: LocalView,
     pub lmstudio: LocalView,
     pub openrouter: KeyView,
+    pub deepseek: KeyView,
+    pub minimax: KeyView,
     pub custom: CustomView,
 }
 
@@ -200,8 +222,11 @@ fn env_custom_key<'a>(saved_url: Option<&str>, env: &'a HashMap<String, String>)
 /// What Settings shows, from the saved settings and the editor's own environment (`child_env`).
 pub fn view(s: &ProviderSettings, env: &HashMap<String, String>) -> SettingsView {
     let filled = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    let saved_key = s.openrouter.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
-    let env_key = env_get(env, "OPENROUTER_API_KEY").is_some_and(|k| !k.trim().is_empty());
+    let key_view = |saved: &KeySettings, env_name: &str| {
+        let saved_key = saved.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+        let env_key = env_get(env, env_name).is_some_and(|k| !k.trim().is_empty());
+        KeyView { has_key: saved_key || env_key, key_from_env: !saved_key && env_key, disabled: saved.disabled }
+    };
     let local = |l: &LocalSettings| LocalView { url: l.url.clone(), disabled: l.disabled };
     let custom_url = filled(s.custom.url.as_deref());
     let env_url = env_get(env, CUSTOM_URL).and_then(|v| normalize_host(v, 0));
@@ -210,7 +235,9 @@ pub fn view(s: &ProviderSettings, env: &HashMap<String, String>) -> SettingsView
     SettingsView {
         ollama: local(&s.ollama),
         lmstudio: local(&s.lmstudio),
-        openrouter: KeyView { has_key: saved_key || env_key, key_from_env: !saved_key && env_key, disabled: s.openrouter.disabled },
+        openrouter: key_view(&s.openrouter, "OPENROUTER_API_KEY"),
+        deepseek: key_view(&s.deepseek, DEEPSEEK_KEY),
+        minimax: key_view(&s.minimax, MINIMAX_KEY),
         custom: CustomView {
             url_from_env: custom_url.is_none() && env_url.is_some(),
             url: custom_url.or(env_url),
@@ -269,10 +296,10 @@ impl SettingsPatch {
             Some(Value::Bool(b)) => Some(*b),
             Some(_) => return Err("disabled must be true or false.".into()),
         };
-        if provider == "openrouter" && url != Change::Keep {
-            return Err("OpenRouter's address can't be changed.".into());
+        if !matches!(provider, "ollama" | "lmstudio" | "custom") && url != Change::Keep {
+            return Err(format!("{}'s address can't be changed.", label(provider)));
         }
-        if !matches!(provider, "openrouter" | "custom") && api_key != Change::Keep {
+        if !matches!(provider, "openrouter" | "deepseek" | "minimax" | "custom") && api_key != Change::Keep {
             return Err(format!("{} takes no key.", label(provider)));
         }
         Ok(SettingsPatch { provider: provider.to_string(), url, api_key, disabled })
@@ -298,6 +325,18 @@ impl SettingsPatch {
                 change(&mut s.openrouter.api_key, &self.api_key);
                 if let Some(d) = self.disabled {
                     s.openrouter.disabled = d;
+                }
+            }
+            "deepseek" => {
+                change(&mut s.deepseek.api_key, &self.api_key);
+                if let Some(d) = self.disabled {
+                    s.deepseek.disabled = d;
+                }
+            }
+            "minimax" => {
+                change(&mut s.minimax.api_key, &self.api_key);
+                if let Some(d) = self.disabled {
+                    s.minimax.disabled = d;
                 }
             }
             "custom" => {
@@ -409,6 +448,8 @@ pub struct Resolved {
     pub ollama: Local,
     pub lmstudio: Local,
     pub openrouter: Remote,
+    pub deepseek: Remote,
+    pub minimax: Remote,
     pub custom: Custom,
 }
 
@@ -420,6 +461,8 @@ pub fn resolve(env: &HashMap<String, String>) -> Resolved {
         ollama: Local { url: host("OLLAMA_HOST", OLLAMA_PORT, OLLAMA_DEFAULT_URL), disabled: off(OLLAMA_OFF) },
         lmstudio: Local { url: host("LMSTUDIO_HOST", LMSTUDIO_PORT, LMSTUDIO_DEFAULT_URL), disabled: off(LMSTUDIO_OFF) },
         openrouter: Remote { key: key("OPENROUTER_API_KEY"), disabled: off(OPENROUTER_OFF) },
+        deepseek: Remote { key: key(DEEPSEEK_KEY), disabled: off(DEEPSEEK_OFF) },
+        minimax: Remote { key: key(MINIMAX_KEY), disabled: off(MINIMAX_OFF) },
         custom: Custom { url: env_get(env, CUSTOM_URL).and_then(|v| normalize_host(v, 0)), key: key(CUSTOM_KEY), disabled: off(CUSTOM_OFF) },
     }
 }
@@ -446,6 +489,18 @@ pub fn with_settings(mut env: HashMap<String, String>, s: &ProviderSettings) -> 
     if s.openrouter.disabled {
         set_var(&mut env, OPENROUTER_OFF, "1");
     }
+    for (saved, env_name, saved_flag, off) in [
+        (&s.deepseek, DEEPSEEK_KEY, DEEPSEEK_KEY_SAVED, DEEPSEEK_OFF),
+        (&s.minimax, MINIMAX_KEY, MINIMAX_KEY_SAVED, MINIMAX_OFF),
+    ] {
+        if let Some(key) = saved.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            set_var(&mut env, env_name, key);
+            set_var(&mut env, saved_flag, "1");
+        }
+        if saved.disabled {
+            set_var(&mut env, off, "1");
+        }
+    }
     if let Some(url) = s.custom.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         if env_custom_key(Some(url), &env).is_none() {
             env_remove_ci(&mut env, &[CUSTOM_KEY]);
@@ -461,12 +516,18 @@ pub fn with_settings(mut env: HashMap<String, String>, s: &ProviderSettings) -> 
     env
 }
 
-/// The environment for the three CLIs: a key saved in Settings is OpenRouter's alone, and a custom endpoint's key is
-/// its own wherever it came from.
+/// The environment for the three CLIs: a key saved in Settings is OpenRouter's alone, and DeepSeek's, MiniMax's and a
+/// custom endpoint's are their own wherever they came from.
 pub fn cli_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     let mut out = env.clone();
     if env_get(&out, KEY_SAVED).is_some() {
         env_remove_ci(&mut out, &["OPENROUTER_API_KEY", KEY_SAVED]);
+    }
+    if env_get(&out, DEEPSEEK_KEY_SAVED).is_some() {
+        env_remove_ci(&mut out, &[DEEPSEEK_KEY, DEEPSEEK_KEY_SAVED]);
+    }
+    if env_get(&out, MINIMAX_KEY_SAVED).is_some() {
+        env_remove_ci(&mut out, &[MINIMAX_KEY, MINIMAX_KEY_SAVED]);
     }
     env_remove_ci(&mut out, &[CUSTOM_KEY]);
     out
@@ -497,6 +558,8 @@ pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) 
         "ollama" => (r.ollama.url, "ollama".to_string()),
         "lmstudio" => (r.lmstudio.url, "lmstudio".to_string()),
         "openrouter" => (OPENROUTER_URL.to_string(), r.openrouter.key.ok_or(NO_OPENROUTER_KEY)?),
+        "deepseek" => (DEEPSEEK_URL.to_string(), r.deepseek.key.ok_or(NO_DEEPSEEK_KEY)?),
+        "minimax" => (MINIMAX_URL.to_string(), r.minimax.key.ok_or(NO_MINIMAX_KEY)?),
         "custom" => (r.custom.url.ok_or(NO_CUSTOM_URL)?, r.custom.key.unwrap_or_else(|| "custom".to_string())),
         other => return Err(format!("no runner for agent \"{other}\"")),
     };
@@ -504,7 +567,7 @@ pub fn run_env(agent: &str, model: Option<&str>, env: &HashMap<String, String>) 
     let mut out = env.clone();
     env_remove_ci(&mut out, &ELSEWHERE);
     env_remove_ci(&mut out, &MODEL_VARS);
-    env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY]);
+    env_remove_ci(&mut out, &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", KEY_SAVED, CUSTOM_KEY, DEEPSEEK_KEY, DEEPSEEK_KEY_SAVED, MINIMAX_KEY, MINIMAX_KEY_SAVED]);
     out.insert("ANTHROPIC_BASE_URL".into(), base);
     out.insert("ANTHROPIC_AUTH_TOKEN".into(), token);
     // There but empty, so Claude Code takes the token and no key of the editor's.
@@ -678,6 +741,14 @@ fn client(local: bool) -> Option<reqwest::Client> {
     builder.build().ok()
 }
 
+/// A hosted provider's endpoint can take longer to answer than a server on this computer (a long way round the
+/// internet, or a first TLS handshake): this probe gives it longer, and a test's fake endpoint over plain http.
+fn hosted_client(url: &str) -> Option<reqwest::Client> {
+    let builder = reqwest::Client::builder().timeout(Duration::from_secs(10)).connect_timeout(Duration::from_secs(5));
+    let builder = if is_loopback(url) { builder.no_proxy() } else { builder.https_only(true) };
+    builder.build().ok()
+}
+
 /// The JSON a request answered with, or the status it failed with (None when it got no answer).
 async fn fetch(request: reqwest::RequestBuilder) -> Result<Value, Option<u16>> {
     let response = request.send().await.map_err(|_| None)?;
@@ -749,6 +820,23 @@ pub async fn probe_custom(url: &str, key: Option<&str>) -> Option<Found> {
     }
 }
 
+/// A hosted provider's models, from `GET {base}/v1/models` with the key as a bearer token. Its Anthropic-compatible
+/// endpoint may not list them (DeepSeek's and MiniMax's may answer 404 or an empty list): then the models it serves
+/// are used, so a saved key stays usable. A refusal (401 or 403) is reachable but signed out, so Settings can say the
+/// key wasn't accepted.
+pub async fn probe_hosted(base: &str, key: &str, presets: &[&str]) -> Option<Found> {
+    let presets = || -> Vec<(String, String)> { presets.iter().map(|m| (m.to_string(), m.to_string())).collect() };
+    match fetch(hosted_client(base)?.get(format!("{base}/v1/models")).bearer_auth(key)).await {
+        Ok(v) => {
+            let models = custom_models(&v);
+            Some(Found { models: if models.is_empty() { presets() } else { models }, version: None, signed_in: true, keyed: true })
+        }
+        Err(Some(401 | 403)) => Some(Found { models: presets(), version: None, signed_in: false, keyed: true }),
+        Err(Some(404 | 405)) => Some(Found { models: presets(), version: None, signed_in: true, keyed: true }),
+        Err(_) => None,
+    }
+}
+
 /// `base` is OPENROUTER_URL outside tests.
 pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
     let client = if base == OPENROUTER_URL { client(false)? } else { client(true)? };
@@ -760,8 +848,8 @@ pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
     Some(Found { models, version: None, signed_in: !matches!(account, Err(Some(401 | 403))), keyed: true })
 }
 
-/// One entry per provider, in the order Ollama, LM Studio, OpenRouter, custom endpoint. Each asks its server at once,
-/// briefly, and one that doesn't answer (or a custom endpoint with no address) is just not installed.
+/// One entry per provider, in the order Ollama, LM Studio, OpenRouter, DeepSeek, MiniMax, custom endpoint. Each asks
+/// its server at once, briefly, and one that doesn't answer (or a custom endpoint with no address) is just not installed.
 pub async fn detect(env: &HashMap<String, String>, models: &HashMap<String, String>) -> Vec<AgentAvailability> {
     let r = resolve(env);
     let ollama = async { if r.ollama.disabled { None } else { probe_ollama(&r.ollama.url).await } };
@@ -772,14 +860,29 @@ pub async fn detect(env: &HashMap<String, String>, models: &HashMap<String, Stri
             _ => None,
         }
     };
+    let deepseek = async {
+        match (&r.deepseek.key, r.deepseek.disabled) {
+            (Some(key), false) => probe_hosted(DEEPSEEK_URL, key, &DEEPSEEK_MODELS).await,
+            _ => None,
+        }
+    };
+    let minimax = async {
+        match (&r.minimax.key, r.minimax.disabled) {
+            (Some(key), false) => probe_hosted(MINIMAX_URL, key, &MINIMAX_MODELS).await,
+            _ => None,
+        }
+    };
     let custom = async {
         match (&r.custom.url, r.custom.disabled) {
             (Some(url), false) => probe_custom(url, r.custom.key.as_deref()).await,
             _ => None,
         }
     };
-    let (o, l, x, c) = tokio::join!(ollama, lmstudio, openrouter, custom);
-    [("ollama", o), ("lmstudio", l), ("openrouter", x), ("custom", c)].into_iter().map(|(id, found)| availability(id, found, models.get(id))).collect()
+    let (o, l, x, d, m, c) = tokio::join!(ollama, lmstudio, openrouter, deepseek, minimax, custom);
+    [("ollama", o), ("lmstudio", l), ("openrouter", x), ("deepseek", d), ("minimax", m), ("custom", c)]
+        .into_iter()
+        .map(|(id, found)| availability(id, found, models.get(id)))
+        .collect()
 }
 
 /// Their runs go through Claude Code: without it none of them can run.
@@ -854,6 +957,8 @@ mod tests {
             ollama: LocalSettings { url: Some("http://gpu:11434".into()), disabled: false },
             lmstudio: LocalSettings { url: None, disabled: true },
             openrouter: KeySettings { api_key: Some("sk-or-saved".into()), disabled: true },
+            deepseek: KeySettings::default(),
+            minimax: KeySettings::default(),
             custom: CustomSettings::default(),
         };
         let merged = with_settings(base, &saved);
@@ -877,6 +982,8 @@ mod tests {
             "ollama": { "url": null, "disabled": false },
             "lmstudio": { "url": null, "disabled": false },
             "openrouter": { "hasKey": true, "keyFromEnv": false, "disabled": false },
+            "deepseek": { "hasKey": false, "keyFromEnv": false, "disabled": false },
+            "minimax": { "hasKey": false, "keyFromEnv": false, "disabled": false },
             "custom": { "url": null, "urlFromEnv": false, "hasKey": false, "keyFromEnv": false, "disabled": false },
         }));
         let from_env = view(&ProviderSettings::default(), &env(&[("OPENROUTER_API_KEY", "sk-or-env")]));
@@ -1220,10 +1327,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hosted_provider_uses_the_models_it_lists_or_the_ones_it_serves() {
+        let listed = super::super::api::fake::engine(|_, _| (200, r#"{"data":[{"id":"deepseek-flash","display_name":"DeepSeek Flash"}]}"#.into())).await;
+        let found = probe_hosted(&listed.url, "sk-ds", &DEEPSEEK_MODELS).await.unwrap();
+        assert_eq!(found.models, [("deepseek-flash".to_string(), "DeepSeek Flash".to_string())]);
+        assert!(found.signed_in && found.keyed);
+        // An endpoint that lists no models still serves the ones it is known for, so a saved key stays usable.
+        let unlisted = super::super::api::fake::engine(|_, _| (404, "{}".into())).await;
+        let found = probe_hosted(&unlisted.url, "sk-ds", &MINIMAX_MODELS).await.unwrap();
+        assert_eq!(found.models.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), MINIMAX_MODELS);
+        // A refusal is reachable but signed out.
+        let refusing = super::super::api::fake::engine(|_, _| (401, "{}".into())).await;
+        let refused = availability("deepseek", probe_hosted(&refusing.url, "bad", &DEEPSEEK_MODELS).await, None);
+        assert_eq!((refused.installed, refused.logged_in, refused.auth.as_deref()), (true, Some(false), Some("api_key")));
+    }
+
+    #[test]
+    fn a_deepseek_or_minimax_run_is_pointed_at_its_own_endpoint() {
+        let run = run_env("deepseek", Some("deepseek-flash"), &env(&[(DEEPSEEK_KEY, "sk-ds")])).unwrap();
+        assert_eq!((run["ANTHROPIC_BASE_URL"].as_str(), run["ANTHROPIC_AUTH_TOKEN"].as_str()), (DEEPSEEK_URL, "sk-ds"));
+        assert!(!run.contains_key(DEEPSEEK_KEY));
+        let run = run_env("minimax", Some("MiniMax-M3"), &env(&[(MINIMAX_KEY, "sk-mm")])).unwrap();
+        assert_eq!((run["ANTHROPIC_BASE_URL"].as_str(), run["ANTHROPIC_AUTH_TOKEN"].as_str()), (MINIMAX_URL, "sk-mm"));
+        assert_eq!(run_env("deepseek", Some("m"), &HashMap::new()).unwrap_err(), NO_DEEPSEEK_KEY);
+        assert_eq!(run_env("minimax", Some("m"), &HashMap::new()).unwrap_err(), NO_MINIMAX_KEY);
+    }
+
+    #[tokio::test]
     async fn detection_skips_a_provider_that_is_off_or_has_no_key() {
         let off = env(&[(OLLAMA_OFF, "1"), (LMSTUDIO_OFF, "1"), ("OPENROUTER_API_KEY", "sk-or-x"), (OPENROUTER_OFF, "1"), (CUSTOM_URL, "http://127.0.0.1:1"), (CUSTOM_OFF, "1")]);
         let found = detect(&off, &HashMap::new()).await;
-        assert_eq!(found.iter().map(|a| (a.id.as_str(), a.installed)).collect::<Vec<_>>(), [("ollama", false), ("lmstudio", false), ("openrouter", false), ("custom", false)]);
+        assert_eq!(found.iter().map(|a| (a.id.as_str(), a.installed)).collect::<Vec<_>>(), [("ollama", false), ("lmstudio", false), ("openrouter", false), ("deepseek", false), ("minimax", false), ("custom", false)]);
         // Nowhere to reach and no key: none installed, and none of it is an error.
         let nowhere = env(&[("OLLAMA_HOST", "127.0.0.1:1"), ("LMSTUDIO_HOST", "127.0.0.1:1")]);
         assert!(detect(&nowhere, &HashMap::new()).await.iter().all(|a| !a.installed));
