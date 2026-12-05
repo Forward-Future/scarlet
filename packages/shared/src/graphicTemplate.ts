@@ -32,6 +32,8 @@ export interface GraphicTextReplacement {
 export interface InstantiateGraphicOptions {
   fields?: Record<string, GraphicFieldInputValue>;
   replacements?: GraphicTextReplacement[];
+  /** Saved styles own their markup, styling and animation. Only their copy is literal text. */
+  textOnlyReplacements?: boolean;
   duration?: number;
   title?: string;
 }
@@ -536,20 +538,36 @@ function applyNonOverlappingEdits(source: string, edits: TextEdit[]): string {
   return out;
 }
 
-function replaceLiteral(source: string, find: string, replace: string, all: boolean): { out: string; count: number } {
+function replaceLiteral(source: string, find: string, replace: string, all: boolean, textOnly = false): { out: string; count: number } {
   if (!find) return { out: source, count: 0 };
   let idx = source.indexOf(find);
   if (idx < 0) return { out: source, count: 0 };
-  if (!all) {
-    return { out: source.slice(0, idx) + replace + source.slice(idx + find.length), count: 1 };
+  const protectedRanges: Array<{ start: number; end: number }> = [];
+  if (textOnly) {
+    const { elements, rawRanges } = scanHtml(source);
+    protectedRanges.push(...rawRanges);
+    for (const el of elements) {
+      protectedRanges.push({ start: el.start, end: el.openEnd });
+      if (el.closeEnd > el.closeStart) protectedRanges.push({ start: el.closeStart, end: el.closeEnd });
+    }
+    protectedRanges.sort((a, b) => a.start - b.start);
+    replace = escapeGraphicHtml(replace);
   }
   const parts: string[] = [];
   let cursor = 0;
   let count = 0;
+  let range = 0;
   while (idx >= 0) {
+    while (range < protectedRanges.length && protectedRanges[range]!.end <= idx) range++;
+    const next = protectedRanges[range];
+    if (next && next.start < idx + find.length) {
+      idx = source.indexOf(find, next.end);
+      continue;
+    }
     parts.push(source.slice(cursor, idx), replace);
     cursor = idx + find.length;
     count++;
+    if (!all) break;
     idx = source.indexOf(find, cursor);
   }
   parts.push(source.slice(cursor));
@@ -762,7 +780,7 @@ export function instantiateGraphicTemplate(
   // Apply explicit literal replacements (for arbitrary custom HTML templates without data-slot).
   const unmatchedReplacements: string[] = [];
   for (const rep of opts.replacements ?? []) {
-    const applied = replaceLiteral(out, rep.find, rep.replace, rep.all !== false);
+    const applied = replaceLiteral(out, rep.find, rep.replace, rep.all !== false, opts.textOnlyReplacements);
     if (applied.count === 0) unmatchedReplacements.push(rep.find);
     else out = applied.out;
   }
