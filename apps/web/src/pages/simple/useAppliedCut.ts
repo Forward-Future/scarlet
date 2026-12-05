@@ -96,6 +96,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
   const preparedEdit = reviewingEdit ? preparedCandidates.get(editPlaybackKey(reviewingEdit, appliedAfterVersion, cutBase)) : undefined;
   // The cut's footage on that earlier version. Until both versions are in, nothing plays, so the card doesn't start on
   // its own version and change players; one that can't be placed there stays on its own.
+  const savedBefore = useReviewTimeline(current.id, reviewingEdit?.savedCut?.version, timeline);
   const ownBefore = useReviewTimeline(current.id, cutBase && ownCut?.version, timeline);
   const baseBefore = useReviewTimeline(current.id, cutBase, preparedEdit?.before.timeline ?? timeline);
   const rebasedCut = useMemo(() => cutBase && ownCut && ownBefore.timeline && baseBefore.timeline
@@ -301,7 +302,7 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     setCutSide(prev => ({ key: cutKey, side, take: (prev?.key === cutKey ? prev.take : 0) + 1, at }));
   };
   return {
-    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, beforeDuration, beforeCacheUrl,
+    cutBase, madeBy, afterSource, appliedAfterVersion, preparedEdit, rebasedCut, beforeCut, cutBefore, beforeTimeline, originalTimeline: reviewingEdit?.savedCut ? savedBefore.timeline : ownBefore.timeline ?? beforeTimeline, beforeDuration, beforeCacheUrl,
     cutKey, appliedCut, shownSide, appliedSide, visiting, afterTimeline, workingAfter, afterFallback, fallbackAt, afterDuration,
     otherEdits, otherCuts, afterListen, appliedListen, appliedJoined,
     appliedCache, preparedAfter, joinPending, cutLoadError, heardPick, chooseCutSide, stagedAround, playedListen,

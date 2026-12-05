@@ -32,6 +32,7 @@ it("shows a cut's whole footage after the shot beside it was lengthened", () => 
   const { version: at, removed } = shown[1]!.beforeCut!;
   // On the latest video, where both cuts' footage is back, and not on the version before it.
   expect(removed.start).toBeCloseTo(9);
+  expect(shown[1]!.savedCut).toEqual(edits[1]!.beforeCut);
   expect(removed.end - removed.start).toBeCloseTo(1);
   expect(played(read(at)!, removed)).toEqual([[9, 10]]);
   // Asked again, nothing is worked out or saved again.

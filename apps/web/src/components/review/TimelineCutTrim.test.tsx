@@ -371,3 +371,23 @@ it("shows a cut's edges that can't move, dimmed, saying why, and lets a press sc
   });
   expect(onCommit).not.toHaveBeenCalled();
 });
+
+it("shows a fixed cut edge while leaving the other one draggable", async () => {
+  const onCommit = vi.fn();
+  const handle = await mountStopped({ bounds: { minStart: 2, maxStart: 2, minEnd: 2, maxEnd: 6 }, onCommit });
+  expect(handle("start").getAttribute("aria-disabled")).toBe("true");
+  expect(handle("end").hasAttribute("aria-disabled")).toBe(false);
+  await down(handle("end"), 1, 400);
+  await move(1, 350);
+  await up(1, 350);
+  expect(onCommit).toHaveBeenCalledWith({ start: 2, end: 3.5 });
+});
+
+it("moves a cut by the distance dragged when the pointer grabs the outside of a grip", async () => {
+  const onCommit = vi.fn();
+  const handle = await mountStopped({ onCommit });
+  await down(handle("start"), 1, 194);
+  await move(1, 244);
+  await up(1, 244);
+  expect(onCommit).toHaveBeenCalledWith({ start: 2.5, end: 4 });
+});

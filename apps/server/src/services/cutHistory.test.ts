@@ -609,3 +609,40 @@ it("saves a save's edits over the same moment as one edit, keeps flagged and sep
     .flatMap(t => t.clips).filter(c => c.id !== undefined && ["music", "whoosh", "hit", "swell"].includes(c.id)).map(c => [c.id, (c as { volume: number }).volume]));
   expect(volumes).toEqual({ music: 1, whoosh: 1, hit: 0.6, swell: 0.3 });
 });
+
+it("adjusts either edge on the aligned camera when a staggered screen cut is first and a later overlay has its own timing", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  for (const id of ["camera", "screen"]) {
+    ctx.repos.projects.putMedia(project.id, { id, name: id + ".mov", kind: "video", path: id + ".mov", duration: 60 }, "ready");
+  }
+  const before = emptyTimeline(project.id);
+  const screen = before.tracks[0]!;
+  screen.clips = [makeMediaClip("screen", 0, 60, 0, { volume: 0 })];
+  const camera = { ...screen, id: "camera", clips: [makeMediaClip("camera", 0, 60, 0, { volume: 0 })] };
+  before.tracks.push(camera);
+  const first = storeVersion(ctx, project.id, before, { parent: null });
+  const timeline = applyOps(before, [{ op: "rippleDelete", start: 10, end: 12 }]);
+  timeline.tracks[0]!.clips = [
+    makeMediaClip("screen", 0, 10.3, 0, { volume: 0 }),
+    makeMediaClip("screen", 12.3, 60, 10.3, { volume: 0 }),
+  ];
+  timeline.tracks.push({ ...screen, id: "overlay", clips: [
+    makeMediaClip("screen", 20, 23, 7, { volume: 0, freezeFrame: true }),
+    makeMediaClip("screen", 35, 38, 10, { volume: 0 }),
+  ] });
+  const cut = storeVersion(ctx, project.id, timeline, { parent: first.version });
+  ctx.repos.projects.update(project.id, { head: cut.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const target = { changeId: "chg_layered", spot: 0, label: "Cut pause", range: { start: 10, end: 10 }, at: 10,
+    before: { version: first.version, removed: { start: 10, end: 12 } } };
+  const firstMove = adjustAppliedCut(ctx, user, project.id, "thread", target, { start: 10.5, end: 12 }, cut.version, branch);
+  const second = adjustAppliedCut(ctx, user, project.id, "thread", { ...target, changeId: firstMove.change.id, at: 10.5,
+    before: { version: first.version, removed: { start: 10.5, end: 12 } } }, { start: 10.5, end: 11.5 }, firstMove.project.head!, branch);
+  const result = ctx.repos.versions.get(project.id, second.project.head!)!.timeline;
+  expect(result.tracks[0]!.clips[1]!.timelineIn).toBeCloseTo(10.8);
+  expect(result.tracks[0]!.clips[1]).toMatchObject({ sourceIn: 11.8 });
+  expect(result.tracks[2]!.clips[1]).toMatchObject({ timelineIn: 10.5, sourceIn: 11.5 });
+  expect(result.tracks[3]!.clips[0]).toMatchObject({ timelineIn: 7, sourceIn: 20, sourceOut: 23, freezeFrame: true });
+  expect(result.tracks[3]!.clips[1]).toMatchObject({ timelineIn: 11, sourceIn: 35, sourceOut: 38 });
+});

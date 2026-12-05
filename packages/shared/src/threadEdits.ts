@@ -23,6 +23,8 @@ export interface ThreadEdit extends EditRef {
   at?: number;
   /** The original footage for this join, in the clock of the version that contains it. */
   beforeCut?: { version: string; removed: TimeRange };
+  /** Edit against this saved cut when Before plays a copy rebuilt on the current video. */
+  savedCut?: { version: string; removed: TimeRange };
   /** Earlier links to an edit continue to select its latest revision. */
   previous: EditRef[];
   /**

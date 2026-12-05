@@ -11,3 +11,8 @@ it("keeps the whole line when a change spans most of the video", () => {
   expect(focusAround({ start: 0, end: 3467 }, 3467)).toBeUndefined();
   expect(focusAround({ start: 3, end: 3401 }, 3401)).toBeUndefined();
 });
+
+it("keeps a reviewed cut shaded even when it spans most of the video", () => {
+  const cut = { start: 2, end: 98 };
+  expect(focusAround(cut, 100, "Cut", { showFullCut: true })).toMatchObject({ band: cut, view: { start: 0, end: 100 } });
+});

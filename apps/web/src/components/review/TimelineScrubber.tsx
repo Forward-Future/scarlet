@@ -5,11 +5,12 @@ import { useUiStore } from "../../stores/ui";
 import { ariaKeyShortcut, formatBinding, matchesZoomShortcut, timelineZoomWheelHint, useShortcutsStore } from "../../stores/shortcuts";
 import { blurOnPointerClick, ignorePageShortcut, isModifiedWorkspaceShortcut, useHotkeys } from "../../lib/hotkeys";
 import { playbackLog } from "../../lib/playbackLog";
+import type { ExpandedCut } from "../../lib/expandedCut";
 import type { ScrubRelease } from "../../lib/player";
 import type { WaveformMedia } from "./TimelineWaveform";
 import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
 import { TimelineRuler } from "./TimelineRuler";
-import { useTimelineZoom } from "./useTimelineZoom";
+import { useTimelineZoom, type Playhead } from "./useTimelineZoom";
 import { FloatingScrubLoupe, type ScrubLens } from "./FloatingScrubLoupe";
 import { hasZoomableAudio, waveformLensLayout, WaveformZoomLens } from "./WaveformZoomLens";
 import { lengthLabel } from "../../lib/format";
@@ -34,7 +35,7 @@ interface TimelineScrubberProps {
   foot?: ReactNode;
   duration: number;
   start?: number;
-  playhead?: number;
+  playhead?: Playhead;
   waveform?: WaveformMedia;
   pictureAspect?: number;
   previewStrip?: PreviewStrip | null;
@@ -85,8 +86,23 @@ interface TimelineScrubberProps {
 
 const noRange = () => {};
 
-export function PlayerTimeline(props: Omit<TimelineScrubberProps, "playhead">) {
-  return <TimelineScrubber {...props} />;
+export function PlayerTimeline({ expandedCut: cut, ...props }: Omit<TimelineScrubberProps, "playhead"> & { expandedCut?: ExpandedCut }) {
+  if (!cut) return <TimelineScrubber {...props} />;
+  // Only the lanes include the inserted passage. Convert every seek and selection back to player time.
+  // Cached sheets and the hover video are single-version sources, so sample the two versions via frameAt.
+  const { toView, toMedia, expandRange, expandGap } = cut;
+  const { onAddTime, onRange } = props;
+  return <TimelineScrubber {...props} duration={cut.duration} playhead={toView} displayClock={cut.displayClock}
+    waveform={props.waveform && { ...props.waveform, timeline: cut.waveform }} previewStrip={undefined} hoverVideo={undefined}
+    skippedRanges={[cut.band, ...(props.skippedRanges?.map(expandRange) ?? [])]} gaps={props.gaps?.flatMap(expandGap)}
+    typedTimes={props.typedTimes?.map(toView)} range={props.range && expandRange(props.range)}
+    onSeek={time => props.onSeek(toMedia(time))} onSelectTime={time => props.onSelectTime?.(toMedia(time))}
+    onAddTime={onAddTime && (time => onAddTime(toMedia(time)))}
+    onRange={onRange && ((range, byKey) => {
+      if (!range) return onRange(undefined, byKey);
+      const start = toMedia(range.start), end = toMedia(range.end);
+      onRange(end > start ? { start, end } : undefined, byKey);
+    })} />;
 }
 
 /**
