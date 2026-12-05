@@ -6,6 +6,7 @@ import { createProject, emptyTimeline, makeMediaClip, makeTrack } from "@scarlet
 import * as captions from "./chromeCaptions.js";
 import { resolveFfmpeg, runCapture } from "./exec.js";
 import { buildFilterGraph, type FilterGraph } from "./graph.js";
+import { maskFilter, resolveTransform, smoothTransformStages } from "./graphTransform.js";
 
 let dir: string;
 const fps = 30000 / 1001;
@@ -43,6 +44,25 @@ function fixture() {
   };
   return { project, timeline, clip, render };
 }
+
+it("keeps every colour and changing alpha sample and timestamp under a fixed hard rectangle", async () => {
+  const input = "testsrc2=s=160x96:r=30000/1001:d=1,format=yuva420p,geq=lum='p(X,Y)':a='mod(X+Y+40*N,256)':i=nearest";
+  for (const layer of [
+    { x: 0.5, height: 0.5 }, // transparent padding on all sides
+    { x: 0.75, height: 1, transform: { x: 0.25, y: 0, scale: 1.003, rotation: 0,
+      cropLeft: 0.275, cropRight: 0.285, cropTop: 0, cropBottom: 0.12 } },
+  ]) {
+    const tf = resolveTransform({ id: "split", transform: layer.transform,
+      mask: { shape: "rect", x: layer.x, width: 0.5, height: layer.height, feather: 0, invert: false } });
+    const { prepare, animate } = smoothTransformStages(tf, 160, 96, { fps, startTime: 0 });
+    const chain = ["setpts=PTS+floor(PTS/3)+37", ...prepare, ...animate];
+    const fast = chain.pop()!;
+    expect(fast).toContain("alphamerge");
+    const render = (mask: string) => frames(["-f", "lavfi", "-i", input,
+      "-filter_complex", `[0:v]${[...chain, mask].join(",")}[v]`, "-map", "[v]", "-fps_mode", "passthrough", "-pix_fmt", "yuva420p"]);
+    expect(await render(fast)).toEqual(await render(maskFilter(tf.mask!)));
+  }
+});
 
 it("keeps moving pictures, padding, fades and translucent colour identical when drawing fixed masks once", async () => {
   const { project, timeline, clip, render } = fixture();
