@@ -34,7 +34,7 @@ const status = vi.fn<() => Promise<UpdateStatus>>();
 const trigger = () => container.querySelector<HTMLButtonElement>(".update-corner button")!;
 const press = (button: HTMLButtonElement) => act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0); });
 const named = (name: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
-const group = () => container.querySelector<HTMLButtonElement>(".computer-updates > button")!;
+const group = () => container.querySelector<HTMLButtonElement>(".computer-updates header .btn-primary")!;
 const refresh = () => act(async () => {
   window.dispatchEvent(new Event("scarlet:device-change"));
   await vi.advanceTimersByTimeAsync(5000);
@@ -153,7 +153,7 @@ it("keeps a newer local download visible and updates all ready linked computers 
   expect(container.textContent).toContain("Preparing update · 42%");
   expect(named("Check for updates").disabled).toBe(true);
   expect(named("Update this computer")).toBeNull();
-  expect(group().textContent).toBe("Update both linked computers");
+  expect(group().textContent).toBe("Update all");
   await press(group());
   expect(requests).toEqual([{ ids: [studio.id, mini.id], offers: [offer(studio), offer(mini)] }]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
@@ -165,7 +165,7 @@ it("explains a blocked computer and leaves it out of the group", async () => {
   await open();
   expect(container.textContent).toContain(blocked.blocked);
   expect(named("Update Mac mini")).toBeNull();
-  expect(group().textContent).toBe("Update both computers");
+  expect(group().textContent).toBe("Update all");
   await press(group());
   expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
 });
@@ -176,7 +176,8 @@ it("checks unsaved work first and restarts here only after all selected computer
   status.mockResolvedValue({ ready: "1.5.0", building: null });
   vi.mocked(desktop.restartForUpdate).mockResolvedValue();
   await open();
-  expect(group().textContent).toBe("Update all 3 computers");
+  expect(group().textContent).toBe("Update all");
+  expect(container.textContent).not.toContain("Scarlet will restart");
   const dirty = (event: Event) => event.preventDefault();
   window.addEventListener("beforeunload", dirty);
   try {
