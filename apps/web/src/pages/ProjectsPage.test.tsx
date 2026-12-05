@@ -703,7 +703,8 @@ it("opens the editor’s Updates dialog beside Settings on Projects without rest
 
     status.mockResolvedValue({ ready: revision, building: null });
     await act(async () => refreshUpdateStatus());
-    expect(shortcut.getAttribute("aria-label")).toBe("Scarlet update available");
+    expect(shortcut.getAttribute("aria-label")).toBe("Update Scarlet");
+    expect(shortcut.textContent).toBe("Update Scarlet");
     expect(shortcut.classList.contains("text-ok")).toBe(true);
     expect(shortcut.querySelector(".update-button-ring")).toBeNull();
     await act(async () => shortcut.click());
