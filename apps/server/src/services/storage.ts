@@ -442,7 +442,7 @@ export async function measureTrashedProjectSize(
 
   let bytes = 0;
   let files = 0;
-  const links = new Map<string, number>();
+  const links = new Map<string, bigint>();
 
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
@@ -455,16 +455,19 @@ export async function measureTrashedProjectSize(
       if (entry.isDirectory()) {
         await walk(full);
       } else if (entry.isFile()) {
-        const info = await lstatOf(full);
+        const info = await lstat(full, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return undefined;
+          throw error;
+        });
         if (!info || info.isSymbolicLink() || !info.isFile()) continue;
         files += 1;
-        if (process.platform !== "win32" && info.nlink > 1) {
+        if (info.nlink > 1n && info.ino !== 0n) {
           const key = `${info.dev}:${info.ino}`;
-          const seen = (links.get(key) ?? 0) + 1;
+          const seen = (links.get(key) ?? 0n) + 1n;
           links.set(key, seen);
           if (seen < info.nlink) continue;
         }
-        bytes += info.size;
+        bytes += Number(info.size);
       }
     }
   };
