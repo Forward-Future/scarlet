@@ -83,7 +83,10 @@ export async function readWavDataLayout(
 ): Promise<{ data: number; samples: number } | undefined> {
   const head = Buffer.alloc(64 * 1024);
   const { bytesRead } = await handle.read(head, 0, head.length, 0);
-  if (bytesRead < 44 || head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE") {
+  if (
+    opts?.requireSampleRate !== undefined &&
+    (bytesRead < 44 || head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE")
+  ) {
     return undefined;
   }
   const size = (await handle.stat()).size;
