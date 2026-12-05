@@ -4512,6 +4512,30 @@ it("holds a scheduled pass whose run paused for its transcripts before checking 
   expect(ctx.repos.changes.get(one.review.id)).toMatchObject({ state: "approved", restoredCuts: [0] });
 });
 
+it("says a scheduled pass went in when a later step of its apply failed after the cuts did", async () => {
+  const { ctx } = workspace;
+  const { task, base, staged, submit, choose, assess } = dialoguePassInParts();
+  const one = await submit(base, [staged(8, 9), staged(12, 13)]);
+  expect((await assess(one.review, [{ index: 0, start: 8, end: 9, verdict: "ask", reason: "Both takes land." },
+    { index: 1, start: 12, end: 13, verdict: "cut", reason: "A clean retake." }])).status).toBe(200);
+  expect((await choose(one.review, [{ index: 0, choice: "keep" }], true)).status).toBe(200);
+  // The pass's approved save lands, and the step after it throws once.
+  const put = ctx.repos.changes.put.bind(ctx.repos.changes);
+  let thrown = false;
+  vi.spyOn(ctx.repos.changes, "put").mockImplementation(change => {
+    const saved = put(change);
+    if (!thrown && change.id === one.review.id && change.state === "approved") { thrown = true; throw new Error("later step failed"); }
+    return saved;
+  });
+  await checkPassAudio(task.id);
+  await api("POST", `/tasks/${task.id}/complete`, { state: "done" });
+  expect(thrown).toBe(true);
+  const pass = ctx.repos.changes.get(one.review.id)!;
+  expect(pass.state).toBe("approved");
+  expect(pass.error).toBeUndefined();
+  expect(ctx.repos.projects.get(project.id)!.head).not.toBe(base);
+});
+
 it("passes explicitly chosen skills through notes, revisions, and answers to the agent prompt", async () => {
   seedSkillList(workspace.ctx, BUNDLED_SKILLS);
   const path = projectsPath();
