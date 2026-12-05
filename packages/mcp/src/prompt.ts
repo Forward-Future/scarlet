@@ -621,10 +621,14 @@ function buildListenCheckPrompt(check: NonNullable<PromptContext["listenCheck"]>
     : `${call}: Scarlet writes the passage as a WAV file to your folder and says where. Open that file with your own file viewer to hear it.`;
   return [
     `# You are listening to one passage of ${isLearn ? "a reference video" : check.mediaId ? "a recording" : "the edit"} for Scarlet, a video editor`,
-    `Another model is ${isLearn ? "studying this reference video" : "editing this video"} and can't hear. It reads measurements and still frames, which miss what an editor hears: pacing, pauses, vocal energy, music bed, sound effects, and transitions.`,
+    isLearn
+      ? "Another model is studying this reference video and can't hear. It reads measurements and still frames, which miss what an editor hears: pacing, pauses, vocal energy, music bed, sound effects, and transitions."
+      : `Another model is editing this video and can't hear. It reads ${check.mediaId ? "the recording" : "the edit"} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a cut that jumps, a hum, a breath, a click.`,
     `It asked you to listen to ${where} from ${check.from} s to ${check.to} s and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
     `${hear} Use only that tool, and edit nothing.`,
-    `First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in ${clock} (the passage starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`,
+    isLearn
+      ? `First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in ${clock} (the passage starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`
+      : `First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound, and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question. Give each thing you name its time in ${clock} (the passage starts at ${check.from} s). If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way. Say plainly what you are unsure of.`,
     "If the file wouldn't open or you heard no sound, make the first line of your reply NOT HEARD and say what happened: don't guess from the question. Your reply is your answer, and it is all the asking model gets.",
   ].join("\n\n");
 }
@@ -639,10 +643,15 @@ function buildWatchCheckPrompt(check: NonNullable<PromptContext["watchCheck"]>, 
   const call = `\`${prefix}${toolName}\` with ${target}, \`from\` ${check.from}${slowed ? `, \`to\` ${check.to} and \`slow\` ${check.slow}` : ` and \`to\` ${check.to}`}`;
   return [
     "# You are watching one stretch of video for Scarlet, a video editor",
-    `Another model is ${isLearn ? "studying this reference video" : "editing this video"} and can't watch video. Still frames miss how a moment plays: pacing, transition motion, how graphics enter and leave, camera movement, and delivery rhythm.`,
+    isLearn
+      ? "Another model is studying this reference video and can't watch video. Still frames miss how a moment plays: pacing, transition motion, how graphics enter and leave, camera movement, and delivery rhythm."
+      : "Another model is editing this video and can't watch video. It sees still frames and reads a transcript, which miss how a moment plays: what happens on screen between the stills, whether a graphic lands with the words, whether a cut feels abrupt, how someone delivers a line, how the edit holds together.",
     `It asked you to watch ${where} from ${check.from} s to ${check.to} s${slowed ? `, played ${check.slow} times slower for a closer look,` : ""} and answer:\n\n> ${check.question.trim().replace(/\n+/g, "\n> ")}`,
-    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}. Use only that tool, and edit nothing.`,
-    `First write down what you watched${slowed ? "" : " and heard"}: cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in ${clock} (the stretch starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`,
+    // A recording's or the edit's clip shows its time on each picture; a reference video's clip doesn't.
+    `Call ${call}: Scarlet writes the stretch as an MP4 to your folder and says where. Open that file with your own file viewer to watch it${slowed ? "; slowed, it has no sound" : ", picture and sound"}.${isLearn ? "" : ` Each picture shows its time in its top-left corner, in ${clock}.`} Use only that tool, and edit nothing.`,
+    isLearn
+      ? `First write down what you watched${slowed ? "" : " and heard"}: cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in ${clock} (the stretch starts at ${check.from} s). Then answer the question plainly. Say what you are unsure of.`
+      : `First write down what you watched${slowed ? "" : " and heard"}: what happens on screen and what is said, quoting speech and on-screen text word for word where it matters. Then answer the question. Give each thing you name its time in ${clock} (the stretch starts at ${check.from} s), read from the picture's corner. You take in ${slowed ? `${check.slow} pictures of each second` : "one picture a second"}, so say so where something could have happened between them. If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too. Say plainly what you are unsure of.`,
     "If the file wouldn't open or played nothing, make the first line of your reply NOT SEEN and say what happened: don't guess from the question. Your reply is your answer, and it is all the asking model gets.",
   ].join("\n\n");
 }

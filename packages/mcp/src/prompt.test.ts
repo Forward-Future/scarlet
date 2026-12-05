@@ -490,3 +490,56 @@ describe("saying each thing once", () => {
     expect(prompt).toContain("the taste in the skill is said nowhere else, so keep it");
   });
 });
+
+// A model that can't hear or watch has another model listen or watch for it. PR #1101 (Learn mode, 2026-12-03) gave every
+// such check the words written for studying a reference video, and a dialogue cut's leftover half-word went unreported:
+// a check of a recording or of the edit asks for what an editor hears and sees, word for word, as before.
+describe("the model that listens or watches for one that can't", () => {
+  const caps = { images: true, audio: false, audioFiles: true, videoFiles: true, files: true, plan: false } as AgentCapabilities;
+  const listen = (over: Record<string, unknown>) => buildSystemPrompt({ project: "", skills: [], capabilities: caps,
+    listenCheck: { from: 12, to: 20, question: "What is said here?", ...over } as never });
+  const watch = (over: Record<string, unknown>) => buildSystemPrompt({ project: "", skills: [], capabilities: caps,
+    watchCheck: { from: 12, to: 20, question: "What happens here?", ...over } as never });
+
+  it("hears a recording or the edit word for word, for the rough edits a transcript misses", () => {
+    for (const [prompt, reads] of [[listen({ mediaId: "m2" }), "the recording"], [listen({ version: "v3" }), "the edit"]] as const) {
+      expect(prompt).toContain(`Another model is editing this video and can't hear. It reads ${reads} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a cut that jumps, a hum, a breath, a click.`);
+      expect(prompt).toContain("First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound, and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question.");
+      expect(prompt).toContain("If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way.");
+      expect(prompt).toContain("source_audio");
+      expect(prompt).not.toMatch(/delivery pace|reference video|learn_video_audio/);
+    }
+    expect(listen({ mediaId: "m2" })).toContain("Give each thing you name its time in the recording's own seconds (the passage starts at 12 s).");
+    expect(listen({ version: "v3" })).toContain("Give each thing you name its time in seconds on the edit's timeline (the passage starts at 12 s).");
+  });
+
+  it("watches a recording or the edit by the time on each picture, quoting what is said and shown", () => {
+    for (const prompt of [watch({ mediaId: "m2" }), watch({ version: "v3" })]) {
+      expect(prompt).toContain("Another model is editing this video and can't watch video. It sees still frames and reads a transcript, which miss how a moment plays: what happens on screen between the stills, whether a graphic lands with the words, whether a cut feels abrupt, how someone delivers a line, how the edit holds together.");
+      expect(prompt).toMatch(/Each picture shows its time in its top-left corner, in (the recording's own seconds|seconds on the edit's timeline)\./);
+      expect(prompt).toContain("what happens on screen and what is said, quoting speech and on-screen text word for word where it matters.");
+      expect(prompt).toContain("read from the picture's corner. You take in one picture a second, so say so where something could have happened between them.");
+      expect(prompt).toContain("If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too.");
+      expect(prompt).toContain("watch_video");
+      expect(prompt).not.toMatch(/motion graphics animations|reference video|learn_video_clip/);
+    }
+    const slowed = watch({ mediaId: "m2", slow: 4 });
+    expect(slowed).toContain("First write down what you watched: what happens on screen");
+    expect(slowed).toContain("You take in 4 pictures of each second, so say so where something could have happened between them.");
+  });
+
+  it("studies a reference video for its style, from a clip with no time on its pictures", () => {
+    const learn = { learnSessionId: "lrn_1", learnVideoId: "lv_1" };
+    const heard = listen(learn);
+    expect(heard).toContain("Another model is studying this reference video and can't hear. It reads measurements and still frames, which miss what an editor hears: pacing, pauses, vocal energy, music bed, sound effects, and transitions.");
+    expect(heard).toContain("First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in the reference video's seconds (the passage starts at 12 s).");
+    expect(heard).toContain('`learn_video_audio` with `videoId` "lv_1", `from` 12 and `to` 20');
+    expect(heard).not.toMatch(/false start|tidied away|source_audio/);
+    const seen = watch(learn);
+    expect(seen).toContain("Another model is studying this reference video and can't watch video.");
+    expect(seen).toContain("First write down what you watched and heard: cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in the reference video's seconds (the stretch starts at 12 s).");
+    expect(seen).toContain('`learn_video_clip` with `videoId` "lv_1", `from` 12 and `to` 20');
+    // A reference clip carries no time on its pictures: the check doesn't send the watcher looking for one.
+    expect(seen).not.toMatch(/top-left corner|picture's corner|watch_video/);
+  });
+});
