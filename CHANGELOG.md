@@ -4,6 +4,10 @@ What changed in Scarlet, newest first, in the words an editor would use. Scarlet
 
 Add one line under today's date for each change an editor would notice. Leave out changes to tests, builds and tooling.
 
+## December 5, 2026
+
+- Undo after dragging an edge no longer takes back an earlier edit if the drag is still saving or couldn’t be saved.
+
 ## December 4, 2026
 
 - Scarlet updates now show as a clear Update Scarlet pill in every header when an update is downloading, ready, or needs attention, with a dedicated update icon, no idle refresh icon, and matching status in More and Settings › About.

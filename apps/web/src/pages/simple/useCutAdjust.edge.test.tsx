@@ -3,14 +3,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip, makeTrack, splitJoinOps, type Change, type MediaAsset, type TimeRange, type Timeline, type Transcript } from "@scarlet/timeline";
-import type { ThreadEdit } from "@scarlet/shared";
+import { ScarletApiError, type Task, type ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
 import { TimelineScrubber } from "../../components/review/TimelineScrubber";
 import type { Call } from "../../lib/passCalls";
 import type { Thread } from "../../lib/threads";
 import { player } from "../../lib/player";
-import { useUndoStore } from "../../lib/undo";
-import { useProjectStore } from "../../stores/project";
+import { api } from "../../lib/client";
+import { hasPendingUndo, recordUndo, undoLast, useUndoStore } from "../../lib/undo";
+import { useProjectStore, type ProjectData } from "../../stores/project";
 import type { AppliedCutSide } from "./useAppliedCut";
 import type { Listening } from "./types";
 import { useCutAdjust } from "./useCutAdjust";
@@ -95,8 +96,124 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
-  useProjectStore.setState({ adjustCut: store.adjustCut, adjustEdit: store.adjustEdit, reviseStagedCut: store.reviseStagedCut });
+  useProjectStore.setState({ current: store.current, adjustCut: store.adjustCut, adjustEdit: store.adjustEdit, reviseStagedCut: store.reviseStagedCut });
   vi.restoreAllMocks();
+});
+
+describe("Undo after an edge drag", () => {
+  const project = { changes: [], tasks: [{ id: "earlier", state: "running", context: {} } as Task] };
+  const revert = vi.fn(async (_version: string) => {});
+  const undo = () => undoLast("prj_test", project, revert);
+
+  beforeEach(() => {
+    revert.mockClear();
+    vi.spyOn(api, "cancelTask").mockResolvedValue({ task: { id: "earlier", state: "cancelled" } as Task });
+    recordUndo({ kind: "revision", projectId: "prj_test", taskId: "earlier" });
+  });
+
+  it("dismisses a failed one-frame drag without stopping the earlier revision", async () => {
+    useProjectStore.setState({ adjustEdit: vi.fn(async () => { throw new Error("The video changed. Try again."); }) });
+    await render(editing());
+    await commit({ start: 10 + PAD, end: 14 });
+    expect(useUndoStore.getState().error?.text).toBe("The video changed. Try again.");
+    expect(await undo()).toBeUndefined();
+    expect(useUndoStore.getState().error).toBeUndefined();
+    expect(api.cancelTask).not.toHaveBeenCalled();
+    expect(revert).not.toHaveBeenCalled();
+    expect(steps()).toMatchObject([{ taskId: "earlier" }]);
+    expect(await undo()).toMatchObject({ taskId: "earlier" });
+  });
+
+  it.each([false, true])("waits for a cut drag to save and takes back only its version (removed %s)", async rejected => {
+    const answer = deferred<{ version: string; rejected: boolean }>();
+    useProjectStore.setState({ adjustCut: vi.fn(() => answer.promise) });
+    await render(applied());
+    await commit({ start: rejected ? 52 : 50.5, end: 52 });
+    expect(hasPendingUndo("prj_test")).toBe(true);
+    const running = undo();
+    expect(api.cancelTask).not.toHaveBeenCalled();
+    await act(async () => answer.resolve({ version: "drag", rejected }));
+    expect(await running).toMatchObject({ version: "drag", word: rejected ? "Reject" : "Adjust" });
+    expect(revert).toHaveBeenCalledExactlyOnceWith("drag");
+    expect(steps()).toMatchObject([{ taskId: "earlier" }]);
+    expect(hasPendingUndo("prj_test")).toBe(false);
+  });
+
+  it("consumes just one Undo when the drag fails while Undo is waiting", async () => {
+    const answer = deferred<{ version: string; rejected: boolean }>();
+    useProjectStore.setState({ adjustEdit: vi.fn(() => answer.promise) });
+    await render(editing());
+    await commit({ start: 9, end: 14 });
+    const running = undo();
+    await act(async () => answer.resolve(Promise.reject(new Error("The video changed.")) as never));
+    expect(await running).toBeUndefined();
+    expect(api.cancelTask).not.toHaveBeenCalled();
+    expect(useUndoStore.getState().notice).toBeUndefined();
+    expect(useUndoStore.getState().error).toBeUndefined();
+    expect(await undo()).toMatchObject({ taskId: "earlier" });
+  });
+
+  const stale = new ScarletApiError(409, "cut_changed", "The video changed. Try again.");
+  function staleDrag(edit: ThreadEdit) {
+    const adjustEdit = vi.fn<typeof store.adjustEdit>().mockRejectedValueOnce(stale).mockResolvedValue({ version: "drag", rejected: false });
+    useProjectStore.setState({ adjustEdit, current: { id: "prj_test", project: { branch: "main", head: "latest" } } as ProjectData });
+    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: "latest", edits: [edit] });
+    return adjustEdit;
+  }
+
+  it("retries the same edge once when another edit landed beside it, then undoes just the drag", async () => {
+    // Re-projecting an unchanged edit can recover fractions of a microsecond lost to rounding.
+    const range = { start: 10.0000002, end: 13.9999993 };
+    const adjustEdit = staleDrag({ ...captionEdit, range });
+    await render(editing());
+    const next = { start: 10 + PAD, end: 14 };
+    await commit(next);
+    expect(adjustEdit).toHaveBeenCalledTimes(2);
+    expect(adjustEdit).toHaveBeenLastCalledWith(thread.id, "latest", expect.objectContaining({ range }), next);
+    expect(useUndoStore.getState().error).toBeUndefined();
+    await undo();
+    expect(revert).toHaveBeenCalledExactlyOnceWith("drag");
+    expect(api.cancelTask).not.toHaveBeenCalled();
+  });
+
+  it.each([{ range: { start: 10 + PAD, end: 14 } }, { rejected: true as const }, { changeId: "replacement" }])(
+    "doesn't retry a drag on a changed target %j", async change => {
+      const adjustEdit = staleDrag({ ...captionEdit, ...change });
+      await render(editing());
+      await commit({ start: 9, end: 14 });
+      expect(adjustEdit).toHaveBeenCalledTimes(1);
+      expect(useUndoStore.getState().error?.text).toBe(stale.message);
+      await undo();
+      expect(api.cancelTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["undo", "switch edits"] as const)("skips a retry if the editor chooses to %s while checking the target", async action => {
+    const adjustEdit = staleDrag(captionEdit);
+    const fresh = deferred<{ version: string; edits: ThreadEdit[] }>();
+    vi.mocked(api.threadEdits).mockReturnValueOnce(fresh.promise);
+    await render(editing());
+    await commit({ start: 9, end: 14 });
+    expect(api.threadEdits).toHaveBeenCalledOnce();
+    const waiting = action === "undo" ? undo() : undefined;
+    if (action === "switch edits") await render(applied());
+    await act(async () => fresh.resolve({ version: "latest", edits: [captionEdit] }));
+    await waiting;
+    expect(adjustEdit).toHaveBeenCalledTimes(1);
+    expect(api.cancelTask).not.toHaveBeenCalled();
+    expect(useUndoStore.getState().error).toBeUndefined();
+    expect(steps()).toMatchObject([{ taskId: "earlier" }]);
+  });
+
+  it("lets a newly saved step take priority over a failed drag", async () => {
+    useProjectStore.setState({ adjustEdit: vi.fn(async () => { throw new Error("The video changed."); }) });
+    await render(editing());
+    await commit({ start: 9, end: 14 });
+    recordUndo({ kind: "revision", projectId: "prj_test", word: "Adjust", version: "newer" });
+    expect(await undo()).toMatchObject({ version: "newer" });
+    expect(revert).toHaveBeenCalledExactlyOnceWith("newer");
+    expect(api.cancelTask).not.toHaveBeenCalled();
+  });
 });
 
 describe("an applied cut's edges", () => {
@@ -206,7 +323,7 @@ describe("an applied cut's edges", () => {
     await render(applied({ onEngineLeave }));
     await commit({ start: 51, end: 51 });
     expect(onEngineLeave.mock.calls).toEqual([[true], [false]]);
-    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", text: "The project moved on." });
+    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "The project moved on." });
     await commit({ start: 50.5, end: 52 });
     expect(onEngineLeave).toHaveBeenCalledTimes(2);
   });
@@ -323,7 +440,7 @@ describe("a timed edit's edges", () => {
     expect(adjustEdit).toHaveBeenCalledTimes(1);
     await act(async () => { answer.resolve(Promise.reject(new Error("No such clip.")) as never); });
     expect(onEngineLeave.mock.calls).toEqual([[true], [false]]);
-    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", text: "No such clip." });
+    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "No such clip." });
 
     adjustEdit.mockClear();
     await render(editing({ head: null }));
@@ -416,7 +533,7 @@ describe("a waiting call's edges", () => {
     await commit({ start: 104.5, end: 107 });
     expect(reviseStagedCut).toHaveBeenCalledTimes(1);
     await act(async () => { answer.resolve(Promise.reject(new Error("The pass was applied.")) as never); });
-    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", text: "The pass was applied." });
+    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "The pass was applied." });
     expect(steps()).toEqual([]);
   });
 

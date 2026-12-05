@@ -1,14 +1,14 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { clipEnd, cutAdjustBounds, cutAdjustLock, editAdjustBounds, editAdjustmentClipIds, timelineDuration, withHandles, type Change, type CutLock, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
-import type { ThreadEdit } from "@scarlet/shared";
+import { ScarletApiError, type ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions, CutEdgeReadout, CutStop } from "../../components/review/TimelineCutTrim";
 import { useTranscriptWindow } from "../../components/transcript/useTranscriptWindow";
 import { cutWords } from "../../lib/transcriptMap";
+import { api } from "../../lib/client";
 import { editRowWord } from "../../lib/editKind";
-import { errorMessage } from "../../lib/client";
 import type { Call, CutChoice } from "../../lib/passCalls";
 import type { Thread } from "../../lib/threads";
-import { recordUndo, useUndoStore } from "../../lib/undo";
+import { beginEdgeUndo } from "../../lib/undo";
 import { appLog, errorName } from "../../lib/appLog";
 import { player } from "../../lib/player";
 import { useProjectStore } from "../../stores/project";
@@ -123,6 +123,13 @@ export function footageEnds(timeline: Timeline, at: number, fps: number) {
     start: before && before.timelineIn <= near ? "Up to the start of the video" : "Up to the edit before",
     end: after && clipEnd(after) >= timelineDuration(timeline) - near ? "Up to the end of the video" : "Up to the edit after",
   };
+}
+
+/** Only retry the very same timed edit. Re-projecting it can recover fractions of a microsecond lost to rounding. */
+function sameTimedEdit(shown: ThreadEdit, fresh: ThreadEdit) {
+  return fresh.changeId === shown.changeId && fresh.spot === shown.spot && fresh.kind === shown.kind
+    && !fresh.rejected && !fresh.marker && fresh.at === undefined && !fresh.beforeCut
+    && Math.abs(fresh.range.start - shown.range.start) <= 1e-6 && Math.abs(fresh.range.end - shown.range.end) <= 1e-6;
 }
 
 /**
@@ -380,6 +387,7 @@ export function useCutAdjust({
     };
     const pullsToZero = nextRemoved.end - nextRemoved.start <= 0.5 / fps;
     if (pullsToZero) onEngineLeave?.(true);
+    const undo = beginEdgeUndo(projectId, branch, branchId, cutName);
     try {
       const res = await useProjectStore.getState().adjustCut(
         focusThread.id,
@@ -394,28 +402,19 @@ export function useCutAdjust({
         },
         nextRemoved,
       );
+      undo.record({
+        kind: "revision",
+        word: res.rejected ? "Reject" : "Adjust",
+        projectId, branch, branchId,
+        version: res.version,
+        threadId: focusThread.id,
+        edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
+        ...(cutName && { name: cutName }),
+      });
       if (res.rejected) {
-        recordUndo({
-          kind: "revision",
-          word: "Reject",
-          projectId, branch, branchId,
-          version: res.version,
-          threadId: focusThread.id,
-          edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
-          ...(cutName && { name: cutName }),
-        });
         if (selection.current === origin) onAppliedRejected(res.version);
       } else {
-        recordUndo({
-          kind: "revision",
-          word: "Adjust",
-          projectId, branch, branchId,
-          version: res.version,
-          threadId: focusThread.id,
-          edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
-          ...(cutName && { name: cutName }),
-        });
-        if (selection.current !== origin) return;
+        if (selection.current !== origin || undo.claimed) return;
         player.pause();
         setCutSide(prev => ({ key: cutKey, side: prev?.key === cutKey ? prev.side : "after", take: (prev?.key === cutKey ? prev.take : 0) + 1 }));
       }
@@ -425,8 +424,9 @@ export function useCutAdjust({
       moved.current = undefined;
       if (selection.current !== origin) return;
       if (pullsToZero) onEngineLeave?.(false);
-      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
+      undo.failed(e);
     } finally {
+      undo.settled();
       busy.current = false;
     }
   }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
@@ -441,41 +441,37 @@ export function useCutAdjust({
     const startMoved = Math.abs(next.start - reviewingEdit.range.start) >= 0.5 / fps;
     const movedEdge = startMoved ? next.start : next.end;
     if (pullsToZero) onEngineLeave?.(true);
+    const undo = beginEdgeUndo(projectId, branch, branchId, cutName);
     try {
-      const res = await useProjectStore.getState().adjustEdit(
-        focusThread.id,
-        head,
-        {
-          changeId: reviewingEdit.changeId,
-          spot: reviewingEdit.spot,
-          label: reviewingEdit.label,
-          range: reviewingEdit.range,
-          ...(reviewingEdit.kind && { kind: reviewingEdit.kind }),
-        },
+      const save = (version: string, range: TimeRange) => useProjectStore.getState().adjustEdit(
+        focusThread.id, version,
+        { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, label: reviewingEdit.label, range, ...(reviewingEdit.kind && { kind: reviewingEdit.kind }) },
         next,
       );
+      const res = await save(head, reviewingEdit.range).catch(async error => {
+        // Playback can hold an older timeline during a drag. Check the edit again before retrying once.
+        if (!(error instanceof ScarletApiError) || error.status !== 409 || error.code !== "cut_changed" || undo.claimed) throw error;
+        const fresh = await api.threadEdits(projectId, focusThread.id);
+        const current = useProjectStore.getState().current;
+        if (undo.claimed || selection.current !== origin || current?.id !== projectId
+          || (current.project.branch ?? "main") !== branch || current.project.branchId !== branchId) throw error;
+        const target = fresh.edits.find(e => sameTimedEdit(reviewingEdit, e));
+        if (!fresh.version || fresh.version === head || !target) throw error;
+        return save(fresh.version, target.range);
+      });
+      undo.record({
+        kind: "revision",
+        word: res.rejected ? "Reject" : "Adjust",
+        projectId, branch, branchId,
+        version: res.version,
+        threadId: focusThread.id,
+        edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
+        ...(cutName && { name: cutName }),
+      });
       if (res.rejected) {
-        recordUndo({
-          kind: "revision",
-          word: "Reject",
-          projectId, branch, branchId,
-          version: res.version,
-          threadId: focusThread.id,
-          edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
-          ...(cutName && { name: cutName }),
-        });
         if (selection.current === origin) onAppliedRejected(res.version);
       } else {
-        recordUndo({
-          kind: "revision",
-          word: "Adjust",
-          projectId, branch, branchId,
-          version: res.version,
-          threadId: focusThread.id,
-          edit: { changeId: reviewingEdit.changeId, spot: reviewingEdit.spot, ...(singleEdit && { single: true }) },
-          ...(cutName && { name: cutName }),
-        });
-        if (selection.current !== origin) return;
+        if (selection.current !== origin || undo.claimed) return;
         player.seek(Math.max(0, movedEdge - 1), true);
         if (wasPlaying) player.play();
       }
@@ -485,8 +481,9 @@ export function useCutAdjust({
       moved.current = undefined;
       if (selection.current !== origin) return;
       if (pullsToZero) onEngineLeave?.(false);
-      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
+      undo.failed(e);
     } finally {
+      undo.settled();
       busy.current = false;
     }
   }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected]);
@@ -500,6 +497,7 @@ export function useCutAdjust({
     busy.current = true;
     const origin = selection.current;
     moved.current = { pass, at: Date.now() };
+    const undo = beginEdgeUndo(projectId, branch, branchId, cutName);
     try {
       const nextWorking: TimeRange = callView
         ? { start: callView.toWorking.toMedia(next.start), end: callView.toWorking.toMedia(next.end) }
@@ -512,7 +510,7 @@ export function useCutAdjust({
         reason: openCall.reason,
         ...(openCall.summary && { summary: openCall.summary }),
       });
-      recordUndo({
+      undo.record({
         kind: "callAdjust",
         word: "Adjust",
         projectId, branch, branchId,
@@ -521,7 +519,7 @@ export function useCutAdjust({
         index: newIndex,
         ...(cutName && { name: cutName }),
       });
-      if (selection.current !== origin) return;
+      if (selection.current !== origin || undo.claimed) return;
       player.pause();
       setListening(prev => ({
         changeId: revised.id,
@@ -537,8 +535,9 @@ export function useCutAdjust({
       moved.current = undefined;
       // The editor has moved on to another edit: why this one couldn't be saved isn't about what's open now.
       if (selection.current !== origin) return;
-      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
+      undo.failed(e);
     } finally {
+      undo.settled();
       busy.current = false;
     }
   }, [pass, openCall, listening, heard, callView, callTimeline?.version, fps, projectId, branch, branchId, cutName, onDecideCall, setListening]);
