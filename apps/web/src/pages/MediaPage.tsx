@@ -208,9 +208,12 @@ export function MediaPage({ uploads, openId, headerSlot, inDrawer = false, onPla
     setPicking(true);
     try {
       const paths = await desktop.pickFiles();
-      // The files are queued once handed over, so the picker is free again: waiting for them to be in would hold it for
-      // as long as a link downloading ahead of them.
-      if (paths.length) void startPaths(paths, { expand: false });
+      // Local files are queued once handed over, so the picker is free again; a remote send returns as soon as this
+      // computer's engine accepts the handoff (HTTP 202), before files start moving.
+      if (paths.length) {
+        if (activeDevice) await startPaths(paths, { expand: false });
+        else void startPaths(paths, { expand: false });
+      }
     } catch (e) {
       setPickerError(errorMessage(e));
     } finally {

@@ -152,30 +152,54 @@ export function useFileSends(on = true, arrived?: () => void) {
   const told = useRef(arrived);
   told.current = arrived;
   useEffect(() => {
-    if (!devicesAvailable || !on) return;
-    let live = true, timer = 0, ids: string[] = [];
+    if (!devicesAvailable || !on) {
+      setSends(prev => prev.length ? [] : prev);
+      return;
+    }
+    let live = true, timer = 0, seq = 0, ids: string[] = [];
+    const apply = (next: FileSend[]) => {
+      setSends(next);
+      if (ids.some(id => !next.some(s => s.id === id))) told.current?.();
+      ids = next.map(s => s.id);
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => void read(), ids.length ? 600 : 5000);
+    };
     const read = async () => {
       clearTimeout(timer);
+      const req = ++seq;
       const next = await deviceCall<{ sends: FileSend[] }>("/sends").then(r => r.sends, () => undefined);
-      if (!live) return;
-      clearTimeout(timer);
-      if (next) {
-        setSends(next);
-        if (ids.some(id => !next.some(s => s.id === id))) told.current?.();
-        ids = next.map(s => s.id);
+      if (!live || req !== seq) return;
+      if (next) apply(next);
+      schedule();
+    };
+    const onChange = (event: Event) => {
+      const detail = event instanceof CustomEvent && Array.isArray(event.detail) ? (event.detail as FileSend[]) : undefined;
+      if (detail) {
+        // Supersede any older poll in flight so it cannot overwrite the fresher list returned by POST/PUT/DELETE.
+        ++seq;
+        apply(detail);
+        schedule();
+      } else {
+        void read();
       }
-      timer = window.setTimeout(read, ids.length ? 600 : 5000);
     };
     void read();
-    window.addEventListener("scarlet:file-sends", read);
-    return () => { live = false; clearTimeout(timer); window.removeEventListener("scarlet:file-sends", read); };
+    window.addEventListener("scarlet:file-sends", onChange);
+    return () => { live = false; clearTimeout(timer); window.removeEventListener("scarlet:file-sends", onChange); };
   }, [on]);
   return sends;
 }
 /** Start, pause, carry on with or cancel a send. Every place that shows them looks again at once. */
 export async function changeFileSend(method: "POST" | "PUT" | "DELETE", id = "", body?: unknown) {
-  try { await deviceCall("/sends" + (id && "/" + id), method, body); }
-  finally { window.dispatchEvent(new Event("scarlet:file-sends")); }
+  let sends: FileSend[] | undefined;
+  try {
+    const reply = await deviceCall<{ sends?: FileSend[] }>("/sends" + (id && "/" + id), method, body);
+    if (Array.isArray(reply?.sends)) sends = reply.sends;
+  } finally {
+    window.dispatchEvent(new CustomEvent("scarlet:file-sends", { detail: sends }));
+  }
 }
 export function useProjectMoves(sources: string[], completed:()=>void) {
   const [moves,setMoves]=useState<(ProjectMove & {source:string})[]>([]);

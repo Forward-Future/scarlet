@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import type { FileSend, FileSendItem } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
@@ -42,6 +42,7 @@ function itemsOf(send: FileSend): FileSendItem[] {
 
 function Poster({ item, media }: { item: FileSendItem; media?: MediaAsset }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [media?.id, media?.status]);
   const arrived = item.state === "done";
   const picture = arrived && media && media.kind !== "audio" && !failed;
   const share = item.size > 0 ? Math.min(item.sent / item.size, 1) : 0;
