@@ -183,7 +183,7 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
   const clipsBySpot = useMemo(() => editClipIdsBySpot(threadChanges, edits, timeline), [threadChanges, edits, timeline]);
   const brollSections = useMemo(() => timeline ? continuousBrollSections(timeline, media) : undefined, [timeline, media]);
-  const editByKey = useMemo(() => new Map(edits.map(e => [editKey(e), e])), [edits]);
+  const editByKey = useMemo(() => new Map([...edits, ...rejected].map(e => [editKey(e), e])), [edits, rejected]);
   const tab = tabShown(open);
   // Every row is drawn in the column, where a call sent back opens from its row in Working as an edit sent back does:
   // its card says where its revision stands, and ↑ ↓ then step through Working's rows.
@@ -225,6 +225,8 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
   const railRows: RailRow[] | undefined = empty ? undefined : entries.map((entry): RailRow => {
     const { row, members: entryMembers, more, moment: momentKey, unfolded: momentOpen, place } = entry;
     const isCall = row.n > 0;
+    const cut = isCall && pass && row.callIndex !== undefined ? { changeId: pass.change.id, index: row.callIndex }
+      : row.onlyForYou ? facts.decidedCallRows.find(c => c.key === row.key) : undefined;
     const singleEdit = !isCall && !row.rejected && !row.onlyForYou && !momentKey ? editByKey.get(row.key) : undefined;
     const momentEdits = momentKey ? moments.find(m => m.key === momentKey)?.edits : undefined;
     const rowEdits = momentEdits ?? (singleEdit ? [singleEdit] : []);
@@ -309,7 +311,8 @@ export function PassSummary({ projectId, thread, threadOrder = 0, edits, rejecte
       nests: rowNests,
       ...(subRows && momentKey && more && { moment: { key: momentKey, more, unfolded: !!momentOpen, toggle: () => fold(momentKey), subRows } }),
       callIndex: row.callIndex,
-      editRef: singleEdit,
+      conversationCut: cut && { changeId: cut.changeId, index: cut.index },
+      editRef: row.rejected ? editByKey.get(row.key) : singleEdit,
     };
   });
   useEffect(() => {

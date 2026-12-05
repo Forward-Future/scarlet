@@ -147,6 +147,8 @@ export interface RailRow {
     subRows: readonly RailSubRow[];
   };
   callIndex?: number;
+  /** The cut that a conversation is about, including a decided call with no applied edit. */
+  conversationCut?: { changeId: string; index: number };
   editRef?: Omit<ThreadEdit, "at">;
 }
 
@@ -725,7 +727,7 @@ function rowSignature(row: RailRow): string {
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,
     row.spent ?? null, row.tipText ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
     row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.unkeepCall, row.unkeepTip ?? null, !!row.hadCheck,
-    row.callIndex ?? null,
+    row.callIndex ?? null, row.conversationCut ?? null,
     row.members.map(m => [m.threadId, editKey(m.edit), m.canUnkeep]),
     row.nests.map(n => [n.key, !!n.needs, n.version ?? ""]),
     row.moment ? [

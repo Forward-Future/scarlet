@@ -75,12 +75,11 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   };
 }
 
-function InterruptedConversation({ projectId, notice, label, selected, open }: {
-  projectId: string; notice: NonNullable<Nest["interruption"]>; label: string; selected?: string;
+function InterruptedConversation({ projectId, notice, label, opened, asks, open }: {
+  projectId: string; notice: NonNullable<Nest["interruption"]>; label: string; opened: boolean; asks: boolean;
   open(id: string, button: HTMLButtonElement): void;
 }) {
   const receipt = useRevisionReceipt(projectId, notice.taskId);
-  const opened = selected === notice.threadId;
   const requested = useRef(false);
   useEffect(() => {
     if (!opened || !requested.current) return;
@@ -88,10 +87,11 @@ function InterruptedConversation({ projectId, notice, label, selected, open }: {
     showRequestInChat(notice.root);
     recordRevisionReceipt(projectId, notice.taskId, { read: true });
   }, [opened, projectId, notice.root, notice.taskId]);
-  const reason = receipt?.conflict ? "Couldn’t undo" : "Request interrupted";
+  const reason = receipt?.read ? (asks ? "Needs your answer" : undefined)
+    : receipt?.conflict ? "Couldn’t undo" : "Request interrupted";
   return <button type="button" data-undo-notice={!receipt?.read || undefined}
-    title={receipt?.read ? "Open conversation" : `${reason} · Open conversation`}
-    aria-label={`Open conversation for ${label}${receipt?.read ? "" : ", " + reason}`}
+    title={reason ? `${reason} · Open conversation` : "Open conversation"}
+    aria-label={`Open conversation for ${label}${reason ? ", " + reason : ""}`}
     aria-controls="conversation-panel" aria-expanded={opened}
     onClick={event => { requested.current = true; open(notice.threadId, event.currentTarget); }}>
     <Icon name="chat" size={15} />
@@ -146,9 +146,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const activeLowSort = lowSort ?? store.getLowSort();
   const paused = useProjectStore(s => s.current?.id === projectId ? !!s.current.project.editingPaused : false);
   const { host, remember } = useConversationListRef(conversations?.selected, conversations?.rows);
-  const openConversation = (id: string, button: HTMLButtonElement) => {
+  const openConversation = (id: string, button: HTMLButtonElement, row?: UnifiedRailRow) => {
     remember(button);
-    conversations?.open(id);
+    conversations?.open(id, row);
   };
   useLeavingRows(host);
   useArrivingRows(host);
@@ -162,7 +162,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const conversationRows = (section: "you" | "working" | "done") => conversations?.rows
     .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
     .map(r => <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answerTime={r.answerTime}
-      selected={conversations.selected} open={openConversation} />) ?? [];
+      selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />) ?? [];
   const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");
   const workingConversations = conversationRows("working");
   const working = display.working + workingConversations.length;
@@ -432,7 +432,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
         const notice = row.nests.find(n => n.interruption)?.interruption;
         const request = inlineWork && !row.open ? thread : undefined;
         const activeTask = row.busy && thread?.tasks.find(t => row.workingTaskIds?.includes(t.id) && isWorkingTask(t.state));
-        const current = conversations?.selected ? request?.id === conversations.selected : row.on;
+        const current = conversations?.selected ? !conversations.selectedRow && request?.id === conversations.selected : row.on;
         const kept = row.decided && !row.skipped && !row.rejected && !row.needs;
         const detail = row.skipped ? "Skipped" : row.rejected ? "Rejected" : applied ? "Applied"
           : kept ? row.decision ?? (row.isMarker ? "Done" : "Kept") : statusWord ?? value;
@@ -506,12 +506,14 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             </span>}
             {poster && (request || !thread) && <Icon name="chevron" size={12} />}
           </button>
-          {thread && !request && <span className="edit-conversation">
+          {thread && !request && <span className="edit-conversation" data-attention={row.asks ? "" : undefined}>
             {notice ? <InterruptedConversation projectId={projectId} notice={notice} label={row.label}
-              selected={conversations?.selected} open={openConversation} />
-              : <button type="button" title="Open conversation" aria-label={`Open conversation for ${row.label}`}
-              aria-controls="conversation-panel" aria-expanded={conversations?.selected === thread.id}
-              onClick={event => openConversation(thread.id, event.currentTarget)}>
+              opened={conversations?.selectedRow === row.key} asks={!!row.asks}
+              open={(id, button) => openConversation(id, button, freshRow(row.key) ?? row)} />
+              : <button type="button" title={row.asks ? "Open conversation · Needs your answer" : "Open conversation"}
+              aria-label={`Open conversation for ${row.label}${row.asks ? ", needs your answer" : ""}`}
+              aria-controls="conversation-panel" aria-expanded={conversations?.selectedRow === row.key}
+              onClick={event => openConversation(thread.id, event.currentTarget, freshRow(row.key) ?? row)}>
               <Icon name="chat" size={15} />
             </button>}
           </span>}

@@ -194,7 +194,7 @@ describe("the workspace and its column of edits", () => {
   });
 
   it("counts a pending cut once and keeps its conversation and any separate proposal accessible", async () => {
-    const { data } = setupReview();
+    const { data, db } = setupReview();
     const original = data.changes.find(c => c.id === "chg_approved_2")!;
     const pass = {
       ...original, id: "pass", taskId: "request", threadId: "request", state: "ready" as const, intent: "suggestion" as const,
@@ -219,8 +219,27 @@ describe("the workspace and its column of edits", () => {
     expect(list.querySelectorAll(".with-poster")).toHaveLength(1);
     expect(list.querySelector(".conversation-row")).toBeNull();
     expect(count()).toBe("1");
+    expect(list.querySelector(".edit-conversation[data-attention]")).toBeNull();
+    await act(async () => list.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
+    await act(async () => useUiStore.getState().setAgentDraft("Why this cut?"));
     await act(async () => list.querySelector<HTMLButtonElement>(".edit-conversation button")!.click());
-    expect(container.querySelector(".conversation-heading h2")?.textContent).toBe(task.instruction);
+    expect(container.querySelector(".conversation-heading h2")?.textContent).toContain("0:04");
+    expect(container.querySelector("#conversation-panel .unit-bubble")?.textContent).toContain(task.instruction);
+    expect(useUiStore.getState().agentDraft).toBe("Why this cut?");
+    const hosts = useHostsStore.getState();
+    try {
+      const createTask = vi.fn().mockResolvedValue(task);
+      await act(async () => {
+        useHostsStore.setState({ hosts: db.hosts });
+        useProjectStore.setState({ createTask });
+      });
+      await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .composer-send")!.click());
+      expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+        context: expect.objectContaining({ threadId: task.id, changeId: pass.id, cutIndex: 0, time: 4, end: 5 }),
+      }));
+    } finally {
+      useHostsStore.setState(hosts, true);
+    }
     await act(async () => container.querySelector<HTMLButtonElement>(".conversation-back")!.click());
 
     const proposal = { ...pass, id: "titles", description: "Try new titles", cutReasons: undefined, ops: undefined };
@@ -724,16 +743,18 @@ describe("the workspace and its column of edits", () => {
         expect(container.querySelector(".edit-card")?.textContent).toContain("Opening");
         await click(done);
       }
-      // The edit itself still opens its card. Its separate chat control reopens
-      // the request without adding another copy of the conversation to Done.
       expect(container.querySelector(".conversation-row")).toBeNull();
       const chat = origin + " .edit-conversation button";
+      expect(container.querySelector(chat)).toBeTruthy();
+      expect(container.querySelector(origin + " .edit-conversation[data-attention]")).toBeNull();
+      await act(async () => useUiStore.getState().setAgentDraft(queued.instruction));
       await click(chat);
       expect(container.querySelector<HTMLElement>("#conversation-panel")?.hidden).toBe(false);
-      expect(container.querySelector("#conversation-panel h2")?.textContent).toContain("Tighten the wrap");
+      expect(container.querySelector("#conversation-panel h2")?.textContent).toBe("0:01 · Opening");
+      expect(useUiStore.getState().agentDraft).toBe(queued.instruction);
       await click('[aria-label="Back to Edits"]');
       expect(document.activeElement).toBe(container.querySelector(chat));
-      await act(async () => useUiStore.getState().setAgentDraft(queued.instruction));
+      expect(useUiStore.getState().agentDraft).toBe(queued.instruction);
       expect(working()).toBeNull();
       await click(".composer-send");
       expect(working()?.textContent).toContain("Sending…");
@@ -820,17 +841,177 @@ describe("the workspace and its column of edits", () => {
       await act(async () => buttons[1]!.click());
       expect(panel.textContent).toContain(first.summary);
       expect(container.querySelector(".edit-card")).toBeNull();
-      await act(async () => useUiStore.getState().setAgentDraft("Make the music quieter"));
+      await act(async () => useUiStore.getState().setAgentDraft("Make the captions larger"));
       await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      expect(document.activeElement).toBe(buttons[1]);
+      await act(async () => buttons[0]!.click());
+      expect(useUiStore.getState().agentDraft).toBe("");
+      await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      await act(async () => buttons[1]!.click());
+      expect(useUiStore.getState().agentDraft).toBe("Make the captions larger");
+      await act(async () => panel.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+        instruction: "Make the captions larger", context: expect.objectContaining({ threadId: first.id, editIndex: 1 }),
+      }));
+    } finally {
+      useHostsStore.setState(oldHosts, true);
+    }
+  });
+
+  it("keeps discussions, drafts and follow-ups separate for two edits from one request", async () => {
+    const { db, data } = setupReview();
+    const oldHosts = useHostsStore.getState();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const first = Task.parse({ id: "opening", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Polish the opening", createdBy: { type: "human", name: "Editor" }, state: "done",
+      changeIds: [change.id], summary: "Added music and captions.", createdAt: "2026-11-24T10:00:00.000Z" });
+    const about = (editIndex: number, instruction: string, summary: string) => Task.parse({
+      ...first, id: "about-" + editIndex, instruction, summary, changeIds: [],
+      context: { threadId: first.id, changeId: change.id, editIndex, time: editIndex * 4 },
+      createdAt: `2026-11-24T10:0${editIndex + 1}:00.000Z`,
+    });
+    const music = about(0, "When does it fade?", "During the last line.");
+    const captions = about(1, "Which font?", "I used Inter.");
+    const createTask = vi.fn().mockResolvedValue({ ...first, id: "follow", state: "queued" });
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+      { changeId: change.id, spot: 0, label: "Music", range: { start: 0, end: 2 }, previous: [], check: "Check level." },
+      { changeId: change.id, spot: 1, label: "Captions", range: { start: 4, end: 6 }, previous: [], check: "Check spelling." },
+    ] });
+    try {
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ current: { ...data, tasks: [first, music, captions], changes: [change], notes: [] }, createTask });
+      useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const buttons = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
+      expect(buttons).toHaveLength(2);
+      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+      const back = () => act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      await act(async () => buttons[0]!.click());
+      expect(panel.querySelector("h2")?.textContent).toBe("0:00 · Music");
+      expect(panel.textContent).toContain(music.summary);
+      expect(panel.textContent).not.toContain(captions.instruction);
+      expect(panel.querySelector(".reply-jump-pill")?.textContent).toBe("0:00");
+      expect(panel.querySelector('[title="Move this conversation to Done"]')).toBeNull();
+      expect([...buttons].map(b => b.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+      await act(async () => useUiStore.getState().setAgentDraft("Make the music quieter"));
+      await back();
+      expect(container.querySelector(".conversation-row")?.textContent).toContain("New answer");
+      await act(async () => buttons[1]!.click());
+      expect(panel.querySelector("h2")?.textContent).toBe("0:04 · Captions");
+      expect(panel.textContent).toContain(first.summary);
+      expect(panel.textContent).toContain(captions.summary);
+      expect(panel.textContent).not.toContain(music.instruction);
+      expect(panel.querySelector(".reply-jump-pill")?.textContent).toBe("0:04");
+      expect(useUiStore.getState().agentDraft).toBe("");
+      expect(container.querySelector(".edit-card")).toBeNull();
+      await act(async () => useUiStore.getState().setAgentDraft("Try a larger font"));
+      await back();
       expect(document.activeElement).toBe(buttons[1]);
       await act(async () => buttons[0]!.click());
       expect(useUiStore.getState().agentDraft).toBe("Make the music quieter");
       await act(async () => panel.querySelector<HTMLButtonElement>(".composer-send")!.click());
       expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
-        instruction: "Make the music quieter", context: expect.objectContaining({ threadId: first.id }),
+        instruction: "Make the music quieter", context: expect.objectContaining({
+          threadId: first.id, changeId: change.id, editIndex: 0, time: 0, end: 2,
+        }),
       }));
+      await back();
+      await act(async () => buttons[1]!.click());
+      expect(useUiStore.getState().agentDraft).toBe("Try a larger font");
+      await act(async () => panel.querySelector<HTMLButtonElement>(".composer-send")!.click());
+      expect(createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
+        instruction: "Try a larger font", context: expect.objectContaining({
+          threadId: first.id, changeId: change.id, editIndex: 1, time: 4, end: 6,
+        }),
+      }));
+      await act(async () => panel.querySelector<HTMLButtonElement>(".reply-jump-pill")!.click());
+      expect(container.querySelector(".edit-card")?.textContent).toContain("Captions");
     } finally {
       useHostsStore.setState(oldHosts, true);
+    }
+  });
+
+  it("offers chat for every edit and marks only the one waiting for an answer", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const first = Task.parse({ id: "opening", projectId: PRJ, kind: "edit", agent: "claude", state: "done",
+      instruction: "Polish the interview", createdBy: { type: "human", name: "Editor" }, changeIds: [change.id],
+      summary: "Tightened the opening and added titles.", createdAt: "2026-11-24T10:00:00.000Z" });
+    const about = (editIndex: number, instruction: string, message?: string) => Task.parse({
+      ...first, id: "about-" + editIndex, instruction, changeIds: [], summary: "Done.",
+      context: { threadId: first.id, changeId: change.id, editIndex, message },
+      createdAt: `2026-11-24T10:0${editIndex + 1}:00.000Z`,
+    });
+    const discussion = about(0, "Which take did you use?");
+    const question = { ...about(1, "Add the title", ADD_MESSAGE), state: "waiting_for_user" as const, question: "Which font?" };
+    const added = about(2, "Add a caption", ADD_MESSAGE);
+    const cancelled = { ...about(3, "Try again"), state: "cancelled" as const };
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits:
+      ["Intro", "Title", "Caption", "Outro"].map((label, spot) => ({
+        changeId: change.id, spot, label, range: { start: spot * 3, end: spot * 3 + 2 }, previous: [], check: "Check it.",
+      })) });
+    useProjectStore.setState({ current: { ...data, tasks: [first, discussion, question, added, cancelled], changes: [change], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const icons = () => container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
+    const attention = () => [...container.querySelectorAll(".edit-conversation[data-attention] button")].map(b => b.getAttribute("aria-label"));
+    expect(icons()).toHaveLength(4);
+    expect(attention()).toEqual(["Open conversation for Title, needs your answer"]);
+    await act(async () => icons()[1]!.click());
+    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(question.question);
+    await act(async () => container.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+    await act(async () => container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")[3]!.click());
+    await act(async () => useUiStore.getState().setAgentDraft("Hold this shot longer"));
+    await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-clear")!.click());
+    expect(attention()).toEqual(["Open conversation for Title, needs your answer"]);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open conversation for Outro"]')!.click());
+    expect(useUiStore.getState().agentDraft).toBe("Hold this shot longer");
+    await act(async () => useUiStore.getState().setAgentDraft(""));
+    await act(async () => container.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+    expect(document.activeElement).toBe(icons()[3]);
+    const answered = { ...question, state: "done" as const, question: null };
+    await act(async () => useProjectStore.setState(s => ({ current: { ...s.current!,
+      tasks: [first, discussion, answered, added, cancelled], taskEvents: { [answered.id]: [
+        { id: "ask", taskId: answered.id, type: "question", text: question.question, at: "2026-11-24T10:06:00.000Z" },
+        { id: "reply", taskId: answered.id, type: "answer", text: "Inter", at: "2026-11-24T10:07:00.000Z" },
+      ] },
+    } })));
+    expect(icons()).toHaveLength(4);
+    expect(attention()).toEqual([]);
+  });
+
+  it("opens the request that made each edit when two requests share a thread", async () => {
+    const { data } = setupReview();
+    const base = data.changes.find(c => c.id === "chg_approved_2")!;
+    const tasks = ["Fix the sound", "Add the title"].map((instruction, i) => Task.parse({
+      id: "task-" + i, projectId: PRJ, kind: "edit", agent: "claude", state: "done", instruction,
+      createdBy: { type: "human", name: "Editor" }, context: { threadId: "shared" }, changeIds: ["change-" + i],
+      summary: i ? "Added the title." : "Fixed the sound.", createdAt: `2026-11-24T10:0${i}:00.000Z`,
+    }));
+    const changes = tasks.map((t, i) => ({ ...base, id: "change-" + i, threadId: "shared", taskId: t.id }));
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: changes.map((change, i) => ({
+      changeId: change.id, spot: 0, label: i ? "Title" : "Sound", range: { start: i * 4, end: i * 4 + 2 },
+      previous: [], check: "Check it.",
+    })) });
+    useProjectStore.setState({ current: { ...data, tasks, changes, notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    expect(container.querySelectorAll(".edit-conversation")).toHaveLength(2);
+    const drafts = changes.map(c => JSON.stringify([PRJ, JSON.stringify(["conversation", "shared", { changeId: c.id, spot: 0 }])]));
+    await act(async () => {
+      drafts.forEach((key, i) => useUiStore.getState().restoreQueuedDraft(key, "Draft " + i));
+    });
+    for (const i of [1, 0]) {
+      const buttons = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
+      await act(async () => buttons[i]!.click());
+      expect(useUiStore.getState().agentDraft).toBe("Draft " + i);
+      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+      expect(panel.textContent).toContain(tasks[i]!.instruction);
+      expect(panel.textContent).not.toContain(tasks[1 - i]!.instruction);
+      expect(panel.querySelector(".reply-jump-pill")?.textContent).toBe(i ? "0:04" : "0:00");
+      await act(async () => useUiStore.getState().setAgentDraft(""));
+      await act(async () => panel.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+      expect(container.querySelectorAll(".edit-conversation")).toHaveLength(2);
     }
   });
 

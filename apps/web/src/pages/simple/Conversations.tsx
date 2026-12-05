@@ -6,7 +6,9 @@ import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
 import { clock, parseTimestamp } from "../../lib/format";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
-import { aboutOne, aimOf, threadRuns, type Run } from "../../lib/requestRuns";
+import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/requestRuns";
+import { originalReviewRef } from "../../lib/editReviews";
+import { requestTarget } from "../../lib/threads";
 import type { RailDisplayView, UnifiedRailRow } from "./railStore";
 import "./conversations.css";
 import "./conversationMotion.css";
@@ -41,8 +43,8 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
   if (thread.needs === "interrupted" || thread.needs === "task_failed") {
     return { thread, section: "you", status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
   }
-  // A staged cut already has a row and a way into chat. The same request
-  // can also leave a separate proposal that still needs its own review.
+  // A staged cut already has a review row. The same request can also leave a
+  // separate proposal that still needs its own review.
   const covered = hasReviewCall && thread.needs === "decision" && thread.latest && isDialoguePass(thread.latest)
     && !thread.changes.some(c => !isDialoguePass(c) && waitsToPlay(c, thread));
   if ((thread.needs === "decision" && !covered) || thread.needs === "failed") {
@@ -94,19 +96,99 @@ function loadReceipts(key: string): Receipts {
   } catch { return {}; }
 }
 
-export function useConversations(enabled: boolean, scope: string, threads: readonly Thread[],
-  sections: RailDisplayView["sections"], threadsByRun?: ReadonlyMap<string, Thread>) {
-  const key = "scarlet.conversations." + scope;
+function rowEdits(thread: Thread, row: UnifiedRailRow) {
+  const edits = row.members.filter(m => m.threadId === thread.id).map(m => m.edit);
+  if (!edits.length && row.editRef) edits.push(row.editRef);
+  return edits;
+}
+
+function rowDraft(thread: Thread, row: UnifiedRailRow, edits: ReturnType<typeof rowEdits>) {
+  return JSON.stringify(["conversation", thread.id, edits.length ? originalReviewRef(edits) : row.key]);
+}
+
+function targetsRow(thread: Thread, row: UnifiedRailRow, edits: ReturnType<typeof rowEdits>,
+  context: Pick<Task["context"], "changeId" | "editIndex" | "cutIndex">) {
+  const cut = row.conversationCut;
+  if (context.cutIndex !== undefined) {
+    if (cut && context.changeId === cut.changeId) return context.cutIndex === cut.index;
+    if (!cut && !edits.some(e => e.beforeCut)) return false;
+  }
+  const target = requestTarget({ context }, undefined, thread.changes, edits, thread.tasks);
+  return !!target?.edit || (!!cut && target?.changeId === cut.changeId && target.call === cut.index);
+}
+
+/** The original request is shared. Replies about individual edits follow their edit through revisions. */
+export function rowConversation(thread: Thread, row: UnifiedRailRow, questions: readonly Task[], draft?: string) {
+  const edits = rowEdits(thread, row);
+  const edit = row.threadId === thread.id ? row.editRef ?? edits[0] : edits[0];
+  const cut = row.conversationCut;
+  const rootOf = requestRoots(thread.tasks);
+  // Follow-ups can make independent edits in the same thread. Match their saves as
+  // well as explicit revisions, keeping all attempts of the same request together.
+  const changes = new Set(edits.flatMap(e => [e, ...e.previous, ...e.joined ?? []].map(ref => ref.changeId)));
+  if (cut) changes.add(cut.changeId);
+  const made = new Set<string>(), related = new Set<string>();
+  const byId = new Map(thread.tasks.map(t => [t.id, t]));
+  const saved = (task: Task, id: string) => {
+    made.add(rootOf(task));
+    if (changes.has(id)) related.add(rootOf(task));
+  };
+  for (const task of thread.tasks) for (const id of task.changeIds) saved(task, id);
+  for (const change of thread.changes) {
+    const task = change.taskId && byId.get(change.taskId);
+    if (task) saved(task, change.id);
+  }
+  const excluded = new Set<string>();
+  for (const task of thread.tasks) {
+    const { editIndex, cutIndex } = task.context;
+    if (editIndex === undefined && cutIndex === undefined) {
+      if (related.size && made.has(rootOf(task)) && !related.has(rootOf(task))) excluded.add(rootOf(task));
+      continue;
+    }
+    if (!targetsRow(thread, row, edits, task.context)) excluded.add(rootOf(task));
+  }
+  const tasks = thread.tasks.filter(t => !excluded.has(rootOf(t)));
+  const taskIds = new Set(tasks.map(t => t.id));
+  const question = questions.find(q => taskIds.has(q.id));
+  const title = `${clock(row.displayAt)} · ${row.label}`;
+  return { row, edit, edits, taskIds, draft: draft ?? rowDraft(thread, row, edits), thread: { ...thread, tasks, question, title } };
+}
+
+// Select the draft once on opening. An unsent revision in the edit card belongs
+// to this conversation only when it points at this particular edit or cut.
+function draftForRow(projectId: string, thread: Thread, row: UnifiedRailRow) {
+  const edits = rowEdits(thread, row);
+  const draft = rowDraft(thread, row, edits);
+  const ui = useUiStore.getState();
+  const read = (id: string) => {
+    const key = JSON.stringify([projectId, id]);
+    return ui.draftOwner === key ? ui : ui.savedDrafts[key];
+  };
+  if (read(draft)?.agentDraft.trim()) return draft;
+  const card = read(thread.id);
+  const aim = card?.agentContext;
+  return card?.agentDraft.trim() && aim && aim !== "whole" && targetsRow(thread, row, edits, aim) ? thread.id : draft;
+}
+
+export function useConversations(enabled: boolean, scope: readonly [string, ...unknown[]], threads: readonly Thread[],
+  sections: RailDisplayView["sections"], threadsByRun: ReadonlyMap<string, Thread> | undefined, questions: readonly Task[]) {
+  const key = "scarlet.conversations." + JSON.stringify(scope);
   const [saved, save] = useState<{ key: string; receipts: Receipts }>(() => ({ key, receipts: enabled ? loadReceipts(key) : {} }));
-  const [selected, select] = useState<string>();
+  const [selection, setSelection] = useState<{ id: string; row?: UnifiedRailRow; draft?: string }>();
   useLayoutEffect(() => {
-    select(undefined);
+    setSelection(undefined);
     if (enabled) save({ key, receipts: loadReceipts(key) });
   }, [enabled, key]);
   const byId = useMemo(() => new Map(enabled ? threads.map(t => [t.id, t]) : []), [enabled, threads]);
   const threadForRow = useCallback((row: UnifiedRailRow) =>
     (row.section === "working" && row.workingRunId ? threadsByRun?.get(row.workingRunId) : undefined)
       ?? byId.get(row.nests.find(n => n.interruption)?.interruption?.threadId ?? row.threadId), [byId, threadsByRun]);
+  const [projectId] = scope;
+  const select = useCallback((id?: string, row?: UnifiedRailRow) => {
+    const thread = id && byId.get(id);
+    const draft = thread && row ? draftForRow(projectId, thread, row) : undefined;
+    setSelection(id ? { id, row, draft } : undefined);
+  }, [byId, projectId]);
   // Only count the conversation that each row actually opens. When several requests
   // share one edit, the others still need a way back in, as do requests with no edits.
   const { linked, reviewCalls } = useMemo(() => {
@@ -126,12 +208,20 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
     if (linked.has(thread.id)) return [];
     return [{ thread, section: thread.status === "working" ? "working" : "done" }];
   }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, key, threads, saved, linked, reviewCalls]);
-  const selectedThread = selected && saved.key === key ? byId.get(selected) : undefined;
-  const current = rows.find(row => row.thread.id === selectedThread?.id);
+  const selectedThread = selection && saved.key === key ? byId.get(selection.id) : undefined;
+  const focus = useMemo(() => {
+    const picked = selection?.row;
+    if (!selectedThread || !picked) return;
+    // The edit can move to Working or acquire a new change ID while the conversation is open.
+    const row = Object.values(sections).flat().find(r => r.key === picked.key || r.was?.includes(picked.key));
+    return rowConversation(selectedThread, row ?? picked, questions, selection.draft);
+  }, [selection, selectedThread, sections, questions]);
+  const current = rows.find(row => row.thread.id === selectedThread?.id &&
+    (!focus || (row.answerRun && focus.taskIds.has(row.answerRun))));
   const active = useMemo(() => {
     if (!selectedThread) return;
-    return current?.thread ?? editConversation(selectedThread);
-  }, [selectedThread, current]);
+    return focus?.thread ?? current?.thread ?? editConversation(selectedThread);
+  }, [selectedThread, current, focus]);
   const workingCount = rows.filter(row => row.section === "working").length;
   const doneCount = rows.filter(row => row.section === "done").length;
   function record(id: string, answer: string, finished: boolean) {
@@ -148,7 +238,7 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
     if (current && answer && unread) record(current.thread.id, answer, false);
   }, [current, answer, unread, key]);
   return {
-    active, threadForRow, select, rows, workingCount, doneCount, unread, markRead,
+    active, focus, threadForRow, select, rows, workingCount, doneCount, unread, markRead,
     finish: answer && current?.section === "you" ? () => record(current.thread.id, answer, true) : undefined,
   };
 }
@@ -195,7 +285,8 @@ export function indexThreadsByRun(threads: readonly Thread[], rootOf: (task: Tas
 export interface ConversationList {
   rows: ConversationRow[];
   selected?: string;
-  open(id: string): void;
+  selectedRow?: string;
+  open(id: string, row?: UnifiedRailRow): void;
   close(): void;
   thumbnail(time: number): string | undefined;
   threadForRow(row: UnifiedRailRow): Thread | undefined;
