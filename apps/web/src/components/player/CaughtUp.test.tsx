@@ -59,13 +59,35 @@ it("shows nothing with no edits waiting and no held picture", async () => {
   expect(container.innerHTML).toBe("");
 });
 
-it("says new edits are ready while they wait for a pause", async () => {
+it("says new edits are ready while they wait for a pause, and clicking pauses to apply them", async () => {
+  const pause = vi.spyOn(player, "pause").mockImplementation(() => {});
   useCaughtUpStore.setState({ waiting: true });
   await show();
-  const status = container.querySelector('[role="status"]')!;
+  const status = container.querySelector<HTMLElement>('[role="status"]')!;
   expect(status.textContent).toBe("New edits ready · pause to see them");
+  await act(async () => { status.click(); });
+  expect(pause).toHaveBeenCalledOnce();
   await act(async () => useCaughtUpStore.setState({ waiting: false }));
   expect(container.querySelector('[role="status"]')).toBeNull();
+});
+
+it("waits to show Timeline updated until the held frame gives way to the new player's picture", async () => {
+  const caughtUp = { ...held(11), noticeAt: Date.now() };
+  useCaughtUpStore.setState({ caughtUp });
+  await show();
+  // While the held frame is still covering a rendering/loading new player, don't flash "Timeline updated" early.
+  expect(frame()).not.toBeNull();
+  expect(container.querySelector(".monitor-status-notice")).toBeNull();
+  // Once the new player has its frame and the held frame fades out, "Timeline updated" appears cleanly.
+  attached = video();
+  await tick(50);
+  expect(frame()?.dataset.leaving).toBe("true");
+  expect(container.querySelector(".monitor-status-notice")).toBeNull();
+  await tick(250);
+  expect(frame()).toBeNull();
+  expect(container.querySelector(".monitor-status-notice")?.textContent).toBe("Timeline updated · new edits applied");
+  await tick(MONITOR_NOTICE_MS);
+  expect(container.querySelector(".monitor-status-notice")).toBeNull();
 });
 
 it("holds the stopped picture until the new player has its own frame, then fades it and lets it go", async () => {

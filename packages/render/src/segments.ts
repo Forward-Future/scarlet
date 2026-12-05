@@ -306,9 +306,11 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
     await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
   }
   // A level or soundtrack change can reuse the picture, including one made by a full preview.
+  const wasCached = seg.cached;
   const sound = await renderWithSound(opts.signal, async signal => {
     warnings.push(...await fillSegment(project, part!, seg, {
       ...opts, signal, transitions, videoEncoder, quality, pictureOnly: true, editorWaiting: true,
+      onProgress: opts.onProgress ? fraction => opts.onProgress!(Math.min(0.92, Math.max(0, fraction) * 0.92)) : undefined,
     }));
   }, signal => renderSectionSound(project, timeline, range, cacheDir, { ...opts, signal, onMixWarning: warning => warnings.push(warning) }));
   const result: PlaybackSegmentResult = { warnings: [...new Set(warnings)], ...(seg.key === seg.drawtext?.key && { captionFallback: true }) };
@@ -318,6 +320,7 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   // The same section of footage at a new place on the timeline (every one after a cut) is the same bytes: they
   // are made once beside the section and handed out from there.
   if (await fileHasContent(remux) && await placeFile(remux, output).then(() => true, () => false)) return result;
+  opts.onProgress?.(wasCached ? 0.55 : 0.95);
   await withStagedFile(remux, "part.mp4", async staged => {
     await remuxForPlayback(seg.file, samples, staged, opts, sound);
     // A copy that can't be kept beside the section (one being cleared, a name in use on Windows) still serves this render.

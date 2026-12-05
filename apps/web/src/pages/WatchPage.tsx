@@ -16,7 +16,7 @@ import type { TimelineDisplayClock } from "../lib/timelineDisplayClock";
 import { api, IS_MOCK } from "../lib/client";
 import { usePlayerStore } from "../stores/player";
 import { selectRender, useProjectStore } from "../stores/project";
-import { useShownCut } from "../stores/shownCut";
+import { useCaughtUpStore, useShownCut } from "../stores/shownCut";
 import { CaughtUpOnMonitor, clearMonitorNotice, notifyMonitor } from "../components/player/CaughtUp";
 import { UndoNotice } from "./simple/ReviewCards";
 import { PictureMarks, PictureMarkTools, toggleMarking } from "../components/player/PictureMarks";
@@ -202,8 +202,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   const head = cut ? shownCut.head : null;
   const playable = !openingJoin && (draftVersion ? !!draft : source ? source.id !== rejectedOriginal || isPlayableMedia(source) : !!head);
   const monitor = useRef<HTMLDivElement>(null);
-  // Whichever play button is on the monitor shows that its picture is loading, in place of its icon.
+  // One unified monitor presentation owns slow loads and renders (the play button stays calm).
   const loading = usePictureWait(monitor);
+  const applyingEdits = useCaughtUpStore(s => !!s.caughtUp?.frame);
   const cacheVersion = draftVersion ?? head ?? undefined;
   const cacheSource = source?.kind === "video" ? source.id : undefined;
   const selectedCache = useMonitorCache(current.project, current.media, draftVersion ? draft : undefined, {
@@ -802,7 +803,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             monitor={monitor}
             pictureWaiting={loading}
             openingJoin={!!openingJoin}
-            disabled={!!cutLoadError || !!draftFailed || !!playingBefore || !!framing || !(source || cut || change || draftVersion)}
+            applyingEdits={!source && applyingEdits}
+            disabled={!!cutLoadError || !!draftFailed || (!!playingBefore && (!original.timeline || !original.range)) || (!!framing && !playing) || !(source || cut || change || draftVersion)}
             transitionKey={transitionKey}
             resolveLeadIn={resolveLeadIn}
             canWatchBefore={reviewCut?.side === "after" && !openingJoin}
@@ -820,12 +822,12 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             {cutLoadError.retry && <button type="button" className="btn-quiet" onClick={cutLoadError.retry}>Retry</button>}
           </div>}
           {playingBefore && originalChange && selectedPassage ? <EditBeforePreview key={threadView?.request}
-            change={originalChange} original={original} passage={selectedPassage} active={active} loading={loading}
+            change={originalChange} original={original} passage={selectedPassage} active={active}
             clock={<PlayerTime end={duration} coarse />} playbackRef={beforeClip} />
             : framing && displayedTimeline ? <FramingPreview
             key={JSON.stringify([selection, threadView?.threadId, threadView?.selected?.changeId, threadView?.request])}
-            project={current.project} timeline={displayedTimeline} original={original} duration={duration} before={before} loading={loading} coarse onAfter={after} />
-            : (source || cut || change || draftVersion) && <MonitorPlayback playing={playing} playable={playable} loading={!cutLoadError && (loading || (!!openingJoin && !draftFailed))}
+            project={current.project} timeline={displayedTimeline} original={original} duration={duration} before={before} coarse onAfter={after} />
+            : (source || cut || change || draftVersion) && <MonitorPlayback playing={playing} playable={playable}
             onToggle={() => player.toggle()}>
             <PlayerTime end={duration} displayClock={simple.displayClock} coarse />
           </MonitorPlayback>}

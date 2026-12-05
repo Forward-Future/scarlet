@@ -220,26 +220,54 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .cut-preview:not([data-expanded="true"]):has(.timeline-foot) .watch-monitor .monitor-playback { padding-right: 2px; }
 .monitor-clock { color: var(--color-muted); font: 11px var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .monitor-clock strong { font-weight: 500; color: var(--color-fg); }
-/* Slow cut loads and cold renders: brief outgoing-frame hold, dimmed lead-in still, thin bottom hairline, and an
-   escalating frosted status pill after 1.5s. */
-.monitor-load { position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: inherit; overflow: hidden; opacity: 1; transition: opacity .28s cubic-bezier(.22, .61, .36, 1); }
+/* Unified monitor loading presentation for slow cut loads, cold renders, and pause-to-apply catch-ups:
+   brief outgoing-frame hold, dimmed lead-in still, and one centered frosted progress card. */
+.monitor-load { position: absolute; inset: 0; z-index: 4; pointer-events: none; border-radius: inherit; overflow: hidden; opacity: 1; transition: opacity .28s cubic-bezier(.22, .61, .36, 1); }
 .monitor-load[data-leaving] { opacity: 0; }
 .monitor-load-held { position: absolute; inset: 0; background: #000; }
 .monitor-load-held canvas { display: block; width: 100%; height: 100%; object-fit: contain; transition: filter .24s ease, opacity .24s ease; }
-.monitor-load-held[data-dimmed] canvas { filter: brightness(.74) saturate(.82); opacity: .94; }
+.monitor-load-held[data-dimmed] canvas { filter: brightness(.72) saturate(.84); opacity: .94; }
 .monitor-load-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
-  opacity: 0; filter: brightness(.76) saturate(.84); transition: opacity .22s ease; }
+  opacity: 0; filter: brightness(.74) saturate(.84); transition: opacity .22s ease; }
 .monitor-load-still[data-loaded] { opacity: 1; }
-.monitor-load-scrim { position: absolute; inset: 0; background: radial-gradient(ellipse 72% 72% at 50% 50%, rgb(10 10 10 / 26%), rgb(10 10 10 / 48%)); }
+.monitor-load-scrim { position: absolute; inset: 0; background: radial-gradient(ellipse 72% 72% at 50% 50%, rgb(10 10 10 / 28%), rgb(10 10 10 / 52%)); }
 .monitor-load-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; }
-.monitor-load-pill {
-  display: inline-flex; align-items: center; gap: 8px; max-width: calc(100% - 24px); padding: 7px 14px 7px 11px; border-radius: 999px;
-  background: rgb(18 18 18 / 78%); border: 1px solid rgb(255 255 255 / 12%); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 46%), inset 0 1px 0 rgb(255 255 255 / 6%); color: var(--color-fg);
-  font: 500 12.5px/1.25 var(--font-sans); letter-spacing: -.005em; white-space: nowrap;
+.monitor-load-card {
+  display: flex; flex-direction: column; gap: 9px; width: min(260px, calc(100% - 32px)); padding: 11px 14px 12px; border-radius: 12px;
+  background: rgb(16 16 16 / 84%); border: 1px solid rgb(255 255 255 / 12%); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 54%), inset 0 1px 0 rgb(255 255 255 / 7%);
 }
-.monitor-load-ring { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--color-fg) 22%, transparent); border-top-color: var(--color-fg); }
-.monitor-load-meta { color: var(--color-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.monitor-load-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.monitor-load-label { color: var(--color-fg); font: 500 12.5px/1.25 var(--font-sans); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.monitor-load-meta { flex: none; color: var(--color-muted); font: 400 11.5px/1.25 var(--font-time); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.monitor-load-progress {
+  position: relative; width: 100%; height: 5px; border-radius: 999px;
+  background: rgb(255 255 255 / 11%); box-shadow: inset 0 1px 2px rgb(0 0 0 / 38%); overflow: hidden;
+}
+.monitor-load-fill {
+  position: relative; display: block; height: 100%; border-radius: inherit; overflow: hidden;
+  background: linear-gradient(90deg, rgb(255 255 255 / 72%), var(--color-fg));
+  box-shadow: 0 0 10px rgb(255 255 255 / 32%);
+  transition: width .24s cubic-bezier(.22, 1, .36, 1), opacity .2s ease;
+}
+.monitor-load-fill::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 42%) 50%, transparent);
+  transform: translateX(-100%);
+}
+.monitor-load-fill.is-complete {
+  background: var(--color-fg);
+  box-shadow: 0 0 14px rgb(255 255 255 / 55%);
+  transition: width .16s cubic-bezier(.22, 1, .36, 1);
+}
+.monitor-load-fill.is-complete::after { display: none; }
+.monitor-load-fill.is-indeterminate {
+  width: 38%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 88%) 50%, transparent);
+  box-shadow: none;
+  transition: none;
+}
+.monitor-load-fill.is-indeterminate::after { display: none; }
 .monitor-load-hint {
   max-width: calc(100% - 24px); padding: 3px 10px; border-radius: 999px; background: rgb(14 14 14 / 62%); border: 1px solid rgb(255 255 255 / 7%);
   color: var(--color-muted); font: 400 11.5px/1.3 var(--font-sans); text-align: center;
@@ -248,37 +276,39 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   display: inline-block; margin: 0 2px; padding: 0 5px; border-radius: 4px; border: 1px solid rgb(255 255 255 / 18%);
   background: rgb(255 255 255 / 8%); color: var(--color-fg); font: 500 11px/16px var(--font-mono);
 }
-.monitor-load-bar { position: absolute; inset: auto 0 0 0; height: 2px; background: rgb(255 255 255 / 8%); overflow: hidden; }
-.monitor-load-bar-fill { display: block; height: 100%; background: linear-gradient(90deg, color-mix(in srgb, var(--color-fg) 55%, transparent), var(--color-fg)); transition: width .35s cubic-bezier(.22, .61, .36, 1); }
-.monitor-load-bar-fill.is-indeterminate { width: 34%; border-radius: 2px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--color-fg) 82%, transparent) 55%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
-  .monitor-load-ring { animation: monitor-load-spin .85s linear infinite; }
-  .monitor-load-pill { animation: monitor-load-rise .24s cubic-bezier(.22, .61, .36, 1); }
-  .monitor-load-hint { animation: monitor-load-rise .28s cubic-bezier(.22, .61, .36, 1); }
-  .monitor-load-bar-fill.is-indeterminate { animation: monitor-load-sweep 1.8s cubic-bezier(.4, 0, .2, 1) infinite; }
+  .monitor-load-card { animation: monitor-load-rise .22s cubic-bezier(.22, .61, .36, 1); }
+  .monitor-load-hint { animation: monitor-load-rise .26s cubic-bezier(.22, .61, .36, 1); }
+  .monitor-load-fill:not(.is-indeterminate, .is-complete)::after { animation: monitor-load-sheen 1.6s cubic-bezier(.4, 0, .2, 1) infinite; }
+  .monitor-load-fill.is-indeterminate { animation: monitor-load-glide 1.45s cubic-bezier(.4, 0, .2, 1) infinite; }
 }
-@keyframes monitor-load-spin { to { transform: rotate(360deg); } }
 @keyframes monitor-load-rise { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes monitor-load-sweep { from { transform: translateX(-110%); } to { transform: translateX(310%); } }
+@keyframes monitor-load-sheen { from { transform: translateX(-100%); } to { transform: translateX(180%); } }
+@keyframes monitor-load-glide { from { transform: translateX(-105%); } to { transform: translateX(270%); } }
 @media (prefers-reduced-motion: reduce) {
-  .monitor-load, .monitor-load-still, .monitor-load-held canvas, .monitor-load-bar-fill { transition: none; }
-  .monitor-load-ring { border-color: color-mix(in srgb, var(--color-fg) 55%, transparent); }
-  .monitor-load-bar-fill.is-indeterminate { width: 100%; opacity: .35; }
+  .monitor-load, .monitor-load-still, .monitor-load-held canvas, .monitor-load-fill { transition: none; }
+  .monitor-load-fill::after { display: none; }
+  .monitor-load-fill.is-indeterminate { width: 100%; opacity: .35; }
 }
 @container (max-width: 340px) {
-  .watch-monitor .monitor-load-pill { font-size: 11.5px; padding: 6px 11px 6px 9px; }
+  .watch-monitor .monitor-load-card { padding: 9px 12px 10px; gap: 7px; }
+  .watch-monitor .monitor-load-label { font-size: 11.5px; }
+  .watch-monitor .monitor-load-meta { font-size: 11px; }
   .watch-monitor .monitor-load-hint { font-size: 10.5px; }
 }
 /* Edits saved while the video plays wait until it stops: a note on the picture says they're ready. As it stops they
-   come in, and the picture it stopped on stays until the new player's own is in, then fades into it. The note is a
-   dark frosted pill, as ⌘Z's is, at the middle of the picture's foot, between the player's own controls. */
-.caught-up-frame { position: absolute; inset: 0; z-index: 15; pointer-events: none; border-radius: inherit; overflow: hidden; transition: opacity .2s ease; }
+   come in, and the picture it stopped on stays behind the unified load overlay until the new player's own is in, then
+   fades into it. The note is a dark frosted pill, as ⌘Z's is, at the middle of the picture's foot. */
+.caught-up-frame { position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: inherit; overflow: hidden; transition: opacity .2s ease; }
 .caught-up-frame[data-leaving] { opacity: 0; }
 .caught-up-frame canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
 .caught-up-notice, .monitor-status-notice { position: absolute; bottom: 13px; left: 50%; translate: -50% 0; z-index: 16; display: inline-flex; align-items: center; gap: 7px;
   max-width: calc(100% - 24px); padding: 6px 13px 6px 10px; border-radius: 999px; white-space: nowrap; pointer-events: none;
   background: rgb(20 20 20 / 88%); border: 1px solid rgb(255 255 255 / 14%); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 6px 22px rgb(0 0 0 / 45%); color: var(--color-fg); font: 500 12.5px/1.25 var(--font-sans); animation: caught-up-notice .2s ease; transition: opacity .2s ease; }
+  box-shadow: 0 6px 22px rgb(0 0 0 / 45%); color: var(--color-fg); font: 500 12.5px/1.25 var(--font-sans); animation: caught-up-notice .2s ease; transition: opacity .2s ease, background-color .15s ease, border-color .15s ease; }
+button.caught-up-notice { pointer-events: auto; cursor: pointer; }
+button.caught-up-notice:hover { background: rgb(32 32 32 / 92%); border-color: rgb(255 255 255 / 24%); }
+button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus); outline-offset: 2px; }
 .caught-up-notice svg, .monitor-status-notice svg { flex: none; }
 .caught-up-notice span, .monitor-status-notice span { color: var(--color-muted); font-weight: 400; }
 .monitor-status-notice[data-leaving] { opacity: 0; }

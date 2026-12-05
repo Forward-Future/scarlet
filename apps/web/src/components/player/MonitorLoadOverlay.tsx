@@ -1,17 +1,15 @@
 import { useCutFrame } from "../review/previewFrame";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { COMPARE_KEY } from "../../lib/hotkeys";
 
 /** Matches `usePictureWait`'s blink threshold so instant cached switches show nothing extra. */
 export const MONITOR_LOAD_GRACE_MS = 180;
-/** Total wait before the centered status pill fades in. */
-export const MONITOR_LOAD_EXTENDED_MS = 1500;
 /** Total wait before the optional Before shortcut hint fades in. */
 export const MONITOR_LOAD_HINT_MS = 2500;
-/** Duration of the smooth lift once playback is ready. */
+/** Duration of the smooth completion lift once playback is ready. */
 export const MONITOR_LOAD_LEAVE_MS = 280;
 
-type WaitStage = "preparing" | "rendering" | "loading";
+type WaitStage = "preparing" | "applying" | "rendering" | "loading";
 
 interface WaitProgress {
   done: number;
@@ -27,12 +25,13 @@ interface VideoWaitInfo {
   marked: boolean;
   stage?: "rendering" | "loading";
   progress?: WaitProgress;
+  fraction?: number;
 }
 
 interface DisplaySnapshot {
   stage: WaitStage;
   progress?: WaitProgress;
-  extended: boolean;
+  fraction?: number;
   showHint: boolean;
 }
 
@@ -44,6 +43,13 @@ function parseProgress(raw: string | undefined): WaitProgress | undefined {
   const total = Number(parts[1]);
   if (!Number.isInteger(done) || !Number.isInteger(total) || total <= 0 || done < 0) return undefined;
   return { done, total };
+}
+
+function parseFraction(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  return Math.min(1, value);
 }
 
 /** A video kept out of sight: hidden, or parked for a later switch. */
@@ -60,14 +66,20 @@ function readVideoWait(root: HTMLElement | null): VideoWaitInfo {
   const waiting = activeVideos(root).find(v => v.hasAttribute("data-waiting"));
   if (!waiting) return { marked: false };
   const stage = waiting.dataset.waitStage === "rendering" ? "rendering" : "loading";
-  return { marked: true, stage, progress: parseProgress(waiting.dataset.waitProgress) };
+  return {
+    marked: true,
+    stage,
+    progress: parseProgress(waiting.dataset.waitProgress),
+    fraction: parseFraction(waiting.dataset.waitFraction),
+  };
 }
 
 function sameWait(a: VideoWaitInfo, b: VideoWaitInfo): boolean {
   return a.marked === b.marked
     && a.stage === b.stage
     && a.progress?.done === b.progress?.done
-    && a.progress?.total === b.progress?.total;
+    && a.progress?.total === b.progress?.total
+    && a.fraction === b.fraction;
 }
 
 function hasDecodedVideo(root: HTMLElement | null): boolean {
@@ -97,22 +109,87 @@ function prefersReducedMotion(): boolean {
 }
 
 function waitCopy(stage: WaitStage, progress?: WaitProgress): { label: string; meta?: string } {
-  // Not every edit that opens is a cut, so the wait is named for the edit.
-  if (stage === "preparing") return { label: "Preparing this edit\u2026" };
+  if (stage === "preparing") return { label: "Preparing this edit" };
+  if (stage === "applying") return { label: "Adding new edits" };
   if (stage === "rendering") {
     if (progress && progress.total > 1) {
       const current = Math.min(progress.done + 1, progress.total);
       return { label: "Rendering", meta: `${current} of ${progress.total}` };
     }
-    return { label: "Rendering\u2026" };
+    return { label: "Rendering" };
   }
-  return { label: "Loading the video\u2026" };
+  return { label: "Loading video" };
+}
+
+export interface MonitorLoadCardProps {
+  label: string;
+  meta?: string;
+  /** Measured 0..1 render progress when available; omit for smooth indeterminate glide. */
+  fraction?: number;
+  /** True while lifting away on completion so the bar finishes cleanly to 100%. */
+  complete?: boolean;
+  /** Live-region announcement while active; omitted while fading out. */
+  live?: boolean;
+  /** Optional quiet hint beneath the card (e.g. Before comparison shortcut). */
+  hint?: ReactNode;
+}
+
+/**
+ * Single unified rendering/loading card shared across the monitor and Before clips:
+ * one frosted surface, one label + live readout, and one smooth progress bar — no duplicate spinners.
+ */
+export function MonitorLoadCard({
+  label,
+  meta,
+  fraction,
+  complete = false,
+  live = true,
+  hint,
+}: MonitorLoadCardProps) {
+  const determinate = fraction !== undefined && fraction > 0;
+  const percent = determinate
+    ? (complete ? 100 : Math.min(100, Math.max(1, Math.round(fraction * 100))))
+    : undefined;
+  const readout = meta && percent !== undefined ? `${meta} · ${percent}%`
+    : percent !== undefined ? `${percent}%`
+    : meta;
+
+  return (
+    <div className="monitor-load-center">
+      <div className="monitor-load-card" role={live ? "status" : undefined}>
+        <div className="monitor-load-head">
+          <span className="monitor-load-label">{label}</span>
+          {readout && <span className="monitor-load-meta">{readout}</span>}
+        </div>
+        <div
+          className="monitor-load-progress"
+          role="progressbar"
+          aria-label={label}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <span
+            className={
+              complete ? "monitor-load-fill is-complete"
+              : determinate ? "monitor-load-fill"
+              : "monitor-load-fill is-indeterminate"
+            }
+            style={complete ? { width: "100%" } : determinate ? { width: `${Math.max(4, percent!)}%` } : undefined}
+          />
+        </div>
+      </div>
+      {hint && <div className="monitor-load-hint">{hint}</div>}
+    </div>
+  );
 }
 
 interface MonitorLoadOverlayProps {
   monitor: RefObject<HTMLDivElement | null>;
   pictureWaiting: boolean;
   openingJoin: boolean;
+  /** True while pausing to add new edits to the timeline is rendering the updated frame. */
+  applyingEdits?: boolean;
   disabled?: boolean;
   transitionKey?: string;
   resolveLeadIn: () => LeadInFrames;
@@ -120,17 +197,18 @@ interface MonitorLoadOverlayProps {
 }
 
 /**
- * Escalating monitor curtain for slow cut switches and cold renders under heavy CPU load:
+ * Unified monitor loading presentation for slow cut switches, cold playback renders, and pause-to-apply catch-ups:
  * - 0–180ms: stays invisible on instant switches; briefly holds the outgoing frame during `openingJoin` so cuts don't flash black.
- * - 180ms–1.5s: shows a dimmed lead-in still of the target moment and a bottom hairline bar.
- * - > 1.5s: fades in a frosted centered status pill naming the active stage (`Preparing this edit…`, `Rendering · X of Y`).
+ * - > 180ms: shows a dimmed lead-in still and one centered frosted progress card (`Rendering`, `Adding new edits`, `Preparing this edit`)
+ *   driven by real render progress (smoothly indeterminate until encoder progress ticks arrive).
  * - > 2.5s on After of a review cut: adds a quiet hint that `\` switches to Before while After renders.
- * - On ready: lifts cleanly over 280ms directly into playback (instant with reduced motion).
+ * - On ready: glides the bar to 100% and lifts cleanly over 280ms directly into playback (instant with reduced motion).
  */
 export function MonitorLoadOverlay({
   monitor,
   pictureWaiting,
   openingJoin,
+  applyingEdits = false,
   disabled = false,
   transitionKey,
   resolveLeadIn,
@@ -138,7 +216,6 @@ export function MonitorLoadOverlay({
 }: MonitorLoadOverlayProps) {
   const [openingReady, setOpeningReady] = useState(false);
   const [videoWait, setVideoWait] = useState<VideoWaitInfo>({ marked: false });
-  const [extended, setExtended] = useState(false);
   const [hintReady, setHintReady] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [leadIn, setLeadIn] = useState<LeadInFrames>();
@@ -148,14 +225,16 @@ export function MonitorLoadOverlay({
 
   const wasActive = useRef(false);
   const waitStartedAt = useRef<number | undefined>(undefined);
+  const peakFraction = useRef<number | undefined>(undefined);
+  const peakKey = useRef<string | undefined>(transitionKey);
   const heldCanvas = useRef<HTMLCanvasElement | undefined>(undefined);
   const lastDecodedVideo = useRef<HTMLVideoElement | undefined>(undefined);
   const heldHost = useRef<HTMLDivElement>(null);
-  const lastSnapshot = useRef<DisplaySnapshot>({ stage: "loading", extended: false, showHint: false });
+  const lastSnapshot = useRef<DisplaySnapshot>({ stage: "loading", showHint: false });
   const resolveLeadInRef = useRef(resolveLeadIn);
   resolveLeadInRef.current = resolveLeadIn;
 
-  // Record when a wait episode begins so heavy CPU stalls still hit the exact 1.5s / 2.5s thresholds.
+  // Record when a wait episode begins so heavy CPU stalls still hit exact grace / hint thresholds.
   if (disabled) {
     waitStartedAt.current = undefined;
   } else if (openingJoin) {
@@ -164,8 +243,7 @@ export function MonitorLoadOverlay({
     waitStartedAt.current ??= Date.now() - MONITOR_LOAD_GRACE_MS;
   }
 
-  // Observe `data-waiting`, `data-wait-stage`, and `data-wait-progress` on active monitor videos,
-  // and capture the outgoing video frame on pause/seek/wait so cut switches don't snap to black.
+  // Observe wait attributes on active monitor videos, and capture outgoing frames so switches don't snap to black.
   useEffect(() => {
     const root = monitor.current;
     if (!root) return;
@@ -195,7 +273,7 @@ export function MonitorLoadOverlay({
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["hidden", "data-parked", "data-waiting", "data-wait-stage", "data-wait-progress"],
+      attributeFilter: ["hidden", "data-parked", "data-waiting", "data-wait-stage", "data-wait-progress", "data-wait-fraction"],
     });
     const decodedEvents = ["loadeddata", "canplay", "playing", "seeked"];
     const captureEvents = ["pause", "seeking", "waiting"];
@@ -237,7 +315,7 @@ export function MonitorLoadOverlay({
   // Keep an already-active wait episode bridged across the handoff from `openingJoin` to `CutStream[data-waiting]`.
   const active = !disabled && (pictureWaiting || (openingJoin && openingReady) || (wasActive.current && effectiveVideoWait.marked));
 
-  // Manage escalation timers (1.5s pill, 2.5s Before hint) and clean 280ms lift on completion.
+  // Manage completion lift (280ms) and reset monotonic progress between separate waits.
   useLayoutEffect(() => {
     const root = monitor.current;
     const latestDomWait = root ? readVideoWait(root) : { marked: false };
@@ -248,17 +326,17 @@ export function MonitorLoadOverlay({
     if (stillActive) {
       setLeaving(false);
       if (!prev) {
-        setExtended(false);
         setHintReady(false);
+        peakFraction.current = undefined;
       }
       return;
     }
     if (!openingJoin) waitStartedAt.current = undefined;
+    peakFraction.current = undefined;
     if (prev && !disabled && !prefersReducedMotion()) {
       setLeaving(true);
     } else if (disabled || prefersReducedMotion() || prev) {
       setLeaving(false);
-      setExtended(false);
       setHintReady(false);
     }
   }, [active, disabled, monitor, openingJoin, openingReady, pictureWaiting]);
@@ -266,23 +344,16 @@ export function MonitorLoadOverlay({
   useEffect(() => {
     if (!active) return;
     const elapsed = Math.max(0, Date.now() - (waitStartedAt.current ?? Date.now() - MONITOR_LOAD_GRACE_MS));
-    const toExtended = Math.max(0, MONITOR_LOAD_EXTENDED_MS - elapsed);
     const toHint = Math.max(0, MONITOR_LOAD_HINT_MS - elapsed);
-    if (toExtended === 0) setExtended(true);
     if (toHint === 0) setHintReady(true);
-    const extendedTimer = toExtended > 0 ? window.setTimeout(() => setExtended(true), toExtended) : undefined;
     const hintTimer = toHint > 0 ? window.setTimeout(() => setHintReady(true), toHint) : undefined;
-    return () => {
-      clearTimeout(extendedTimer);
-      clearTimeout(hintTimer);
-    };
+    return () => { clearTimeout(hintTimer); };
   }, [active]);
 
   useEffect(() => {
     if (!leaving) return;
     const timer = window.setTimeout(() => {
       setLeaving(false);
-      setExtended(false);
       setHintReady(false);
     }, MONITOR_LOAD_LEAVE_MS);
     return () => clearTimeout(timer);
@@ -323,23 +394,35 @@ export function MonitorLoadOverlay({
     return () => { canvas.remove(); };
   }, [showHeld, heldVersion]);
 
-  const liveStage: WaitStage = openingJoin ? "preparing" : effectiveVideoWait.stage ?? "loading";
-  const liveProgress = liveStage === "rendering" ? effectiveVideoWait.progress : undefined;
-  const liveShowHint = extended && hintReady && canWatchBefore;
-
-  if (active) {
-    lastSnapshot.current = { stage: liveStage, progress: liveProgress, extended, showHint: liveShowHint };
+  if (peakKey.current !== transitionKey) {
+    peakKey.current = transitionKey;
+    peakFraction.current = undefined;
   }
 
-  // Only show during active wait (>= 180ms), smooth 280ms lift, or brief outgoing-frame hold during `openingJoin` (< 180ms).
+  const liveStage: WaitStage = openingJoin ? "preparing" : applyingEdits ? "applying" : effectiveVideoWait.stage ?? "loading";
+  const canHaveProgress = liveStage === "rendering" || liveStage === "applying";
+  const liveProgress = canHaveProgress ? effectiveVideoWait.progress : undefined;
+  const rawFraction = canHaveProgress
+    ? (effectiveVideoWait.fraction
+      ?? (liveProgress && liveProgress.total > 1 && liveProgress.done > 0 ? liveProgress.done / liveProgress.total : undefined))
+    : undefined;
+  if (active && rawFraction !== undefined) {
+    peakFraction.current = Math.max(peakFraction.current ?? 0, rawFraction);
+  }
+  const liveFraction = active ? peakFraction.current : undefined;
+  const liveShowHint = hintReady && canWatchBefore;
+
+  if (active) {
+    lastSnapshot.current = { stage: liveStage, progress: liveProgress, fraction: liveFraction, showHint: liveShowHint };
+  }
+
+  // Only show during active wait (>= 180ms), smooth 280ms completion lift, or brief outgoing-frame hold during `openingJoin` (< 180ms).
   if (!active && !leaving && !showHeld) return null;
 
-  const display = active ? { stage: liveStage, progress: liveProgress, extended, showHint: liveShowHint } : lastSnapshot.current;
+  const display = active
+    ? { stage: liveStage, progress: liveProgress, fraction: liveFraction, showHint: liveShowHint }
+    : lastSnapshot.current;
   const { label, meta } = waitCopy(display.stage, display.progress);
-  const determinate = display.stage === "rendering" && !!display.progress && display.progress.total > 1;
-  const percent = determinate
-    ? Math.min(100, Math.round(((display.progress!.done + 0.18) / display.progress!.total) * 100))
-    : undefined;
 
   return (
     <div
@@ -363,27 +446,15 @@ export function MonitorLoadOverlay({
         />
       )}
       {chromeVisible && <div className="monitor-load-scrim" aria-hidden="true" />}
-      {chromeVisible && display.extended && (
-        <div className="monitor-load-center">
-          <div className="monitor-load-pill" role={active ? "status" : undefined}>
-            <span className="monitor-load-ring" aria-hidden="true" />
-            <span className="monitor-load-label">{label}</span>
-            {meta && <span className="monitor-load-meta">&middot; {meta}</span>}
-          </div>
-          {display.showHint && (
-            <div className="monitor-load-hint">
-              Press <kbd>{COMPARE_KEY}</kbd> to watch Before while After renders
-            </div>
-          )}
-        </div>
-      )}
       {chromeVisible && (
-        <div className="monitor-load-bar" aria-hidden="true">
-          <span
-            className={determinate ? "monitor-load-bar-fill" : "monitor-load-bar-fill is-indeterminate"}
-            style={determinate ? { width: `${percent}%` } : undefined}
-          />
-        </div>
+        <MonitorLoadCard
+          label={label}
+          meta={meta}
+          fraction={display.fraction}
+          complete={leaving}
+          live={active}
+          hint={display.showHint ? <>Press <kbd>{COMPARE_KEY}</kbd> to watch Before while After renders</> : undefined}
+        />
       )}
     </div>
   );

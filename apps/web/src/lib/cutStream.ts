@@ -13,6 +13,22 @@ interface ReviewPath {
   resume?(from: number, boundary: number): number | undefined;
 }
 
+export interface CutStreamWaitState {
+  ranges: readonly TimeRange[];
+  first: number;
+  last: number;
+  isReady(index: number): boolean;
+}
+
+export interface CutStreamSession {
+  seek(time: number): void;
+  finishSeek(): void;
+  sourceTime(): number;
+  bufferThrough(start: number, end: number, signal: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<void>;
+  dispose(): void;
+  waitingState?(): CutStreamWaitState;
+}
+
 // Keep compressed fragments for return visits after they leave the decoder's sliding window.
 const RECENT_BYTES = 32 * 1024 * 1024;
 const RECENT_SECTIONS = 24;
@@ -61,7 +77,7 @@ export function playbackLoader(projectId: string, version: string): Load {
 
 /** One native media clock for the entire cut, including seeks into unrendered sections. */
 export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], start: number, load: Load, fail: (error: unknown) => void, loop?: TimeRange,
-  parkedAt?: () => number | undefined, review?: ReviewPath) {
+  parkedAt?: () => number | undefined, review?: ReviewPath): CutStreamSession {
   // Keep the engine's canonical segment boundaries so review and full playback share the cache.
   const ranges = loop ? segments.filter(range => range.end > loop.start && range.start < loop.end) : segments;
   const duration = Math.min(ranges.at(-1)?.end ?? 0, loop?.end ?? Infinity);
@@ -459,5 +475,14 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       pump();
     });
   }
-  return { seek, finishSeek, sourceTime: position, bufferThrough, dispose };
+  function waitingState(): CutStreamWaitState {
+    if (preroll) {
+      return { ranges, first: preroll.first, last: preroll.last, isReady: i => ready.has(i) || staged.has(i) || recent.has(i) };
+    }
+    const time = position();
+    const current = indexAt(time);
+    const landing = indexAt(time + SECTION_EDGE);
+    return { ranges, first: current, last: landing, isReady: i => ready.has(i) || staged.has(i) || recent.has(i) };
+  }
+  return { seek, finishSeek, sourceTime: position, bufferThrough, dispose, waitingState };
 }

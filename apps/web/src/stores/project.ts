@@ -24,6 +24,7 @@ import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline }
 import { api, errorMessage } from "../lib/client";
 import { parseTimestamp } from "../lib/format";
 import { syncServerUnkept } from "../lib/keptEdits";
+import { reportPlaybackRenderProgress } from "../lib/playbackProgress";
 import { subscribeProject } from "../lib/realtime";
 import { mergeTaskEvents } from "../lib/taskActivity";
 import { failure, requestLog } from "../lib/requestLog";
@@ -615,8 +616,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(cur.id, (d) => ({ learnings: upsert(d.learnings ?? [], ev.learning) }));
           break;
         case "render.updated":
-          // The stream loads its own fragments. Their encoder progress has no project UI.
-          if (ev.render.kind === "playback") break;
+          // Keep segmented playback progress out of `cur.renders` (avoids workspace churn) while feeding the player's progress bar.
+          if (ev.render.kind === "playback") {
+            reportPlaybackRenderProgress(ev.render);
+            break;
+          }
           patch(cur.id, (d) => ({ renders: upsert(d.renders, ev.render) }));
           break;
         case "task.updated":

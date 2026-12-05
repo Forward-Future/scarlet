@@ -417,7 +417,7 @@ it("resets playback speed to 1× on pause while keeping the L shortcut speed rea
   expect([paused, usePlayerStore.getState().rate, video.playbackRate, trigger.textContent]).toEqual([false, 1, 1, "1×"]);
 });
 
-it("turns the play button while the picture loads, in place of its icon, with nothing drawn under it", async () => {
+it("shows one unified loading progress card on slow waits while keeping the play button calm with no duplicate spinners", async () => {
   await show();
   const monitor = container.querySelector(".watch-monitor")!;
   const play = () => monitor.querySelector(".monitor-playback > button")!;
@@ -429,21 +429,20 @@ it("turns the play button while the picture loads, in place of its icon, with no
   vi.useFakeTimers();
   try {
     await act(async () => { video.dispatchEvent(new Event("waiting")); vi.advanceTimersByTime(180); });
-    expect(holds()).toEqual(["Play", "spinner"]);
-    expect(monitor.querySelector('.monitor-playback > [role="status"]')?.textContent).toBe("Loading this moment…");
-    // The controls go when the pointer leaves the player. They are marked to stay while the button says the picture loads.
-    expect(monitor.querySelector(".monitor-playback")!.hasAttribute("data-loading")).toBe(true);
-    // The play button sits at the monitor's bottom left and the speed at its bottom right: a spinner of the monitor's
-    // own in either corner would be under them.
-    expect([...monitor.querySelectorAll(".animate-spin")].every(spinner => spinner.closest(".monitor-playback > button"))).toBe(true);
+    // One unified progress presentation: no play-button spinner, no ring spinner, and no separate bottom edge bar.
+    expect(holds()).toEqual(["Play", "icon"]);
+    expect(monitor.querySelectorAll(".animate-spin")).toHaveLength(0);
+    expect(monitor.querySelector(".monitor-load-ring")).toBeNull();
+    expect(monitor.querySelector(".monitor-load-bar")).toBeNull();
+    expect(monitor.querySelector('.monitor-load-card[role="status"]')?.textContent).toContain("Loading video");
+    expect(monitor.querySelector(".monitor-load-progress")).not.toBeNull();
     await act(async () => { video.dispatchEvent(new Event("canplay")); });
     expect(holds()).toEqual(["Play", "icon"]);
-    expect(monitor.querySelector(".monitor-playback")!.hasAttribute("data-loading")).toBe(false);
     expect(monitor.querySelector('[role="status"]:not(.simple-on-video)')).toBeNull();
   } finally { vi.useRealTimers(); }
 });
 
-it("turns the Before clip's play button while its stream waits for a section, and a reframe's while the video plays into footage that isn't in", async () => {
+it("uses the same unified monitor loading card for a streaming Before clip and a playing reframe without spinning the play button", async () => {
   appliedEdits();
   // The version before the edit has the same footage. "music bed" runs the whole video, longer than one prepared
   // section, so its Before plays as a stream.
@@ -459,23 +458,27 @@ it("turns the Before clip's play button while its stream waits for a section, an
   try {
     await click(compareButton(editPanel()!));
     const clip = monitor.querySelector<HTMLVideoElement>('video[aria-label="Before"]')!;
-    // The stream's first section is on its way: the clip says so, and its play button turns once that has lasted.
+    // The stream's first section is on its way: silent inside the 180ms blink, then one unified Rendering progress card.
     expect(clip.hasAttribute("data-waiting")).toBe(true);
+    expect(clip.dataset.waitStage).toBe("rendering");
     expect(holds()).toEqual(["Play", "icon"]);
+    expect(monitor.querySelector(".monitor-load-card")).toBeNull();
     await act(async () => { vi.advanceTimersByTime(180); });
-    expect(holds()).toEqual(["Play", "spinner"]);
-    // Nothing is drawn in the monitor's corners, where the play button and the speed would cover it.
-    expect([...monitor.querySelectorAll(".animate-spin")].every(spinner => spinner.closest(".monitor-playback > button"))).toBe(true);
+    expect(holds()).toEqual(["Play", "icon"]);
+    expect(monitor.querySelectorAll(".animate-spin")).toHaveLength(0);
+    expect(monitor.querySelector('.monitor-load-card[role="status"]')?.textContent).toContain("Rendering");
     await act(async () => { clip.dispatchEvent(new Event("canplay")); });
     expect([clip.hasAttribute("data-waiting"), ...holds()]).toEqual([false, "Play", "icon"]);
-    // It stalls on the next section, and says so again.
+    expect(monitor.querySelector('.monitor-load-card[role="status"]')).toBeNull();
+    // It stalls on the next section, and shows the same unified card again.
     await act(async () => { clip.dispatchEvent(new Event("waiting")); vi.advanceTimersByTime(180); });
-    expect(holds()).toEqual(["Play", "spinner"]);
-    await act(async () => { clip.dispatchEvent(new Event("playing")); });
     expect(holds()).toEqual(["Play", "icon"]);
+    expect(monitor.querySelector('.monitor-load-card[role="status"]')?.textContent).toContain("Rendering");
+    await act(async () => { clip.dispatchEvent(new Event("playing")); });
+    expect(monitor.querySelector('.monitor-load-card[role="status"]')).toBeNull();
   } finally { vi.useRealTimers(); }
 
-  // A reframe compares still frames while paused, and plays the video as it runs now. Its play button is its own.
+  // A reframe compares still frames while paused, and plays the video as it runs now.
   await act(async () => root.render(null));
   data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2"
     ? { ...c, ops: [{ op: "updateClip" as const, clipId: "clip_a", patch: { transform: { x: 0, y: 0, scale: 1.2 } } }] } : c) };
@@ -494,15 +497,18 @@ it("turns the Before clip's play button while its stream waits for a section, an
   Object.defineProperty(video, "readyState", { configurable: true, value: 1 });
   vi.useFakeTimers();
   try {
-    // Paused, the frame on screen says for itself when it is loading: the button keeps its icon.
+    // Paused, the composed still handles itself: no overlay card and no spinner on the play button.
     await act(async () => { video.dispatchEvent(new Event("waiting")); vi.advanceTimersByTime(180); });
     expect(shows()).toEqual(["Play", "icon"]);
-    // Playing, it runs into footage that isn't in yet: the button turns until the picture is back.
+    expect(reframed.querySelector(".monitor-load-card")).toBeNull();
+    // Playing, it runs into footage that isn't in yet: the unified monitor progress card shows while the play button stays calm.
     await click(button());
     expect(shows()).toEqual(["Pause", "icon"]);
     await act(async () => { video.dispatchEvent(new Event("waiting")); vi.advanceTimersByTime(180); });
-    expect(shows()).toEqual(["Pause", "spinner"]);
+    expect(shows()).toEqual(["Pause", "icon"]);
+    expect(reframed.querySelector('.monitor-load-card[role="status"]')).not.toBeNull();
     await act(async () => { video.dispatchEvent(new Event("playing")); });
+    expect(reframed.querySelector('.monitor-load-card[role="status"]')).toBeNull();
     expect(shows()).toEqual(["Pause", "icon"]);
   } finally { vi.useRealTimers(); }
 });

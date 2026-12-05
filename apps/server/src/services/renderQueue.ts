@@ -832,12 +832,23 @@ export class RenderQueue {
       const file = uniqueOutput ? `${render.id}.mp4` : `${render.key}.mp4`;
       const output = join(dir, file);
       if (uniqueOutput) unpublished = output;
-      let last = 0, progress = 0;
+      let last = 0, lastBus = 0, progress = 0;
       let reused: Render["reused"];
       let remainingSeconds: number | undefined;
+      const currentRender = render;
+      const isPlayback = currentRender.kind === "playback";
+      const dbThrottleMs = currentRender.kind === "segment" ? 150 : 500;
+      const busThrottleMs = isPlayback ? 120 : dbThrottleMs;
       const publishProgress = (cachedRanges?: TimeRange[], force = false) => {
         const t = Date.now();
-        if (!cachedRanges && !force && t - last < 500 && progress < 1) return;
+        if (!cachedRanges && !force && t - lastBus < busThrottleMs && progress < 1) return;
+        lastBus = t;
+        if (isPlayback && !cachedRanges && !force && t - last < dbThrottleMs && progress < 1) {
+          if (!signal.aborted) {
+            this.ctx.bus.publish({ type: "render.updated", projectId: currentRender.projectId, render: { ...currentRender, state: "running", progress } });
+          }
+          return;
+        }
         last = t;
         quietProgress(this.ctx, `render progress (${id})`, () => {
           const upd = this.update(id, r => r.state === "running"
