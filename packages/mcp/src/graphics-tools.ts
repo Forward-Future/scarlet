@@ -23,6 +23,8 @@ import {
   type Task,
 } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
+import type { MediaSession } from "./media-session.js";
+import { graphicChecks, visualWords } from "./visual-cues.js";
 import { round3 } from "./analysis.js";
 import { errorText, json, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 
@@ -31,6 +33,7 @@ const TemplateField = z.union([...GraphicFieldValue.options, z.object({
 })]);
 
 interface GraphicsDeps {
+  session: MediaSession;
   tool: ToolRegistrar;
   client: ScarletClient;
   projectId: string;
@@ -146,7 +149,15 @@ export function registerGraphics(deps: GraphicsDeps) {
       const result = await client.renderGraphic(deps.projectId, fd);
       const checks = result.checks.map(({ jpeg: _jpeg, ...c }) => c);
       const fadesOut = result.media?.graphic?.fadesOut === true;
+      const { checkAt: from, checkVersion: version } = result;
+      // Check the same cut as the pictures, even when another save finished during a long render.
+      const narration = version && from !== undefined && result.media && checks.length
+        ? await deps.session.peekTimeline(version).then(async tl => {
+          const words = await visualWords(tl, [{ from, to: from + result.duration }], deps.session.transcriptWords);
+          return words.length ? { version, ...graphicChecks(words, from, result.duration, checks.map(c => c.time)) } : undefined;
+        }).catch(() => undefined) : undefined;
       const summary = {
+        ...(narration && { narration }),
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
         ...(result.reused && { reused: true }),
         duration: result.duration, width: result.width, height: result.height, fps: result.fps,
