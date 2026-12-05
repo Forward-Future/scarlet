@@ -108,6 +108,9 @@
 [data-conversations] .conversation-label small.is-need { color: var(--color-warn); }
 [data-conversations] .review-poster-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-conversations] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
+/* Reserve room for mm:ss (hh:mm:ss on longer timelines) before every edit label. */
+[data-conversations] .review-poster-meta .review-poster-time { display: inline-block; min-width: 4.5ch; }
+[data-conversations] .has-hours .review-poster-meta .review-poster-time { min-width: 7ch; }
 [data-conversations] .is-on .review-poster-time.is-need { color: var(--color-warn); }
 [data-conversations] :is(.conversation-row, .with-poster) > svg { flex: none; color: var(--color-dim); }
 [data-conversations] .review-work-line {

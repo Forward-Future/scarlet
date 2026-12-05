@@ -5,6 +5,7 @@ import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../../components/ui/primitives";
 import { clock } from "../../lib/format";
+import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, threadRuns } from "../../lib/requestRuns";
 import type { RailDisplayView, UnifiedRailRow } from "./railStore";
 import "./conversations.css";
@@ -35,13 +36,17 @@ export function editConversation(thread: Thread, request?: Task): Thread {
 // A completed request with no edits is an answer. Use the actual result, so a question
 // that prompted edits and an edit request that prompted an explanation both land correctly.
 // Working already has one row per live request, including queued work.
-export function conversationRow(thread: Thread, receipt?: Receipt): ConversationRow | undefined {
+export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall = false): ConversationRow | undefined {
   if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
   if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
   if (thread.needs === "interrupted" || thread.needs === "task_failed") {
     return { thread, section: "you", status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
   }
-  if (thread.needs === "decision" || thread.needs === "failed") {
+  // A staged cut already has a row and a way into chat. The same request
+  // can also leave a separate proposal that still needs its own review.
+  const covered = hasReviewCall && thread.needs === "decision" && thread.latest && isDialoguePass(thread.latest)
+    && !thread.changes.some(c => !isDialoguePass(c) && waitsToPlay(c, thread));
+  if ((thread.needs === "decision" && !covered) || thread.needs === "failed") {
     return { thread, section: "you", status: "Review request" };
   }
   // Work on another cut can run in parallel and finish first or last. It
@@ -92,20 +97,23 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
       ?? byId.get(row.threadId), [byId, threadsByRun]);
   // Only count the conversation that each row actually opens. When several requests
   // share one edit, the others still need a way back in, as do requests with no edits.
-  const linked = useMemo(() => {
-    const ids = new Set<string>();
+  const { linked, reviewCalls } = useMemo(() => {
+    const linked = new Set<string>();
+    const reviewCalls = new Set<string>();
     if (enabled) for (const group of Object.values(sections)) for (const edit of group) {
       const thread = threadForRow(edit);
-      if (thread) ids.add(thread.id);
+      if (!thread) continue;
+      linked.add(thread.id);
+      if (edit.section === "you" && edit.isCall && edit.needs) reviewCalls.add(thread.id);
     }
-    return ids;
+    return { linked, reviewCalls };
   }, [enabled, sections, threadForRow]);
   const rows = useMemo(() => enabled && saved.key === key ? threads.flatMap<ConversationRow>(thread => {
-    const row = conversationRow(thread, saved.receipts[thread.id]);
+    const row = conversationRow(thread, saved.receipts[thread.id], reviewCalls.has(thread.id));
     if (row) return [row];
     if (linked.has(thread.id)) return [];
     return [{ thread, section: thread.status === "working" ? "working" : "done" }];
-  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, key, threads, saved, linked]);
+  }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, key, threads, saved, linked, reviewCalls]);
   const selectedThread = selected && saved.key === key ? byId.get(selected) : undefined;
   const current = rows.find(row => row.thread.id === selectedThread?.id);
   const active = useMemo(() => {
