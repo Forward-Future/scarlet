@@ -336,6 +336,31 @@ it.each(["joined", "current"])("buffers the whole %s cut preview before starting
   }
 });
 
+it.each([41, 44.2])("limits standby reads to the lead-in through %s, then restores normal lookahead", async target => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  const ranges = Array.from({ length: 30 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const load = vi.fn(async (_range: { start: number }) => new ArrayBuffer(1));
+  let parked: number | undefined = target;
+  const stream = openCutStream(video, ranges, target - 0.45, load, vi.fn(), undefined, () => parked);
+  fixture.media.dispatchEvent(new Event("sourceopen"));
+  await vi.advanceTimersByTimeAsync(0);
+  const starts = () => load.mock.calls.map(([range]) => range.start);
+  const needed = target < 44 ? [40] : [40, 44];
+  expect(starts()).toEqual(needed);
+  video.currentTime = target;
+  vi.spyOn(video, "paused", "get").mockReturnValue(true);
+  video.dispatchEvent(new Event("timeupdate"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(starts()).toEqual(needed);
+  parked = undefined;
+  vi.spyOn(video, "paused", "get").mockReturnValue(false);
+  video.dispatchEvent(new Event("play"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(starts()).toEqual([...needed, ...[1, 2, 3, 4].map(i => needed.at(-1)! + i * 4)]);
+  stream.dispose();
+});
+
 it("warms one adjacent section after settling and reuses recently visited sections", async () => {
   const fixture = mediaFixture();
   const { video, offsets } = fixture;

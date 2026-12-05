@@ -324,6 +324,31 @@ function windowTiming() {
   return () => { for (const event of coming.splice(0)) video.dispatchEvent(new Event(event)); };
 }
 
+it("coalesces a fast file scrub without letting stale events move the playhead and commits the release immediately", () => {
+  const gesture = new AbortController();
+  const finish = pauseForScrub(gesture.signal);
+  let seeking = false, at = 0;
+  const seek = vi.fn((time: number) => { at = time; seeking = true; });
+  Object.defineProperties(video, {
+    currentTime: { get: () => at, set: seek },
+    seeking: { get: () => seeking },
+  });
+  for (let t = 1; t <= 24; t++) {
+    player.seek(t, true);
+    video.dispatchEvent(new Event("timeupdate"));
+    expect(usePlayerStore.getState().time).toBe(t);
+    if (t % 4 === 0 && t < 24) {
+      seeking = false;
+      video.dispatchEvent(new Event("seeked"));
+      expect(at).toBe(t);
+    }
+  }
+  gesture.abort();
+  finish();
+  expect(at).toBe(24);
+  expect(seek.mock.calls.flat()).toEqual([1, 4, 8, 12, 16, 20, 24]);
+});
+
 it("pauses for a press on the timeline and plays on from its release, and tells the store of each when the video does", () => {
   const heard = windowTiming();
   player.play();

@@ -210,6 +210,42 @@ it("writes down a cache nobody asked for only where the GPU can make it, and nev
   }
 });
 
+it("skips automatic queue writes for a verified copy and rechecks the source, track, size and copy", () =>
+  withVideos({ hardwareProxies: async () => true }, { prepareSourceProxies: true }, async engine => {
+    const ctx = engine.app().ctx;
+    const queued: string[] = [];
+    ctx.log = line => { if (line.includes("proxy_queued")) queued.push(line); };
+    const prepare = async () => { prepareSourceProxies(ctx, ["first"]); await engine.settle(); };
+    engine.finish();
+    await prepare();
+    for (let i = 0; i < 8; i++) await prepare();
+    expect(queued).toHaveLength(1);
+    expect(engine.encode).toHaveBeenCalledTimes(1);
+    const first = ctx.repos.projects.getMedia("first")!;
+    ctx.repos.projects.putMedia(engine.projectId, { ...first, audioTrack: 1 }, "ready");
+    await prepare();
+    ctx.repos.settings.update({ render: { previewHeight: 720 } });
+    await prepare();
+    writeFileSync(join(ctx.paths.media(engine.projectId), "first.mov"), "changed source file");
+    await prepare();
+    const cached = (await (await engine.api("GET", "/media/first/playback-cache")).json()).fileKey;
+    rmSync(join(ctx.paths.proxies(engine.projectId), cached));
+    await prepare();
+    expect(engine.encode).toHaveBeenCalledTimes(5);
+    expect(queued).toHaveLength(5);
+  }));
+
+it("passes the latest requested source time to a running encode, once", () => withVideos({}, {}, async engine => {
+  const ctx = engine.app().ctx;
+  prepareSourceProxies(ctx, ["first"], true);
+  await vi.waitFor(() => expect(engine.encode).toHaveBeenCalledTimes(1));
+  const options = engine.encode.mock.calls[0]![2];
+  wantSourceProxy(ctx, "first", "monitor", 65);
+  wantSourceProxy(ctx, "first", "monitor", 33);
+  expect(options.takePriorityTime?.()).toBe(33);
+  expect(options.takePriorityTime?.()).toBeUndefined();
+}));
+
 it("says which video couldn't be cached and why, and shows it as failed", () => withVideos({
   makeProxy: async () => { throw new Error("encoder exited with code 1"); },
 }, {}, async engine => {

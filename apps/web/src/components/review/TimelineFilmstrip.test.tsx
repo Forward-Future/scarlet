@@ -72,6 +72,35 @@ it("keeps its stills when resized while hidden in full screen and re-measures on
   expect(strip().classList.contains("is-loading")).toBe(true);
 });
 
+it("reveals the first ready picture and replaces held slots one at a time without waiting for a slow sheet", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(480);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(54);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const show = (duration: number) => act(async () => root.render(<PlayerTimeline duration={duration}
+    previewStrip={{ id: "preview-" + duration, version: String(duration), fps: 30 }}
+    frameAt={() => undefined} onSeek={() => {}} />));
+  const strip = () => container.querySelector<HTMLElement>(".timeline-filmstrip")!;
+  const images = () => [...strip().querySelectorAll(":scope > .timeline-sheet-cell img")];
+  const load = (index: number) => act(async () => { images()[index]!.dispatchEvent(new Event("load")); });
+  await show(60);
+  expect(strip().classList).toContain("is-loading");
+  await load(0);
+  expect(strip().classList).not.toContain("is-loading");
+  expect(images().map(img => img.hasAttribute("data-loaded"))).toEqual([true, true, true, true, false]);
+  await load(4);
+  await show(61);
+  await load(4);
+  const cells = [...strip().querySelectorAll(".filmstrip-held > div")];
+  expect(cells.map(cell => cell.hasAttribute("data-covered"))).toEqual([false, false, false, false, true]);
+  expect(strip().querySelector(".filmstrip-held[data-leaving]")).toBeNull();
+  await load(0);
+  expect(strip().querySelector(".filmstrip-held[data-leaving]")).toBeTruthy();
+});
+
 it("keeps its pictures up when the video's finished render takes over from single frames, until the render's own are in", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });

@@ -116,6 +116,7 @@ class SourcePreviews {
         signal.throwIfAborted();
         await ctx.render.makeProxy(identity.file, temp, {
           height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal, checkpointDir,
+          takePriorityTime: () => takePriorityTime(ctx, media.id),
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
           onProgress: p => { job.progress = p; job.remainingSeconds = timeLeft(p); },
         });
@@ -278,6 +279,16 @@ export const sourcePreviews = new SourcePreviews();
 /** The videos waiting for a full preview copy, in the order they are made, one at a time, and the one being made. */
 type ProxyQueue = { queued: Set<string>; waiting: string[]; worker?: Promise<void> };
 const proxyQueue = new WeakMap<Ctx, ProxyQueue>();
+// A monitor lookup can arrive just before its source joins the queue. Keep only recent positions and
+// never let a stale seek hold up the rest of a recording or survive an engine restart.
+const positions = new WeakMap<Ctx, Map<string, { time: number; until: number }>>();
+function takePriorityTime(ctx: Ctx, id: string) {
+  const hints = positions.get(ctx), hint = hints?.get(id);
+  if (!hint) return;
+  hints!.delete(id);
+  if (performance.now() < hint.until) return hint.time;
+}
+
 // The window polls every cache's status, so a status that can't be read is logged once a minute, not once a poll.
 const statusFailures = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const proxyFallbacks = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
@@ -288,12 +299,25 @@ const proxyFallbacks = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
  */
 export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, requested = false): void {
   if (ctx.shutdown.aborted || (!requested && (!ctx.options.prepareSourceProxies || !ctx.render.hardwareProxies))) return;
-  const ids = [...mediaIds];
+  const ids = [...new Set(mediaIds)].filter(id => !proxyQueue.get(ctx)?.queued.has(id));
   if (requested) return queueSourceProxies(ctx, ids);
   if (!ids.length) return;
   // The GPU answers before a video joins the queue, so only one that will be cached is written down as waiting.
   void ctx.track(ctx.render.hardwareProxies!(ctx.settings().render.hwaccel)
-    .then(gpu => { if (gpu) queueSourceProxies(ctx, ids); })
+    .then(async gpu => {
+      if (!gpu) return;
+      // A playback section asks again as it starts. Check the same track, source stamp, size and
+      // on-disk file as the player before writing a durable request. Limit parallel reads on linked media.
+      for (let i = 0; i < ids.length && !ctx.shutdown.aborted; i += 8) {
+        const missing = await Promise.all(ids.slice(i, i + 8).map(async id => {
+          if (proxyQueue.get(ctx)?.queued.has(id)) return;
+          const media = ctx.repos.projects.getMedia(id);
+          if (media?.kind !== "video" || media.status !== "ready" || !media.duration) return;
+          if (!await sourcePreviews.fullFile(ctx, media)) return id;
+        }));
+        queueSourceProxies(ctx, missing.filter((id): id is string => id !== undefined));
+      }
+    })
     .catch(error => { if (!ctx.shutdown.aborted) ctx.log(`[media] couldn’t check for a GPU to prepare ${ids.length} source ${ids.length === 1 ? "proxy" : "proxies"}: ${error}`); }));
 }
 
@@ -351,7 +375,14 @@ function makeProxiesInTurn(ctx: Ctx, q: ProxyQueue): void {
  * from its original, each decode on its own, for hours, while that recording's copy waited behind dozens of others and
  * was never made. `kind` says what was read, for the log.
  */
-export function wantSourceProxy(ctx: Ctx, mediaId: string, kind: string): void {
+export function wantSourceProxy(ctx: Ctx, mediaId: string, kind: string, sourceTime?: number): void {
+  if (sourceTime !== undefined && Number.isFinite(sourceTime) && sourceTime >= 0) {
+    let hints = positions.get(ctx);
+    if (!hints) positions.set(ctx, hints = new Map());
+    hints.delete(mediaId);
+    hints.set(mediaId, { time: sourceTime, until: performance.now() + 30_000 });
+    if (hints.size > 32) hints.delete(hints.keys().next().value!);
+  }
   const q = proxyQueue.get(ctx);
   const ahead = q?.waiting.indexOf(mediaId) ?? -1;
   if (!q || ahead <= 0) return;

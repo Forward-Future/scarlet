@@ -20,6 +20,8 @@ const PROXY_AUDIO = ["-c:a", "aac", "-b:a", PROXY_AUDIO_BITRATE, "-ac", "2"];
 export interface ProxyOptions {
   /** Directory keyed by source identity and proxy format. */
   checkpointDir?: string;
+  /** Current editor demand, in source seconds. Consumed only when a worker can start a part. */
+  takePriorityTime?: () => number | undefined;
   /** Seek at input and encode only this source-time window. */
   range?: { start: number; end: number };
   /** Target height in pixels (never upscaled); default 540 on the short edge. */
@@ -212,13 +214,25 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     }
     // The CPU makes parts from the front, the hardware lane from the back, until they meet.
     let front = 0, back = todo.length - 1;
+    // A seek changes only the next unclaimed part. The assembly list stays in source order.
+    // Variable-rate checkpoints aren't eligible as individual previews, so finish those in order.
+    const takePart = (atFront: boolean) => {
+      const time = probe.previewClock && opts.takePriorityTime?.();
+      if (time !== undefined) {
+        const index = Math.floor((time + 1e-7) / span);
+        const wanted = todo.findIndex((part, i) => i >= front && i <= back && part.index === index);
+        const next = atFront ? front : back;
+        if (wanted >= 0 && wanted !== next) todo.splice(next, 0, todo.splice(wanted, 1)[0]!);
+      }
+      return todo[atFront ? front++ : back--]!;
+    };
     const stopHardware = new AbortController();
     const hardwareSignal = opts.signal ? AbortSignal.any([opts.signal, stopHardware.signal]) : stopHardware.signal;
     const held = new Map<number, Promise<boolean>>();
     const hardwareLane = (async () => {
       if (!video.hardwareLane) return;
       while (front < back) {
-        const part = todo[back--]!;
+        const part = takePart(false);
         const job = makePart(part, video.hardwareLane, hardwareSignal).then(() => true, (error: unknown) => {
           if (!hardwareSignal.aborted) warnings.push(`VideoToolbox could not decode part ${part.index + 1} of this preview copy (${failureReason(error)}); decoded it on the CPU.`);
           return false;
@@ -229,7 +243,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     })();
     try {
       try {
-        while (front <= back) await makePart(todo[front++]!, video.input, opts.signal);
+        while (front <= back) await makePart(takePart(true), video.input, opts.signal);
         // Then the parts the hardware lane took: one it couldn't make is made here, and the one it is still making is
         // raced, so a slow hardware decode never makes the copy later than the CPU alone would have.
         for (const part of todo) {

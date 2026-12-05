@@ -99,6 +99,8 @@ export async function assembleSegments(files: string[], output: string, opts: As
 }
 
 export interface CachedRenderOptions extends RenderOptions {
+  /** Publish the first sections sooner when resuming a preemptible preview. */
+  shortPreviewRuns?: boolean;
   onCachedRanges?: (ranges: TimeRange[]) => void;
   /**
    * Called once, before encoding, when some sections were already encoded: their length in seconds and the progress
@@ -162,7 +164,7 @@ const RUN_MEDIA_CLIPS = 6;
 type PendingSegment = readonly [SegmentInfo, number];
 
 /** Group adjacent missing segments so one decode of their sources serves all of them. */
-function planRuns(todo: readonly PendingSegment[], parts: Timeline[], maxParts: number): PendingSegment[][] {
+function planRuns(todo: readonly PendingSegment[], parts: Timeline[], maxParts: number, shortRuns = 0): PendingSegment[][] {
   const runs: PendingSegment[][] = [];
   let run: PendingSegment[] = [];
   let clips = new Set<Clip>();
@@ -171,7 +173,8 @@ function planRuns(todo: readonly PendingSegment[], parts: Timeline[], maxParts: 
     const own = parts[index]!.tracks.flatMap(track => track.clips.filter(clip => clip.kind === "media"));
     const merged = new Set([...clips, ...own]);
     const last = run.at(-1);
-    if (last && last[1] === index - 1 && run.length < maxParts && merged.size <= RUN_MEDIA_CLIPS &&
+    const limit = runs.length < shortRuns ? Math.min(2, maxParts) : maxParts;
+    if (last && last[1] === index - 1 && run.length < limit && merged.size <= RUN_MEDIA_CLIPS &&
         segment.range.end - run[0]![0].range.start <= RUN_SECONDS + 1e-6) {
       run.push(entry);
       clips = merged;
@@ -508,7 +511,9 @@ export async function renderFullCached(
     : undefined;
   // Previews are short sections of long-GOP sources. Decoding each from its keyframe
   // in its own process costs more than the encode, so adjacent sections share one.
-  const runs = planRuns(todo, parts, exporting ? 1 : RUN_PARTS);
+  // After an interruption, publish two sections per worker before returning to larger, more
+  // efficient batches. A second interruption then loses less work without slowing the whole job.
+  const runs = planRuns(todo, parts, exporting ? 1 : RUN_PARTS, opts.shortPreviewRuns ? concurrency : 0);
   const complete = (seg: SegmentInfo, i: number, messages: string[]) => {
     if (opts.onCachedRanges) {
       published = mergeRanges([...published, seg.range]);

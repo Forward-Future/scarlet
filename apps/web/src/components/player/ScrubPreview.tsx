@@ -2,6 +2,7 @@ import { interactiveFrameUrl } from "../review/thumbs";
 import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { formatDisplayTime, type TimelineDisplayClock } from "../../lib/timelineDisplayClock";
 import { errorName, logPath } from "../../lib/appLog";
+import { player } from "../../lib/player";
 import { logId, playbackLog } from "../../lib/playbackLog";
 
 const WIDTH = 320;
@@ -244,6 +245,49 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       }
     }
     const movie = video.current && file && lastFrame !== undefined ? hoverMovie(video.current, file, lastFrame, draw, sample) : undefined;
+    // While dragging a file, the monitor is already decoding the exact frame. Share it instead of launching
+    // a second decode. A different clock, a slow seek or a lost decoder uses the ordinary still for this drag.
+    let monitor: HTMLVideoElement | undefined;
+    let monitorWait: number | undefined;
+    let useStills = false;
+    function stopFollowing() {
+      monitor?.removeEventListener("seeked", readMonitor);
+      monitor = undefined;
+      window.clearTimeout(monitorWait);
+      monitorWait = undefined;
+    }
+    function readMonitor() {
+      if (!monitor || !file || time === undefined || monitor !== player.scrubVideo(file) ||
+          monitor.seeking || monitor.readyState < 2 || !monitor.videoWidth || !monitor.videoHeight) return false;
+      // Some decoders round the media time. Check the actual frame identity near frame edges.
+      if (monitor.currentTime !== time) {
+        const wanted = frameSource.current(time, true);
+        if (!wanted || wanted !== frameSource.current(monitor.currentTime, true)) return false;
+      }
+      draw(monitor);
+      window.clearTimeout(monitorWait);
+      monitorWait = undefined;
+      return true;
+    }
+    function followMonitor() {
+      const active = file && !useStills && player.scrubVideo(file);
+      if (!active) {
+        stopFollowing();
+        useStills = true;
+        return false;
+      }
+      if (active !== monitor) {
+        stopFollowing();
+        monitor = active;
+        monitor.addEventListener("seeked", readMonitor);
+      }
+      if (!readMonitor()) monitorWait ??= window.setTimeout(() => {
+        stopFollowing();
+        useStills = true;
+        sample();
+      }, RETARGET_MS);
+      return true;
+    }
     function update() {
       paint = 0;
       const rect = track.getBoundingClientRect();
@@ -257,7 +301,7 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       const width = tip.offsetWidth;
       const left = Math.max(0, Math.min(rect.width - width, offset - width / 2));
       tip.style.transform = `translateX(${left}px)`;
-      if (dragId === undefined && movie?.show(time)) return;
+      if (dragId === undefined ? movie?.show(time) : followMonitor()) return;
       sample();
     }
     function move(event: PointerEvent) {
@@ -279,6 +323,8 @@ export function ScrubPreview({ start = 0, duration, pictureAspect = 16 / 9, fram
       pending = undefined;
       time = wanted = undefined;
       movie?.hide();
+      stopFollowing();
+      useStills = false;
       displayed = undefined;
       tip.hidden = canvas.hidden = true;
     }

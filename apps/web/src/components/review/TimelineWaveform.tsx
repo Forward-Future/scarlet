@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { clipEnd, integrateSpeed, sortedSpeedKeyframes, volumeDbAt, type AudioTrackSelection, type MediaAsset, type MediaClip,
+import { clipEnd, integrateSpeed, sortedSpeedKeyframes, volumeCurve, type AudioTrackSelection, type MediaAsset, type MediaClip,
   type SpeedKeyframe, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { originalClipAt } from "./thumbs";
@@ -72,13 +72,30 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
   return spans;
 }
 
-/** How many source windows are kept, the latest used last. */
-const KEPT_PEAKS = 32;
-// Completed and in-flight source windows are shared by the cut, comparison, and zoomed-scrub views.
-const peakCache = new Map<string, { id: string; track: AudioTrackSelection; from: number; to: number; points: number; read: Promise<WaveformResponse>; value?: WaveformResponse }>();
+type PeakWindow = { id: string; track: AudioTrackSelection; from: number; to: number };
+type PeakRead = PeakWindow & { points: number; read: Promise<WaveformResponse>; value?: WaveformResponse };
+type RecordingPeaks = { track: AudioTrackSelection; windows: WaveformResponse[] };
+export type PeakMap = Map<string, RecordingPeaks>;
+
+// Budget the sample pairs (peak and RMS), not the source count. Eight MiB at two numbers per pair.
+// The current view also keeps its own references, so a long mix can still draw after cache eviction.
+const MAX_PEAK_PAIRS = 512 * 1024;
+const byRecording = new Map<string, Set<PeakRead>>();
+const recent = new Set<PeakRead>();
+let cachedPairs = 0;
+function forget(entry: PeakRead) {
+  if (!recent.delete(entry)) return;
+  cachedPairs -= entry.points;
+  const entries = byRecording.get(entry.id)!;
+  entries.delete(entry);
+  if (!entries.size) byRecording.delete(entry.id);
+}
+
 /** How much coarser than asked a window read already may be and still answer: a few bars more per bucket than drawn. */
 const COARSE_ENOUGH = 0.75;
-const peakPoints = (from: number, to: number) => Math.min(8192, Math.max(128, Math.ceil((to - from) * 100)));
+const MAX_POINTS = 8192;
+const POINTS_PER_SECOND = 100;
+const peakPoints = (from: number, to: number) => Math.min(MAX_POINTS, Math.max(128, Math.ceil((to - from) * POINTS_PER_SECOND)));
 
 /** The part of a window read already that covers `from`–`to`, on the read's own buckets. */
 function peaksWithin(wave: WaveformResponse, from: number, to: number): WaveformResponse {
@@ -96,40 +113,44 @@ function peaksWithin(wave: WaveformResponse, from: number, to: number): Waveform
  * the capped read already has; on 2026-11-21 each of those took 15 s under the pass's load and the sound never drew.
  */
 export function sourcePeaks(id: string, from: number, to: number, track: AudioTrackSelection = 0) {
-  // The engine answers with whichever track the recording hears now, so switching tracks drops older reads, in-flight ones included.
-  for (const [heldKey, held] of peakCache) if (held.id === id && held.track !== track) peakCache.delete(heldKey);
-  const key = JSON.stringify([id, from, to]);
   const points = peakPoints(from, to);
-  let entry = peakCache.get(key);
-  let within = false;
-  if (!entry) {
-    entry = [...peakCache.values()].findLast(held => held.id === id && held.from <= from && held.to >= to
-      && held.points / (held.to - held.from) >= COARSE_ENOUGH * points / (to - from));
-    within = !!entry;
+  const density = COARSE_ENOUGH * points / (to - from);
+  let entry: PeakRead | undefined;
+  // The engine answers for the currently selected track. Drop other tracks, including in-flight reads.
+  for (const held of byRecording.get(id) ?? []) {
+    if (held.track !== track) forget(held);
+    else if (held.from <= from && held.to >= to && held.points / (held.to - held.from) >= density
+      && (!entry || held.points / (held.to - held.from) > entry.points / (entry.to - entry.from))) entry = held;
   }
-  if (!entry) {
-    const record: { id: string; track: AudioTrackSelection; from: number; to: number; points: number; read: Promise<WaveformResponse>; value?: WaveformResponse } = {
-      id, track, from, to, points,
-      read: api.waveform(id, from, to, points).then(wave => {
-        record.value = wave;
-        return wave;
-      }).catch(error => {
-        if (peakCache.get(key)?.read === record.read) peakCache.delete(key);
-        throw error;
-      }),
-    };
-    entry = record;
+  if (entry) {
+    recent.delete(entry);
+    recent.add(entry);
+    return entry.from === from && entry.to === to ? entry.read : entry.read.then(wave => peaksWithin(wave, from, to));
   }
-  // The one used last is the last to go.
-  const held = JSON.stringify([entry.id, entry.from, entry.to]);
-  peakCache.delete(held);
-  peakCache.set(held, entry);
-  while (peakCache.size > KEPT_PEAKS) peakCache.delete(peakCache.keys().next().value!);
-  return within ? entry.read.then(wave => peaksWithin(wave, from, to)) : entry.read;
+  const record: PeakRead = {
+    id, track, from, to, points,
+    read: api.waveform(id, from, to, points).then(wave => {
+      record.value = wave;
+      return wave;
+    }).catch(error => {
+      forget(record);
+      throw error;
+    }),
+  };
+  const entries = byRecording.get(id) ?? new Set<PeakRead>();
+  entries.add(record);
+  byRecording.set(id, entries);
+  recent.add(record);
+  cachedPairs += points;
+  while (cachedPairs > MAX_PEAK_PAIRS) forget(recent.values().next().value!);
+  return record.read;
 }
 
+// A gap longer than a full-resolution read would spend most of its buckets on discarded audio.
+// Merge adjacent cuts, and bound fan-out even for a montage drawn from a very long recording.
+const MAX_WINDOWS_PER_RECORDING = 8;
 function sourceWindows(spans: Span[], start: number, end: number) {
-  const windows = new Map<string, { from: number; to: number; track: AudioTrackSelection }>();
+  const sources = new Map<string, PeakWindow[]>();
   for (const span of spans) {
     if (span.ingesting) continue;
     const a = Math.max(start, span.start), b = Math.min(end, span.end);
@@ -137,46 +158,86 @@ function sourceWindows(spans: Span[], start: number, end: number) {
     const first = sourceTime(span, a), last = sourceTime(span, b);
     const from = Math.min(first, last), to = Math.max(first, last);
     if (to <= from) continue;
-    const existing = windows.get(span.id);
-    windows.set(span.id, { from: Math.min(existing?.from ?? from, from), to: Math.max(existing?.to ?? to, to), track: span.track });
+    const list = sources.get(span.id) ?? [];
+    list.push({ id: span.id, track: span.track, from, to });
+    sources.set(span.id, list);
+  }
+  const windows: PeakWindow[] = [];
+  for (const list of sources.values()) {
+    list.sort((a, b) => a.from - b.from);
+    let previous: PeakWindow | undefined, count = 0;
+    for (const range of list) {
+      if (previous && (count >= MAX_WINDOWS_PER_RECORDING || range.from - previous.to <= MAX_POINTS / POINTS_PER_SECOND)) {
+        previous.to = Math.max(previous.to, range.to);
+      } else {
+        windows.push(range);
+        previous = range;
+        count++;
+      }
+    }
   }
   return windows;
 }
 
-/** Best already-resolved cached peaks covering each recording's source window, for instant first-frame drawing before high-res arrives. */
-export function cachedPeaks(spans: Span[], start: number, end: number) {
-  const windows = sourceWindows(spans, start, end);
-  const results = new Map<string, WaveformResponse>();
-  for (const [id, { from, to, track }] of windows) {
-    let best: { value: WaveformResponse; density: number } | undefined;
-    for (const entry of peakCache.values()) {
-      if (entry.id !== id || entry.track !== track || !entry.value || entry.from > from + 1e-6 || entry.to < to - 1e-6) continue;
-      const density = entry.points / Math.max(1e-6, entry.to - entry.from);
-      if (!best || density > best.density) best = { value: entry.value, density };
+function addWindow(results: PeakMap, { id, track }: PeakWindow, wave: WaveformResponse) {
+  const recording = results.get(id) ?? { track, windows: [] };
+  recording.windows.push(wave);
+  results.set(id, recording);
+}
+
+function coveringWave(current: PeakMap | undefined, { id, from, to, track }: PeakWindow) {
+  const held = current?.get(id);
+  if (held?.track === track) return held.windows.find(wave => wave.from <= from + 1e-6 && wave.to >= to - 1e-6);
+}
+
+/** Reuse covering arrays directly while moving. The bar sampler already restricts reads to the visible times. */
+export function cachedPeaks(spans: Span[], start: number, end: number, current?: PeakMap) {
+  const results: PeakMap = new Map();
+  for (const range of sourceWindows(spans, start, end)) {
+    const { id, from, to, track } = range;
+    let best = coveringWave(current, range);
+    let density = best ? best.peaks.length / (best.to - best.from) : 0;
+    for (const entry of byRecording.get(id) ?? []) {
+      if (entry.track !== track || !entry.value || entry.from > from + 1e-6 || entry.to < to - 1e-6) continue;
+      const rate = entry.points / (entry.to - entry.from);
+      if (rate > density) { best = entry.value; density = rate; }
     }
-    if (best) results.set(id, peaksWithin(best.value, from, to));
+    if (best) addWindow(results, range, best);
   }
   return results;
 }
 
-/** Read each recording once per visible window, even when a dialogue edit has hundreds of cuts. */
-export async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean) {
+/** Nearby cuts share a read, even when a dialogue edit has hundreds of cuts. */
+export async function readPeaks(spans: Span[], start: number, end: number, cancelled: () => boolean, current?: PeakMap) {
   const windows = sourceWindows(spans, start, end);
-  const results = new Map<string, WaveformResponse>();
-  const queue = windows.entries();
+  const results: PeakMap = new Map();
+  const queue = windows.values();
   async function read() {
-    for (const [id, { from, to, track }] of queue) {
+    for (const range of queue) {
       if (cancelled()) return;
+      const { id, from, to, track } = range;
+      const held = coveringWave(current, range);
+      if (held && held.peaks.length / (held.to - held.from) >= COARSE_ENOUGH * peakPoints(from, to) / (to - from)) {
+        addWindow(results, range, held);
+        continue;
+      }
       try {
-        results.set(id, await sourcePeaks(id, from, to, track));
+        addWindow(results, range, await sourcePeaks(id, from, to, track));
       } catch { /* Missing audio must not block video scrubbing. */ }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(3, windows.size) }, read));
+  await Promise.all(Array.from({ length: Math.min(3, windows.length) }, read));
   return results;
 }
 
-export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, WaveformResponse>, start: number, duration: number, count: number) {
+function samplesForSpan(recording: RecordingPeaks | WaveformResponse | undefined, span: Omit<Span, "track">, start: number, end: number) {
+  if (!recording || "peaks" in recording) return recording;
+  if (recording.windows.length === 1) return recording.windows[0];
+  const middle = sourceTime(span, (Math.max(start, span.start) + Math.min(end, span.end)) / 2);
+  return recording.windows.find(wave => wave.from <= middle && wave.to >= middle);
+}
+
+export function waveformBars(spans: Omit<Span, "track">[], waves: ReadonlyMap<string, RecordingPeaks | WaveformResponse>, start: number, duration: number, count: number) {
   const peaks = new Float32Array(count);
   const energy = new Float32Array(count);
   const bodyEnergy = new Float32Array(count);
@@ -184,12 +245,13 @@ export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, Wa
   const cutEdges = new Map<number, { time: number; delta: number }[]>();
   const step = duration / count;
   for (const span of spans) {
-    const wave = waves.get(span.id);
+    const wave = samplesForSpan(waves.get(span.id), span, start, start + duration);
     if (!wave?.peaks.length || wave.to <= wave.from || step <= 0) continue;
     const samplesPerSecond = wave.peaks.length / (wave.to - wave.from);
     const hasRms = !!wave.rms?.length;
     const first = Math.max(0, Math.floor((span.start - start) / step));
     const last = Math.min(count, Math.ceil((span.end - start) / step));
+    const levelAt = span.levels && volumeCurve(span.levels);
     for (let i = first; i < last; i++) {
       const a = Math.max(span.start, start + i * step);
       const b = Math.min(span.end, start + (i + 1) * step);
@@ -215,7 +277,7 @@ export function waveformBars(spans: Omit<Span, "track">[], waves: Map<string, Wa
       }
       const mid = (a + b) / 2;
       const fade = Math.min(1, span.fadeIn ? (mid - span.start) / span.fadeIn : 1, span.fadeOut ? (span.end - mid) / span.fadeOut : 1);
-      const keyed = span.levels ? Math.pow(10, volumeDbAt(span.levels, mid - span.start) / 20) : 1;
+      const keyed = levelAt ? Math.pow(10, levelAt(mid - span.start) / 20) : 1;
       const gain = span.gain * keyed * fade;
       const amplitude = peak * gain;
       if (amplitude >= CLIP_THRESHOLD) clipped[i] = 1;
@@ -329,7 +391,8 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   // One read covers both versions; the reference only sets the scale.
   const spans = useMemo(() => reference.length ? [...shown, ...reference] : shown, [shown, reference]);
   const preparing = useMemo(() => spans.some(span => span.ingesting), [spans]);
-  const [loaded, setLoaded] = useState<{ spans: Span[]; waves: Map<string, WaveformResponse> }>();
+  const [loaded, setLoaded] = useState<{ spans: Span[]; waves: PeakMap }>();
+  const activeWaves = useRef<PeakMap>(undefined);
   useLayoutEffect(() => {
     const el = lane.current!;
     const measure = () => {
@@ -346,8 +409,12 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   useEffect(() => {
     let stale = false;
     // Warm the ready sources while the rest import. Draw only once the whole mix is available.
-    if (duration > 0 && shown.length) void readPeaks(spans, start, start + duration, () => stale)
-      .then(waves => { if (!stale && !preparing) setLoaded({ spans, waves }); });
+    if (duration > 0 && shown.length) void readPeaks(spans, start, start + duration, () => stale, activeWaves.current)
+      .then(waves => {
+        if (stale || preparing) return;
+        activeWaves.current = waves;
+        setLoaded({ spans, waves });
+      });
     return () => { stale = true; };
   }, [spans, shown, preparing, start, duration, mediaPaused]);
   const settled = loaded?.spans === spans;
@@ -372,7 +439,7 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
         other = scaleWith && !source ? audioSpans({ timeline: scaleWith, media }, visibleStart, until) : NO_SPANS;
       }
       const heard = [...here, ...other].filter(span => Math.min(until, span.end) - Math.max(visibleStart, span.start) > 1e-6);
-      const known = cachedPeaks(heard, visibleStart, until);
+      const known = cachedPeaks(heard, visibleStart, until, loaded?.waves);
       // A read that failed stays silent, as it was before the move.
       if (heard.some(span => !known.has(span.id) && !(loaded?.spans.some(s => s.id === span.id) && !loaded.waves.has(span.id)))) return;
       waves = known;

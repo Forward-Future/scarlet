@@ -198,6 +198,22 @@ it("keeps the open stream through a project update that leaves the frame rate as
   expect(opened[0]!.session.dispose).toHaveBeenCalledTimes(1);
 });
 
+it("requests a monitor poster only for the visible side and cancels it when parked again", async () => {
+  streams();
+  const fetchFrame = vi.fn<typeof fetch>(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetchFrame);
+  const display = (parkedAt?: number) => act(async () => root.render(
+    <CutStream project={project} timeline={timeline} version={project.head!} onStart={onStart} parkedAt={parkedAt} />));
+  await display(8);
+  expect(fetchFrame).not.toHaveBeenCalled();
+  expect(posterOf()).toBeNull();
+  await display();
+  expect(fetchFrame).toHaveBeenCalledOnce();
+  await display(9);
+  expect(fetchFrame.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  expect(fetchFrame).toHaveBeenCalledOnce();
+});
+
 it("promotes the parked stream when the cut opens from another copy of its timeline", async () => {
   const { open, opened } = streams();
   await act(async () => root.render(<CutStream project={project} timeline={timeline} version={project.head!} onStart={onStart} parkedAt={4} />));

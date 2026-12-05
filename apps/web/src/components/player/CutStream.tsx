@@ -37,7 +37,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   const [status, setStatus] = useState<"idle" | "waiting" | "ready">("idle");
   const [preroll, setPreroll] = useState<AbortSignal>();
   const [prerollProgress, setPrerollProgress] = useState<{ done: number; total: number }>();
-  const poster = usePoster(project, timeline, version, formatKey, joins);
+  const poster = usePoster(project, parkedAt === undefined ? timeline : undefined, version, formatKey, joins);
   const [error, setError] = useState<string>();
 
   const session = useRef<ReturnType<typeof openCutStream>>(undefined);
@@ -69,7 +69,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       setStatus("waiting");
       try {
         el.playbackRate = usePlayerStore.getState().rate;
-        session.current = openCutStream(el, ranges, start, playbackLoader(project.id, version), failed);
+        session.current = openCutStream(el, ranges, start, playbackLoader(project.id, version), failed, undefined, () => parkedFrame.current);
       } catch (reason) {
         playbackLog("stream open-failed", { version, sections: ranges.length, error: String(reason) });
         failed(reason);
@@ -150,17 +150,19 @@ let shownPoster: { project: string; branch: string; time: number; picture: Blob 
  * frame, so the picture changed while the editor watched it paused, each time a pass saved (2026-11-20). A new
  * version shows the last picture until its own is in, so a save doesn't flash the monitor black.
  */
-function usePoster(project: Project, timeline: Timeline, version: string, formatKey: string, joins?: JoinClock) {
+function usePoster(project: Project, timeline: Timeline | undefined, version: string, formatKey: string, joins?: JoinClock) {
   const branch = project.branch ?? "main";
   const wanted = useMemo(() => {
     const time = usePlayerStore.getState().time;
+    // A hidden decoder warms its own lead-in. A poster of the visible player's time would never be seen.
+    if (!timeline) return { time, url: undefined };
     const at = joins ? joins.toMedia(time) : time;
     const last = timelineDuration(timeline) - 1 / project.settings.fps;
     // The version the stream plays, which the engine has whatever copy of its timeline this is.
     const frame = last >= 0 ? cutFrameUrl(project, { ...timeline, version }, Math.max(0, Math.min(at, last)), true, true) : undefined;
     return { time, url: interactiveFrameUrl(frame) };
   }, [timeline, version, formatKey, branch]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [picture, setPicture] = useState(() => shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3
+  const [picture, setPicture] = useState(() => wanted.url && shownPoster?.project === project.id && shownPoster.branch === branch && Math.abs(shownPoster.time - wanted.time) < 1e-3
     ? shownPoster.picture : undefined);
   const { url, time } = wanted;
   useEffect(() => {

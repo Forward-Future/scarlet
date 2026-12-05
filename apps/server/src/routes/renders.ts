@@ -381,7 +381,7 @@ export function renderRoutes(ctx: Ctx) {
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("version preview");
     const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout]);
-    return requestFrame(c.req.raw, render.projectId, key, false, "private, max-age=31536000, immutable",
+    return requestFrame(c.req.raw, render.projectId, key, "timeline", "private, max-age=31536000, immutable",
       signal => extractFilmstrip(file, samples, fps, signal, layout));
   });
 

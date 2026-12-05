@@ -23,6 +23,13 @@ interface StreamControls {
 let stream: StreamControls | undefined;
 /** First seek after attaching a parked decoder can use its already decoded starting frame. */
 let parkedFrame: number | undefined;
+// While the decoder is busy, keep the latest drag position. Release commits it even if the old seek hasn't landed.
+let queuedScrub: number | undefined;
+function flushScrub() {
+  const at = queuedScrub;
+  queuedScrub = undefined;
+  if (at !== undefined && video && video.readyState >= 1 && video.currentTime !== at) video.currentTime = at;
+}
 /** The attached media plays a version with footage removed while the transport shows the version before it. */
 let clock: JoinClock | undefined;
 let raf: number | null = null;
@@ -188,7 +195,7 @@ function stopAtEnd(end: number) {
 }
 
 function readClock(el: HTMLVideoElement) {
-  if (el !== video || el.readyState < 1 || borrower) return;
+  if (el !== video || el.readyState < 1 || borrower || queuedScrub !== undefined) return;
   const media = stream?.sourceTime?.() ?? el.currentTime + streamOffset();
   const t = clock ? clock.toView(media) : media;
   if (passage && (!el.paused || el.ended) && !el.seeking) {
@@ -272,7 +279,10 @@ export function pauseForScrub(gesture: AbortSignal) {
   if (audition || passage) through = true;
   usePlayerStore.setState({ scrubGesture: gesture });
   gesture.addEventListener("abort", () => {
-    if (usePlayerStore.getState().scrubGesture === gesture) usePlayerStore.setState({ scrubGesture: undefined });
+    if (usePlayerStore.getState().scrubGesture === gesture) {
+      flushScrub();
+      usePlayerStore.setState({ scrubGesture: undefined });
+    }
   }, { once: true });
   player.pause();
   // Marking a range picks a stretch to talk about, not a point to play from: it plays on only if the video was playing.
@@ -327,7 +337,10 @@ export const player = {
       const current = usePlayerStore.getState();
       if (current.shuttleRate === 0 && el.playbackRate !== current.rate) current.setRate(el.playbackRate);
     };
-    const onSeek = () => readClock(el);
+    const onSeek = () => {
+      if (queuedScrub !== undefined && !el.seeking) flushScrub();
+      else readClock(el);
+    };
     const refreshReadiness = () => {
       const playbackReady = !el.paused && !el.ended && !el.seeking && el.readyState >= 3;
       if (usePlayerStore.getState().playbackReady !== playbackReady) usePlayerStore.setState({ playbackReady });
@@ -374,6 +387,7 @@ export const player = {
     detachFn = null;
     if (raf !== null) cancelAnimationFrame(raf);
     raf = null;
+    queuedScrub = undefined;
     video = null;
     stream = undefined;
     clock = undefined;
@@ -475,9 +489,14 @@ export const player = {
     const prepared = parkedFrame !== undefined && Math.abs(media - parkedFrame) < halfFrame && video && video.paused && !video.seeking
       && video.readyState >= 2 && Math.abs(video.currentTime + streamOffset() - media) < halfFrame;
     parkedFrame = undefined;
+    queuedScrub = undefined;
     if (!prepared) {
       const handled = stream?.seek(media, previewFrame);
-      if (!handled && video && video.readyState >= 1) video.currentTime = media - streamOffset();
+      if (!handled && video && video.readyState >= 1) {
+        // The streaming and comparison players own their own clocks and seek scheduling.
+        if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
+        else video.currentTime = media - streamOffset();
+      }
     }
     playbackLog("transport seek", { to: clamped, media: clock ? media : undefined, asked: t === clamped ? undefined : t, playing: isPlaying(),
       scrub: !!st.scrubGesture || undefined, ready: video?.readyState }, "transport seek");
@@ -710,6 +729,11 @@ export const player = {
   },
   element() {
     return video;
+  },
+  /** Only the same paused file on the timeline's own clock can supply its exact drag picture. */
+  scrubVideo(file: string) {
+    if (!video?.paused || clock || stream || borrower || !usePlayerStore.getState().scrubGesture) return;
+    if (video.getAttribute("src") === file && (!video.currentSrc || video.currentSrc === video.src)) return video;
   },
   /** Whether playback is running on the attached player or a clip borrowing the playhead (Before). */
   isPlaying() {

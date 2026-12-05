@@ -35,8 +35,6 @@ function FilmstripSheet({ src, frames, pictureAspect, style, loaded, onLoad, onE
   </div>);
 }
 
-/** How long the picture lane waits for its last stills before showing the ones it has. */
-const PICTURE_PATIENCE_MS = 3000;
 /** How long the stills a rebuilt lane held stay over the new ones: the new ones' left-to-right fade (workspace.css). */
 const HELD_FADE_MS = 600;
 
@@ -66,9 +64,8 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   const strip = useRef<HTMLDivElement>(null);
   const [count, setCount] = useState(0);
   const [failed, setFailed] = useState<string>();
-  // Stills that have loaded or given up. The lane shows them together once every one has.
+  // Keep successful stills visible while later requests wait for a connection.
   const [settled, setSettled] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const [impatient, setImpatient] = useState<string>();
   useLayoutEffect(() => {
     const el = strip.current!;
     const measure = () => {
@@ -100,18 +97,16 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
     const sheets = filmstripBatches(times.map(t => Math.floor(t * cached.fps + 1e-7)), cached.fps);
     return sheets.map((group, i) => ({ key: `${cached.id}-${i}-${group}`, src: stripUrl(cached, group), span: group.length }));
   }, [drawn, cached, count, start, duration, frameAt]);
-  const wanted = stills.flatMap(still => still.src ? [still.src] : []);
-  const batch = wanted.join("\n");
-  const loading = wanted.some(src => !settled.has(src)) && impatient !== batch;
+  const wanted = useMemo(() => new Set(stills.flatMap(still => still.src ? [still.src] : [])), [stills]);
+  const pending = stills.some(({ src }) => src && !settled.has(src));
+  const hasPicture = stills.some(({ src }) => src && settled.get(src));
+  // Only the first useful picture participates in the brief shared arrival with the sound lane.
+  // Later slots fade in independently, even if the last request stalls.
+  const loading = pending && !hasPicture;
   useLayoutEffect(() => onLoading?.(loading), [onLoading, loading]);
-  useEffect(() => {
-    if (!loading) return;
-    const timer = window.setTimeout(() => setImpatient(batch), PICTURE_PATIENCE_MS);
-    return () => clearTimeout(timer);
-  }, [loading, batch]);
   const settle = (src: string, loaded: boolean) => setSettled(done => {
     if (done.get(src) === loaded) return done;
-    const next = new Map([...done].filter(([url]) => wanted.includes(url)));
+    const next = new Map([...done].filter(([url]) => wanted.has(url)));
     return next.set(src, loaded);
   });
   const waiting = loading || !!hold;
@@ -128,17 +123,14 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
     if (shown && shown.subject === carry.subject && shown.view === view) setHeld(shown);
   }
   const overlay = useRef<HTMLDivElement>(null);
-  const complete = preview !== null && (duration <= 0 || (count > 0 && wanted.every(src => settled.has(src))));
-  const hasPicture = wanted.some(src => settled.get(src));
-  // A pending cache lookup or an expired patience timer can end the loading wave before any picture is available.
-  // An empty or failed batch is terminal too: once known, it must not keep showing footage from an older cut.
+  const complete = preview !== null && (duration <= 0 || (count > 0 && !pending));
   // Which slots show a picture of the lane's own, in order: a sheet fills several.
   const ownPictured = useMemo(() => stills.flatMap(still => Array<boolean>(still.span).fill(!!still.src && settled.get(still.src) === true)),
     [stills, settled]);
   // Held stills that line up with the lane's slots go one by one as the lane's own cover them, and the rest once every
-  // still has settled. Ones that don't line up go together once the lane has a picture.
+  // still has settled. Mismatched grids must stay intact until their replacements are ready.
   const aligned = !!held && held.cells.length === ownPictured.length;
-  const reveal = !waiting && (aligned ? complete : hasPicture || complete);
+  const reveal = !waiting && complete;
   useLayoutEffect(() => {
     const el = overlay.current;
     if (el && held && held.cells.some(cell => cell.parentElement !== el)) {
@@ -212,7 +204,7 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   return <div ref={strip} className={`timeline-filmstrip${waiting ? " is-loading" : ""}${arriving ? " is-arriving" : ""}${backed ? " is-backed" : ""}${moving ? " is-moving" : ""}`} aria-hidden="true"
     style={{ "--frames": Math.max(1, count), "--wave-phase": phase } as CSSProperties}>
     <canvas ref={backdrop} />
-    {drawn && wanted.length > 0 && !held && !opened && <div className="filmstrip-wait"><i /></div>}
+    {drawn && wanted.size > 0 && !held && !opened && <div className="filmstrip-wait"><i /></div>}
     {held && <div ref={overlay} className="filmstrip-held" data-leaving={reveal || undefined} />}
     {stills.map((still, i) => {
       // After a wait the stills fade in from left to right.

@@ -1380,6 +1380,36 @@ it("yields the automatic cut cache to playback and resumes the same job", async 
   expect((await (await api("POST", endpoint, input)).json()).render.id).toBe(render.id);
 });
 
+it("waits out a playback burst before resuming the interrupted preview with smaller batches", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ render: { concurrency: 1 } });
+  const { version } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]), { parent: null });
+  let starts = 0;
+  let burst = true;
+  const full = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _tl, _dir, file, { signal, onCachedRanges }) => {
+    starts++;
+    if (!burst) return writeFileSync(file, "done");
+    onCachedRanges?.([{ start: 0, end: 3 }]);
+    await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _tl, _range, _dir, file) => {
+    writeFileSync(file, "fragment");
+  });
+  const input = { projectId: project.id, version, quality: "preview" } as const;
+  const preview = ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
+  for (let start = 0; start < 24; start += 3) {
+    const current = ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 3 } }, "watch");
+    await setImmediate();
+    expect(ctx.repos.renders.get(current.id)?.state).toBe("done");
+  }
+  expect(starts).toBe(1);
+  expect(ctx.repos.renders.get(preview.id)).toMatchObject({ state: "queued", cachedRanges: [{ start: 0, end: 3 }] });
+  burst = false;
+  await vi.waitFor(() => expect(ctx.repos.renders.get(preview.id)?.state).toBe("done"));
+  expect(starts).toBe(2);
+  expect(full.mock.calls[1]![4].shortPreviewRuns).toBe(true);
+});
+
 it("keeps an archive across restarts and restores trashed projects to the active library", async () => {
   const path = projectsPath();
   const patch = await api("PATCH", path, { archived: true });
