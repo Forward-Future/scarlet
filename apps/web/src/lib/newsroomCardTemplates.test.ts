@@ -98,4 +98,26 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(withExit.unknownFields).toEqual([]);
     expect(withExit.html).toContain("const EXIT_DUR = 0.3;");
   });
+
+  it("includes native X engagement stat counter slots (replies, reposts, likes, views) on every tweet template", () => {
+    const byId = new Map(NEWSROOM_CARD_GRAPHICS.map(g => [g.id, g]));
+    for (const id of ["gfx_ff_rail_tweet", "gfx_ff_full_tweet", "gfx_ff_pip_card"]) {
+      const card = byId.get(id)!;
+      const slots = extractGraphicSlots(card.html!);
+      for (const name of ["replies", "reposts", "likes", "views"]) {
+        expect(slots.find(s => s.name === name)?.optional, `${id}:${name}`).toBe(true);
+      }
+      const filled = instantiateGraphicTemplate(card.html!, {
+        fields: { replies: "3.7K", reposts: "10.4K", likes: "66.3K", views: "16.7M" },
+      });
+      expect(filled.unknownFields).toEqual([]);
+      expect(filled.html).toContain('<span data-slot="likes" data-slot-optional>66.3K</span>');
+      expect(filled.html).toContain('<span data-slot="views" data-slot-optional>16.7M</span>');
+
+      const hidden = instantiateGraphicTemplate(card.html!, {
+        fields: { replies: "", reposts: "", likes: "", views: "" },
+      });
+      expect(hidden.html).toContain('<footer class="ff-x-stats" style="display:none !important">');
+    }
+  });
 });
