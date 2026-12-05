@@ -597,13 +597,15 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
     let nextLeft: MediaClip | undefined;
     let nextRight: MediaClip | undefined;
     // A piece the move takes out whole goes, and the clip of the cut it met is the one beside the join.
+    // On a speed ramp the footage a trim leaves is read from the ramp, not the clip's base speed.
+    const ramped = (c: MediaClip) => !!c.speedKeyframes?.length && !c.reverse && !c.freezeFrame;
     if (left && !connectsStart) {
-      const nextSourceOut = left.sourceOut + deltaStart * left.speed;
+      const nextSourceOut = ramped(left) && deltaStart < 0 ? sourceAt(left, clipEnd(left) + deltaStart) : left.sourceOut + deltaStart * left.speed;
       if (nextSourceOut <= left.sourceIn + 1e-6) return;
       nextLeft = { ...left, sourceOut: nextSourceOut };
     }
     if (right && !connectsEnd) {
-      const nextSourceIn = right.sourceIn + deltaEnd * right.speed;
+      const nextSourceIn = ramped(right) && deltaEnd > 0 ? sourceAt(right, right.timelineIn + deltaEnd) : right.sourceIn + deltaEnd * right.speed;
       if (nextSourceIn < -1e-6 || nextSourceIn >= right.sourceOut - 1e-6) return;
       const keyShift = -deltaEnd;
       nextRight = {
@@ -615,6 +617,10 @@ export function adjustCut(head: Timeline, at: number, length: number, deltaStart
         }),
         ...(right.volumeKeyframes?.length && {
           volumeKeyframes: right.volumeKeyframes.map(k => ({ ...k, time: k.time + keyShift })),
+        }),
+        // A ramp stays on the footage it was set on, as the clip's other keys do (`trimHead`).
+        ...(right.speedKeyframes?.length && {
+          speedKeyframes: right.speedKeyframes.map(k => ({ ...k, time: k.time + keyShift })),
         }),
       };
     }
