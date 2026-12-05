@@ -465,6 +465,35 @@ it("redraws a paused frame when its library color look changes", async () => {
   expect(Buffer.from(await after.arrayBuffer())).not.toEqual(Buffer.from(await before.arrayBuffer()));
 });
 
+it("keeps stills outside a restyled caption and redraws its first frame", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  const mediaDir = ctx.paths.media(project.id);
+  mkdirSync(mediaDir, { recursive: true });
+  makeSolidClip(join(mediaDir, "camera.mp4"), "blue");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 2 }]);
+  timeline.tracks.push({ id: "titles", kind: "caption", name: "Titles", muted: false, hidden: false,
+    clips: [{ kind: "caption", id: "one", enabled: true, text: "Hello", timelineIn: 0.4, timelineOut: 1 }] });
+  const frame = (version: string, n: number, etag?: string) =>
+    workspace.app.request(`/api/projects/${project.id}/versions/${version}/frame?frame=${n}&format=160x90@25`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
+    });
+  timeline.captionStyle = { color: "#ffffff" };
+  const a = storeVersion(ctx, project.id, timeline, { parent: null }).version;
+  const before = await frame(a, 9), title = await frame(a, 10), after = await frame(a, 25);
+  expect([before.status, title.status, after.status]).toEqual([200, 200, 200]);
+  timeline.captionStyle = { color: "#ff0000" };
+  const b = storeVersion(ctx, project.id, timeline, { parent: a }).version;
+  const decodes = spawnStats.ffmpeg;
+  expect((await frame(b, 9, before.headers.get("ETag")!)).status).toBe(304);
+  expect((await frame(b, 25, after.headers.get("ETag")!)).status).toBe(304);
+  expect(await (await frame(b, 9)).arrayBuffer()).toEqual(await before.arrayBuffer());
+  expect(spawnStats.ffmpeg).toBe(decodes);
+  const changed = await frame(b, 10, title.headers.get("ETag")!);
+  expect(changed.status).toBe(200);
+  expect(Buffer.from(await changed.arrayBuffer())).not.toEqual(Buffer.from(await title.arrayBuffer()));
+});
+
 const captionFont = resolveFontFile("Arial");
 it.skipIf(!captionFont)("refreshes only paused frames that use a newly installed style guide font", async () => {
   const { ctx } = workspace;

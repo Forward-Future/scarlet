@@ -2,6 +2,20 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## Reusing stills after caption edits
+
+On the bundled sample, revisiting six positions outside a restyled caption took **563 ms before and 2.4 ms after**. A second run took **902 ms before and 6.6 ms after**. Each figure is the median of five alternating comparisons against `303fe9b84`. The engine returned the same bytes for all six thumbnails and six monitor pictures. These timings exclude display and continuous playback. Transitions still use the complete version.
+
+After building both servers, run `node apps/server/scripts/bench-restyled-stills.mjs <baseline server dist directory> 5` from the repository root.
+
+## Rechecking cached playback
+
+The playback log now counts dropped and total frames over the same interval, including the last partial second on pause. Earlier `dropped` lines compared new drops with the video's lifetime total. For older logs, subtract both counters between matching media events on the same video. Skip intervals that cross a reload.
+
+When drops occur, `ms` gives the interval length and `maxGapMs` the longest gap between window updates or the interval endpoints. `seek`, `waited` and `hidden` mark intervals with a seek, a waiting event or a hidden document. A short gap means the window kept updating. It cannot tell us which video frames reached the screen.
+
+We also tried remembering the last playback section's render calculation. Checking one four-cut section repeatedly fell from 63 to 20 microseconds per check, but rotating through twelve sections rose from 76 to 86 microseconds. We left that change out.
+
 ## December 5, 2026 cache and timeline measurements
 
 On one busy Mac, compared with `1f7aad8c4`. These timings measure individual operations.

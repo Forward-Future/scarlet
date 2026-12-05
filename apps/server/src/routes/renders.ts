@@ -157,7 +157,8 @@ export function renderRoutes(ctx: Ctx) {
     // their full placement, style, transforms and effects, but ignore edits elsewhere
     // and sound-only changes. Transitions can depend on a neighbouring shot outside
     // this interval, so retain the complete version identity during the transition.
-    const composition = transitions ? version : [timeline.background, timeline.captionStyle, layers];
+    const captionStyle = layers.some(layer => layer.kind === "caption") ? timeline.captionStyle : undefined;
+    const composition = transitions ? version : [timeline.background, captionStyle, layers];
     const key = frameKey([project.id, composition, frame, size, inputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {

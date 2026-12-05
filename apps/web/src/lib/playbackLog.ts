@@ -46,9 +46,9 @@ function sourceOf(el: HTMLMediaElement) {
 }
 
 type Decoded = HTMLMediaElement & { webkitAudioDecodedByteCount?: number; webkitVideoDecodedByteCount?: number };
+const qualityOf = (el: HTMLMediaElement) => el instanceof HTMLVideoElement ? el.getVideoPlaybackQuality?.() : undefined;
 /** The element as it is now: clock, readiness, what is buffered, frames dropped and bytes decoded so far. */
-export function mediaState(el: HTMLMediaElement): Fields {
-  const quality = el instanceof HTMLVideoElement ? el.getVideoPlaybackQuality?.() : undefined;
+export function mediaState(el: HTMLMediaElement, quality = qualityOf(el)): Fields {
   const decoded = el as Decoded;
   return {
     t: el.currentTime, ready: el.readyState, net: el.networkState, paused: el.paused, seeking: el.seeking || undefined,
@@ -63,11 +63,35 @@ const EVENTS = ["loadstart", "loadedmetadata", "loadeddata", "canplay", "play", 
 /** Events that come in bursts while the editor scrubs. */
 const BURSTY = new Set(["seeking", "seeked", "canplay", "ratechange", "volumechange"]);
 
-interface Sample { at: number; time: number; sought: boolean; stalledFor: number; stalled: boolean; dropped: number; checkedAt: number; adec?: number; quietFor: number; quiet: boolean }
+interface Sample {
+  at: number; time: number; seekSinceTick: boolean; stalledFor: number; stalled: boolean;
+  checkedAt: number; adec?: number; quietFor: number; quiet: boolean;
+  quality?: VideoPlaybackQuality; maxGapMs: number; seek: boolean; waited: boolean; hidden: boolean;
+}
 const playing = new Map<HTMLMediaElement, Sample>();
 let frame: number | undefined;
 let frameAt = 0;
 let watching = false;
+
+// Both counters cover the same interval. A reload can reset either counter.
+// The longest gap between window callbacks helps distinguish a busy window
+// from a decoder reporting drops while the window kept updating.
+function reportDrops(el: HTMLMediaElement, s: Sample, now: number, quality: VideoPlaybackQuality | undefined) {
+  if (quality && s.quality) {
+    const frames = quality.droppedVideoFrames - s.quality.droppedVideoFrames;
+    const total = quality.totalVideoFrames - s.quality.totalVideoFrames;
+    if (frames > 0 && total >= 0) playbackLog("dropped", {
+      el: logId(el), frames, of: total, t: el.currentTime, ms: now - s.checkedAt,
+      maxGapMs: Math.max(s.maxGapMs, now - s.at), ready: el.readyState,
+      seek: s.seek || el.seeking || undefined, waited: s.waited || undefined, hidden: s.hidden || document.hidden || undefined,
+    });
+  }
+  s.quality = quality;
+  s.maxGapMs = 0;
+  s.seek = el.seeking;
+  s.waited = false;
+  s.hidden = document.hidden;
+}
 
 function watch(now: number) {
   frame = undefined;
@@ -75,10 +99,16 @@ function watch(now: number) {
   if (frameAt && now - frameAt > 150 && !document.hidden) playbackLog("hitch", { ms: now - frameAt });
   frameAt = now;
   for (const [el, s] of playing) {
-    if (!el.isConnected || el.paused || el.ended) { playing.delete(el); continue; }
+    if (!el.isConnected || el.paused || el.ended) {
+      reportDrops(el, s, now, qualityOf(el));
+      playing.delete(el);
+      continue;
+    }
+    s.maxGapMs = Math.max(s.maxGapMs, now - s.at);
     const wall = (now - s.at) / 1000, moved = el.currentTime - s.time;
     const id = logId(el);
-    if (el.seeking || s.sought) {
+    if (el.seeking || s.seekSinceTick) {
+      s.seek = true;
       s.stalledFor = 0;
     } else if (wall > 0) {
       // The clock went somewhere playback couldn't have taken it, and nobody asked for a seek.
@@ -92,17 +122,13 @@ function watch(now: number) {
         s.stalledFor = 0;
       }
     }
-    s.sought = false;
+    s.seekSinceTick = false;
     s.at = now;
     s.time = el.currentTime;
     if (now - s.checkedAt >= 1000) {
       const seconds = (now - s.checkedAt) / 1000;
+      reportDrops(el, s, now, qualityOf(el));
       s.checkedAt = now;
-      const quality = el instanceof HTMLVideoElement ? el.getVideoPlaybackQuality?.() : undefined;
-      if (quality && quality.droppedVideoFrames > s.dropped) {
-        playbackLog("dropped", { el: id, frames: quality.droppedVideoFrames - s.dropped, of: quality.totalVideoFrames, t: el.currentTime });
-      }
-      if (quality) s.dropped = quality.droppedVideoFrames;
       // The picture moves and no sound is being decoded: the audio dropped out under a playing video.
       const adec = (el as Decoded).webkitAudioDecodedByteCount;
       if (adec !== undefined && s.adec !== undefined && !el.muted && !s.stalled) {
@@ -128,20 +154,32 @@ function onMedia(e: Event) {
   const id = logId(el);
   const name = el.getAttribute("aria-label") ?? el.tagName.toLowerCase();
   const sample = playing.get(el);
-  if (e.type === "seeking" && sample) sample.sought = true;
+  const quality = qualityOf(el);
+  if (e.type === "seeking" && sample) {
+    sample.seekSinceTick = true;
+    sample.seek = true;
+  }
+  if (e.type === "waiting" && sample) sample.waited = true;
   if (e.type === "playing" && !sample) {
-    const quality = el instanceof HTMLVideoElement ? el.getVideoPlaybackQuality?.() : undefined;
-    playing.set(el, { at: performance.now(), time: el.currentTime, sought: false, stalledFor: 0, stalled: false,
-      dropped: quality?.droppedVideoFrames ?? 0, checkedAt: performance.now(), adec: (el as Decoded).webkitAudioDecodedByteCount, quietFor: 0, quiet: false });
+    const now = performance.now();
+    playing.set(el, { at: now, time: el.currentTime, seekSinceTick: false, stalledFor: 0, stalled: false,
+      quality, maxGapMs: 0, seek: el.seeking, waited: false, hidden: document.hidden,
+      checkedAt: now, adec: (el as Decoded).webkitAudioDecodedByteCount, quietFor: 0, quiet: false });
     frame ??= requestAnimationFrame(watch);
   }
-  if (e.type === "pause" || e.type === "ended" || e.type === "emptied") playing.delete(el);
+  if (sample && (e.type === "pause" || e.type === "ended" || e.type === "emptied")) {
+    reportDrops(el, sample, performance.now(), quality);
+    playing.delete(el);
+  }
   const error = e.type === "error" && el.error ? { code: el.error.code, message: el.error.message } : undefined;
-  playbackLog(e.type, { el: id, name, src: sourceOf(el), ...mediaState(el), error },
+  playbackLog(e.type, { el: id, name, src: sourceOf(el), ...mediaState(el, quality), error },
     BURSTY.has(e.type) ? `${id}:${e.type}` : undefined);
 }
 
-function onVisibility() { playbackLog("window", { hidden: document.hidden }); }
+function onVisibility() {
+  if (document.hidden) for (const sample of playing.values()) sample.hidden = true;
+  playbackLog("window", { hidden: document.hidden });
+}
 
 /**
  * Start watching. Media events don't bubble, so they are caught on their way down from the document: every element
