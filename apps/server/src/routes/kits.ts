@@ -7,7 +7,7 @@ import type { Ctx } from "../context.js";
 import { safeFileName } from "../services/fileName.js";
 import { importKit, inspectKit, kitChoices, makeKit } from "../services/kits.js";
 import { kitHistory, undoKitImport } from "../services/kitHistory.js";
-import { writeZip } from "../zip.js";
+import { checkZipFits, writeZip } from "../zip.js";
 import { jsonBody } from "./util.js";
 
 const list = z.string().default("").transform(text => text.split(",").filter(Boolean));
@@ -29,7 +29,10 @@ export function kitRoutes(ctx: Ctx) {
   // A file the desktop app saves where the editor picked, as it does an exported video.
   r.get("/kits/export", async (c) => {
     const opts = ExportQuery.parse(c.req.query());
-    const body = Readable.toWeb(Readable.from(writeZip(await makeKit(ctx, opts)))) as ReadableStream<Uint8Array>;
+    const entries = await makeKit(ctx, opts);
+    // Too large is said as the answer, not as a download that stops part-way.
+    checkZipFits(entries);
+    const body = Readable.toWeb(Readable.from(writeZip(entries))) as ReadableStream<Uint8Array>;
     return new Response(body, { headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName(opts.name) + KIT_EXTENSION)}` } });
   });
 
