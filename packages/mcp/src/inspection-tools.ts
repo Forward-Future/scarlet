@@ -685,12 +685,12 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     "media_frame",
     "Look at a single video frame: the one on screen at `t`, which started at or before it. `t` is seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
       (canSaveFrames
-        ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled unless you pass `width`), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
+        ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled — `width` only sizes the inline preview image returned here), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
         : ""),
     {
       mediaId: z.string().describe("Media asset id"),
       t: z.number().min(0).describe("Source time in seconds"),
-      width: z.number().int().min(64).max(8192).optional().describe("Output width in pixels (default 640 when inspecting; omit with `path` to save at full native resolution)"),
+      width: z.number().int().min(64).max(8192).optional().describe("Preview width in pixels (default 640 when inspecting, capped at 1280 when paired with `path`; saved files with `path` always keep full native resolution)"),
       area: percentBox.optional()
         .describe("Only this part of the picture: [left, top, right, bottom] in percent of it"),
       grid: z.boolean().optional().describe("Draw labelled percent lines over the picture"),
@@ -702,11 +702,13 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       if (savePath) {
         const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;
-        const native = width === undefined && !grid;
+        // Saved files always keep full native source resolution (except with `grid`, which draws labels at a pixel width).
+        // `width` only controls the inline preview returned here, so asking for a small preview never writes a blurry file.
+        const native = !grid;
         const { bytes, mimeType } = await sourceFrameBytes(mediaId, t, { width: width ?? 1920, native, format, area, grid });
         const saved = await writeArtifact!(savePath, bytes);
         const dims = imageDimensions(bytes);
-        sawFrame(mediaId, t, dims?.width ?? width ?? 1920, area);
+        const previewWidth = Math.min(width ?? 1280, 1280);
         const meta = {
           path: saved,
           mediaId,
@@ -717,14 +719,20 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
           ...(area && { area }),
         };
         const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify(meta) }];
+        let seenWidth = dims?.width ?? width ?? 1920;
         if (caps.images) {
-          if (format === "jpeg" && (!dims || dims.width <= 1280)) {
+          if (format === "jpeg" && dims && dims.width <= previewWidth && (width === undefined || dims.width === previewWidth)) {
             content.push({ type: "image", data: bytes.toString("base64"), mimeType });
+            seenWidth = dims.width;
           } else {
-            const preview = await sourceFrame(mediaId, t, 1280, area, grid).catch(() => null);
-            if (preview) content.push({ type: "image", data: preview.data, mimeType: preview.mimeType });
+            const preview = await sourceFrame(mediaId, t, previewWidth, area, grid).catch(() => null);
+            if (preview) {
+              content.push({ type: "image", data: preview.data, mimeType: preview.mimeType });
+              seenWidth = previewWidth;
+            }
           }
         }
+        sawFrame(mediaId, t, seenWidth, area);
         return { content };
       }
       const w = width ?? 640;

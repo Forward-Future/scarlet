@@ -394,12 +394,14 @@ async function computeGraphicRenderHash(
   return hash.digest("hex");
 }
 
+const CAPTURE_SLOT_RE = /^(?:image|picture|screenshot|capture|photo|still)(\d*)$/i;
+
 /** Keep the source pictures separate from logos, icons and textures in the same design. */
 function captureFields(fields: NonNullable<GraphicRenderRequest["fields"]>, applied: string[], notices: string[]) {
   const slots = new Set(applied);
   const pictures: string[] = [];
   for (const key of slots) {
-    const suffix = /^(?:image|picture|screenshot|capture)(\d*)$/i.exec(key)?.[1];
+    const suffix = CAPTURE_SLOT_RE.exec(key)?.[1];
     const value = fields[key];
     if (suffix === undefined || typeof value !== "string" || !value) continue;
     pictures.push(value);
@@ -412,6 +414,21 @@ function captureFields(fields: NonNullable<GraphicRenderRequest["fields"]>, appl
   return pictures;
 }
 
+/** Capture-slot paths written directly into a custom or adapted template page (e.g. `<a hidden id="f-image" href="866.png">`). */
+function htmlCaptureSlots(html: string): string[] {
+  const out: string[] = [];
+  for (const tag of html.matchAll(/<a\b[^>]*>/gi)) {
+    const s = tag[0];
+    const id = /\bid\s*=\s*(?:"f-([^"]+)"|'f-([^']+)'|f-([^\s>]+))/i.exec(s);
+    const slot = id?.[1] ?? id?.[2] ?? id?.[3];
+    if (!slot || !CAPTURE_SLOT_RE.test(slot)) continue;
+    const href = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(s);
+    const value = (href?.[1] ?? href?.[2] ?? href?.[3] ?? "").trim();
+    if (value && !value.includes("{{")) out.push(value);
+  }
+  return out;
+}
+
 /**
  * A picture's path as one spelling, whether a page names it ("./Screenshot 1.png", a linked copy's
  * "Caf%C3%A9.png") or Chrome reports the address it loaded ("/…/Screenshot%201.png"): each part decoded, without "." parts.
@@ -421,17 +438,31 @@ function picturePath(path: string): string {
     .map(part => { try { return decodeURIComponent(part); } catch { return part; } }).join("/").normalize("NFC");
 }
 
+type SourcePictureCheck =
+  | { mode: "paths"; paths: string[] }
+  | { mode: "custom"; paths: string[]; pageWidth: number; pageHeight: number };
+
 /** Check the capture at its placed size. A high-DPI render can draw the design larger still, but a
  * crop must supply at least one pixel per layout pixel (or output pixel for a smaller project). */
-function checkSourcePictures(paths: string[], outputScale: number, samples: GraphicImageSample[]) {
+function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[]) {
   const minimum = Math.min(1, outputScale);
-  const wanted = paths.map(picturePath);
-  const short = samples.map(s => ({ ...s, path: picturePath(s.path) })).filter(s => wanted.some(path => s.path.endsWith("/" + path)) &&
-    (Math.round(s.width * minimum) > Math.round(s.sourceWidth) || Math.round(s.height * minimum) > Math.round(s.sourceHeight)));
+  const wanted = check.paths.map(picturePath);
+  const short = samples.map(s => ({ ...s, path: picturePath(s.path) })).filter(s => {
+    const matched = wanted.some(path => s.path.endsWith("/" + path));
+    if (check.mode === "paths") {
+      if (!matched) return false;
+    } else if (!matched) {
+      // On custom pages with no saved-design field metadata, skip tiny icons/badges and faint decorative overlays.
+      if ((s.opacity ?? 1) < 0.2) return false;
+      if (s.width < check.pageWidth * 0.1 && s.height < check.pageHeight * 0.1) return false;
+    }
+    return Math.round(s.width * minimum) > Math.round(s.sourceWidth)
+      || Math.round(s.height * minimum) > Math.round(s.sourceHeight);
+  });
   if (!short.length) return;
   const sizes = short.slice(0, 6).map(s =>
     `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`);
-  throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
+  throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
 }
 
 const NO_MOTION = "Every rendered frame was identical. Check the saved design's entrance, timed highlights and image swaps if this should move.";
@@ -534,6 +565,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
   let captures: string[] = [];
   if (input.html !== undefined) {
     resolvedHtml = input.html;
+    captures = htmlCaptureSlots(resolvedHtml);
   } else if (fromStyle || (based && (o.fields || o.replacements))) {
     const template = fromStyle ? fromStyle.graphic.html! : await readFile(based!.page, "utf8").catch(() => { throw notFound("graphic page"); });
     const name = fromStyle ? fromStyle.graphic.name : based!.media.name;
@@ -587,7 +619,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         // A file sent with the page is kept by its path inside the folder, which the page may spell with "./".
         try {
           const sent = assetPath(value);
-          if (input.assets.has(sent)) sources.add(sent);
+          if (input.assets.has(sent) || (based && (await stat(join(folder, sent)).catch(() => null))?.isFile())) sources.add(sent);
         } catch { /* not a path inside the folder */ }
       }
       const sourcePictures = [...sources].sort();
@@ -626,9 +658,13 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const page = join(folder, "index.html");
       await writeFile(page, html);
 
+      const pictureCheck: SourcePictureCheck | undefined = design
+        ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures } : undefined)
+        : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
+
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
-        ...(sourcePictures.length && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(sourcePictures, outputScale, samples) }),
+        ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
       });
       const identicalFrames = design && drawn.identicalFrames && drawn.format !== "png";
       if (identicalFrames) notices.push(NO_MOTION);
