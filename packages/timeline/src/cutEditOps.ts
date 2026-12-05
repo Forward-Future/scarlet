@@ -1,5 +1,5 @@
 import type { MediaAsset } from "./mediaSchema.js";
-import { applyOps, shiftClip, type AdjustCutOp, type ProposedOp, type RestoreCutOp, type TimelineOp } from "./ops.js";
+import { applyOps, rippleMovesMainTrack, shiftClip, type AdjustCutOp, type ProposedOp, type RestoreCutOp, type TimelineOp } from "./ops.js";
 import { adjustCut, cutAdjustBounds, putBackCut, straightenJoinFades } from "./putBack.js";
 import type { TimeRange } from "./schemaBase.js";
 import { clipEnd, timelineDuration } from "./time.js";
@@ -223,23 +223,35 @@ export function expandCutEdits(
   const edits: CutEditPlaced[] = [];
   let current = structuredClone(before);
   // Cumulative shifts indexed by base-timeline cut position, so multiple restoreCut/adjustCut ops in one batch all use base times.
-  const shifts: Array<{ baseAt: number; delta: number }> = [];
-  const mapFromBase = (baseAt: number) =>
-    baseAt + shifts.reduce((sum, s) => s.baseAt < baseAt - 1e-4 ? sum + s.delta : sum, 0);
+  // A ripple among them (its times on the timeline the ops before it leave) moves the joins after it too.
+  const shifts: Array<{ baseAt: number; delta: number; step: number }> = [];
+  const shiftBefore = (baseAt: number) => shifts.reduce((sum, s) => s.baseAt < baseAt - 1e-4 ? sum + s.delta : sum, 0);
+  const mapFromBase = (baseAt: number) => baseAt + shiftBefore(baseAt);
+  // The base time a time on `current` was at: the shifts before it, undone.
+  const toBase = (at: number) => {
+    let base = at;
+    for (let i = 0; i < 4; i++) base = at - shiftBefore(base);
+    return base;
+  };
+  const editSteps: number[] = [];
 
-  for (const op of ops) {
+  for (const [step, op] of ops.entries()) {
     if (op.op === "restoreCut" || op.op === "adjustCut") {
       const atOnCurrent = mapFromBase(op.at);
       const { next, placed } = expandOneCutEdit(current, op, atOnCurrent, fps, media);
       const stepOps = timelineDiffToOps(current, next);
       expanded.push(...stepOps);
       edits.push(placed);
-      shifts.push({ baseAt: op.at, delta: placed.shift });
+      editSteps.push(step);
+      shifts.push({ baseAt: op.at, delta: placed.shift, step });
       current = next;
     } else {
       expanded.push(op);
       // Advance `current` for standard TimelineOps so later cut edits see the updated timeline.
       if (op.op !== "splitJoin" && op.op !== "duckUnderSpeech") {
+        const moves = (op.op === "rippleDelete" || op.op === "rippleInsertGap") && rippleMovesMainTrack(current, op.trackIds);
+        if (moves && op.op === "rippleDelete" && op.end > op.start) shifts.push({ baseAt: toBase(op.start), delta: op.start - op.end, step });
+        if (moves && op.op === "rippleInsertGap" && op.duration) shifts.push({ baseAt: toBase(op.at), delta: op.duration, step });
         current = applyOps(current, [op]);
       }
     }
@@ -247,8 +259,8 @@ export function expandCutEdits(
   // Adjust each edit's reported range for shifts introduced by *later* ops that occurred earlier on the timeline.
   for (let i = 0; i < edits.length; i++) {
     let laterShift = 0;
-    for (let j = i + 1; j < edits.length; j++) {
-      if (edits[j]!.requestedAt < edits[i]!.requestedAt - 1e-4) laterShift += edits[j]!.shift;
+    for (const s of shifts) {
+      if (s.step > editSteps[i]! && s.baseAt < edits[i]!.requestedAt - 1e-4) laterShift += s.delta;
     }
     if (Math.abs(laterShift) > 1e-9) {
       edits[i] = {

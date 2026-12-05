@@ -61,6 +61,24 @@ describe("expandCutEdits", () => {
     }
   });
 
+  it("finds a join by its base time after a ripple earlier in the same save moved it", () => {
+    const before = multiTrackFixture();
+    const { ops, edits } = expandCutEdits(before, undefined, FPS, [
+      { op: "rippleDelete", start: 2, end: 3 },
+      { op: "restoreCut", at: 16 },
+    ]);
+    const applied = applyOps(before, ops as Parameters<typeof applyOps>[1]);
+    const direct = putBackCut(applyOps(before, [{ op: "rippleDelete", start: 2, end: 3 }]), 15, 2, FPS)!;
+    const noIds = (tl: typeof before) => tl.tracks.map(t => t.clips.map(({ id: _id, ...clip }) => clip));
+    expect(noIds(applied)).toEqual(noIds(direct));
+    expect(edits[0]).toMatchObject({ op: "restoreCut", at: 15, range: { start: 15, end: 17 } });
+    // A gap opened before it moves it the other way, and a ripple after it moves where it's reported.
+    const gap = expandCutEdits(before, undefined, FPS, [{ op: "rippleInsertGap", at: 2, duration: 1 }, { op: "restoreCut", at: 10 }]);
+    expect(gap.edits[0]).toMatchObject({ at: 11, range: { start: 11, end: 13 } });
+    const after = expandCutEdits(before, undefined, FPS, [{ op: "restoreCut", at: 16 }, { op: "rippleDelete", start: 2, end: 3 }]);
+    expect(after.edits[0]).toMatchObject({ range: { start: 15, end: 17 } });
+  });
+
   it("adjusts cut edges by deltaStart/deltaEnd and sourceOut/sourceIn, matching adjustCut", () => {
     const before = multiTrackFixture();
     const byDelta = expandCutEdits(before, undefined, FPS, [{ op: "adjustCut", at: 10, deltaStart: 0.5, deltaEnd: -0.5 }]);

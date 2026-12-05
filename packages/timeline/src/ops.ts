@@ -406,7 +406,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
         rippleTrack(track, op, splitId);
       }
       // Markers sit on the main footage: a ripple that leaves it in place (music only, say) leaves them where they are.
-      if (rippleMovesMarkers(tl, op.trackIds)) for (const m of tl.markers) {
+      if (rippleMovesMainTrack(tl, op.trackIds)) for (const m of tl.markers) {
         if (m.time >= op.end) m.time -= dur;
         else if (m.time > op.start) m.time = op.start;
         if (m.end !== undefined) {
@@ -436,7 +436,7 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
         track.clips = next;
         sortClips(track);
       }
-      if (rippleMovesMarkers(tl, op.trackIds)) for (const m of tl.markers) {
+      if (rippleMovesMainTrack(tl, op.trackIds)) for (const m of tl.markers) {
         if (m.end !== undefined && (m.end > op.at || m.time >= op.at)) m.end += op.duration;
         if (m.time >= op.at) m.time += op.duration;
       }
@@ -537,10 +537,10 @@ function clipFitsTrack(clip: Clip, track: Track): boolean {
 const WORD_TOUCH = 1e-6;
 
 /**
- * Whether a ripple on these tracks moves the markers. Markers point at the main footage (the first picture track, or
+ * Whether a ripple on these tracks moves the main footage, and with it the markers. Markers point at the main footage (the first picture track, or
  * the first sound track with no picture): a ripple that names tracks without it leaves that footage, and them, in place.
  */
-function rippleMovesMarkers(tl: Timeline, trackIds: readonly string[] | undefined): boolean {
+export function rippleMovesMainTrack(tl: Timeline, trackIds: readonly string[] | undefined): boolean {
   if (!trackIds) return true;
   const main = tl.tracks.find((t) => t.kind === "video") ?? tl.tracks.find((t) => t.kind === "audio");
   return !main || trackIds.includes(main.id);
