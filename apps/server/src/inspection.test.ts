@@ -362,7 +362,7 @@ it("finds a newly black composite and can inspect an unapproved version directly
   expect(sheet!.timestamps).toEqual(expect.arrayContaining([0.96, 1]));
 }, 20000);
 
-it("refreshes the filmstrip for a same-duration edit and reuses frames within that version", async () => {
+it("refreshes changed filmstrip frames and reuses unaffected pictures across same-duration edits", async () => {
   const { ctx } = workspace;
   const { change } = proposeChange(ctx, localUser(ctx), projectId, { fromVersion: base, description: "Cover the first second",
     ops: [{ op: "addClip", trackId: "v1", clip: { kind: "color", id: "cover", color: "red", timelineIn: 0, timelineOut: 1 } }] });
@@ -374,7 +374,9 @@ it("refreshes the filmstrip for a same-duration edit and reuses frames within th
     return Buffer.from(await response.arrayBuffer());
   };
   const before = await getFrame(base, 12);
+  const beforeCover = spawnStats.ffmpeg;
   const after = await getFrame(change.toVersion, 12);
+  expect(spawnStats.ffmpeg).toBeGreaterThan(beforeCover);
   expect(after.subarray(0, 2)).toEqual(Buffer.from([255, 216]));
   expect(after.equals(before)).toBe(false);
   const hover = await getFrame(change.toVersion, 12, "hover");
@@ -383,12 +385,14 @@ it("refreshes the filmstrip for a same-duration edit and reuses frames within th
   const selected = await getFrame(change.toVersion, 12, "monitor");
   expect(selected.equals(after)).toBe(false);
   expect(await getFrame(change.toVersion, 12, "monitor")).toEqual(selected);
+  // Frame 45 is beyond the one-second cover. Neither the first read of the new
+  // version nor a repeat read should start a decoder for this identical picture.
   const unchanged = await getFrame(base, 45);
   const decodes = spawnStats.ffmpeg;
   expect(await getFrame(change.toVersion, 45)).toEqual(unchanged);
-  expect(spawnStats.ffmpeg).toBe(decodes + 1);
-  await getFrame(change.toVersion, 45);
-  expect(spawnStats.ffmpeg).toBe(decodes + 1);
+  expect(spawnStats.ffmpeg).toBe(decodes);
+  expect(await getFrame(change.toVersion, 45)).toEqual(unchanged);
+  expect(spawnStats.ffmpeg).toBe(decodes);
 });
 
 it("composites an available source proxy for uncached cut frames and recovers from a damaged proxy", async () => {
