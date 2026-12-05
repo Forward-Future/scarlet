@@ -124,9 +124,3 @@ async function updateOtherComputers(selected: ReadyComputer[]): Promise<boolean>
     schedule();
   }
 }
-
-/** "Mac Studio", "Mac Studio and MacBook Pro", "Mac Studio, iMac and MacBook Pro". */
-export function computerNames(list: Pick<ComputerUpdate, "name">[]) {
-  const names = list.map(computer => computer.name);
-  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
-}

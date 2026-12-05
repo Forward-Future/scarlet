@@ -4773,6 +4773,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
     await click(dialog.querySelector('button[aria-label="Close"]')!);
   }
   await openMenu();
+  expect(menuItem("Updates").title).toBe("Scarlet updates");
   await click(menuItem("Updates"));
   expect(container.querySelector('[role="menu"]')).toBeNull();
   const updates = container.querySelector("dialog[open]")!;
@@ -4805,6 +4806,7 @@ it("opens updates from the navigation bar and ⋯ without restarting until expli
   expect(moreButton().querySelector(".needs-you")).not.toBeNull();
   await openMenu();
   const row = menuItem("Updates (1)");
+  expect(row.title).toBe(shortcut.title);
   expect(row.querySelector(".menu-dot")).not.toBeNull();
   await click(row);
   expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
@@ -4820,6 +4822,7 @@ it("shows update progress in ⋯ without an attention dot while Scarlet download
   expect(moreTitle()).toContain("Updating Scarlet · 42%");
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await openMenu();
+  expect(menuItem("Updates").title).toBe("Updating Scarlet · 42%");
   await click(menuItem("Updates"));
   expect(container.querySelector("dialog[open]")?.textContent).toContain("Preparing 42%");
   expect(container.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);

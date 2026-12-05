@@ -217,16 +217,16 @@ it("shows the desktop build version and telemetry disclosure under About", async
     expect(telemetry.textContent).toContain(text);
   expect(telemetry.querySelector("code")?.textContent).toBe("SCARLET_TELEMETRY_ENABLED=false");
   const check = about.querySelector<HTMLButtonElement>(".about-updates button")!;
-  expect(check.textContent).toBe("Check for updates");
+  expect(check.getAttribute("aria-label")).toBe("Check this computer for updates");
   const latest = vi.spyOn(desktop, "latestUpdateRevision").mockRejectedValueOnce("Connection failed.");
   await click(check);
-  expect(about.querySelector('[role="status"]')?.textContent).toBe("Connection failed.");
+  expect(about.querySelector('.computer-update-info [aria-live]')?.textContent).toBe("Connection failed.");
   if (__SCARLET_REVISION__) {
     latest.mockResolvedValueOnce(__SCARLET_REVISION__).mockResolvedValueOnce("0".repeat(40));
     await click(check);
     expect(about.textContent).toContain("Scarlet is up to date.");
     await click(check);
-    expect(about.textContent).toContain("An update is available.");
+    expect(about.querySelector(".about-updates")?.textContent).toContain("An update is available.");
   }
 });
 

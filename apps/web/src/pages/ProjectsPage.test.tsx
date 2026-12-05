@@ -667,7 +667,7 @@ it("says under a project's details what Scarlet is doing in it, and nothing whil
   }
 });
 
-it("shows one window-wide update on Projects while building and when ready", async () => {
+it("opens the editor’s Updates dialog beside Settings on Projects without restarting", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const previous = useProjectStore.getState();
   const db = buildDb();
@@ -682,21 +682,33 @@ it("shows one window-wide update on Projects while building and when ready", asy
   document.body.append(container);
   const root = createRoot(container);
   const { enableUpdateStatus, refreshUpdateStatus } = await import("../lib/updateStatus");
-  const { UpdateButton } = await import("../components/shell/UpdateButton");
+  const restart = vi.spyOn(desktop, "restartForUpdate").mockResolvedValue();
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   enableUpdateStatus();
   try {
-    await act(async () => root.render(<><UpdateButton /><MemoryRouter><ProjectsPage /></MemoryRouter></>));
-    const controls = () => container.querySelectorAll('[aria-label="Scarlet update"]');
-    expect(controls()).toHaveLength(0);
+    await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
+    const shortcut = container.querySelector<HTMLButtonElement>('.library-heading button[aria-label="Scarlet updates"]')!;
+    expect(shortcut.nextElementSibling?.getAttribute("aria-label")).toBe("Settings");
+    expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(shortcut.classList.contains("text-ok")).toBe(false);
+    await act(async () => shortcut.click());
+    expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
+    await act(async () => container.querySelector<HTMLButtonElement>('dialog button[aria-label="Close"]')!.click());
+
     const revision = "d".repeat(40);
     status.mockResolvedValue({ ready: null, building: { revision, done: 0.6, step: 0, stepStarted: 0, stepSeconds: 1 } });
     await act(async () => refreshUpdateStatus());
-    expect(controls()).toHaveLength(1);
-    expect(controls()[0]!.querySelector("[role=status]")?.textContent).toBe("Updating60%");
+    expect(shortcut.title).toContain("60%");
+    expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
+
     status.mockResolvedValue({ ready: revision, building: null });
     await act(async () => refreshUpdateStatus());
-    expect(controls()).toHaveLength(1);
-    expect(controls()[0]!.querySelector("button")?.textContent).toBe("Restart to update");
+    expect(shortcut.getAttribute("aria-label")).toBe("Scarlet update available");
+    expect(shortcut.classList.contains("text-ok")).toBe(true);
+    expect(shortcut.querySelector(".update-button-ring")).toBeNull();
+    await act(async () => shortcut.click());
+    expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();
+    expect(restart).not.toHaveBeenCalled();
   } finally {
     await act(() => root.unmount());
     container.remove();

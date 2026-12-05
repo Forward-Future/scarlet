@@ -21,6 +21,28 @@ it("omits a notification button", async () => {
   }
 });
 
+it.each([false, true])("uses the same instant Updates hint and dialog in window actions (inSettings=%s)", async inSettings => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<MemoryRouter><WindowActions inSettings={inSettings} /></MemoryRouter>));
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Scarlet updates"]')!;
+    await act(async () => { button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    expect(document.querySelector(".button-tip")?.textContent).toBe("Scarlet updates");
+    expect(button.title).toBe("");
+    await act(async () => { button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true })); });
+    expect(document.querySelector(".button-tip")).toBeNull();
+    expect(button.title).toBe("Scarlet updates");
+    await act(async () => button.click());
+    expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("leaves alone a ↓ the page has already taken when its button has the focus, and opens its menu on one it hasn't", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

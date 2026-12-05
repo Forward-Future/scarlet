@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export type ReleaseChannel = NonNullable<typeof __SCARLET_RELEASE_CHANNEL__>;
 export interface PublishedUpdate { version: string; url: string }
@@ -80,4 +80,22 @@ export function checkPublishedUpdate(channel: ReleaseChannel) {
   });
   inFlight = { channel, result };
   return result;
+}
+
+const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+
+export function useReleaseChecks(channel: ReleaseChannel | null) {
+  useEffect(() => {
+    if (!channel) return;
+    const check = () => {
+      void checkPublishedUpdate(channel).catch(() => { /* Settings reports failures on request. Retry in the background. */ });
+    };
+    check();
+    const timer = setInterval(check, CHECK_INTERVAL);
+    window.addEventListener("online", check);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", check);
+    };
+  }, [channel]);
 }

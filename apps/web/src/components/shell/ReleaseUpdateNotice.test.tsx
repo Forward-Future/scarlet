@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { publishedUpdate, type ReleaseChannel } from "../../lib/publishedUpdate";
-import { ReleaseUpdateNotice } from "./ReleaseUpdateNotice";
+import { UpdateButton } from "./UpdateButton";
 import { UpdateSettings } from "./UpdateSettings";
 
 function release(version: string, channel: ReleaseChannel = "stable") {
@@ -57,19 +57,22 @@ it("keeps early-access on its own feed and checks all pages", async () => {
 });
 
 it("automatically retries after going online and discovers a release while the editor stays open", async () => {
+  vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
   vi.useFakeTimers();
   fetchRelease.mockRejectedValueOnce(new TypeError("offline"))
     .mockResolvedValueOnce(Response.json(release(__SCARLET_VERSION__)))
     .mockResolvedValueOnce(Response.json(release("9.1.100")));
   const open = vi.spyOn(desktop, "openUrl").mockResolvedValue();
-  await act(async () => root.render(<ReleaseUpdateNotice channel="stable" />));
+  await act(async () => root.render(<UpdateButton />));
   expect(element.textContent).toBe("");
   await act(async () => { window.dispatchEvent(new Event("online")); });
   expect(element.textContent).toBe("");
   await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000); });
-  expect(element.textContent).toContain("Get Scarlet 9.1.100");
-  expect(open).not.toHaveBeenCalled();
+  expect(element.querySelector("button")!.title).toBe("Scarlet update available");
   await act(async () => element.querySelector("button")!.click());
+  expect(element.querySelector("dialog")!.textContent).toContain("9.1.100");
+  expect(open).not.toHaveBeenCalled();
+  await act(async () => element.querySelector<HTMLButtonElement>("dialog .computer-update-row button")!.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("https://github.com/Forward-Future/scarlet/releases/tag/v9.1.100");
 });
 
@@ -95,16 +98,18 @@ it("shows a release found in Settings at the top right too, and one found there 
   fetchRelease.mockResolvedValueOnce(Response.json(release(__SCARLET_VERSION__)))
     .mockResolvedValueOnce(Response.json(release("9.2.0")))
     .mockResolvedValueOnce(Response.json(release("9.3.0")));
-  await act(async () => root.render(<><ReleaseUpdateNotice channel="stable" /><UpdateSettings /></>));
-  const corner = () => element.querySelector(".update-corner");
+  await act(async () => root.render(<><UpdateButton /><UpdateSettings /></>));
+  const shortcut = () => element.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
   const labels = () => [...element.querySelectorAll(".about-updates button")].map(button => button.textContent);
-  expect(corner()).toBeNull();
-  expect(labels()).toEqual(["Check for updates"]);
+  expect(shortcut().title).toBe("Scarlet updates");
+  expect(labels()).toEqual(["Check"]);
   await act(async () => element.querySelector<HTMLButtonElement>(".about-updates button")!.click());
-  expect(corner()!.textContent).toBe("Get Scarlet 9.2.0");
-  expect(labels()).toEqual(["Check for updates", "Get Scarlet 9.2.0"]);
+  expect(shortcut().title).toBe("Scarlet update available");
+  await act(async () => shortcut().click());
+  expect(element.querySelector("dialog")!.textContent).toContain("9.2.0");
+  expect(labels()).toEqual(["Check", "Download"]);
   await act(async () => { window.dispatchEvent(new Event("online")); });
-  expect(corner()!.textContent).toBe("Get Scarlet 9.3.0");
-  expect(labels()).toEqual(["Check for updates", "Get Scarlet 9.3.0"]);
-  expect(element.querySelector(".about-updates [role=status]")!.textContent).toBe("Scarlet 9.3.0 is available.");
+  expect(element.querySelector("dialog")!.textContent).toContain("9.3.0");
+  expect(labels()).toEqual(["Check", "Download"]);
+  expect(element.querySelector(".about-updates .computer-update-info [aria-live]")!.textContent).toBe("Scarlet 9.3.0 is available.");
 });
