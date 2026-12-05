@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack, type MediaAsset } from "@scarlet/timeline";
-import { changedInserts, graphicChecks, insertCues, visualWords } from "./visual-cues.js";
+import { changedInserts, graphicChecks, insertCues, insertFrames, visualWords } from "./visual-cues.js";
 
 const media: MediaAsset[] = [
   { id: "card", name: "Plan", kind: "graphic", path: "card.mov" },
@@ -30,7 +30,7 @@ describe("checking pictures against the saved narration", () => {
   it("shows a reading continuing past a retimed graphic, and the parked recording's matching frame", async () => {
     const { tl, read } = scene();
     expect(await insertCues(null, tl, media, read)).toEqual({ version: "saved", inserts: [{
-      clip: "quote", name: "Plan", from: 1, to: 3, before: "Notice", during: "the delay", after: "of four days.",
+      clip: "quote", kind: "graphic", name: "Plan", from: 1, to: 3, before: "Notice", during: "the delay", after: "of four days.",
       hiddenRecording: { mediaId: "recording", sourceTime: 104 },
     }] });
     expect(read.mock.calls).toEqual([["camera", false]]);
@@ -42,6 +42,13 @@ describe("checking pictures against the saved narration", () => {
     expect(graphicChecks(words, 1, 2, [.1, 1.9])).toMatchObject({
       samples: [{ at: 1.1, words: "Notice the delay" }, { at: 2.9, words: "delay of four" }],
     });
+  });
+
+  it("shows the start and payoff of a demo and samples across large batches", () => {
+    const demo = { kind: "video" as const, from: 12, to: 16 };
+    expect(insertFrames([demo]).map(p => p.at)).toEqual([12.1, 14, 15.9]);
+    const batch = Array.from({ length: 51 }, (_, i) => ({ ...demo, from: i * 4, to: i * 4 + 4 }));
+    expect(insertFrames(batch).map(p => p.at)).toEqual([2, 42, 82, 122, 162, 202]);
   });
 
   it("reports an insert that moved or became visible, and ignores hidden, disabled or unchanged layers", async () => {

@@ -61,7 +61,7 @@ import {
   type InsetToLook,
 } from "./clip-framing.js";
 import { BESIDE_MAX, FRAMING_REPORT_NEXT, OFF_PICTURE_NEXT, besideReach as besideReachOf, framingReport, type FramedStretch } from "./framing-report.js";
-import { changedInserts, insertCues } from "./visual-cues.js";
+import { changedInserts, insertCues, insertFrames } from "./visual-cues.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
@@ -473,14 +473,14 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         // One batched read, spread over the save. Use the actual composition (including its
         // crop and other layers), which can differ from the graphic's standalone preview.
         const slots = cues.inserts.filter(c => c.during || c.before || c.after);
-        const sample = slots.length <= 6 ? slots : Array.from({ length: 6 }, (_, i) => slots[Math.round(i * (slots.length - 1) / 5)]!);
+        const sample = insertFrames(slots);
         if (sample.length) {
           const got = await client.timelinePictures(projectId, {
-            version: saved.version, times: sample.map(s => (s.from + s.to) / 2), width: 640,
-          }).catch(withoutOnce("the saved insert pictures", undefined));
+            version: saved.version, times: sample.map(s => s.at), width: 640,
+          }, AbortSignal.timeout(30_000)).catch(withoutOnce("the saved insert pictures", undefined));
           for (const [i, p] of got?.pictures.entries() ?? []) {
-            const cue = sample[i]!;
-            pictures.push({ type: "text", text: `${cue.name} at ${p.time.toFixed(3)} s. During: ${cue.during ?? "—"} | After: ${cue.after ?? "—"}` },
+            const { cue } = sample[i]!;
+            pictures.push({ type: "text", text: `${cue.name} at ${p.time.toFixed(3)} s · During “${cue.during ?? "—"}” · After “${cue.after ?? "—"}”` },
               { type: "image", mimeType: "image/jpeg", data: p.jpeg });
           }
         }
