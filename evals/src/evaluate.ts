@@ -56,7 +56,9 @@ async function assemble(task: TaskRecord, events: EventLike[], changes: Change[]
   // A pass that cut with an ordinary edit before its first dialogue submission is graded from where it was asked to
   // start, or that cut counts as the recording: one pass's "Removed the opening setup and retakes" went unscored, and its
   // two trials were graded from different sources (2026-11-20). Only a pass that added footage is graded from its assembly.
-  const requestedOn = task.context.version;
+  // "head" follows the project after the run. It cannot identify an earlier starting point
+  // when the saved change or submitted plan names an exact version.
+  const requestedOn = task.context.version === "head" ? undefined : task.context.version;
   if (requestedOn && requestedOn !== source) {
     const [from, at] = await Promise.all([load(requestedOn), load(source)]).catch(() => [undefined, undefined]);
     if (from && at) {

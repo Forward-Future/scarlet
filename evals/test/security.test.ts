@@ -109,6 +109,47 @@ it("captures and reloads a published reference under the selected case directory
   expect(saved.evidence.get(recording.id)?.words).toEqual(words);
 });
 
+it("captures each submitted cut plan's exact timeline even when that version never landed", async () => {
+  const versions = ["source", "side", "side", "gone", "head", "empty"];
+  const events = versions.map(version => ({ type: "tool", text: "", data: { tool: "scarlet.dialogue_apply_cuts",
+    input: { version, cuts: version === "empty" ? [] : [{ start: 1, end: 2 }] } } }));
+  const task = { id: "task", projectId: "prj_test", instruction: "Edit", context: { version: "head", time: 1 }, changeIds: [] };
+  const source = cut("source", "mic", [[0, 8]]), side = cut("side", "mic", [[2, 8]]);
+  const reads: string[] = [];
+  vi.stubGlobal("fetch", async (address: string) => {
+    const url = new URL(address);
+    switch (url.pathname) {
+      case "/api/projects/prj_test": return Response.json({ project: { id: task.projectId, media: [], settings: { fps: 30 } } });
+      case "/api/skills": return Response.json({ skills: [] });
+      case "/api/tasks/task": return Response.json({ task, events });
+      case "/api/projects/prj_test/usage": return Response.json({ groups: [] });
+      case "/api/projects/prj_test/timeline": {
+        const version = url.searchParams.get("version")!;
+        reads.push(version);
+        if (version === "gone" || (version === "side" && reads.filter(v => v === "side").length > 1)) return Response.json({}, { status: 404 });
+        return Response.json({ timeline: version === "side" ? side : source });
+      }
+      default: throw new Error(`Unexpected fixture route ${url.pathname}`);
+    }
+  });
+  const engine = new Engine("https://capture.example", "fixture-token");
+  const { warnings } = await buildCase(engine, { projectId: task.projectId, fromTask: task.id, id: "plans" });
+  const saved = loadCase("plans");
+  expect(saved.timeline("source")).toEqual(source);
+  expect(saved.timeline("side")).toEqual(side);
+  expect(saved.timeline("gone")).toBeUndefined();
+  expect(saved.timeline("head")).toBeUndefined();
+  expect(warnings.some(w => w.includes("gone"))).toBe(true);
+  expect(warnings.some(w => w.includes("Timeline head"))).toBe(true);
+  expect(reads.filter(v => v === "side")).toHaveLength(1);
+  expect(reads).not.toContain("empty");
+  const rebuild = () => buildCase(engine, { projectId: task.projectId, fromTask: task.id, id: "plans", force: true });
+  expect((await rebuild()).warnings).toContainEqual(expect.stringContaining("Reusing the saved timeline for side"));
+  expect(loadCase("plans").timeline("side")).toEqual(side);
+  writeJson(timelinePath(saved.dir, "side"), { ...side, projectId: "different" });
+  await expect(rebuild()).rejects.toThrow("does not match the requested project");
+});
+
 it("writes a result to the file the operator named, outside the data directory, and still not through a link", () => {
   const chosen = join(scratch, "selected-output", "baseline.json");
   writeChosenJson(chosen, { rows: 1 }, chosen);
