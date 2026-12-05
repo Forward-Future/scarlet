@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { clipEnd, integrateSpeed, sortedSpeedKeyframes, volumeCurve, type AudioTrackSelection, type MediaAsset, type MediaClip,
-  type SpeedKeyframe, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
+import { clipEnd, integrateSpeed, intervalCandidates, sortedSpeedKeyframes, volumeCurve, type AudioTrackSelection, type MediaAsset, type MediaClip,
+  type Clip, type SpeedKeyframe, type Timeline, type VolumeKeyframe } from "@scarlet/timeline";
 import type { WaveformResponse } from "@scarlet/shared";
 import { originalClipAt } from "./thumbs";
 import { api } from "../../lib/client";
@@ -31,7 +31,22 @@ export type WaveformMedia = { source?: MediaAsset; timeline?: Timeline | null; m
   /** Draw this version's sound instead of the timeline's own, on the same clock. Before uses it for an edit that moves nothing. */
   audioFrom?: Timeline | null };
 
-export function audioSpans({ source, timeline, media, original }: WaveformMedia, start: number, end: number): Span[] {
+/** While panning or zooming, index each immutable clip list once. Candidates keep their stacking
+ * order and include touching edges. The same checks below still decide which clips contribute. */
+export function indexWaveformClips() {
+  const indexes = new WeakMap<Clip[], ReturnType<typeof intervalCandidates<Clip>>>();
+  return (clips: Clip[], start: number, end: number) => {
+    let lookup = indexes.get(clips);
+    if (!lookup) {
+      lookup = intervalCandidates(clips, clip => clip.timelineIn, clipEnd);
+      indexes.set(clips, lookup);
+    }
+    return lookup(start, end);
+  };
+}
+
+export function audioSpans({ source, timeline, media, original }: WaveformMedia, start: number, end: number,
+  visible?: ReturnType<typeof indexWaveformClips>): Span[] {
   const hasSound = (m: MediaAsset) => m.hasAudio !== false && (m.kind === "video" || m.kind === "audio") && m.status !== "failed";
   if (source) return hasSound(source) && start < (source.duration ?? end)
     ? [{ id: source.id, track: source.audioTrack ?? 0, start: 0, end: source.duration ?? end, sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0, ingesting: source.status === "ingesting" }] : [];
@@ -41,7 +56,7 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
   if (original) {
     const boundaries = new Set([start, end]);
     for (const track of timeline.tracks) {
-      for (const clip of track.clips) {
+      for (const clip of visible?.(track.clips, start, end) ?? track.clips) {
         for (const t of [clip.timelineIn, clipEnd(clip)]) if (t > start && t < end) boundaries.add(t);
       }
     }
@@ -59,7 +74,7 @@ export function audioSpans({ source, timeline, media, original }: WaveformMedia,
   }
   for (const track of timeline.tracks) {
     if (track.kind === "caption" || track.muted) continue;
-    for (const clip of track.clips) {
+    for (const clip of visible?.(track.clips, start, end) ?? track.clips) {
       if (clip.kind !== "media" || !clip.enabled || !clip.volume || clip.freezeFrame) continue;
       const asset = assets.get(clip.mediaId);
       const out = clipEnd(clip);
@@ -425,6 +440,7 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
   // A zoom or a scroll is drawn where it is now from the peaks read so far, and so is the stretch it stops on until its
   // own are in: the bars keep their place and width while the sound moves under them, and only get finer.
   const moving = visibleStart !== start || visibleSpan !== duration;
+  const visibleClips = useMemo(() => moving ? indexWaveformClips() : undefined, [moving]);
   const drawn = useRef<{ from: number; span: number; scale: number }>(undefined);
   const paths = useMemo(() => {
     if (!count) return;
@@ -439,8 +455,8 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
       if (preparing) return;
       const until = visibleStart + visibleSpan;
       if (moving) {
-        here = audioSpans({ timeline: audioFrom ?? timeline, source, media, original }, visibleStart, until);
-        other = scaleWith && !source ? audioSpans({ timeline: scaleWith, media }, visibleStart, until) : NO_SPANS;
+        here = audioSpans({ timeline: audioFrom ?? timeline, source, media, original }, visibleStart, until, visibleClips);
+        other = scaleWith && !source ? audioSpans({ timeline: scaleWith, media }, visibleStart, until, visibleClips) : NO_SPANS;
       }
       const heard = [...here, ...other].filter(span => Math.min(until, span.end) - Math.max(visibleStart, span.start) > 1e-6);
       const known = cachedPeaks(heard, visibleStart, until, loaded?.waves);
@@ -455,7 +471,7 @@ export const TimelineWaveform = memo(function TimelineWaveform({ timeline, sourc
     // The height follows the loudest moment in view. On the way it eases, so one leaving the edge doesn't make the rest jump.
     const scale = moving && last ? last.scale + (fit - last.scale) * .2 : fit;
     return { ...waveformPaths(body, scale, clipped), scale, shift };
-  }, [loaded, settled, shown, reference, preparing, count, moving, visibleStart, visibleSpan, timeline, audioFrom, source, media, original, scaleWith]);
+  }, [loaded, settled, shown, reference, preparing, count, moving, visibleStart, visibleSpan, visibleClips, timeline, audioFrom, source, media, original, scaleWith]);
   useLayoutEffect(() => {
     if (!paths) return;
     const last = drawn.current;
