@@ -281,6 +281,9 @@ describe("trace", () => {
       ({ type: "log", text: "", data: { kind: "usage_steps", steps, peakContext, misses, missedTokens: misses.reduce((s, m) => s + m.missed, 0) } });
     const runs = [...events, step(30, 180_000, [{ missed: 120_000 }]), step(12, 210_000, [])];
     expect(traceMetrics(task, runs)).toMatchObject({ steps: { steps: 42, peakContext: 210_000, misses: 1, missedTokens: 120_000 }, toolCalls: 5 });
+    const resumed = [...runs, step(3, 90_000, [{ missed: 100 }, { missed: 200 }])];
+    expect(traceMetrics(task, resumed).steps).toEqual({ steps: 45, peakContext: 210_000, misses: 3, missedTokens: 120_300 });
+    expect(traceMetrics(task, [step(0, 0, [])]).steps).toEqual({ steps: 0, peakContext: 0, misses: 0, missedTokens: 0 });
   });
 
   it("times a task claimed again from its first event, not its latest start", () => {

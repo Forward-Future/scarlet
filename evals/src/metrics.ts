@@ -554,9 +554,11 @@ export function traceMetrics(task: TaskLike, events: readonly EventLike[]): Trac
     // One per run: a task paused for a question, or resumed, adds its runs' steps together.
     if (e.type === "log" && e.data?.kind === "usage_steps") {
       const n = (key: string) => typeof e.data?.[key] === "number" && Number.isFinite(e.data[key]) ? e.data[key] as number : 0;
-      const misses = Array.isArray(e.data.misses) ? e.data.misses.length : 0;
-      steps = { steps: (steps?.steps ?? 0) + n("steps"), peakContext: Math.max(steps?.peakContext ?? 0, n("peakContext")),
-        misses: (steps?.misses ?? 0) + misses, missedTokens: (steps?.missedTokens ?? 0) + n("missedTokens") };
+      steps ??= { steps: 0, peakContext: 0, misses: 0, missedTokens: 0 };
+      steps.steps += n("steps");
+      steps.peakContext = Math.max(steps.peakContext, n("peakContext"));
+      steps.misses += Array.isArray(e.data.misses) ? e.data.misses.length : 0;
+      steps.missedTokens += n("missedTokens");
       continue;
     }
     if (e.type === "tool") {

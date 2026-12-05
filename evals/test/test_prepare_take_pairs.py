@@ -1,6 +1,8 @@
 """Frozen take trials use only the source recording and source transcript."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,11 +10,29 @@ from unittest.mock import patch
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from prepare_take_pairs import prepare
+from prepare_take_pairs import prepare, scarlet
 from take_listening import prepare as prepare_requests
 
 
 class PrepareTakePairsTests(unittest.TestCase):
+    def test_audio_windows_use_the_selected_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "two-tracks.mka"
+            ffmpeg = os.environ.get("SCARLET_FFMPEG") or os.environ.get("FFMPEG_PATH") or "ffmpeg"
+            subprocess.run([ffmpeg, "-v", "error", "-nostdin",
+                            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=1",
+                            "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=16000:duration=1",
+                            "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", str(source)], check=True)
+            for stream in (0, 1):
+                with self.subTest(stream=stream):
+                    output = root / f"track-{stream}.wav"
+                    scarlet("audio", {"source": str(source), "stream": stream,
+                                      "windows": [{"path": str(output), "from": 0, "to": 1}]})
+                    with wave.open(str(output), "rb") as wav:
+                        self.assertEqual(wav.getnframes(), 16000)
+                        self.assertEqual(any(wav.readframes(wav.getnframes())), stream == 1)
+
     def test_rejects_foreign_evidence_and_duplicate_recording_bytes_across_splits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
