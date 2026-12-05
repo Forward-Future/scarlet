@@ -5865,14 +5865,19 @@ it("keeps edits saved mid-run inside the run until it finishes", async () => {
   expect([...unit.querySelectorAll(".simple-msg.from-scarlet")].some(m => buttonIn(m, "Revise"))).toBe(false);
 });
 
-/** An applied cut of 10–12 seconds whose current version has either a new shot in its lead-in or a caption at the join. */
-async function openCutWithLaterEdit(edit: "shot" | "caption" | "insert" | "unrelated", cached: boolean, at = 10) {
+/** An applied cut of 10–12 seconds with a later edit on the working timeline. */
+async function openCutWithLaterEdit(edit: "shot" | "caption" | "insert" | "unrelated" | "demos", cached: boolean, at = 10) {
   idle();
   const id = "chg_approved_2", camera = data.media.find(asset => asset.kind === "video")!.id;
   const before = { ...timelineFromKeepRanges(PRJ, camera, [{ start: 0, end: 30 }]), version: "review-original" };
   const cut = { op: "rippleDelete" as const, start: 10, end: 12 };
   const applied = { ...applyOps(before, [cut]), version: "review-applied" };
   const working = edit === "unrelated" ? { ...timelineFromKeepRanges(PRJ, camera, [{ start: 60, end: 90 }]), version: data.project.head! }
+    : edit === "demos" ? { ...timelineFromKeepRanges(PRJ, camera, [
+      { start: 0, end: 10 }, { start: 12, end: 16 }, // The join and the first four seconds after it.
+      { start: 10.1, end: 10.7 }, { start: 11.1, end: 11.7 }, // Two excerpts reused from inside the cut.
+      { start: 16, end: 30 },
+    ]), version: data.project.head! }
     : edit === "insert" ? { ...timelineFromKeepRanges(PRJ, camera, [
       { start: 5, end: 9 }, { start: 40, end: 41 }, { start: 9, end: 10 }, { start: 12, end: 30 },
     ]), version: data.project.head! }
@@ -5909,6 +5914,29 @@ it.each([true, false])("plays the current shot in the lead-in to an older cut wi
   expect(player.mediaTime(13)).toBe(11);
   if (cached) expect(player.element()?.getAttribute("src")).toBe(api.renderFileUrl(`file-${working.version}`));
   else expect(preview.mock.lastCall?.[0].joined?.file).toBeUndefined();
+});
+
+it("continues through demos reused from inside a cut when Play resumes after the review stop", async () => {
+  const { working } = await openCutWithLaterEdit("demos", true);
+  const video = player.element()!;
+  Object.defineProperty(video, "duration", { configurable: true, value: timelineDuration(working) });
+  await fileLoads();
+  const frame = (time: number) => act(async () => {
+    video.currentTime = time;
+    video.dispatchEvent(new Event("timeupdate"));
+  });
+  await act(async () => player.toggle());
+  await frame(12.9);
+  expect(video.paused).toBe(false);
+  await frame(13);
+  expect(video.paused).toBe(true);
+  expect(video.currentTime).toBeCloseTo(13);
+  await act(async () => player.toggle());
+  for (const at of [13.9, 14.1, 14.8, 15.3]) {
+    await frame(at);
+    expect(video.currentTime).toBeCloseTo(at);
+    expect(video.paused).toBe(false);
+  }
 });
 
 it("buffers both sides of a cut before playing After directly on the current video", async () => {
