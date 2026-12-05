@@ -295,6 +295,33 @@ it("fills the to-do an Add asked for with the first edit that changes the video,
   expect(markers(title.toVersion)).toEqual([["t1", false], ["t2", true]]);
 });
 
+it("fills a to-do an Add asked for when the save takes the to-do's marker off itself", async () => {
+  const { ctx } = workspace;
+  const editor = { type: "human", name: "Editor" } as const;
+  const plan = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/b-roll", createdBy: editor });
+  ctx.repos.tasks.put({ ...plan, state: "running", startedAt: new Date().toISOString() });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "Mic", path: "mic.wav", kind: "audio", duration: 60, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "gfx", name: "Grids", path: "grids.mp4", kind: "video", duration: 5, hasAudio: false }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { autoApprove: true, description: "Assemble",
+    ops: [{ op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 60 } }] });
+  const todos = proposeChange(ctx, localUser(ctx), project.id, { taskId: plan.id, intent: "requested", description: "Marked a B-roll idea",
+    ops: [{ op: "addMarker", marker: { id: "t2", time: 30, kind: "todo", text: "Show a Sudoku grid." } }] }).change;
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(plan.id)!, state: "done" });
+  const add = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", createdBy: editor,
+    instruction: "The editor asked you to add what this to-do asks for: “Show a Sudoku grid.”.",
+    context: { changeId: todos.id, editIndex: 0, time: 28.5, end: 31.5, threadId: plan.id, message: ADD_MESSAGE } });
+  ctx.repos.tasks.put({ ...add, state: "running", startedAt: new Date().toISOString() });
+
+  const graphic = proposeChange(ctx, localUser(ctx), project.id, { taskId: add.id, intent: "requested", description: "Added the Sudoku grids",
+    ops: [{ op: "addTrack", track: { id: "g1", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [] } },
+      { op: "addClip", trackId: "g1", clip: { id: "sudoku", kind: "media", mediaId: "gfx", timelineIn: 29, sourceIn: 0, sourceOut: 4 } },
+      { op: "removeMarker", markerId: "t2" }],
+    timelineEdits: [{ label: "Sudoku grids", range: { start: 29, end: 33 } }] }).change;
+  expect(graphic.state).toBe("approved");
+  expect(graphic.timelineEdits?.[0]?.replaces).toEqual({ changeId: todos.id, spot: 0 });
+  expect(resolveTimeline(ctx, ctx.repos.projects.header(project.id)!, graphic.toVersion).markers).toEqual([]);
+});
+
 it("records kept edits whose summary exceeds 180 characters or whose marker note exceeds 120", async () => {
   const { ctx } = workspace;
   const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "/dialogue-pass", createdBy: { type: "human", name: "Editor" } });

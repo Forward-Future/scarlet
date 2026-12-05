@@ -4,7 +4,7 @@ import { replayJoinFades } from "./joinCrossfade.js";
 import { applyOps } from "./ops.js";
 import { adjustCut, cutAdjustBounds, cutAdjustLock, putBackCut, putBackLooks, putBackMarkers, straightenJoinFades } from "./putBack.js";
 import type { Timeline } from "./timelineSchema.js";
-import { clipEnd, timelineDuration } from "./time.js";
+import { clipEnd, sourceAt, timelineDuration } from "./time.js";
 
 const FPS = 30;
 
@@ -531,4 +531,26 @@ it.each([-0.3, 0.3])("keeps a verified silent picture cut %s seconds from the di
   const clip = faded.tracks[0]!.clips[0]!;
   if (clip.kind === "media") clip.volume = 1;
   expect(cutAdjustBounds(faded, 10, 2, FPS, undefined, context)).toBeUndefined();
+});
+
+it("keeps a speed ramp on its footage when a cut's edges beside it are dragged to cut more", () => {
+  const tl = emptyTimeline("project");
+  const ramp = [{ time: 0, speed: 1, ease: "linear" as const }, { time: 1, speed: 1, ease: "linear" as const }, { time: 2, speed: 2, ease: "linear" as const }];
+  const left = { ...makeMediaClip("take", 0, 12, 0, { id: "left" }), speedKeyframes: ramp };
+  const leftEnd = clipEnd(left);
+  const right = { ...makeMediaClip("take", 14, 40, leftEnd, { id: "right" }), speedKeyframes: ramp };
+  tl.tracks[0]!.clips = [left, right];
+  tl.tracks[1]!.clips = [];
+  const at = leftEnd, length = 2 / 1;
+  const moved = adjustCut(tl, at, length, -0.5, 0.5, FPS)!;
+  expect(moved).toBeDefined();
+  const [l, r] = moved.tracks[0]!.clips as typeof left[];
+  // The footage either side plays as it did, the newly cut half-second either side of the join gone.
+  for (const t of [0, 0.4, 1, 1.5, 3, 6]) {
+    if (t < clipEnd(l) - l.timelineIn) expect(sourceAt(l, l.timelineIn + t)).toBeCloseTo(sourceAt(left, left.timelineIn + t), 4);
+    expect(sourceAt(r, r.timelineIn + t)).toBeCloseTo(sourceAt(right, right.timelineIn + 0.5 + t), 4);
+  }
+  expect(clipEnd(l)).toBeCloseTo(leftEnd - 0.5, 4);
+  expect(r.timelineIn).toBeCloseTo(clipEnd(l), 6);
+  expect(clipEnd(r)).toBeCloseTo(clipEnd(right) - 1, 4);
 });

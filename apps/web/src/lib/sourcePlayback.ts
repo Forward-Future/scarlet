@@ -168,6 +168,15 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
 
   return {
     sourceTime, duration,
+    /**
+     * A section that ended while playing hands over to the next one (or to the original again): playback carries on.
+     * Asked as the element ends, before or after `ended` above has switched to the next section.
+     */
+    continues() {
+      if (!wantsPlay) return false;
+      if (pendingTime !== undefined) return true;
+      return video.ended && chunk !== undefined && (chunk + 1) * SOURCE_PREVIEW_SECONDS < duration;
+    },
     prepare() {
       wantsPlay = true;
       if (sourceTime() >= duration || video.ended) this.seek(0);

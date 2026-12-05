@@ -419,6 +419,16 @@ describe("a waiting call's edges", () => {
     expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", text: "The pass was applied." });
     expect(steps()).toEqual([]);
   });
+
+  it("says nothing of a failed revision once the editor has moved on to something else", async () => {
+    const answer = deferred<{ change: Change; index: number }>();
+    useProjectStore.setState({ reviseStagedCut: vi.fn(() => answer.promise) });
+    await render(calling());
+    await commit({ start: 104, end: 107 });
+    await render({});
+    await act(async () => { answer.resolve(Promise.reject(new Error("The pass was applied.")) as never); });
+    expect(useUndoStore.getState().error).toBeUndefined();
+  });
 });
 
 describe("an edge moved again before the last move is on the band", () => {

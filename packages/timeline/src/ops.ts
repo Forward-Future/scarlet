@@ -405,7 +405,8 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
         if (op.trackIds && !op.trackIds.includes(track.id)) continue;
         rippleTrack(track, op, splitId);
       }
-      for (const m of tl.markers) {
+      // Markers sit on the main footage: a ripple that leaves it in place (music only, say) leaves them where they are.
+      if (rippleMovesMainTrack(tl, op.trackIds)) for (const m of tl.markers) {
         if (m.time >= op.end) m.time -= dur;
         else if (m.time > op.start) m.time = op.start;
         if (m.end !== undefined) {
@@ -419,6 +420,9 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
       if (op.duration === 0) return tl;
       for (const track of tl.tracks) {
         if (op.trackIds && !op.trackIds.includes(track.id)) continue;
+        // A centred crossfade at the gap goes back to its straight cut first, as a removal's does: split as it is, each
+        // side's fade overhang would play on the far side of the gap.
+        straightenCrossfades(track, op.at, op.at);
         const next: Clip[] = [];
         for (const clip of track.clips) {
           // A gap asked for where two clips meet opens between them. Times are read to four decimals, so the request
@@ -430,8 +434,9 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
           } else next.push(clip);
         }
         track.clips = next;
+        sortClips(track);
       }
-      for (const m of tl.markers) {
+      if (rippleMovesMainTrack(tl, op.trackIds)) for (const m of tl.markers) {
         if (m.end !== undefined && (m.end > op.at || m.time >= op.at)) m.end += op.duration;
         if (m.time >= op.at) m.time += op.duration;
       }
@@ -528,13 +533,28 @@ function clipFitsTrack(clip: Clip, track: Track): boolean {
   return true;
 }
 
+/** Words that meet a caption's new edge by less than this only touch it. */
+const WORD_TOUCH = 1e-6;
+
+/**
+ * Whether a ripple on these tracks moves the main footage, and with it the markers. Markers point at the main footage (the first picture track, or
+ * the first sound track with no picture): a ripple that names tracks without it leaves that footage, and them, in place.
+ */
+export function rippleMovesMainTrack(tl: Timeline, trackIds: readonly string[] | undefined): boolean {
+  if (!trackIds) return true;
+  const main = tl.tracks.find((t) => t.kind === "video") ?? tl.tracks.find((t) => t.kind === "audio");
+  return !main || trackIds.includes(main.id);
+}
+
 /** Keep the words audible in a trimmed caption, including partial boundary words. */
 function trimCaption(clip: CaptionClip, start: number, end: number): CaptionClip {
   const out = { ...clip, timelineIn: start, timelineOut: end };
   if (!clip.words?.length) return out;
   out.words = clip.words
-    .filter((w) => w.end > start && w.start < end)
-    .map((w) => ({ ...w, start: Math.max(start, w.start), end: Math.min(end, w.end) }));
+    // A word that only touches the kept span by rounding is outside it: kept, it would be a word of no length on screen.
+    .filter((w) => w.end > start + WORD_TOUCH && w.start < end - WORD_TOUCH)
+    .map((w) => ({ ...w, start: Math.max(start, w.start), end: Math.min(end, w.end) }))
+    .filter((w) => w.end - w.start > WORD_TOUCH);
   out.text = out.words.map((w) => w.text).join(" ");
   return out;
 }

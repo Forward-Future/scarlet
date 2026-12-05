@@ -64,7 +64,9 @@ export function fillTodo(ctx: Ctx, task: Task | null, body: ProposeChangeRequest
   const target = ctx.repos.changes.get(ref.changeId);
   const markerId = target && todoMarkerOf(target, ref.spot);
   const marker = markerId ? base.markers.find(m => m.id === markerId) : undefined;
-  const ticked = body.ops.some(op => op.op === "updateMarker" && op.markerId === markerId && op.patch.resolved !== undefined);
+  // A save that ticks the to-do itself, or takes its marker off, settles it: ticking a marker that's gone would refuse the save.
+  const ticked = body.ops.some(op => op.op === "updateMarker" && op.markerId === markerId && op.patch.resolved !== undefined
+    || op.op === "removeMarker" && op.markerId === markerId);
   const ops = marker && marker.kind === "todo" && !marker.resolved && !ticked
     ? [...body.ops, { op: "updateMarker" as const, markerId: marker.id, patch: { resolved: true } }] : body.ops;
   return { ...body, ops, timelineEdits: edits };

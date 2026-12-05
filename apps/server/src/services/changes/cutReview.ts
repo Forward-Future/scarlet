@@ -587,9 +587,13 @@ export function applyChoicesWhenDone(ctx: Ctx, change: Change): Change | null {
     ctx.log(`[review] Could not apply ${change.id} when its pass finished: ${error}`);
     // Nobody asked for this one: it stays as it was, for the window to apply or to say why it can't.
     if (unasked) return null;
+    // An apply that failed after it went in (a later step of the approve threw) leaves the pass applied, as the video
+    // is: saving the pass as it was read would say it wasn't, and offer a Retry the video has moved under.
+    const now = ctx.repos.changes.get(change.id);
+    if (now && now.state !== "ready") return now;
     // A video that moved under the pass names the cut it moved under. Anything else is in the log.
     const moved = error instanceof HttpError && error.code === "cut_review_stale";
-    return saveChange(ctx, { ...change, applyWhenDone: undefined,
+    return saveChange(ctx, { ...(now ?? change), applyWhenDone: undefined,
       error: moved ? error.message : "This pass wasn’t applied when Scarlet finished, but your calls are saved: press Retry to try again." });
   }
 }

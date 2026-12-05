@@ -1069,7 +1069,22 @@ export function Workspace() {
     if (thread && decision.ref) return openEdit(thread, decision.ref);
     if (decision.time === undefined) return;
     stopShowing();
-    player.seek(decision.time, true);
+    seekOnWorkingCut(decision.time);
+  }
+  /**
+   * A time on the video as it runs now, pressed while an applied cut or a call on an earlier version is open. The
+   * player is still on that version until it closes, and closing it goes back to its join: the seek waits for it to
+   * close, as a message's time does, and lands at that time on the video as it runs now.
+   */
+  const pendingWorkingSeek = useRef<number | undefined>(undefined);
+  function seekOnWorkingCut(time: number) {
+    if (!source && (cutKey || callView || pinnedCallVersion)) {
+      pendingWorkingSeek.current = time;
+      leftCut.current = undefined;
+      leftCallView.current = undefined;
+      return;
+    }
+    player.seek(time, true);
   }
   const lightMark = (time?: number, row?: HoveredReviewRow) => {
     // A row's dot is where its footage is on the version the timeline shows.
@@ -1697,8 +1712,10 @@ export function Workspace() {
     return [collapsed ?? rawDot];
   }) : [];
   // The waiting pass's edits that ask for a look are with its calls when the timeline is on another request. While the
-  // timeline is the pass's own, its dots above draw them.
-  const passDots: TimelineDot[] = !callsShown || !passThread || suggestion || (playerView && focusThread?.id === passThread.id) ? []
+  // timeline is the pass's own, its dots above draw them. A call shown as reviewed is on an older version, where their
+  // times on the working cut aren't where their footage is: they go there, as the other calls' dots do.
+  const passDots: TimelineDot[] = !callsShown || !passThread || suggestion || (playerView && focusThread?.id === passThread.id)
+    || (pinnedCallVersion && !callView) ? []
     : passEdits.flatMap(e => {
       if (!e.check || passReviewed(e) || passRevising(e)) return [];
       const at = e.reviewRange?.start ?? (e as ThreadEdit).at ?? e.range.start;
@@ -3178,7 +3195,7 @@ export function Workspace() {
     threadTimeline.clear();
     setFocus(undefined);
     setSelectedPendingSpot(cur => ({ taskId, keepView: false, openCount: (cur?.openCount ?? 0) + 1 }));
-    player.seek(range.start, true);
+    seekOnWorkingCut(range.start);
   };
   // Every other request of the editor's that is queued or running is listed there too, for as long as it runs: one about
   // the whole video, or one that has saved and carries on (the editor asked on 2026-12-03, when Working said 0 while
@@ -3397,10 +3414,13 @@ export function Workspace() {
   // clock first so the jump lands at the exact timestamp on the real working cut.
   const pendingMessageSeek = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
+    if (source || cutKey || callView || pinnedCallVersion) return;
     const target = pendingMessageSeek.current;
-    if (target === undefined || source || cutKey || callView || pinnedCallVersion) return;
+    const working = pendingWorkingSeek.current;
     pendingMessageSeek.current = undefined;
-    seekFromMessage.current?.(target);
+    pendingWorkingSeek.current = undefined;
+    if (target !== undefined) seekFromMessage.current?.(target);
+    if (working !== undefined) player.seek(working, true);
   }, [previewVersion, source, cutKey, callView, pinnedCallVersion]);
   const seekMessageTime = useCallback((time: number) => {
     if (!replyTo && !source && (cutKey || callView || pinnedCallVersion)) {

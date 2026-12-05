@@ -8,12 +8,21 @@ it("joins edits that overlap into one in the first one's place and leaves the re
     edit("Punch-in", 10, 18, { reason: "Closer on the point" }),
     edit("Elsewhere", 30, 32),
     edit("Caption", 11, 16, { reason: "Names the product.", summary: "Adds a caption." }),
-    edit("Sound effect", 17.5, 19),
+    edit("Level", 12, 17),
   ]);
   expect(merged).toEqual([
-    { label: "Punch-in + Caption + Sound effect", range: { start: 10, end: 19 }, summary: "Adds a caption.", reason: "Closer on the point. Names the product." },
+    { label: "Punch-in + Caption + Level", range: { start: 10, end: 18 }, summary: "Adds a caption.", reason: "Closer on the point. Names the product." },
     edit("Elsewhere", 30, 32),
   ]);
+});
+
+it("joins only edits that share one stretch, so one long edit doesn't chain edits far apart into one row", () => {
+  const bed = edit("Music bed", 0, 600), broll = edit("B-roll", 10, 15), punch = edit("Punch-in", 540, 545);
+  const merged = mergeSameMomentEdits([bed, broll, punch]);
+  expect(merged.map(e => [e.label, e.range.start, e.range.end])).toEqual([["Music bed + B-roll", 0, 600], ["Punch-in", 540, 545]]);
+  // A sound effect that meets only the punch-in's tail, not the caption, is a moment of its own.
+  const tail = mergeSameMomentEdits([edit("Punch-in", 10, 18), edit("Caption", 11, 16), edit("Sound effect", 17.5, 19)]);
+  expect(tail.map(e => e.label)).toEqual(["Punch-in + Caption", "Sound effect"]);
 });
 
 it("keeps apart edits that only touch, cut points, flagged edits, revisions and what the caller names", () => {

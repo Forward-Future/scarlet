@@ -412,6 +412,10 @@ function findRollMatch(head: Timeline, range: TimeRange, fps: number, opts?: Adj
     const first = mid[0]!;
     const last = mid.at(-1)!;
     if (!canRollKeyframes(first) || !canRollKeyframes(last)) continue;
+    // A roll moves source edges at the clip's base speed: footage on a ramp, reversed or frozen would slide under the edit
+    // and leave a hole and an overlap. Such an edge isn't dragged on the spot.
+    const steady = (c: Clip | undefined) => !c || c.kind !== "media" || (!c.speedKeyframes?.length && !c.reverse && !c.freezeFrame);
+    if (!mid.every(steady) || !steady(sorted[startIdx - 1]) || !steady(sorted[endIdx + 1])) continue;
 
     const prevRaw = startIdx > 0 ? sorted[startIdx - 1] : undefined;
     const nextRaw = endIdx + 1 < sorted.length ? sorted[endIdx + 1] : undefined;

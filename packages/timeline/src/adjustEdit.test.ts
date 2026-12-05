@@ -208,6 +208,21 @@ describe("editAdjustBounds and adjustEdit", () => {
       .toEqual([[3, 3, 6], [6, 8, 12.5]]);
   });
 
+  it("doesn't roll a zoom's edge on ramped footage, which would leave a hole and an overlap on the main track", () => {
+    let tl: Timeline = baseTimeline([{ id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [mc("talk", "talk", 0, 40, 0)] }]);
+    tl = applyOps(tl, [{ op: "updateClip", clipId: "talk", patch: { speedKeyframes: [
+      { time: 0, speed: 1, ease: "linear" }, { time: 8, speed: 1, ease: "linear" }, { time: 12, speed: 2, ease: "linear" }, { time: 20, speed: 2, ease: "linear" }] } }]);
+    tl = applyOps(tl, [{ op: "splitClip", clipId: "talk", at: 10, newClipId: "mid" }, { op: "splitClip", clipId: "mid", at: 14, newClipId: "after" },
+      { op: "updateClip", clipId: "mid", patch: { transform: { scale: 1.3 } } }]);
+    const range = { start: 10, end: 14 };
+    expect(editAdjustBounds(tl, range, FPS, [], { kind: "zoom", clipIds: ["mid"] })?.mode).not.toBe("roll");
+    const res = adjustEdit(tl, range, { start: 9, end: 14 }, FPS, [], { kind: "zoom", clipIds: ["mid"] });
+    if (res) {
+      const clips = res.timeline.tracks[0]!.clips;
+      for (let i = 1; i < clips.length; i++) expect(clips[i]!.timelineIn).toBeCloseTo(clipEnd(clips[i - 1]!), 4);
+    }
+  });
+
   it("refuses disallowed kinds like speed, insert, or transition", () => {
     const tl = baseTimeline([
       { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [mc("v_full", "m_main", 0, 20, 0)] },

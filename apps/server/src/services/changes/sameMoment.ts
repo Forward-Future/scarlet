@@ -10,7 +10,7 @@ const REASON_MAX = 600;
 
 /**
  * One moment, one edit: a save's edits that change the same stretch of the video (a punch-in, a caption and a level
- * change on one sentence) are one edit over all of them, so the editor hears that moment once instead of once per
+ * change on one sentence, all playing over a stretch they share) are one edit over all of them, so the editor hears that moment once instead of once per
  * change (the editor asked on 2026-12-03). It plays from the first one's start to the last one's end, its title names
  * each part ("Punch-in + Caption"), and its card reads every part's summary and reason.
  *
@@ -24,15 +24,18 @@ export function mergeSameMomentEdits(edits: readonly Named[], keepApart: (edit: 
     .map((edit, i) => ({ edit, i }))
     .filter(({ edit }) => edit.range.end - edit.range.start > SAME_MOMENT_OVERLAP && !edit.check && !edit.replaces && !keepApart(edit))
     .sort((a, b) => a.edit.range.start - b.edit.range.start || a.edit.range.end - b.edit.range.end || a.i - b.i);
-  const clusters: { members: typeof candidates; end: number }[] = [];
+  // A moment is the stretch every part of it plays over. Joining an edit that only meets one part (a music bed under
+  // the whole video) would chain edits minutes apart into one row that plays all of it.
+  const clusters: { members: typeof candidates; start: number; end: number }[] = [];
   for (const candidate of candidates) {
     const last = clusters.at(-1);
     const { start, end } = candidate.edit.range;
-    if (last && Math.min(last.end, end) - start > SAME_MOMENT_OVERLAP) {
+    if (last && Math.min(last.end, end) - Math.max(last.start, start) > SAME_MOMENT_OVERLAP) {
       last.members.push(candidate);
-      last.end = Math.max(last.end, end);
+      last.start = Math.max(last.start, start);
+      last.end = Math.min(last.end, end);
     } else {
-      clusters.push({ members: [candidate], end });
+      clusters.push({ members: [candidate], start, end });
     }
   }
   if (clusters.every(cluster => cluster.members.length < 2)) return [...edits];

@@ -1210,6 +1210,14 @@ describe("timeline_propose", () => {
     expect(mixed.result.onWholeFrames).toEqual([{ asked: [4, 5.52], removed: [4, 5.5] }]);
   });
 
+  it("moves a marker or a split after a removal by what the removal's rounding left in, as a later removal moves", async () => {
+    const { sent } = await offFrameEdit(undefined, [{ op: "rippleDelete", start: 2.013, end: 3.02 },
+      { op: "addMarker", marker: { id: "spot", time: 4, text: "here" } }, { op: "addMarker", marker: { id: "early", time: 1, text: "before" } }]);
+    const ops = sent as unknown as Array<{ marker?: { time: number } }>;
+    expect(ops[1]!.marker!.time).toBeCloseTo(4 + (1.007 - (3 - 61 / 30)), 6);
+    expect(ops[2]!.marker!.time).toBe(1);
+  });
+
   it("measures and submits the same frame-bounded ripples it reports, including the scope", async () => {
     const range = { start: 0.5005, end: 2.4995 };
     const { sent, result } = await offFrameEdit("task_scoped", [{ op: "rippleDelete", ...range }], { range });

@@ -292,3 +292,41 @@ describe("ordered removal batches", () => {
     }
   });
 });
+
+describe("timeline bugs found in review (2026-12-04)", () => {
+  it("opens a gap at a crossfaded join without splitting either side's fade overhang", () => {
+    const tl = emptyTimeline("p");
+    tl.tracks[0]!.clips = [makeMediaClip("m", 0, 10, 0, { id: "v1" }), makeMediaClip("m", 20, 30, 10, { id: "v2" })];
+    tl.tracks[1]!.clips = [
+      { ...makeMediaClip("m", 0, 10.1, 0, { id: "a1" }), audioFadeOut: 0.2 },
+      { ...makeMediaClip("m", 19.9, 30, 9.9, { id: "a2" }), audioFadeIn: 0.2 },
+    ];
+    const gap = applyOps(tl, [{ op: "rippleInsertGap", at: 10, duration: 2 }]);
+    expect(gap.tracks[1]!.clips.map(c => [c.id, c.timelineIn, Number(clipEnd(c).toFixed(6))])).toEqual([["a1", 0, 10], ["a2", 12, 22]]);
+    expect(gap.tracks[1]!.clips.map(c => c.kind === "media" && [c.sourceIn, c.sourceOut])).toEqual([[0, 10], [20, 30]]);
+  });
+
+  it("leaves markers in place when a ripple names tracks without the main footage", () => {
+    const base = cut();
+    base.markers = [marker("todo", 40, 44)];
+    base.tracks[0]!.clips = [makeMediaClip("cam", 0, 60, 0, { id: "talk" })];
+    base.tracks[1]!.clips = [makeMediaClip("music", 0, 60, 0, { id: "music" })];
+    const removed = applyOps(base, [{ op: "rippleDelete", start: 10, end: 15, trackIds: ["a1"] }]);
+    expect(removed.markers.map(m => [m.time, m.end])).toEqual([[40, 44]]);
+    const gap = applyOps(base, [{ op: "rippleInsertGap", at: 10, duration: 3, trackIds: ["a1"] }]);
+    expect(gap.markers.map(m => [m.time, m.end])).toEqual([[40, 44]]);
+    const onMain = applyOps(base, [{ op: "rippleDelete", start: 10, end: 15, trackIds: ["v1"] }]);
+    expect(onMain.markers.map(m => [m.time, m.end])).toEqual([[35, 39]]);
+  });
+
+  it("drops a caption word that only touches a cut's edge by rounding", () => {
+    const base = cut();
+    const t = (source: number) => 4.1 + (source - 7.3);
+    const words = [["so", 15.2, 16.2], ["um", 16.2, 17.2], ["anyway", 17.2, 18.2]].map(([text, s, e]) => ({ text: text as string, start: t(s as number), end: t(e as number) }));
+    base.tracks[2]!.clips = [{ ...caption("line", 12, 15, "so um anyway"), words }];
+    const removed = applyOps(base, [{ op: "rippleDelete", start: 13, end: 14 }]);
+    const texts = removed.tracks[2]!.clips.map(c => c.kind === "caption" && c.text);
+    expect(texts.join(" | ")).not.toMatch(/\bum\b/);
+    for (const c of removed.tracks[2]!.clips) if (c.kind === "caption") for (const w of c.words ?? []) expect(w.end - w.start).toBeGreaterThan(1e-6);
+  });
+});

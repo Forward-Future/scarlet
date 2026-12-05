@@ -1,5 +1,5 @@
 import { resolveLutFile } from "@scarlet/render";
-import { boundedRippleOps, cutAnchorOn, cutScope, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, type ProposeChangeRequest, type User } from "@scarlet/shared";
+import { boundedRippleOps, cutAnchorOn, cutScope, driftOp, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOpInPlace,
   applyOps,
@@ -242,7 +242,11 @@ function opsOnWholeFrames(ctx: Ctx, projectId: string, body: ProposeChangeReques
       }
       return nextOp;
     }
+    // Everything else timed in the save was written on that same edit as asked, and moves with the removals before it.
+    const asked = op;
+    op = driftOp(op, drift);
     if (op.op === "rippleInsertGap") {
+      if (!op.trackIds && asked.op === "rippleInsertGap") drift.inserted(asked.at, asked.duration);
       const snapped = near(op, ["at", "duration"]);
       if (!snapped.trackIds && duration != null && typeof snapped.duration === "number" && snapped.duration > 0) {
         duration += snapped.duration;

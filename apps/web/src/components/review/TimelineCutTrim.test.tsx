@@ -349,6 +349,34 @@ it("cancels cleanly on Esc while in drag-up precise mode without committing", as
   expect(onCommit).not.toHaveBeenCalled();
 });
 
+it("ends an edge drag when another edit opens under it, and saves nothing onto that edit", async () => {
+  const commits: string[] = [];
+  const render = (name: string, band: { start: number; end: number }) => act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={5} fps={FPS} frameAt={() => undefined} onSeek={t => player.seek(t, true)}
+      onScrubStart={pauseForScrub}
+      highlight={{ key: name, view: { start: 0, end: 10 }, band, bandLabel: name }}
+      cutAdjust={{ bounds: { minStart: 0, maxStart: band.end, minEnd: band.start, maxEnd: 10 }, tone: "edit",
+        onCommit: next => commits.push(`${name} ${next.start.toFixed(2)}-${next.end.toFixed(2)}`) }} />,
+  ));
+  await render("A", { start: 2, end: 3 });
+  const end = container.querySelector<HTMLButtonElement>('[data-cut-handle="end"]')!;
+  await down(end, 1, 300);
+  await move(1, 400);
+  // ↓, K or X opens the next edit while the edge is still held.
+  await render("B", { start: 6, end: 7 });
+  await move(1, 420);
+  await up(1, 420);
+
+  expect(commits).toEqual([]);
+  expect(container.querySelector(".timeline-cut-readout-text")).toBeNull();
+  // The next edit's edges are its own to drag.
+  const next = container.querySelector<HTMLButtonElement>('[data-cut-handle="end"]')!;
+  await down(next, 2, 700);
+  await move(2, 750);
+  await up(2, 750);
+  expect(commits).toEqual(["B 6.00-7.50"]);
+});
+
 it("shows a cut's edges that can't move, dimmed, saying why, and lets a press scrub the timeline instead", async () => {
   const onCommit = vi.fn();
   const why = "Can’t drag this cut: “Theme” runs across it. Revise (R) to change it.";

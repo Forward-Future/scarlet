@@ -110,7 +110,53 @@ export function rippleDrift() {
       const shift = length - (removed.end - removed.start);
       if (Math.abs(shift) > EPS) marks.push({ at: asked.start, shift });
     },
+    /** A gap opened across every track, as asked: earlier joins after it go later by its length. */
+    inserted(at: number, duration: number) {
+      for (const m of marks) if (m.at >= at - EPS) m.at += duration;
+    },
   };
+}
+
+/**
+ * Any other op with times in the save is written on the edit the earlier removals leave as asked too: a caption, a
+ * clip, a marker or a split after a removal that went onto frames moves by what it left in, as a later removal does,
+ * or it lands early on the footage (about a frame for each removal before it). Nothing moves before the first such
+ * removal, and the times keep their distances from each other (a crossfade's overhang stays where it was on its join).
+ */
+export function driftOp<T extends { op: string }>(op: T, drift: ReturnType<typeof rippleDrift>): T {
+  const at = (t: unknown) => typeof t === "number" ? drift.place({ start: t, end: t }).start : t;
+  const by = (t: unknown) => typeof t === "number" ? (at(t) as number) - t : 0;
+  const o = op as unknown as Record<string, unknown>;
+  const moveWords = (words: unknown, delta: number) => Array.isArray(words) && delta
+    ? words.map(w => w && typeof w === "object" && typeof (w as { start?: unknown }).start === "number"
+      ? { ...w, start: (w as { start: number }).start + delta, end: (w as { end: number }).end + delta } : w)
+    : words;
+  const moveClipTimes = (clip: unknown) => {
+    if (!clip || typeof clip !== "object") return clip;
+    const c = clip as Record<string, unknown>;
+    const delta = by(c.timelineIn);
+    if (!delta) return clip;
+    return { ...c, timelineIn: (c.timelineIn as number) + delta,
+      ...(typeof c.timelineOut === "number" && { timelineOut: c.timelineOut + delta }),
+      ...(c.words !== undefined && { words: moveWords(c.words, delta) }) };
+  };
+  const moved = (patch: Record<string, unknown>) => ({ ...op, ...patch }) as T;
+  switch (op.op) {
+    case "addClip": return moved({ clip: moveClipTimes(o.clip) });
+    case "updateClip": return o.patch && typeof o.patch === "object" && typeof (o.patch as Record<string, unknown>).timelineIn === "number"
+      ? moved({ patch: moveClipTimes(o.patch) }) : op;
+    case "moveClip": return moved({ timelineIn: at(o.timelineIn) });
+    case "splitClip": return moved({ at: at(o.at) });
+    case "rippleInsertGap": return moved({ at: at(o.at) });
+    case "addMarker": case "updateMarker": {
+      const key = op.op === "addMarker" ? "marker" : "patch";
+      const m = o[key] as Record<string, unknown> | undefined;
+      if (!m || typeof m.time !== "number") return op;
+      const range = drift.place({ start: m.time, end: typeof m.end === "number" ? m.end : m.time });
+      return moved({ [key]: { ...m, time: range.start, ...(typeof m.end === "number" && { end: Math.max(range.start, range.end) }) } });
+    }
+    default: return op;
+  }
 }
 
 /**

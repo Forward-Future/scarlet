@@ -621,6 +621,49 @@ it("opens another cut's edit on a click in its footage, whether or not the playi
   expect(seeks.at(-1)).toBeCloseTo(1.9, 5);
 });
 
+it("scrubs from a cut's grey footage against the stretch the timeline shows, when pressed while it zooms", async () => {
+  // Frames run when the test says, a few milliseconds of the zoom at a time.
+  let now = 0, id = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { frames.set(++id, fn); return id; });
+  vi.stubGlobal("cancelAnimationFrame", (token: number) => frames.delete(token));
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+  const advance = (ms: number) => act(async () => {
+    now += ms;
+    const due = [...frames.values()];
+    frames.clear();
+    due.forEach(fn => fn(now));
+  });
+  const gaps: TimelineGap[] = [{ start: 5, end: 7, label: "Cut at 0:05", title: "Cut at 0:05", skipped: false, open: () => {} }];
+  const at = (key: string, view: { start: number; end: number }) => act(async () => root.render(
+    <TimelineScrubber start={0} duration={20} playhead={5} fps={30} frameAt={() => undefined}
+      onSeek={t => seeks.push(t)} onScrubStart={() => released} onGap={() => {}}
+      highlight={{ key, view, band: { start: view.start + 4, end: view.start + 5 }, bandLabel: "Cut · 1.0 s" }} gaps={gaps} />));
+  const ruler = () => [...container.querySelectorAll(".ruler-major > span")].map(e => e.textContent);
+  await at("cut-1", { start: 0, end: 10 });
+  expect(ruler()[0]).toBe("0:00");
+  // The next edit opens, and the timeline sets off towards it. The grey footage is pressed on the way and dragged.
+  await at("cut-2", { start: 10, end: 20 });
+  await advance(16);
+  // Pressed in the middle of the grey footage, where it is drawn this moment.
+  const gap = container.querySelector<HTMLElement>(".simple-timeline-gap")!;
+  await pointer("pointerdown", (parseFloat(gap.style.left) + parseFloat(gap.style.width) / 2) * 10);
+  const shown = ruler();
+  for (let i = 0; i < 40; i++) await advance(16);
+  expect(ruler()).toEqual(shown);
+  seeks.length = 0;
+  await pointer("pointermove", 190);
+  await pointer("pointerup", 190);
+  // The view stopped where the press found it, so the playhead lands under the pointer on what is drawn there: where
+  // a plain press at that spot puts it.
+  expect(ruler()).toEqual(shown);
+  const dragged = seeks.at(-1)!;
+  await pointer("pointerdown", 190);
+  await pointer("pointerup", 190);
+  expect(seeks.at(-1)).toBeCloseTo(dragged, 5);
+});
+
 /** An open cut's band, at `start` for a second, zoomed to as `focusAround` does: five seconds either side. */
 const openCut = (start: number, duration = 3000, playhead = start - 2) => act(async () => root.render(
   <TimelineScrubber start={0} duration={duration} playhead={playhead} frameAt={() => undefined} onSeek={t => seeks.push(t)} onScrubStart={() => released}

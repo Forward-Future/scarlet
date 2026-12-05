@@ -119,6 +119,34 @@ describe("bulkSweepOnly", () => {
     expect(bulkSweepOnly(before, fx)).toEqual({ kind: "effects", count: 3, start: 0, end: 30 });
   });
 
+  it("never collapses separate fixes of one kind, or switching the main footage off, into one sweep", () => {
+    const before = sampleTimeline();
+    const fixes = applyOps(before, [
+      { op: "updateClip", clipId: "sfx_1", patch: { volume: 0.5 } },
+      { op: "updateClip", clipId: "sfx_2", patch: { volume: 1.4 } },
+      { op: "updateClip", clipId: "sfx_3", patch: { audioFadeOut: 0.1 } },
+    ]);
+    expect(bulkSweepOnly(before, fixes)).toBeUndefined();
+    const off = applyOps(before, ["v1_1", "v1_2", "v1_3"].map(clipId => ({ op: "updateClip" as const, clipId, patch: { enabled: false } })));
+    expect(bulkSweepOnly(before, off)).toBeUndefined();
+    // The same change made to every clip still is one: one level set, or every level moved by one amount.
+    const set = applyOps(before, ["sfx_1", "sfx_2", "sfx_3"].map(clipId => ({ op: "updateClip" as const, clipId, patch: { audioFadeOut: 0.1 } })));
+    expect(bulkSweepOnly(before, set)?.kind).toBe("audio");
+    const varied = applyOps(before, [
+      { op: "updateClip", clipId: "sfx_1", patch: { volume: 0.8 } },
+      { op: "updateClip", clipId: "sfx_2", patch: { volume: 0.6 } },
+      { op: "updateClip", clipId: "sfx_3", patch: { volume: 1 } },
+    ]);
+    const halved = applyOps(varied, [
+      { op: "updateClip", clipId: "sfx_1", patch: { volume: 0.4 } },
+      { op: "updateClip", clipId: "sfx_2", patch: { volume: 0.3 } },
+      { op: "updateClip", clipId: "sfx_3", patch: { volume: 0.5 } },
+    ]);
+    expect(bulkSweepOnly(varied, halved)?.kind).toBe("audio");
+    const muted = applyOps(before, ["sfx_1", "sfx_2", "sfx_3"].map(clipId => ({ op: "updateClip" as const, clipId, patch: { enabled: false } })));
+    expect(bulkSweepOnly(before, muted)?.kind).toBe("audio");
+  });
+
   it("never collapses framing/punch-in edits, cuts, mixed edits, or clip additions", () => {
     const before = sampleTimeline();
     const punchIns = applyOps(before, [
@@ -144,11 +172,19 @@ describe("bulkSweepOnly", () => {
     expect(bulkSweepOnly(before, crossKind)).toBeUndefined();
   });
 
-  it("detects bulk removal and uniform updates from ops fallback", () => {
-    expect(bulkSweepFromOps(
-      [{ op: "removeClip", clipId: "a" }, { op: "removeClip", clipId: "b" }, { op: "removeClip", clipId: "c" }],
-      [{ start: 1, end: 1.2 }, { start: 5, end: 5.3 }, { start: 20, end: 20.4 }],
-    )).toEqual({ kind: "remove", count: 3, start: 1, end: 20.4 });
+  it("detects bulk removal and uniform updates from ops fallback, and leaves what it can't check to the timelines", () => {
+    const ranges = [{ start: 1, end: 1.2 }, { start: 5, end: 5.3 }, { start: 20, end: 20.4 }];
+    expect(bulkSweepFromOps([{ op: "removeClip", clipId: "a" }, { op: "removeClip", clipId: "b" }, { op: "removeClip", clipId: "c" }], ranges))
+      .toEqual({ kind: "remove", count: 3, start: 1, end: 20.4 });
+    expect(bulkSweepFromOps(["a", "b", "c"].map(clipId => ({ op: "updateClip", clipId, patch: { volume: 0.5 } })), ranges))
+      .toEqual({ kind: "audio", count: 3, start: 1, end: 20.4 });
+    // Separate fixes, or switching clips off, aren't a sweep it can read from the ops.
+    expect(bulkSweepFromOps([
+      { op: "updateClip", clipId: "a", patch: { volume: 0.5 } },
+      { op: "updateClip", clipId: "b", patch: { volume: 1.4 } },
+      { op: "updateClip", clipId: "c", patch: { audioFadeOut: 1 } },
+    ], ranges)).toBeUndefined();
+    expect(bulkSweepFromOps(["a", "b", "c"].map(clipId => ({ op: "updateClip", clipId, patch: { enabled: false } })), ranges)).toBeUndefined();
 
     expect(bulkSweepFromOps(
       [

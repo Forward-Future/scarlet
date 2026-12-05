@@ -544,6 +544,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           return;
         }
         if (hitGap && (hitGap.open || onGap)) {
+          // As any press does, it holds the view where it is: a drag from here scrubs against the stretch it shows.
+          stopZoom();
           e.currentTarget.setPointerCapture(e.pointerId);
           const lifetime = new AbortController();
           drag.current = { id: e.pointerId, start: from, span, x: e.clientX, x0: e.clientX, y0: e.clientY, lifetime, gap: hitGap };

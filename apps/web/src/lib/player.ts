@@ -19,6 +19,8 @@ interface StreamControls {
   duration?: number;
   /** A bounded rendered file starts at zero on the element and at this offset on its version. */
   offset?: number;
+  /** The element ended, but the stream plays on from its next section: playback hasn't stopped. */
+  continues?(): boolean;
 }
 let stream: StreamControls | undefined;
 /** First seek after attaching a parked decoder can use its already decoded starting frame. */
@@ -243,17 +245,20 @@ function auditionStep(t: number) {
   // The cut and the rendered join can be rounded to frames apart by a fraction of one: that is still the same cut.
   // Seeking the playing element there would flush its sound and say the start of the next word again.
   const sameCut = 0.5 / a.fps;
-  // A long clock step can cross a shortened listen's entire skip between readings.
-  const nearby = through ? a.all(t, reach) : a.local(Math.min(prev ?? t, t), reach);
+  // A long clock step can cross a shortened listen's entire skip between readings. Removed footage is never played,
+  // wherever the listen started or was taken on to: what other cuts took out is stepped over beyond it too.
+  const nearby = through ? a.all(t, reach) : a.all(Math.min(prev ?? t, t), reach);
   const skip = nearby.find(s => s.removed ? reach >= s.start && t < s.end - sameCut &&
     !(clock && joinsAt(clock, s.start - sameCut, s.start + sameCut).some(r => r.start <= s.start + sameCut && r.end >= s.end - sameCut))
     : !through && crossed(s.start));
-  const last = through ? usePlayerStore.getState().duration || Infinity : a.end;
+  // Played on from past the listen's end (the editor paused before its stop and skipped on), there is no stop left.
+  const free = through || (prev ?? t) >= a.end;
+  const last = free ? usePlayerStore.getState().duration || Infinity : a.end;
   if (skip && skip.end < last) {
     // A join made by seeking the playing element: the sound and picture break here until the seek lands.
     playbackLog("transport step-over", { t, from: skip.start, to: skip.end, removed: skip.removed, joined: !!clock });
     player.seek(skip.end, true);
-  } else if (through) {
+  } else if (free) {
     if (!skip) return false;
     // Removed footage runs to the end of the video: nothing is left to play.
     player.pause();
@@ -276,7 +281,7 @@ export interface ScrubRelease { marked?: boolean }
 export function pauseForScrub(gesture: AbortSignal) {
   const playing = usePlayerStore.getState().playing;
   const resume = playing || (!!audition && finished) || (!!passage && ranOut);
-  if (audition || passage) through = true;
+  const owner = audition ?? passage;
   usePlayerStore.setState({ scrubGesture: gesture });
   gesture.addEventListener("abort", () => {
     if (usePlayerStore.getState().scrubGesture === gesture) {
@@ -286,8 +291,10 @@ export function pauseForScrub(gesture: AbortSignal) {
   }, { once: true });
   player.pause();
   // Marking a range picks a stretch to talk about, not a point to play from: it plays on only if the video was playing.
+  // A point picked plays on from there past the listen's end; a marked range leaves the listen's one stop where it was.
   return (release?: ScrubRelease) => {
     stream?.finishSeek?.();
+    if (!release?.marked && owner && (audition ?? passage) === owner) through = true;
     if (release?.marked ? playing : resume) player.play();
   };
 }
@@ -332,6 +339,11 @@ export const player = {
       }
       readClock(el);
     };
+    // A raw file's prepared section ends and the next one plays on: the video didn't stop, and a shuttle keeps its speed.
+    const onEnded = () => {
+      if (el === video && stream?.continues?.()) return;
+      onPause();
+    };
     const onMeta = () => st.setDuration(mediaDuration(el));
     const onRate = () => {
       const current = usePlayerStore.getState();
@@ -356,7 +368,7 @@ export const player = {
       ["emptied", clearReadiness],
       ["play", onPlay],
       ["pause", onPause],
-      ["ended", onPause],
+      ["ended", onEnded],
       ["loadedmetadata", onMeta],
       ["durationchange", onMeta],
       ["ratechange", onRate],
@@ -527,6 +539,8 @@ export const player = {
       } else through = true;
       finished = false;
     }
+    // Played on, the passage is no longer stopped at its end: a press after the editor pauses only moves.
+    ranOut = false;
     // A play with nothing up yet is for the element on its way, which a handover still brings.
     if (video) handover = undefined;
     if (pendingPlay) return;

@@ -4544,6 +4544,38 @@ it("uses the reviewed footage and preview for a call revised on a newer timeline
   expect(onVideo()).toBe("Showing cut at 0:08 · Before · As reviewed");
 });
 
+it("leaves the pass's flagged edits off the timeline while a call shows as reviewed on an older version", async () => {
+  finishedPass();
+  vi.spyOn(api, "transcript").mockResolvedValue({ ...buildTranscript(), segments: [] });
+  const before = data.timeline!;
+  const range = { start: 8, end: 10 };
+  const preview = { ...applyOps(before, [{ op: "rippleDelete", ...range }]), version: "pickup-preview" };
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === preview.version ? preview : before }));
+  // The pass's request has an edit in the video already.
+  data = { ...data, changes: data.changes.map(c => c.id === "chg_ready" ? { ...c, fromVersion: "old-pass",
+    cutEdits: [{ index: 0, version: before.version, range, previewVersion: preview.version }] }
+    : c.id === "chg_pause_v1" ? { ...c, state: "approved" as const } : c) };
+  useProjectStore.setState({ current: data });
+  // The pass's request also made an edit that asks for a look, a title card at 0:14, listed on the working cut.
+  const passThreadId = threadWith("chg_ready").id;
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== passThreadId ? [] : [{ changeId: "chg_ready", spot: 0, label: "title card", range: { start: 14, end: 15 }, previous: [], check: "The title may cover the speaker" }] }));
+  await show();
+  await reviewCalls();
+  await click(passRow(STAGED[0]!.reason));
+  await press("0");
+  const marks = () => [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")].map(m => m.style.left);
+  // On the working cut, the title card's tick is with the calls'.
+  expect(marks()).toContain("87.5%");
+  await pauses();
+  await event(d => ({ ...d, project: { ...d.project, head: "newer" }, timeline: { ...d.timeline!, version: "newer" } }));
+  await press("0");
+  // The call is now shown on the version it was reviewed on, where the title card's time on the working cut isn't
+  // where its footage is. Its tick goes, as the other calls' do.
+  expect(onVideo()).toContain("As reviewed");
+  expect(marks()).not.toContain("87.5%");
+});
+
 it.each([false, true])("answers the carried cut after another part moved and renumbered it (saved current index: %s)", async savedIndex => {
   runningPass();
   const request = callRequest("task_queued_revision", 1, { kind: "revise" });
@@ -10513,6 +10545,56 @@ it("keeps the timeline ruler, clock, and typed times on the working video's cloc
   expect(marked?.version).toBe(before.version);
   expect(marked?.display?.words).toBe(useUiStore.getState().agentDraft.trim());
   expect(marked?.display?.words).not.toBe(preciseRange(marked!.start, marked!.end));
+});
+
+it("goes to a Working row's time on the video as it runs now when it is pressed while an applied cut is open on an earlier version", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("timeline-slider") ? 800 : 0; });
+  idle();
+  const vid = data.media.find(m => m.kind === "video")!.id;
+  const before = { ...data.timeline!, version: "v_before", tracks: [
+    { ...makeTrack("video", "Video"), clips: [makeMediaClip(vid, 0, 300, 0, { id: "v_main" })] },
+  ] };
+  const cuts = [
+    { op: "rippleDelete" as const, start: 133.8, end: 147.8 }, // 14.0s -> working 1:53
+    { op: "rippleDelete" as const, start: 20, end: 38.5 },      // 18.5s ahead of it
+  ];
+  const working = { ...applyOps(before, cuts), version: data.project.head! };
+  data = { ...data, timeline: working, changes: data.changes.filter(c => c.id === "chg_approved_2").map(c => ({
+    ...c, ops: cuts, fromVersion: before.version, toVersion: working.version, appliedVersion: working.version,
+    timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: undefined,
+  })), tasks: data.tasks.filter(t => t.changeIds.includes("chg_approved_2")), notes: [] };
+  useProjectStore.setState({ current: data });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === before.version ? before : working }));
+  vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
+    { changeId: "chg_approved_2", spot: 0, label: "Cut 14-second pause", range: { start: 111.5, end: 114.5 }, at: 113.0,
+      beforeCut: { version: before.version, removed: { start: 133.8, end: 147.8 } }, previous: [], kind: "cut",
+      check: "Check this pause." },
+  ] });
+
+  await show();
+  await act(async () => {});
+  await click(columnRows("Needs review")[0]!);
+  await act(async () => {});
+  expect(container.querySelector(".simple-timeline-band")?.textContent).toBe("Cut · 14 s");
+
+  // A request about 3:20 on the video as it runs now is at work, and its row in Working is pressed.
+  const spot = Task.parse({ id: "task_spot_320", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Tighten this",
+    state: "running", createdBy: { type: "human", name: "Editor" }, changeIds: [],
+    context: { branch: "main", time: 200, end: 204, version: working.version },
+    createdAt: new Date().toISOString(), startedAt: new Date().toISOString() });
+  await act(async () => {
+    data = { ...data, tasks: [...data.tasks, spot] };
+    useProjectStore.setState({ current: data });
+  });
+  await showPart("Working");
+  const row = columnRows("Working").find(r => r.textContent?.includes("3:20"))!;
+  expect(row).toBeTruthy();
+  await click(row);
+  await act(async () => {});
+  await act(async () => {});
+  // The cut closed, and the playhead is at 3:20 on the video as it runs now, not back at the cut's join.
+  expect(container.querySelector(".simple-timeline-band")?.textContent).not.toBe("Cut · 14 s");
+  expect(usePlayerStore.getState().time).toBeCloseTo(200, 3);
 });
 
 it("keeps the timeline ruler and clock on the working video's clock when a waiting call opens in callView on an earlier version", async () => {

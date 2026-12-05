@@ -1,4 +1,5 @@
 import {
+  driftOp,
   rippleDrift,
   type AgentCapabilities,
   type ProposeChangeRequest,
@@ -156,7 +157,14 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         known = false;
         ends = base;
         cur = undefined;
-        return op;
+        // Written on the edit the removals before it leave as asked, it moves by what their rounding left in, as a
+        // later removal does.
+        if (op.op === "rippleInsertGap" && !op.trackIds) {
+          const moved = driftOp(op, drift);
+          drift.inserted(op.at, op.duration);
+          return moved;
+        }
+        return driftOp(op, drift);
       }
       const placed = drift.place(op);
       const met = cur && placed.end > placed.start

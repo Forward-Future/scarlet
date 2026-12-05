@@ -24,6 +24,25 @@ export interface AppliedCutSide { key: string; side: Side; take: number; at?: nu
 /** A cut of a call still waiting on the editor, where it sits on the video as it runs now (`at` keeps that join when mapped onto an earlier version). */
 export interface StagedCall { removed: TimeRange; at?: number; open(): void }
 
+/**
+ * After played from the video as it runs now, round where the cut sits on it (`at`). A point the editor picked there
+ * plays on from it. Back to After from another cut's footage picks up at that cut's join, a time on the version before
+ * the cut, so it goes onto the video as it runs now first, and the listen reaches it so it still stops once after it.
+ */
+export function fallbackAudition(at: number, duration: number, shown: Pick<AppliedCutSide, "at" | "picked" | "visit"> | undefined,
+  toAfter?: (time: number, side: "left" | "right") => number | null | undefined): Audition | undefined {
+  if (duration <= 0) return undefined;
+  const start = Math.max(0, at - CUT_LEAD_SECONDS);
+  const end = Math.min(duration, Math.max(start, at + CUT_TAIL_SECONDS));
+  const base: Audition = { start, end, skips: [], bufferBeforePlay: true };
+  if (shown?.at === undefined || shown.visit) return base;
+  if (shown.picked) return { ...base, from: Math.min(duration, Math.max(0, shown.at)), through: true };
+  const mapped = toAfter?.(shown.at, "right") ?? toAfter?.(shown.at, "left");
+  if (mapped === undefined || mapped === null) return base;
+  const from = Math.min(duration, Math.max(0, mapped));
+  return { ...base, start: Math.min(start, from), end: Math.max(end, Math.min(duration, from + CUT_TAIL_SECONDS)), from };
+}
+
 /** The version an applied cut's After plays, and the removals saved with it. */
 interface AfterSource { version: string; removed?: TimeRange[] }
 
@@ -236,14 +255,10 @@ export function useAppliedCut({ current, reviewingEdit, focusThread, threadTimel
     return Math.min(afterDuration, Math.max(0, raw));
   }, [afterFallback, afterTimeline, appliedCut, afterSource?.version, head, reviewingEdit?.at, reviewingEdit?.range.start, afterDuration, beforeTimeline, fps]);
   const fallbackListen = useMemo((): Audition | undefined => {
-    if (!afterFallback || fallbackAt === undefined || afterDuration <= 0) return undefined;
-    const start = Math.max(0, fallbackAt - CUT_LEAD_SECONDS);
-    const end = Math.min(afterDuration, Math.max(start, fallbackAt + CUT_TAIL_SECONDS));
-    const base: Audition = { start, end, skips: [], bufferBeforePlay: true };
-    if (shownSide?.at === undefined || shownSide.visit) return base;
-    const from = Math.min(afterDuration, Math.max(0, shownSide.at));
-    return shownSide.picked ? { ...base, from, through: true } : { ...base, from };
-  }, [afterFallback, fallbackAt, afterDuration, shownSide?.at, shownSide?.picked, shownSide?.visit]);
+    if (!afterFallback || fallbackAt === undefined) return undefined;
+    const toAfter = beforeTimeline && afterTimeline ? makeTimeMap(beforeTimeline, afterTimeline, fps) : undefined;
+    return fallbackAudition(fallbackAt, afterDuration, shownSide, toAfter);
+  }, [afterFallback, fallbackAt, afterDuration, shownSide?.at, shownSide?.picked, shownSide?.visit, beforeTimeline, afterTimeline, fps]); // eslint-disable-line react-hooks/exhaustive-deps
   // What plays: on After fallback, the current video directly around the join; otherwise the pre-cut listen with
   // any waiting calls stepped over on After (since their footage is still in the file After plays).
   const playedListen = useMemo(() => {
