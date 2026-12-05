@@ -691,10 +691,10 @@ it("finds a run's attempts among its own project's tasks, not by reading every p
   const { body: { task: resumed } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: queued.id });
   await save(resumed, "again");
   expect((await api<{ task: Task }>("POST", `/tasks/${resumed.id}/complete`, { state: "done", ifStartedAt: resumed.startedAt })).body.task.state).toBe("done");
-  // The staged-call check on each save, putting away a stale save, and the resumed run's earlier passes on finishing.
+  // The staged-call check on each save, putting away a stale save, the watch-review hand-off check, and the resumed run's earlier passes on finishing.
   const attempts = runAttemptIds(project.id, run.id).sql;
   const lookups = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => sql.includes(attempts));
-  expect(lookups).toHaveLength(3);
+  expect(lookups).toHaveLength(4);
   const scans = lookups.filter(sql => (app.ctx.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
     .some(({ detail }) => /^SCAN tasks\b/.test(detail)));
   expect(scans).toEqual([]);

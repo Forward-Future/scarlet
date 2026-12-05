@@ -216,6 +216,11 @@ it("shows the last frame for a time past the end of a video, not an engine error
     const res = await api("GET", `/media/clip/frame?t=${t}&w=160`);
     expect([t, res.status, res.headers.get("Content-Type")]).toEqual([t, 200, "image/jpeg"]);
   }
+  const pngRes = await api("GET", `/media/clip/frame?t=0.5&w=source&format=png`);
+  expect([pngRes.status, pngRes.headers.get("Content-Type")]).toEqual([200, "image/png"]);
+  const pngBytes = Buffer.from(await pngRes.arrayBuffer());
+  expect(pngBytes.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  expect([pngBytes.readUInt32BE(16), pngBytes.readUInt32BE(20)]).toEqual([160, 90]);
   expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
 });
 

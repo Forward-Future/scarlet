@@ -35,7 +35,7 @@ export function requireProjectEditAttempt(ctx: Ctx, attempt: TaskAttempt | undef
   if (task?.kind === "area_check") {
     throw forbidden("This task says what of a recording viewers may see and cannot change the project.");
   }
-  if (task?.kind === "layer_check" || task?.kind === "instruction_check") {
+  if (task?.kind === "layer_check" || task?.kind === "instruction_check" || task?.kind === "watch_review_check") {
     throw forbidden("This task reads a request and cannot change the project.");
   }
   if (task?.kind === "listen_check") {

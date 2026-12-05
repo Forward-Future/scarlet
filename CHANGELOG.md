@@ -16,6 +16,9 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Undo after dragging an edge no longer takes back an earlier edit if the drag is still saving or couldn’t be saved.
 - Hover over an edit to see its conversation button. If Scarlet needs your answer, the button stays visible with a yellow dot.
 - When a revision stops, an amber dot on its conversation button takes you to what stayed applied and what you can do next, without making the edit row taller.
+- Scarlet now pulls full-resolution lossless stills from screen recordings without downscaling and supports capturing crisp 8K web screenshots whenever a fresh page or narrower side layout reads better.
+- Problems spotted during Scarlet’s watch-through that weren’t fixed now surface in Needs review on the affected edit (or as a To do where no edit covers that spot).
+- 4K motion graphics render much faster and take far less space by reusing unchanged frames during static holds and saving opaque full-screen templates as compact MP4s instead of large alpha video files.
 
 ## December 4, 2026
 

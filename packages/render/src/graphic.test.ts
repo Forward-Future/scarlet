@@ -154,6 +154,30 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     await fs.writeFile(moved, card.replace("</body>", `<script>window.scarletSeek = s => { document.querySelector(".card").style.left = (10 + s * 10) + "%"; };</script></body>`));
     const all = await renderGraphic({ htmlFile: moved, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "moved.mov") });
     expect(all).toMatchObject({ frames: 10, drawn: 10 });
+
+    // A scarletSeek graphic that animates in, holds static, and animates out skips Chrome captures during the static hold
+    // and reuses the encoded ProRes hold frame while preserving exact duration, alpha and motion.
+    const gated = path.join(dir, "gated.html");
+    await fs.writeFile(gated, card.replace("</body>", `<script>
+      const box = document.querySelector(".card");
+      window.scarletSeek = t => {
+        const enter = Math.max(0, Math.min(1, t / 0.3));
+        const exit = Math.max(0, Math.min(1, (3 - t) / 0.3));
+        const g = Math.min(enter, exit);
+        box.style.transform = "translate3d(" + ((1 - g) * 200).toFixed(2) + "px, 0px, 0px)";
+      };
+      window.scarletSeek(0);
+    </script></body>`));
+    const gatedOut = path.join(dir, "gated.mov");
+    const gatedRes = await renderGraphic({ htmlFile: gated, width: 320, height: 180, fps: 10, duration: 3, output: gatedOut });
+    expect(gatedRes.frames).toBe(30);
+    expect(gatedRes.drawn).toBeLessThan(15);
+    const gatedProbe = await probeMedia(gatedOut);
+    expect(gatedProbe).toMatchObject({ hasAlpha: true, width: 320, height: 180, fps: 10 });
+    expect(gatedProbe.duration).toBeCloseTo(3, 1);
+    const [mid, late] = await graphicCoverage(gatedOut, [1.5, 2.85], { width: 320, height: 180 });
+    expect(mid!.box).toMatchObject({ left: expect.closeTo(0.1, 1), right: expect.closeTo(0.5, 1) });
+    expect(late!.box!.left).toBeGreaterThan(0.3);
   });
 
   it("draws one moment as a transparent PNG at the size asked", async () => {
@@ -304,6 +328,21 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(opaqueProbe).toMatchObject({ hasAlpha: false, width: 320, height: 180, fps: 10 });
     const opaqueCov = await graphicCoverage(opaqueRes.output, [0.5], { width: 320, height: 180 });
     expect(opaqueCov[0]).toEqual({ time: 0.5, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1, alphaShare: 1 });
+
+    // A full-viewport opaque child backdrop inside transparent html/body (as in saved editorial full-screen templates)
+    // also qualifies for MP4, while a partial side-rail panel keeps alpha MOV.
+    const stageOpaqueHtml = path.join(dir, "auto-stage-opaque.html");
+    await fs.writeFile(stageOpaqueHtml, `<!doctype html><html><head><style>
+      html,body,main{margin:0;width:320px;height:180px;background:transparent;overflow:hidden;position:relative}
+      .paper{position:absolute;left:0;top:0;width:320px;height:180px;background:#101010}
+      .bar{position:absolute;left:20px;top:40px;width:120px;height:20px;background:#fdf3ba;transform-origin:left}
+    </style></head><body><main><div class="paper"><div class="bar" id="b"></div></div></main><script>
+      window.scarletSeek = (t) => { document.getElementById("b").style.transform = "scaleX(" + Math.min(1, t) + ")"; };
+      window.scarletSeek(0);
+    </script></body></html>`);
+    const stageRes = await renderGraphic({ htmlFile: stageOpaqueHtml, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "auto-stage-opaque.mov"), autoFormat: true });
+    expect(stageRes.format).toBe("mp4");
+    expect((await probeMedia(stageRes.output)).hasAlpha).toBe(false);
   });
 
   it("autoFormat keeps ProRes 4444 with alpha for transparent animations", async () => {

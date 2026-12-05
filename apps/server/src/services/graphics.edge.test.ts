@@ -260,7 +260,7 @@ describe("drawing a graphic", () => {
   it("refuses too many files, files too large together, or a file outside its folder, and keeps no folder", async () => {
     const many = new Map(Array.from({ length: 65 }, (_, i) => [`f${i}.png`, Buffer.from("x")] as const));
     await expect(draw({ options: { duration: 2 }, assets: many })).rejects.toMatchObject({ status: 400, code: "too_many_assets" });
-    const big = new Map([["a.png", Buffer.from("a")], ["b.png", { length: 100 * 1024 * 1024 } as Buffer]]);
+    const big = new Map([["a.png", Buffer.from("a")], ["b.png", { length: 256 * 1024 * 1024 } as Buffer]]);
     await expect(draw({ options: { duration: 2 }, assets: big })).rejects.toMatchObject({ status: 413, code: "assets_too_large" });
     await expect(draw({ options: { duration: 2 }, assets: new Map([["../x.png", Buffer.from("x")]]) })).rejects.toMatchObject({ status: 400, code: "bad_asset" });
     expect(graphicsFolder()).toEqual([]);

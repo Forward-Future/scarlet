@@ -238,6 +238,45 @@ describe("a saved card with a slot for a picture", () => {
     expect(missing.isError).toBe(true);
     expect(form).toBeUndefined();
   });
+
+  it("pulls a full-native-resolution PNG directly from project media when a field gives {mediaId, t, area}", async () => {
+    let form: FormData | undefined;
+    let frameQuery: URLSearchParams | undefined;
+    routes["GET /projects/prj_1/media/med_scr/frame"] = (_init, url) => {
+      frameQuery = url.searchParams;
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]), { status: 200, headers: { "Content-Type": "image/png" } });
+    };
+    routes["POST /projects/prj_1/graphics"] = init => {
+      form = init?.body as FormData;
+      return renderResult();
+    };
+    const c = await connect({ fetch: fetcher });
+    const r = await call(c, "graphic_render", {
+      styleGuideId: "sg_mb", graphicId: "gfx_mb_rail",
+      fields: { image: { mediaId: "med_scr", t: 12.5, area: [10, 20, 80, 90] } },
+    });
+    expect(r.isError).toBeFalsy();
+    expect(Object.fromEntries(frameQuery!)).toEqual({ t: "12.5", w: "source", format: "png", area: "10,20,80,90" });
+    expect(JSON.parse(String(form!.get("options"))).fields).toEqual({ image: "picture-1/med_scr.png" });
+    const files = form!.getAll("asset") as File[];
+    expect(files.map(f => f.name)).toEqual(["picture-1/med_scr.png"]);
+  });
+
+  it("bundles local images referenced inside inline script strings for path-based HTML graphics", async () => {
+    let form: FormData | undefined;
+    routes["POST /projects/prj_1/graphics"] = init => {
+      form = init?.body as FormData;
+      return renderResult();
+    };
+    writeFileSync(join(workDir, "shot.png"), "SHOT_PNG");
+    writeFileSync(join(workDir, "card.html"), `<!doctype html><script>const slides = [{ img: "shot.png" }, { img: "not-on-disk.png" }];</script>`);
+    const c = await connect();
+    const r = await call(c, "graphic_render", { path: "card.html", duration: 5 });
+    expect(r.isError).toBeFalsy();
+    const files = form!.getAll("asset") as File[];
+    expect(files.map(f => f.name)).toEqual(["shot.png"]);
+    expect(await files[0]!.text()).toBe("SHOT_PNG");
+  });
 });
 
 describe("graphic_get", () => {

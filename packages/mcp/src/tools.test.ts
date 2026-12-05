@@ -1,5 +1,8 @@
 /** Tools and failure paths server.test.ts leaves alone: sync, crossfades, comparisons, auditions, notes, annotations and what goes to stderr. */
 import "./cutSummaries.testkit.js";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -869,6 +872,37 @@ describe("media_frame", () => {
       expect(textOf(await call(c, "media_frame", { mediaId: "m1", t: 12, area: [30, 10, 30.5, 90] }))).toContain("at least 1 percent each way");
     } finally { await c.close(); }
   });
+
+  it("allows widths above 1920 and saves a full-native-resolution lossless PNG to the task folder when path is given", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scarlet-media-frame-save-"));
+    const pngHeader = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngHeader, 0);
+    pngHeader.writeUInt32BE(3840, 16);
+    pngHeader.writeUInt32BE(2160, 20);
+    mock.state.extra = (req, res) => {
+      if (req.path.endsWith("/media/m1/frame") && req.query.get("format") === "png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        res.end(pngHeader);
+        return true;
+      }
+      return false;
+    };
+    const c = await connect({ workDir: dir, capabilities: { images: true, audio: false, files: true, shell: true, plan: false } });
+    try {
+      await ok(c, "media_frame", { mediaId: "m1", t: 4, width: 2880 });
+      expect(mock.requests.findLast(r => r.path.endsWith("/media/m1/frame"))?.query.get("w")).toBe("2880");
+
+      const saved = await ok(c, "media_frame", { mediaId: "m1", t: 8.5, area: [10, 15, 70, 85], path: "shots/post.png" });
+      const pngReq = mock.requests.find(r => r.path.endsWith("/media/m1/frame") && r.query.get("format") === "png")!;
+      expect(Object.fromEntries(pngReq.query)).toMatchObject({ t: "8.5", w: "source", format: "png", area: "10,15,70,85" });
+      const meta = JSON.parse(textOf(saved));
+      expect(meta).toMatchObject({ mediaId: "m1", t: 8.5, width: 3840, height: 2160, format: "png", native: true, area: [10, 15, 70, 85] });
+      expect(readFileSync(meta.path)).toEqual(pngHeader);
+    } finally {
+      await c.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("timeline_transition", () => {
@@ -1658,6 +1692,16 @@ describe("tool annotations", () => {
       expect(names.sort()).toEqual(["timeline_at", "timeline_frame", "timeline_get", "timeline_transcript", "transcript_get"]);
       await ok(client, "timeline_frame", { version: "v7", times: [3.5, 12] });
       expect(mock.requests.findLast(r => r.path.endsWith("/tasks/spoken/events"))?.body).toMatchObject({ data: { kind: "instruction_evidence", version: "v7", times: [3.5] } });
+    } finally { await client.close(); }
+  });
+
+  it("gives watch review checks read tools only", async () => {
+    const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
+      id: "watch-rev", kind: "watch_review_check", instruction: "Check watch findings", context: { checksTaskId: "edit-task" } });
+    const client = await connect({ taskId: check.id, task: check });
+    try {
+      const names = (await client.listTools()).tools.map(t => t.name);
+      expect(names.sort()).toEqual(["timeline_at", "timeline_frame", "timeline_get", "timeline_transcript"]);
     } finally { await client.close(); }
   });
 

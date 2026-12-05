@@ -10,6 +10,7 @@ import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
 import { checkSpokenInstructions } from "./instructionCheck.js";
+import { checkWatchReviews } from "./watchReviewCheck.js";
 import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
@@ -76,7 +77,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   const again = quit || lost < LOST_WORKER_ATTEMPTS;
   let carriesOn = false;
   // A learning check cut short isn't run again: its request has moved on, and the next message is read anyway.
-  if (again && saved.state === "failed" && saved.interrupted && saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "instruction_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off") {
+  if (again && saved.state === "failed" && saved.interrupted && saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off") {
     try {
       // All of the next attempt or none of it: one left half made would run beside a run that still offers Resume.
       ctx.db.savepoint(() => resumeTask(ctx, saved, {}));
@@ -100,6 +101,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   }
   // After a quit the request is read again. A check that lost its worker with Scarlet open could go on losing it.
   if (saved.kind === "instruction_check") checkSpokenInstructions(ctx, saved);
+  if (saved.kind === "watch_review_check") checkWatchReviews(ctx, saved);
   if (!quit && isLayerCheck(saved)) saveLayers(ctx, saved);
   // A rule the editor approved was being saved by this run. An attempt that carries on is still saving it, so the
   // rule stays with that attempt and the skill's next rule waits for it: a skill's edits run one at a time.
