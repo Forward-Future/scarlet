@@ -4788,7 +4788,7 @@ it("keeps Back, the model selector, a compact Media icon and ⋯ in the chat hea
   useUiStore.getState().setProjectSettingsOpen(false);
 });
 
-const updateShortcut = () => container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Scarlet update available"]');
+const updateShortcut = () => container.querySelector<HTMLButtonElement>('.simple-tools button[aria-label="Update Scarlet"]');
 
 it("opens updates from the navigation bar and ⋯ without restarting until explicitly asked", async () => {
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
@@ -4796,7 +4796,8 @@ it("opens updates from the navigation bar and ⋯ without restarting until expli
   const restart = vi.spyOn(desktop, "restartForUpdate").mockResolvedValue();
   await show();
   const shortcut = updateShortcut()!;
-  expect(shortcut.querySelector("svg")).not.toBeNull();
+  expect(shortcut.textContent).toBe("Update Scarlet");
+  expect(shortcut.querySelector("svg")).toBeNull();
   expect(shortcut.getAttribute("aria-haspopup")).toBe("dialog");
   await click(shortcut);
   expect(container.querySelector('dialog[open] button[aria-label="Update this computer"]')).not.toBeNull();

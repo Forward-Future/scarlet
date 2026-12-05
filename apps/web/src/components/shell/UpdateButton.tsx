@@ -85,11 +85,12 @@ function UpdateProgressRing({ percent }: { percent: number }) {
 
 export function UpdateShortcut({ updates, onClick }: { updates: ReturnType<typeof useUpdateMenu>; onClick: () => void }) {
   const { available, warning, title, progress } = updates;
-  const label = available ? "Scarlet update available" : "Scarlet updates";
-  const color = available ? " text-ok" : warning ? " text-warn" : "";
-  return <button type="button" className={`btn-icon shrink-0${color}`} aria-haspopup="dialog"
+  const label = available ? "Update Scarlet" : "Scarlet updates";
+  const style = available ? "btn-quiet min-h-8 whitespace-normal leading-tight text-ok"
+    : `btn-icon shrink-0${warning ? " text-warn" : ""}`;
+  return <button type="button" className={style} aria-haspopup="dialog"
     aria-label={label} aria-description={title !== label ? title : undefined} title={title} onClick={onClick}>
-    {!available && progress != null ? <UpdateProgressRing percent={progress} /> : <Icon name="refresh" size={15} />}
+    {available ? label : progress != null ? <UpdateProgressRing percent={progress} /> : <Icon name="refresh" size={15} />}
   </button>;
 }
 
