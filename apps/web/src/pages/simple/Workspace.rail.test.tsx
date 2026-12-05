@@ -109,6 +109,44 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector("#simple-chat .conversation-row")).toBeTruthy();
   });
 
+  it("counts a pending cut once and keeps its conversation and any separate proposal accessible", async () => {
+    const { data } = setupReview();
+    const original = data.changes.find(c => c.id === "chg_approved_2")!;
+    const pass = {
+      ...original, id: "pass", taskId: "request", threadId: "request", state: "ready" as const, intent: "suggestion" as const,
+      fromVersion: data.project.head!, toVersion: "after", timelineEdits: undefined,
+      cutReasons: [{ start: 4, end: 5, reason: "Repeated line" }],
+      ops: [{ op: "rippleDelete" as const, start: 4, end: 5 }],
+    };
+    const task = Task.parse({
+      id: "request", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Tighten the interview",
+      state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [pass.id],
+    });
+    vi.mocked(api.cutReview).mockResolvedValue({ review: {
+      original: data.timeline!, proposed: applyOps(data.timeline!, pass.ops), firstCut: false,
+      cuts: [{ at: 4, beforeClip: 0, removed: { start: 4, end: 5 } }],
+    } });
+    const current = { ...data, tasks: [task], changes: [pass], notes: [] };
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    useProjectStore.setState({ current });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const list = container.querySelector(".review-rail-list")!;
+    const count = () => container.querySelector("h2.review-sec .review-sec-count")?.textContent;
+    expect(list.querySelectorAll(".with-poster")).toHaveLength(1);
+    expect(list.querySelector(".conversation-row")).toBeNull();
+    expect(count()).toBe("1");
+    await act(async () => list.querySelector<HTMLButtonElement>(".edit-conversation button")!.click());
+    expect(container.querySelector(".conversation-heading h2")?.textContent).toBe(task.instruction);
+    await act(async () => container.querySelector<HTMLButtonElement>(".conversation-back")!.click());
+
+    const proposal = { ...pass, id: "titles", description: "Try new titles", cutReasons: undefined, ops: undefined };
+    await act(async () => useProjectStore.setState({ current: {
+      ...current, tasks: [{ ...task, changeIds: [proposal.id, pass.id] }], changes: [proposal, pass],
+    } }));
+    expect(list.querySelector(".conversation-row")?.textContent).toContain("Review request");
+    expect(count()).toBe("2");
+  });
+
   it.each([false, true])("shows and answers a waiting question in the visible composer (combined layout: %s)", async unifiedReview => {
     const { data } = setupReview();
     const task = data.tasks.find(t => t.id === "task_ask")!;
