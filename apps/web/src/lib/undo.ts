@@ -118,7 +118,15 @@ const LIMIT = 100;
 const NOTICE_HOLD_MS = 1500;
 let ids = 0;
 let notices = 0;
-const pending = new Map<string, PendingStep>();
+/**
+ * The saves still on their way in each mix, oldest first: a Reject, an Add, an edge drag. Each keeps its own place, so
+ * a drag started while ⌘Z waits for a Reject never takes the Reject's place and ⌘Z still takes that one back.
+ */
+const pending = new Map<string, PendingStep[]>();
+/** The newest save still on its way in a mix: what ⌘Z takes back first. */
+const newestPending = (key: string) => pending.get(key)?.at(-1);
+/** The Reject or Add whose step is being recorded now (`beginPendingUndo`'s `recording`). */
+let recordingFor: PendingStep | undefined;
 
 export const useUndoStore = create<UndoState>(() => ({ steps: [] }));
 
@@ -156,9 +164,12 @@ function saveStep(step: NewStep, drag?: PendingStep) {
   const branch = step.branch ?? currentBranch(step.projectId);
   const branchId = step.branchId ?? visibleBranchId(step.projectId, branch);
   const next = { ...step, branch, ...(branchId && { branchId }), id: ++ids } as UndoStep;
-  const waiting = pending.get(pendingKey(step.projectId, branch, branchId));
+  // A drag is tied to its own save, and a Reject or Add to the one recording it, or else to the oldest of its kind still
+  // on its way: they land in the order they were pressed.
+  const waiting = drag || step.kind !== "revision" ? undefined : recordingFor?.word === step.word ? recordingFor
+    : pending.get(pendingKey(step.projectId, branch, branchId))?.find(entry => entry.word !== "Adjust" && entry.word === step.word && entry.recorded === undefined);
   if (drag) drag.recorded = next.id;
-  else if (waiting && waiting.word !== "Adjust" && step.kind === "revision" && step.word === waiting.word) waiting.recorded = next.id;
+  else if (waiting) waiting.recorded = next.id;
   useUndoStore.setState(s => ({
     steps: [...s.steps.filter(other => !sameMix(other, step.projectId, branch)), ...s.steps.filter(other => sameMix(other, step.projectId, branch)).slice(-(LIMIT - 1)), next],
     error: s.error && sameMix(s.error, step.projectId, branch) ? undefined : s.error,
@@ -169,9 +180,11 @@ function saveStep(step: NewStep, drag?: PendingStep) {
 function reserveUndo(key: string, info: Pick<PendingStep, "word" | "name">) {
   let finish!: () => void;
   const entry: PendingStep = { ...info, done: new Promise<void>(resolve => { finish = resolve; }) };
-  pending.set(key, entry);
+  pending.set(key, [...pending.get(key) ?? [], entry]);
   const settled = () => {
-    if (pending.get(key) === entry) pending.delete(key);
+    const rest = pending.get(key)?.filter(other => other !== entry) ?? [];
+    if (rest.length) pending.set(key, rest);
+    else pending.delete(key);
     finish();
   };
   return { entry, settled };
@@ -179,10 +192,18 @@ function reserveUndo(key: string, info: Pick<PendingStep, "word" | "name">) {
 
 /**
  * A Reject or Add was pressed and its step is recorded once its request is in. ⌘Z pressed meanwhile waits for it and
- * takes back that one, not the step before it. Call what this returns once the request is in or has failed.
+ * takes back that one, not the step before it. Call what this returns once the request is in or has failed. Its
+ * `recording` runs what records the step, so the step is this press's whatever else is on its way.
  */
-export function beginPendingUndo(projectId: string, info: { word: "Reject" | "Add"; name?: string }): () => void {
-  return reserveUndo(pendingKey(projectId, currentBranch(projectId)), info).settled;
+export function beginPendingUndo(projectId: string, info: { word: "Reject" | "Add"; name?: string }): (() => void) & { recording<T>(record: () => T): T } {
+  const { entry, settled } = reserveUndo(pendingKey(projectId, currentBranch(projectId)), info);
+  return Object.assign(settled, {
+    recording<T>(record: () => T): T {
+      const outer = recordingFor;
+      recordingFor = entry;
+      try { return record(); } finally { recordingFor = outer; }
+    },
+  });
 }
 
 /** A drag can turn into an adjustment, a rejection, or a replacement pass. Tie Undo to that exact save. */
@@ -196,7 +217,7 @@ export function beginEdgeUndo(projectId: string, branch: string, branchId?: stri
     record(step: NewStep) { saveStep(step, entry); },
     failed(error: unknown) {
       // Undo during the save already consumed this drag. A later action also takes priority.
-      if (entry.claimed || pending.get(key) !== entry || lastStep(useUndoStore.getState().steps, projectId, branch) !== previous) return;
+      if (entry.claimed || newestPending(key) !== entry || lastStep(useUndoStore.getState().steps, projectId, branch) !== previous) return;
       useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(error), failedDrag: true } });
     },
   };
@@ -289,7 +310,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
   if (state.undoing !== undefined) { appLog("action", "undo-skipped", { project: projectId, reason: "busy" }); return; }
   let found: UndoStep | undefined;
   const branch = options.branch ?? currentBranch(projectId);
-  const waiting = pending.get(pendingKey(projectId, branch));
+  const waiting = newestPending(pendingKey(projectId, branch));
   if (waiting) {
     // Wait for this exact action. A failed save must never fall through to the previous step.
     waiting.claimed = true;

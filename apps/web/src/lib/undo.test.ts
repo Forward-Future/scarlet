@@ -4,7 +4,7 @@ import type { Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
-import { beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, undoPhrases, useUndoStore } from "./undo";
+import { beginEdgeUndo, beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, undoPhrases, useUndoStore } from "./undo";
 
 beforeEach(() => {
   vi.spyOn(api, "cancelTask").mockImplementation(async id => ({ task: { id } as Task }));
@@ -213,6 +213,56 @@ it("takes back a Reject still on its way when ⌘Z is pressed before it is in, n
   expect(useUndoStore.getState().notice).toBeUndefined();
   expect(api.unkeepEdits).not.toHaveBeenCalled();
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
+});
+
+it("still takes back the Reject ⌘Z waits for when an edge is dragged before the Reject is in", async () => {
+  recordUndo({ kind: "keep", word: "Keep", projectId: "prj", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }], edit: { changeId: "chg", spot: 0 } });
+  const revert = vi.fn(async () => {});
+  const settled = beginPendingUndo("prj", { word: "Reject" });
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  expect(useUndoStore.getState().notice).toMatchObject({ phase: "undoing", word: "reject" });
+  // An edge drag starts saving meanwhile, and its save lands after the rejection's.
+  const drag = beginEdgeUndo("prj", "main");
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_back", threadId: "thr", edit: { changeId: "chg", spot: 1 } });
+  settled();
+  expect(await running).toMatchObject({ kind: "revision", word: "Reject", version: "ver_back" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_back");
+  drag.record({ kind: "revision", word: "Adjust", projectId: "prj", branch: "main", version: "ver_drag" });
+  drag.settled();
+  // The drag is the next step ⌘Z takes back, and the Keep before it after that.
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ word: "Adjust", version: "ver_drag" });
+  expect(hasPendingUndo("prj")).toBe(false);
+});
+
+it("ties each Reject on its way to its own press, so ⌘Z takes back the newest", async () => {
+  const revert = vi.fn(async () => {});
+  const first = beginPendingUndo("prj", { word: "Reject" });
+  const second = beginPendingUndo("prj", { word: "Reject" });
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  // The second lands first, then the first.
+  second.recording(() => recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_second" }));
+  second();
+  first.recording(() => recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_first" }));
+  first();
+  expect(await running).toMatchObject({ version: "ver_second" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_second");
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ version: "ver_first" });
+});
+
+it("takes back the drag ⌘Z waits for when a Reject is pressed while the drag saves", async () => {
+  const revert = vi.fn(async () => {});
+  const drag = beginEdgeUndo("prj", "main");
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  const settled = beginPendingUndo("prj", { word: "Reject" });
+  drag.record({ kind: "revision", word: "Adjust", projectId: "prj", branch: "main", version: "ver_drag" });
+  drag.settled();
+  expect(await running).toMatchObject({ word: "Adjust", version: "ver_drag" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_drag");
+  // The Reject is still on its way: ⌘Z waits for it next.
+  expect(hasPendingUndo("prj")).toBe(true);
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_back" });
+  settled();
+  expect(hasPendingUndo("prj")).toBe(false);
 });
 
 it("shows a request ⌘Z stopped as stopped at once, and takes out what it saved while it was being stopped", async () => {

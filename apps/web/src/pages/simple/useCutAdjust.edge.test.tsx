@@ -10,7 +10,7 @@ import type { Call } from "../../lib/passCalls";
 import type { Thread } from "../../lib/threads";
 import { player } from "../../lib/player";
 import { api } from "../../lib/client";
-import { hasPendingUndo, recordUndo, undoLast, useUndoStore } from "../../lib/undo";
+import { beginPendingUndo, hasPendingUndo, recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import type { AppliedCutSide } from "./useAppliedCut";
 import type { Listening } from "./types";
@@ -137,6 +137,25 @@ describe("Undo after an edge drag", () => {
     expect(revert).toHaveBeenCalledExactlyOnceWith("drag");
     expect(steps()).toMatchObject([{ taskId: "earlier" }]);
     expect(hasPendingUndo("prj_test")).toBe(false);
+  });
+
+  it("holds the edges while ⌘Z waits for a Reject on its way, and takes back the Reject", async () => {
+    const adjustCut = vi.fn(async () => ({ version: "drag", rejected: false }));
+    useProjectStore.setState({ adjustCut });
+    await render(applied());
+    const settled = beginPendingUndo("prj_test", { word: "Reject" });
+    const running = undo();
+    // Neither a drag nor a nudge starts until ⌘Z has taken its step back.
+    expect(adjust!.busy?.()).toBe(true);
+    await commit({ start: 50.5, end: 52 });
+    expect(adjustCut).not.toHaveBeenCalled();
+    settled.recording(() => recordUndo({ kind: "revision", word: "Reject", projectId: "prj_test", version: "rejected" }));
+    settled();
+    expect(await running).toMatchObject({ word: "Reject", version: "rejected" });
+    expect(revert).toHaveBeenCalledExactlyOnceWith("rejected");
+    expect(adjust!.busy?.()).toBe(false);
+    await commit({ start: 50.5, end: 52 });
+    expect(adjustCut).toHaveBeenCalledOnce();
   });
 
   it("consumes just one Undo when the drag fails while Undo is waiting", async () => {
