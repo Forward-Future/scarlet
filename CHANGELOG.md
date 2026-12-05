@@ -6,6 +6,23 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- Captions, B-roll and to-dos saved together with cuts no longer land a little early.
+- Opening a gap at a crossfaded cut no longer leaves blips of sound on either side.
+- A long edit such as a music bed no longer pulls unrelated edits elsewhere in the video into one row.
+- Separate level or look fixes are listed as their own edits instead of one whole-video row.
+- Add on a to-do no longer fails when Scarlet takes the to-do off itself.
+- To-dos and notes stay on their footage when Scarlet cuts only the music.
+- A word cut exactly at its edge no longer stays in the caption.
+- Dragging a cut’s edge keeps a speed ramp beside it on the same footage, and a zoom on ramped footage asks for Revise instead of leaving a gap.
+- A pass that went in no longer shows as not applied with Retry.
+- Letting go of an edge you were dragging after moving to another edit no longer changes that edit.
+- The frame and time over the timeline stay up for the whole of a drag.
+- Clicking the timeline after you paused no longer starts the video.
+- After no longer plays footage another cut took out once you skip past the cut you’re listening to.
+- Pressing a Working row while a cut is open goes to that row’s time.
+- Marking a stretch on the ruler while a cut plays no longer makes it play on past its stop.
+- Fast-forward with L keeps its speed through long raw files.
+
 - Opening a new project while its footage is still being sent to another computer now shows each file arriving, with Pause and Cancel, and opens the editor once everything is there.
 - After Scarlet zooms, crops or adds a picture, it now checks the edges of the frame for thin lines, like a sliver of black or a recording's own border, so it can fix them.
 - The circular arrow in Projects and Settings opens the same Updates window as in the editor, shows progress on hover and turns green when an update is ready.
