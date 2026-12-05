@@ -71,7 +71,7 @@ def prepare(args):
     tree.mkdir()
     subprocess.run(["rsync", "-a", "--exclude=node_modules", "--exclude=target", "--exclude=dist", "--exclude=binaries",
                     "--exclude=.git", "--relative", "./apps/web", "./apps/desktop", "./skills",
-                    "./package.json", "./pnpm-lock.yaml", "./pnpm-workspace.yaml", "./tsconfig.base.json", str(tree)], check=True, cwd=repo)
+                    "./package.json", "./CHANGELOG.md", "./pnpm-lock.yaml", "./pnpm-workspace.yaml", "./tsconfig.base.json", str(tree)], check=True, cwd=repo)
     link_installed_modules(repo, tree)
     # Vite must not reload the private window when a different chat rebuilds
     # a package. Freeze the actual renderer runtime for the entire trial.
@@ -134,9 +134,10 @@ def prepare(args):
     replace(lib, 'let log_dir = p.app_log_dir().unwrap_or_else(|_| data_root.join("logs"));',
             'let log_dir = data_root.join("logs");')
     replace(lib, '                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir { file_name: Some("scarlet-desktop".into()) }),\n', '')
-    replace(lib, 'data_dir: data_root.join("data"),', 'data_dir: std::path::PathBuf::from(std::env::var_os("SCARLET_BENCH_LIBRARY").expect("fixture clone")),')
+    replace(lib, 'let default_data_dir = data_root.join("data");',
+            'let default_data_dir = std::path::PathBuf::from(std::env::var_os("SCARLET_BENCH_LIBRARY").expect("fixture clone"));')
     # The editor uses the normal engine, decoder and router. Do not claim any agent tasks from the copied database.
-    replace(native / "src/engine.rs", "tauri::async_runtime::spawn(async move { host.configure(&url, &token).await });",
+    replace(native / "src/engine/mod.rs", "tauri::async_runtime::spawn(async move { host.configure(&url, &token).await });",
             "drop((host, url, token));")
     # Skip hot restarts while measuring. Keep the normal desktop:dev entry and embedded renderer.
     desktop = tree / "apps/desktop/package.json"
