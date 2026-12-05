@@ -2,14 +2,17 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest } from "../errors.js";
+import { badRequest, notFound } from "../errors.js";
+import { AnalysisCache } from "../services/analysisCache.js";
 import { ALL_CACHE_SCOPES, claimProjectCache, clearClaimedCache, libraryDisk, missingSource, storageProjects, validateSelection } from "../services/storage.js";
 import { libraryMedia } from "../services/libraryMedia.js";
 import { purgeDate, removeTrashed } from "../services/trash.js";
-import { jsonBody } from "./util.js";
+import { listFolderVideos, resolveFolderVideo } from "../services/videoFolders.js";
+import { jsonBody, optionalNumberParam } from "./util.js";
 
 export function storageRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
+  const folderThumbs = new AnalysisCache<Buffer>(buf => buf.length, 16 * 1024 * 1024, 3);
   // A trashed project's row says when it goes for good, so Settings words it as the Trash does.
   r.get("/storage", async c => {
     const [projects, disk] = await Promise.all([storageProjects(ctx), libraryDisk(ctx)]);
@@ -18,8 +21,35 @@ export function storageRoutes(ctx: Ctx) {
       ...(disk && { disk }),
     });
   });
-  // Settings › Media › All media: every file the editor added, project by project. Another computer asks it over the link.
-  r.get("/storage/media", async c => c.json({ projects: await libraryMedia(ctx) }));
+  // Settings › Media › All media and remote video selection: every file in projects plus videos in Scarlet's video folders.
+  r.get("/storage/media", async c => {
+    const [projects, folderVideos] = await Promise.all([
+      libraryMedia(ctx),
+      listFolderVideos(ctx, { signal: c.req.raw.signal }),
+    ]);
+    return c.json({ projects, folderVideos });
+  });
+  // Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder.
+  r.get("/storage/folder-videos/:videoId/frame", async c => {
+    const video = await resolveFolderVideo(ctx, c.req.param("videoId"), c.req.raw.signal);
+    if (!video) throw notFound("video");
+    const w = Math.max(40, Math.min(960, Math.round(optionalNumberParam(c.req.query("w"), "w") ?? 160)));
+    const t = Math.max(0, optionalNumberParam(c.req.query("t"), "t") ?? (video.duration ? Math.min(1, video.duration / 2) : 0));
+    const key = JSON.stringify([video.path, video.size, video.mtimeMs, w, t]);
+    try {
+      const bytes = await folderThumbs.get(
+        key,
+        signal => ctx.render.extractFrame(video.path, t, { width: w, format: "jpeg", signal }),
+        { signal: c.req.raw.signal },
+      );
+      return new Response(new Uint8Array(bytes), {
+        headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" },
+      });
+    } catch (error) {
+      if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
+  });
   r.post("/storage/cleanup", async c => {
     const { kind, projects, scopes } = await jsonBody(c, z.object({
       kind: z.enum(["cache", "trash"]),

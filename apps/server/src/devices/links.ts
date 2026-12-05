@@ -76,6 +76,7 @@ function plainPath(path: string) {
 function workspaceRoute(path: string, method: string) {
   if (!plainPath(path)) return false;
   if (/\/(?:expand-paths|relink|import-file|import-frame|eval-export|youtube)(?:\/|$)/.test(path)) return false;
+  if (path === "/api/settings/video-folders") return false;
   // A run on this computer saves skills and styles through these, never the editor. Approving a learning is the
   // editor's own call, from whichever of their computers they are on; the skill it changes reaches the others by sync.
   if (/^\/api\/projects\/[^/]+\/tasks\/[^/]+\/(?:skill|skill-edit|style-guide-edit|style-guide-preview-backdrop)(?:\/|$)/.test(path)) return false;

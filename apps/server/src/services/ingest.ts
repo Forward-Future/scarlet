@@ -27,6 +27,7 @@ import { prepareSourceProxies, sourcePreviews } from "./sourcePreviews.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
 import { cancelTask } from "./tasks.js";
 import { recoverImportTranscriptions, startImportTranscription } from "./transcription.js";
+import { saveTransferredVideoToDefaultFolder } from "./videoFolders.js";
 import { everyWaveform } from "./waveforms.js";
 import { recordMediaAdded } from "../telemetry/events.js";
 
@@ -179,7 +180,7 @@ export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
   source: IngestSource,
-  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
+  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; saveTransferredVideo?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
   const clientSignal = source.type === "url" ? source.signal : undefined;
@@ -283,7 +284,7 @@ export async function ingestMedia(
 
   const ext = safeExt(name);
   const relPath = `${mediaId}${ext}`;
-  const dest = linked && linkedPath ? linkedPath : join(mediaDir, relPath);
+  let dest = linked && linkedPath ? linkedPath : join(mediaDir, relPath);
   if (source.type === "upload") await rename(source.path, dest);
 
   let asset: MediaAsset;
@@ -297,6 +298,16 @@ export async function ingestMedia(
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;
     if (!hash && !deferHash) hash = await ctx.render.hashFile(dest, onBytesRead, signal);
     signal.throwIfAborted();
+    // Videos transferred from another computer are also saved in Scarlet's default video folder (Movies/Scarlet or Videos/Scarlet)
+    // so they remain available when creating or adding to other projects from another computer.
+    if (source.type === "upload" && opts.saveTransferredVideo && kind === "video" && ctx.repos.projects.header(project.id)) {
+      const saved = await saveTransferredVideoToDefaultFolder(ctx, dest, { name, hash, duration: probe.duration, signal });
+      if (saved?.moved) {
+        linked = true;
+        linkedPath = saved.path;
+        dest = saved.path;
+      }
+    }
     asset = {
       id: mediaId,
       importId: source.importId,

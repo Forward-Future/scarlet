@@ -30,6 +30,7 @@ import { findAttachment } from "../services/graphics.js";
 import { filesOnTheWay } from "../services/filesOnTheWay.js";
 import { ingestMedia, relinkMedia, removeProjectMedia, writeHashedFile } from "../services/ingest.js";
 import { isEditorMedia } from "../services/libraryMedia.js";
+import { resolveFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
@@ -46,13 +47,16 @@ const ImportRequest = z
     url: z.string().url().optional(),
     attachmentId: z.string().optional(),
     mediaId: z.string().min(1).max(128).optional(),
+    folderVideoId: z.string().min(1).max(128).optional(),
     kind: MediaKind.optional(),
     name: z.string().optional(),
     importId: z.string().uuid().optional(),
     deferFormat: z.boolean().optional(),
     provenance: Provenance.optional(),
   })
-  .refine((b) => [b.path, b.url, b.attachmentId, b.mediaId].filter(Boolean).length === 1, { message: "provide `path`, `url`, `attachmentId`, or `mediaId`" });
+  .refine((b) => [b.path, b.url, b.attachmentId, b.mediaId, b.folderVideoId].filter(Boolean).length === 1, {
+    message: "provide `path`, `url`, `attachmentId`, `mediaId`, or `folderVideoId`",
+  });
 
 /** How large a captured page can be. A full-page capture of a long article is a few megabytes; drawn at 8K (`web_capture` scale 4) a long one can reach a hundred or more. */
 const CAPTURE_BYTES = 256 * 1024 * 1024;
@@ -232,6 +236,7 @@ export function mediaRoutes(ctx: Ctx) {
       const media = await ingestMedia(ctx, project, { type: "upload", path: staged, hash, importId }, {
         checkAttempt: () => requireProjectLocalPauseTarget(ctx, attempt, project.id),
         name, transcription, deferFormat: c.req.query("deferFormat") === "true",
+        saveTransferredVideo: fromLinkedComputer() && (!provenance || provenance.by === "human") && !source,
         kind: kind ? MediaKind.parse(kind) : undefined,
         // Which run added it is the engine's to say, from the run's own attempt.
         by: provenance ? { ...provenance, taskId: attempt?.taskId || undefined } : { by: "human", name: c.var.user.name, createdAt: now() },
@@ -364,6 +369,14 @@ export function mediaRoutes(ctx: Ctx) {
       sourcePath = resolved;
       sourceName = sourceName ?? found.name;
       forceLibraryCopy = found.storage !== "linked";
+      hideSourcePath = true;
+    } else if (body.folderVideoId) {
+      if (attempt) throw forbidden("Only the editor can add videos from this computer’s video folders.");
+      const found = await resolveFolderVideo(ctx, body.folderVideoId, c.req.raw.signal);
+      if (!found) throw notFound("video");
+      sourcePath = found.path;
+      sourceName = sourceName ?? found.name;
+      forceLibraryCopy = false;
       hideSourcePath = true;
     }
     const source = sourcePath ? ({ type: "path", path: sourcePath, importId } as const) : ({ type: "url", url: body.url!, importId, signal: c.req.raw.signal } as const);

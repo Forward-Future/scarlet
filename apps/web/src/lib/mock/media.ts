@@ -18,7 +18,7 @@ export function uploadMedia(store: MockStore, projectId: string, file: Blob, nam
 }
 
 /** A file imported by path or link, ingesting. */
-export function addImportedMedia(store: MockStore, projectId: string, body: { path?: string; url?: string; mediaId?: string; kind?: string; name?: string; importId?: string }): MediaAsset {
+export function addImportedMedia(store: MockStore, projectId: string, body: { path?: string; url?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string }): MediaAsset {
   if (body.mediaId) {
     const existing = Object.values(store.db.media).flat().find(m => m.id === body.mediaId);
     if (!existing) throw notFound("Media");

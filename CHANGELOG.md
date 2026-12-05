@@ -69,6 +69,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - 4K motion graphics render much faster and take far less space by reusing unchanged frames during static holds and saving opaque full-screen templates as compact MP4s instead of large alpha video files.
 - Faster voice dictation: local transcription warms up while you speak, skips extra audio conversions and silent clips, trims dead air at the edges, and uses built-in Whisper instead of CrisperWhisper when dictating.
 - Cleaner voice dictation bar: recording and transcribing no longer squeeze the message box, playback pauses while the mic is live, Send stays locked until you stop, and you can cancel with Esc or retry a failed clip without re-recording.
+- Videos sent to another of your computers are now saved in Scarlet’s default video folder (Movies/Scarlet on Mac, Videos/Scarlet on Windows and Linux) so they show up when starting or adding to projects there, and Settings › Media › Video folders lets you include extra folders such as Movies, Videos, Downloads, or custom folders.
 
 ## December 4, 2026
 

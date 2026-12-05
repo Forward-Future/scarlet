@@ -8,6 +8,7 @@ import { engineIsAlive } from "../context.js";
 import { ensureColumn } from "../db.js";
 import { conflict, forbidden, notFound } from "../errors.js";
 import { prepareSourceProxies } from "../services/sourcePreviews.js";
+import { mirrorMovedProjectVideos } from "../services/videoFolders.js";
 import { checkedProjectDir } from "../services/storage.js";
 import { digest, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
@@ -213,6 +214,7 @@ export class ProjectMoves {
         },"immediate")();
         await rm(dir,{recursive:true,force:true}).catch(()=>{});
         prepareSourceProxies(this.ctx,this.ctx.repos.projects.listMedia(record.target).filter(m=>m.kind==="video").map(m=>m.id));
+        void this.ctx.track(mirrorMovedProjectVideos(this.ctx, record.target).catch(() => {}), record.target);
         return Response.json({projectId:record.target});
       }
       throw conflict("move_state","This step of the move is already complete or unavailable.");

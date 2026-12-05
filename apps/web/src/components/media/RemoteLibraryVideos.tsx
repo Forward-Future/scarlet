@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DeviceIdentity, LibraryMediaProject } from "@scarlet/shared";
+import type { DeviceIdentity, FolderVideoItem, LibraryMediaProject } from "@scarlet/shared";
 import type { MediaAsset, Project } from "@scarlet/timeline";
 import type { ScarletApi } from "../../lib/api";
 import { errorMessage } from "../../lib/client";
@@ -11,10 +11,14 @@ import { Icon, InlineError, Modal, Spinner } from "../ui/primitives";
 
 export interface RemoteVideoItem {
   id: string;
+  /** Where this video comes from on the linked computer: a shared folder (default Scarlet folder or enabled extra folder) or an existing project. */
+  source: "project" | "folder";
   name: string;
+  /** Folder name (for folder videos) or project name (for project videos). */
   projectName: string;
   /** Other projects on that computer that also hold the same video (by fingerprint). */
   otherProjects: number;
+  isDefaultFolder?: boolean;
   duration?: number;
   size?: number;
   /** True when the open destination project already has a copy of this video. */
@@ -23,33 +27,74 @@ export interface RemoteVideoItem {
 
 export interface SelectedRemoteVideo {
   id: string;
+  source?: "project" | "folder";
   /** Stable idempotency key so retrying after an error never duplicates an already-imported video. */
   importId: string;
   name: string;
 }
 
-/** Collect available videos from another computer's Scarlet library, newest project first, deduplicated by fingerprint. */
+const nameSizeKey = (name: string, size?: number) => size !== undefined ? `ns:${name.toLowerCase()}:${size}` : undefined;
+
+/**
+ * Collect available videos from another computer's shared folders (Scarlet's default video folder + enabled folders)
+ * and Scarlet projects, deduplicated cleanly by content fingerprint or matching name + size.
+ */
 export function collectRemoteVideos(
   projects: readonly LibraryMediaProject[],
-  opts: { excludeProjectId?: string; existingHashes?: ReadonlySet<string> } = {},
+  opts: {
+    folderVideos?: readonly FolderVideoItem[];
+    excludeProjectId?: string;
+    existingHashes?: ReadonlySet<string>;
+  } = {},
 ): RemoteVideoItem[] {
-  const entries: Array<RemoteVideoItem & { seenProjects: Set<string> }> = [];
-  const byKey = new Map<string, RemoteVideoItem & { seenProjects: Set<string> }>();
+  type Entry = RemoteVideoItem & { seenProjects: Set<string> };
+  const entries: Entry[] = [];
+  const byKey = new Map<string, Entry>();
+  const byNameSize = new Map<string, Entry>();
+
+  // Folder videos first (Scarlet's default transferred-videos folder and any extra folders enabled in Settings).
+  for (const fv of opts.folderVideos ?? []) {
+    const key = fv.hash ? `hash:${fv.hash}` : `folder:${fv.id}`;
+    if (byKey.has(key)) continue;
+    const entry: Entry = {
+      id: fv.id,
+      source: "folder",
+      name: fv.name,
+      projectName: fv.folderName,
+      otherProjects: 0,
+      isDefaultFolder: fv.isDefaultFolder,
+      duration: fv.duration,
+      size: fv.size,
+      alreadyInProject: Boolean(fv.hash && opts.existingHashes?.has(fv.hash)),
+      seenProjects: new Set(),
+    };
+    byKey.set(key, entry);
+    const ns = nameSizeKey(fv.name, fv.size);
+    if (ns && !byNameSize.has(ns)) byNameSize.set(ns, entry);
+    entries.push(entry);
+  }
+
   for (const project of projects) {
     if (opts.excludeProjectId && project.id === opts.excludeProjectId) continue;
     for (const file of project.files) {
       if (file.kind !== "video" || file.missing || file.failed) continue;
       const key = file.hash ? `hash:${file.hash}` : `id:${file.id}`;
-      const existing = byKey.get(key);
+      const ns = nameSizeKey(file.name, file.size);
+      const existing = byKey.get(key) ?? (ns ? byNameSize.get(ns) : undefined);
       if (existing) {
-        if (!existing.seenProjects.has(project.id)) {
+        if (existing.duration === undefined && file.duration !== undefined) existing.duration = file.duration;
+        if (!existing.alreadyInProject && file.hash && opts.existingHashes?.has(file.hash)) {
+          existing.alreadyInProject = true;
+        }
+        if (existing.source === "project" && !existing.seenProjects.has(project.id)) {
           existing.seenProjects.add(project.id);
           existing.otherProjects += 1;
         }
         continue;
       }
-      const entry = {
+      const entry: Entry = {
         id: file.id,
+        source: "project",
         name: file.name,
         projectName: project.name,
         otherProjects: 0,
@@ -59,6 +104,7 @@ export function collectRemoteVideos(
         seenProjects: new Set([project.id]),
       };
       byKey.set(key, entry);
+      if (ns && !byNameSize.has(ns)) byNameSize.set(ns, entry);
       entries.push(entry);
     }
   }
@@ -80,7 +126,7 @@ export function remoteLibraryError(error: unknown, deviceName: string): string {
 
 export function remoteImportError(error: unknown, deviceName: string): string {
   const message = errorMessage(error);
-  if (/provide [`'"]?path[`'"]?,\s*[`'"]?url[`'"]?,\s*or\s*[`'"]?attachmentId[`'"]?/i.test(message)) {
+  if (/provide [`'"]?path[`'"]?,\s*[`'"]?url[`'"]?,(?:\s*[`'"]?attachmentId[`'"]?,)?\s*or\s*[`'"]?(?:attachmentId|mediaId)[`'"]?/i.test(message)) {
     return `Update Scarlet on ${deviceName} to add videos from its library.`;
   }
   return message;
@@ -96,8 +142,9 @@ export async function importRemoteVideos(
   const imported: MediaAsset[] = [];
   for (const video of videos) {
     try {
+      const target = video.source === "folder" ? { folderVideoId: video.id } : { mediaId: video.id };
       const { media } = await client.importMedia(projectId, {
-        mediaId: video.id,
+        ...target,
         importId: video.importId,
         ...(opts?.deferFormat && { deferFormat: true }),
       });
@@ -113,24 +160,26 @@ export async function importRemoteVideos(
 function RemoteVideoThumb({ client, video }: { client: ScarletApi; video: RemoteVideoItem }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => { setFailed(false); }, [video.id]);
-  if (failed) {
+  const src = video.source === "folder"
+    ? (typeof client.folderVideoFrameUrl === "function" ? client.folderVideoFrameUrl(video.id, 160) : "")
+    : client.frameUrl(video.id, video.duration ? Math.min(1, video.duration / 2) : 0, 160);
+  if (failed || !src) {
     return (
       <span className="remote-video-thumb is-fallback" aria-hidden="true">
         <Icon name="film" size={14} />
       </span>
     );
   }
-  const time = video.duration ? Math.min(1, video.duration / 2) : 0;
   return (
     <span className="remote-video-thumb" aria-hidden="true">
-      <img src={client.frameUrl(video.id, time, 160)} alt="" draggable={false} loading="lazy" onError={() => setFailed(true)} />
+      <img src={src} alt="" draggable={false} loading="lazy" onError={() => setFailed(true)} />
     </span>
   );
 }
 
 /**
- * Videos already in Scarlet projects on another linked computer. Reused inline in New project when "Work from"
- * points at another computer, and inside RemoteLibraryModal from Media inside a remote project.
+ * Videos in Scarlet's video folders and projects on another linked computer. Reused inline in New project
+ * when "Work from" points at another computer, and inside RemoteLibraryModal from Media inside a remote project.
  */
 export function RemoteLibraryVideos({
   device,
@@ -153,11 +202,11 @@ export function RemoteLibraryVideos({
   existingHashes?: ReadonlySet<string>;
   variant?: "inline" | "modal";
 }) {
-  const [projects, setProjects] = useState<LibraryMediaProject[] | null>(null);
+  const [data, setData] = useState<{ projects: LibraryMediaProject[]; folderVideos: FolderVideoItem[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState("");
-  const loading = projects === null && error === null;
+  const loading = data === null && error === null;
 
   useEffect(() => {
     setQuery("");
@@ -165,17 +214,17 @@ export function RemoteLibraryVideos({
 
   useEffect(() => {
     let live = true;
-    setProjects(null);
+    setData(null);
     setError(null);
     client.libraryMedia()
-      .then(res => { if (live) setProjects(res.projects); })
+      .then(res => { if (live) setData({ projects: res.projects, folderVideos: res.folderVideos ?? [] }); })
       .catch(err => { if (live) setError(remoteLibraryError(err, device.name)); });
     return () => { live = false; };
   }, [client, device.id, device.name, reload]);
 
   const videos = useMemo(
-    () => (projects ? collectRemoteVideos(projects, { excludeProjectId, existingHashes }) : []),
-    [projects, excludeProjectId, existingHashes],
+    () => (data ? collectRemoteVideos(data.projects, { folderVideos: data.folderVideos, excludeProjectId, existingHashes }) : []),
+    [data, excludeProjectId, existingHashes],
   );
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -257,8 +306,8 @@ export function RemoteLibraryVideos({
       ) : videos.length === 0 ? (
         <p className="remote-library-state">
           {excludeProjectId
-            ? `No videos from other projects on ${device.name} yet.`
-            : `No videos in Scarlet on ${device.name} yet.`}
+            ? `No videos from other projects or folders on ${device.name} yet.`
+            : `No videos in Scarlet on ${device.name} yet. Include more folders in Settings › Media on ${device.name}.`}
         </p>
       ) : filtered.length === 0 ? (
         <p className="remote-library-state">No matching videos.</p>
@@ -269,7 +318,9 @@ export function RemoteLibraryVideos({
             const meta = [video.duration !== undefined ? clock(video.duration) : "", video.size !== undefined ? fmtBytes(video.size) : ""]
               .filter(Boolean)
               .join(" · ");
-            const source = video.otherProjects > 0 ? `${video.projectName} · +${video.otherProjects} more` : video.projectName;
+            const source = video.source === "folder"
+              ? video.projectName
+              : (video.otherProjects > 0 ? `${video.projectName} · +${video.otherProjects} more` : video.projectName);
             return (
               <li key={video.id} className={`remote-video-row${checked ? " is-selected" : ""}${video.alreadyInProject ? " is-existing" : ""}`}>
                 <label>
@@ -282,7 +333,10 @@ export function RemoteLibraryVideos({
                   <RemoteVideoThumb client={client} video={video} />
                   <span className="remote-video-info">
                     <span className="remote-video-name" title={video.name}>{video.name}</span>
-                    <span className="remote-video-sub" title={source}>{source}</span>
+                    <span className={`remote-video-sub${video.source === "folder" ? " is-folder" : ""}`} title={source}>
+                      {video.source === "folder" && <Icon name="folder" size={11} />}
+                      <span>{source}</span>
+                    </span>
                   </span>
                   {video.alreadyInProject ? (
                     <span className="remote-video-tag">Already in project</span>
@@ -299,7 +353,7 @@ export function RemoteLibraryVideos({
   );
 }
 
-/** Modal opened from Media inside a remote project to add videos already in Scarlet on that computer. */
+/** Modal opened from Media inside a remote project to add videos already on that computer. */
 export function RemoteLibraryModal({
   device,
   client,
@@ -326,7 +380,7 @@ export function RemoteLibraryModal({
     if (importing || video.alreadyInProject) return;
     setSelected(prev => prev.some(s => s.id === video.id)
       ? prev.filter(s => s.id !== video.id)
-      : [...prev, { id: video.id, importId: crypto.randomUUID(), name: video.name }]);
+      : [...prev, { id: video.id, source: video.source, importId: crypto.randomUUID(), name: video.name }]);
   };
 
   const add = async () => {

@@ -12,7 +12,7 @@ import type { TranscriptSearchResult } from "./transcriptSearch.js";
 import type { KeptCallRanges } from "./threadTimeline.js";
 import type { ThreadEdit } from "./threadEdits.js";
 import type { StorageCleanup, StorageResponse } from "./storage.js";
-import type { LibraryMediaResponse } from "./libraryMedia.js";
+import type { LibraryMediaResponse, VideoFoldersResponse } from "./libraryMedia.js";
 import type { AcousticWordsRequest, EditAudioRequest, EditAudioResult, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, DialogueDetections, SourceAudioRequest, WatchClipRequest, WatchClipResult, SoundPictureRequest, SoundPictureLayout, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, TimelineEdgesResult, InspectionReviewRequest, InspectionResult, PictureActivityRequest, PictureActivityWindow, RepeatAuditRequest, RepeatAuditResult } from "./inspection.js";
 import type { AudioTrackSelection, Author, Change, CutAssessment, CutReview, DialogueVoiceRoles, MediaAsset, Note, Project, ProjectSettings, Timeline, TimelineDiff, TimeRange, Transcript, TranscriptWord, TransitionPackMode } from "@scarlet/timeline";
 import type { EditActionRequest, EditActionResponse, WorkspaceEditSection, WorkspaceStateResponse } from "./workspaceState.js";
@@ -280,7 +280,7 @@ export class ScarletClient extends ClientTransport {
   expandMediaPaths(paths: string[], signal?: AbortSignal) {
     return this.request<ExpandMediaPathsResponse>("POST", "/media/expand-paths", { paths }, { signal });
   }
-  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
+  importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; folderVideoId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean; provenance?: Record<string, unknown> }, signal?: AbortSignal) {
     return this.request<{ media: MediaAsset }>("POST", `/projects/${projectId}/media/import`, body, { signal });
   }
   /** Take a file Scarlet couldn't read out of the project. The engine refuses one the video or its history uses. */
@@ -1203,9 +1203,13 @@ export class ScarletClient extends ClientTransport {
   storage() {
     return this.get<StorageResponse>("/storage");
   }
-  /** Every file the editor added to their projects on this computer, by project. */
+  /** Every file the editor added to their projects on this computer, by project, plus videos from shared folders. */
   libraryMedia() {
     return this.get<LibraryMediaResponse>("/storage/media");
+  }
+  /** Thumbnail frame for a video in Scarlet's default video folder or an enabled shared folder. */
+  folderVideoFrameUrl(videoId: string, w = 160) {
+    return this.fileUrl(`/storage/folder-videos/${encodeURIComponent(videoId)}/frame`, { w });
   }
   cleanStorage(selection: StorageCleanup) {
     return this.post<{ projects: number }>("/storage/cleanup", selection);
@@ -1214,6 +1218,9 @@ export class ScarletClient extends ClientTransport {
   // Settings
   localModelStatus() {
     return this.get<LocalModelStatus>("/settings/local-model");
+  }
+  videoFolders() {
+    return this.get<VideoFoldersResponse>("/settings/video-folders");
   }
   settings() {
     return this.get<{ settings: ServerSettings; transcriptionAvailable?: boolean; transcriptionIssue?: string; telemetryUnavailable?: TelemetryUnavailable }>("/settings");

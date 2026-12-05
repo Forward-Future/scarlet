@@ -240,7 +240,28 @@ export class MockClient implements ScarletApi {
           ...(m.status === "failed" && { failed: true }),
           ...(m.hash && { hash: m.hash }),
         })),
-    })) });
+    })), folderVideos: [] });
+  }
+  folderVideoFrameUrl(videoId: string, _w = 160): string {
+    return this.frameUrl(videoId, 0);
+  }
+  async videoFolders(): Promise<import("@scarlet/shared").VideoFoldersResponse> {
+    this.requireAuth();
+    const configured = this.store.db.settings.remoteVideoFolders ?? [];
+    const standards = [
+      { name: "Movies", path: "/Users/demo/Movies" },
+      { name: "Downloads", path: "/Users/demo/Downloads" },
+      { name: "Desktop", path: "/Users/demo/Desktop" },
+    ];
+    const standardPaths = new Set(standards.map(s => s.path));
+    return this.latency({
+      homeDir: "/Users/demo",
+      defaultFolder: { path: "/Users/demo/Movies/Scarlet", name: "Scarlet", exists: true },
+      standardFolders: standards.map(s => ({ ...s, exists: true, enabled: configured.includes(s.path) })),
+      customFolders: configured
+        .filter(p => !standardPaths.has(p) && p !== "/Users/demo/Movies/Scarlet")
+        .map(p => ({ path: p, name: p.split(/[\\/]/).filter(Boolean).pop() || p, exists: true, enabled: true })),
+    });
   }
   async cleanStorage(selection: StorageCleanup) {
     const current = (await this.storage()).projects;
