@@ -13,19 +13,20 @@ const SOCKET_POLL_MS = 15_000;
 
 interface Cache extends PlaybackCacheStatus { url?: string; renderId?: string }
 
-function renderStatus(render?: Render): Cache {
+function renderStatus(render?: Render, hdrPreview = false): Cache {
+  if (render && !!render.hdrPreview !== hdrPreview) return { state: "failed" };
   if (!render || render.state === "cancelled") return { state: "uncached" };
   if (render.state === "done") return { state: "ready", url: api.renderFileUrl(render.id), renderId: render.id };
   if (render.state === "failed") return { state: "failed" };
   return { state: "caching", progress: render.progress };
 }
 
-export function usePlaybackCache(project: Project, { version, mediaId, automatic = false, settingsRevision = 0 }: {
-  version?: string; mediaId?: string; automatic?: boolean; settingsRevision?: number;
+export function usePlaybackCache(project: Project, { version, mediaId, automatic = false, settingsRevision = 0, hdrPreview = false }: {
+  hdrPreview?: boolean; version?: string; mediaId?: string; automatic?: boolean; settingsRevision?: number;
 }) {
   const id = project.id;
   const sourceRevision = useProjectStore(s => mediaId && s.current?.id === id ? s.current.sourcePreviewRevisions?.[mediaId] : undefined);
-  const key = mediaId ? JSON.stringify([id, mediaId, settingsRevision]) : version ? settingsRevision + fullRenderContext({ ...project, head: version }) : "";
+  const key = mediaId ? JSON.stringify([id, mediaId, settingsRevision]) : version ? (hdrPreview ? "hdr:" : "") + settingsRevision + fullRenderContext({ ...project, head: version }) : "";
   const [result, setResult] = useState<{ key: string; cache: Cache }>();
   const start = useRef<() => void>(() => {});
   useEffect(() => {
@@ -58,21 +59,22 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
           cache = status.state === "ready" ? { ...status, url: api.sourceCacheUrl(mediaId, status.fileKey) } : status;
         } else if (pendingId) {
           const { render } = await api.render(pendingId);
-          cache = renderStatus(render);
+          cache = renderStatus(render, hdrPreview);
         } else if (prepare) {
           const { render } = await api.requestRender(id, { version, kind: "full", quality: "preview",
-            ...(action === "automatic" ? { owner } : {}) });
+            ...(hdrPreview && { hdrPreview: true }), ...(action === "automatic" ? { owner } : {}) });
           pendingId = render.id;
           if (action === "automatic" && (render.state === "running" || render.state === "queued")) {
             if (!live) { release(render.id); return; }
             ownedId = render.id;
           }
-          cache = renderStatus(render);
+          cache = renderStatus(render, hdrPreview);
         } else {
           const { renders, fullRenderKeys } = await api.renders(id, { kind: "full", version });
-          const matches = renders.filter(r => r.key === fullRenderKeys?.preview && r.state !== "cancelled");
+          const expected = hdrPreview ? fullRenderKeys?.hdrPreview : fullRenderKeys?.preview;
+          const matches = renders.filter(r => r.key === expected && r.state !== "cancelled");
           const render = matches.find(r => r.state === "done") ?? matches.find(r => r.state !== "failed") ?? matches[0];
-          cache = renderStatus(render);
+          cache = renderStatus(render, hdrPreview);
           pendingId = render?.id;
         }
         if (!live || sequence !== generation) return;
@@ -103,12 +105,12 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
           const percent = Math.floor((render.progress ?? 0) * 100);
           if (percent === shown) return;
           shown = percent;
-          setResult({ key, cache: renderStatus(render) });
+          setResult({ key, cache: renderStatus(render, hdrPreview) });
         });
         if (!live || sequence !== generation) return;
         if (!completed || (prepareSoon && completed.state !== "done")) { void resume(); return; }
         ownedId = undefined;
-        const done = renderStatus(completed);
+        const done = renderStatus(completed, hdrPreview);
         note(done, action, completed.id);
         setResult({ key, cache: done });
       } catch (error) {
@@ -134,7 +136,7 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
       if (ownedId) release(ownedId);
       start.current = () => {};
     };
-  }, [key, id, version, mediaId, sourceRevision, automatic, project.mediaPaused]);
+  }, [key, id, version, mediaId, sourceRevision, automatic, project.mediaPaused, hdrPreview]);
   const cache = result?.key === key ? result.cache : undefined;
   return { cache, startCache: () => start.current() };
 }

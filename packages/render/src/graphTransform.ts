@@ -881,6 +881,7 @@ export function fittedLayerSize(
 
 let fallbackTransformLabel = 0;
 export interface SmoothTransformContext {
+  tenBit?: boolean;
   fps: number;
   /** Video whose alpha is known to stay fixed after the clip and track effects. */
   constantAlpha?: boolean;
@@ -919,6 +920,7 @@ export function smoothTransformStages(
   const { base } = tf;
   const animCrop = hasAnimatedCrop(tf);
   const usePerspective = needsPerspectiveStage(tf);
+  const layerFormat = ctx.tenBit ? "format=yuva420p10le" : "format=yuva420p";
   const prepare: string[] = [];
   const cropW = Math.max(0.01, 1 - base.cropLeft - base.cropRight);
   const cropH = Math.max(0.01, 1 - base.cropTop - base.cropBottom);
@@ -936,7 +938,7 @@ export function smoothTransformStages(
     if (base.flipY) prepare.push("vflip");
     prepare.push(
       containScaleFilter(W, H, "", "", ctx.frameAspect),
-      "format=yuva420p",
+      layerFormat,
     );
     const animate: string[] = [];
     if (animCrop) {
@@ -1021,26 +1023,27 @@ export function smoothTransformStages(
   const sRelStr = sRel === 1 ? "" : `*${fnum(sRel)}`;
   prepare.push(containScaleFilter(Wp, Hp, sRelStr, "", ctx.frameAspect));
 
+  const rgbFormat = ctx.tenBit ? "format=gbrap16le" : "format=gbrap";
   const B = opaqueFullCanvas ? 0 : 2;
   const PW = Wp + 2 * B;
   const PH = Hp + 2 * B;
   const animate: string[] = [];
   const nextName = ctx.nextName ?? (() => `tf${fallbackTransformLabel++}`);
   if (opaqueFullCanvas) {
-    prepare.push("format=yuva420p");
+    prepare.push(layerFormat);
   } else if (animCrop) {
     // Animated crop runs per frame on the clip's own fitted dimensions (before padding & perspective) so
     // the cropped window stays locked to the image and moves/scales/rotates smoothly with zero halos.
-    prepare.push("format=yuva420p");
+    prepare.push(layerFormat);
     animate.push(
       animatedCropFilter(tf),
-      "format=gbrap",
+      rgbFormat,
       `pad=w=${PW}:h=${PH}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
       "premultiply=inplace=1",
     );
   } else {
     if (base.cornerRadius || base.borderWidth) {
-      prepare.push("format=yuva420p", ...cornerAndBorderFilters(base, Hp, { opaque: ctx.source?.hasAlpha === false, dynamicSize: false, nextName }));
+      prepare.push(layerFormat, ...cornerAndBorderFilters(base, Hp, { opaque: ctx.source?.hasAlpha === false, dynamicSize: false, nextName }));
     }
     const sh = shadowFilter(base.shadow, Hp, nextName);
     if (sh) prepare.push(sh);
@@ -1048,14 +1051,14 @@ export function smoothTransformStages(
     // transparent and subpixel cubic edges composite without dark halos.
     if (base.borderWidth || base.shadow) {
       prepare.push(
-        "format=gbrap",
+        rgbFormat,
         `pad=w='max(${PW},iw)':h='max(${PH},ih)':x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
         `crop=${PW}:${PH}:(iw-${PW})/2:(ih-${PH})/2`,
         "premultiply=inplace=1",
       );
     } else {
       prepare.push(
-        "format=gbrap",
+        rgbFormat,
         `pad=w=${PW}:h=${PH}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
         "premultiply=inplace=1",
       );
@@ -1105,7 +1108,7 @@ export function smoothTransformStages(
   );
   if (B > 0) animate.push(`crop=${Wp}:${Hp}:${B}:${B}`);
   if (Wp !== W || Hp !== H) animate.push(`scale=${W}:${H}:flags=bicubic`);
-  if (!opaqueFullCanvas) animate.push("unpremultiply=inplace=1", "format=yuva420p");
+  if (!opaqueFullCanvas) animate.push("unpremultiply=inplace=1", layerFormat);
   if (tf.mask) animate.push(maskFilter(tf.mask));
   return { prepare, animate };
 }
@@ -1118,7 +1121,7 @@ export function transformChain(
   tf: AnimatedTransform,
   W: number,
   H: number,
-  round?: { opaque: boolean; name: () => string },
+  round?: { opaque: boolean; tenBit?: boolean; name: () => string },
   frameAspect?: FrameAspect,
 ): string[] {
   const { base } = tf;
@@ -1138,7 +1141,7 @@ export function transformChain(
   const s = tf.scale ? `(${tf.scale.replaceAll(T, "t")})` : fnum(base.scale);
   const eval_ = tf.scale ? ":eval=frame" : "";
   chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect));
-  chain.push("format=yuva420p");
+  chain.push(round?.tenBit ? "format=yuva420p10le" : "format=yuva420p");
   const nextName = round?.name ?? (() => `tf${fallbackTransformLabel++}`);
   if (animCrop) {
     chain.push(animatedCropFilter(tf));

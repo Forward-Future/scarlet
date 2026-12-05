@@ -32,6 +32,7 @@ import {
   clipEnd,
   intervalCandidates,
   planPlaybackSegments,
+  previewPixelHeight,
   planTransitions,
   sha256,
   stableStringify,
@@ -55,6 +56,7 @@ export interface RenderInput {
   quality: "preview" | "delivery";
   /** A viewer may need this playback fragment next. Its bytes are identical to an opened fragment. */
   speculative?: boolean;
+  hdrPreview?: true;
   temporaryLevels?: true;
   changeId?: string;
   exportOptions?: Render["exportOptions"];
@@ -154,16 +156,17 @@ export function sameQueuedSource(previousKey: string, currentKey: string | undef
     key === priorAssembly || key === priorSourceKey + `-clock${PROXY_CLOCK_REVISION}`);
 }
 
-function renderOutputHeight(ctx: Ctx, projectHeight: number, input: RenderInput): number {
+function renderOutputHeight(ctx: Ctx, settings: Project["settings"], input: RenderInput): number {
+  const projectHeight = settings.height;
   if (input.kind === "export") return Math.min(projectHeight, input.exportOptions?.height ?? projectHeight);
-  return input.quality === "delivery" ? projectHeight : Math.min(ctx.settings().render.previewHeight, projectHeight);
+  return input.quality === "delivery" ? projectHeight : previewPixelHeight(settings, ctx.settings().render.previewHeight);
 }
 
 export function renderOutputFormat(
   ctx: Ctx,
   project: Pick<Project, "settings">,
   input: RenderInput,
-  height = renderOutputHeight(ctx, project.settings.height, input),
+  height = renderOutputHeight(ctx, project.settings, input),
 ): RenderFormat {
   // The editor's choice holds for exports too: "none" encodes in software, a named device uses that one.
   return { height, hwaccel: ctx.settings().render.hwaccel };
@@ -178,6 +181,7 @@ export function renderKeyFor(
   const key = sha256(
     stableStringify({
       renderer: RENDER_REVISION,
+      ...(input.hdrPreview && { hdrPreview: true }),
       ...(input.temporaryLevels && { temporaryLevels: true }),
       ...(input.kind === "full" && input.quality === "delivery" ? { programAudio: 1 } : {}),
       ...(input.kind === "export" ? { exportOptions: input.exportOptions } : {}),
@@ -360,8 +364,8 @@ export function computeRenderContentKey(
   const range = full ? { start: 0, end: entry.duration } : snapRange(input.range!, project.settings.fps);
   if (range.end <= range.start) return undefined;
   const settings = ctx.settings().render;
-  const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings.height, input),
-    encoder: output?.hwaccel ?? settings.hwaccel };
+  const format = { quality: input.quality, height: output?.height ?? renderOutputHeight(ctx, project.settings, input),
+    encoder: (output?.hwaccel ?? settings.hwaccel) + (input.hdrPreview ? "-hdr" : "") };
   const window = full ? entry : windowRenderVersion(entry, range, project.settings, legacyTransitions ? undefined : project, previousMix);
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const { timeline, sourceIds } = previousMix && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;

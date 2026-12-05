@@ -345,6 +345,7 @@ export function cachedShare(videos: Array<{ cache: SourceCacheStatus; seconds: n
 export interface FullRenderKeys {
   context: string;
   preview: string;
+  hdrPreview?: string;
   delivery: string;
 }
 
@@ -400,6 +401,7 @@ const ExportSave = z.object({
 });
 
 export const Render = z.object({
+  hdrPreview: z.literal(true).optional(),
   exportOptions: ExportOptions.optional(),
   /** A desktop export still owed to the editor. It outlives the engine, unlike other owned renders. */
   export: ExportSave.extend({ owner: z.string().uuid() }).optional(),
@@ -445,6 +447,7 @@ export const Render = z.object({
 export type Render = z.infer<typeof Render>;
 
 export const RenderRequest = z.object({
+  hdrPreview: z.literal(true).optional(),
   exportOptions: ExportOptions.optional(),
   version: Id.optional(),
   /** A desktop export or automatic cut cache can release its demand when the editor leaves. */

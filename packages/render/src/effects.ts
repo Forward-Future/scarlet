@@ -3,6 +3,8 @@
  * strings. Unknown
  * types are skipped with a warning so an agent typo never breaks a render.
  */
+import { escapeFilterPath } from "./filterPath.js";
+export { escapeFilterPath } from "./filterPath.js";
 import { fileInDirectory } from "./assetPath.js";
 import type { Effect } from "@scarlet/timeline";
 import { fnum } from "./exec.js";
@@ -74,12 +76,6 @@ const PIXEL_SIZED = new Set(["blur", "spotBlur", "pixelate", "sharpen", "grain",
  */
 export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boolean {
   return (effects ?? []).some(e => e.enabled !== false && PIXEL_SIZED.has(e.type));
-}
-
-/** Escape both parsers: filter option values first, then the containing graph. */
-export function escapeFilterPath(p: string): string {
-  const value = p.replace(/[\\':]/g, "\\$&");
-  return value.replace(/[\\'[\],;]/g, "\\$&");
 }
 
 function num(v: unknown, fallback: number): number {

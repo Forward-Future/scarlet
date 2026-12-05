@@ -9,6 +9,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { mergeRanges, planPlaybackSegments, planSegments, sourceClockAnchors, timelineDuration, TimelinePlanningError } from "@scarlet/timeline";
 import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
+import { hdrEncoder } from "./hdrExport.js";
 import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, sampleCount } from "./exec.js";
@@ -418,6 +419,17 @@ export async function renderFullCached(
   const quality = opts.quality ?? "preview";
   const size = outputSize(project.settings, quality, opts.height, opts.exportHeight);
   if (!opts.videoEncoder) {
+    const hdr = await hdrEncoder(project, timeline, opts, opts.exportRange);
+    if (hdr) {
+      try {
+        return await renderFullCached(project, timeline, cacheDir, output, { ...opts, videoEncoder: hdr, pictureSource: undefined });
+      } catch (error) {
+        if (!hdr.name.startsWith("hevc_") || opts.signal?.aborted || !(error instanceof FfmpegError)) throw error;
+        const retry = await renderFullCached(project, timeline, cacheDir, output, { ...opts, hwaccel: "none" });
+        retry.warnings.unshift("Hardware HDR preview failed. Retried in software.");
+        return retry;
+      }
+    }
     return withRenderEncoder({ ...size, fps: project.settings.fps }, opts,
       attempt => renderFullCached(project, timeline, cacheDir, output, attempt));
   }
@@ -470,7 +482,7 @@ export async function renderFullCached(
   const concurrency = Math.max(1, opts.concurrency ?? 1);
   const probes = opts.probes ?? new Map();
   // Never replace reusable encoded sections. A whole, untouched picture with a cold cache can instead be remuxed losslessly.
-  if (quality === "delivery" && todo.length === segments.length && !opts.exportRange && !opts.extraArgs?.length && !opts.splits?.length &&
+  if (!opts.videoEncoder.hdr && quality === "delivery" && todo.length === segments.length && !opts.exportRange && !opts.extraArgs?.length && !opts.splits?.length &&
       await copyWholeOriginal(project, timeline, picture, total, size, cacheDir, output, opts, probes, warn)) {
     opts.onProgress?.(1);
     return { output, duration: total, segments: [], rendered: 0, reused: 0, encoder: "copy", warnings };

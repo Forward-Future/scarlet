@@ -321,6 +321,7 @@ export class RenderQueue {
   async coveringPreview(project: Project, version: string, range: TimeRange, minHeight: number) {
     const candidates = this.ctx.repos.renders.select(`project_id = ? AND version = ? AND state = 'done'
       AND kind IN ('full', 'playback', 'segment') AND json_extract(json, '$.quality') = 'preview'
+      AND json_extract(json, '$.hdrPreview') IS NULL
       AND json_extract(json, '$.height') >= ?
       AND (kind = 'full' OR (json_extract(json, '$.range.start') <= ? AND json_extract(json, '$.range.end') >= ?))`,
       [project.id, version, minHeight, range.start, range.end],
@@ -435,6 +436,7 @@ export class RenderQueue {
       version: input.version,
       kind: input.kind,
       quality: input.quality,
+      ...(input.hdrPreview && { hdrPreview: true }),
       exportOptions: input.exportOptions,
       export: kept,
       projectSettings: project.settings,
@@ -716,7 +718,7 @@ export class RenderQueue {
       // A cut review still plans its section boundaries on the original timeline.
       const timeline = render.kind === "playback" ? scope.timeline : entry.timeline;
       read = scope.sourceIds;
-      if ((render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, read);
+      if (!render.hdrPreview && (render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, read);
       const dir = this.ctx.paths.renders(project.id);
       mkdirSync(dir, { recursive: true });
       const uniqueOutput = render.demandPid || render.kind === "full" || render.kind === "export" || ((render.kind === "segment" || render.kind === "playback") && render.quality === "preview");
@@ -750,6 +752,7 @@ export class RenderQueue {
       let captionFallback = false;
       const onCaptionFallback = () => { captionFallback = true; };
       const opts = { onCaptionFallback, mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal,
+        ...(render.hdrPreview && { hdrPreview: true }),
         ...(render.temporaryLevels && { temporaryLevels: true }) } as const;
       if (render.kind === "full" || render.kind === "export") {
         // Only yield to prune caches when the drive is actually critically low; healthy drives start encoding immediately.
@@ -809,7 +812,7 @@ export class RenderQueue {
         let mode: string;
         if (encoding.encoder === "copy") mode = "copied original video";
         else if (encoding.rendered === 0) mode = "assembled cached video";
-        else mode = (encoding.encoder === "libx264" ? "software encoder " : "hardware encoder ") + encoding.encoder;
+        else mode = (["libx264", "libx265"].includes(encoding.encoder) ? "software encoder " : "hardware encoder ") + encoding.encoder;
         this.ctx.log(`[render] ${id} export video: ${mode}`);
       }
     } catch (e) {

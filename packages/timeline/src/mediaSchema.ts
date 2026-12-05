@@ -23,8 +23,16 @@ export const SOURCE_PREVIEW_SECONDS = 8;
 export const CONVERTED_LOG_CURVES: readonly string[] = ["S-Log", "S-Log2", "S-Log3", "Apple Log", "V-Log", "C-Log", "C-Log2", "C-Log3",
   "N-Log", "F-Log", "F-Log2", "LogC", "LogC4", "D-Log"];
 
-/** Default output height for preview renders and source proxies. */
+/** Default short edge for preview renders and source proxies. */
 export const DEFAULT_PREVIEW_HEIGHT = 540;
+
+/** Translate the preview setting to a vertical pixel count once, before rendering or looking up a cached file.
+ * A portrait recording gets the same pixel budget as its landscape rotation. Bound unusually tall screen recordings. */
+export function previewPixelHeight(source: { width?: number; height?: number }, shortEdge = DEFAULT_PREVIEW_HEIGHT): number {
+  const { width, height = 720 } = source;
+  if (!width || width >= height) return Math.min(height, shortEdge);
+  return Math.min(height, 2 * Math.round(shortEdge * Math.min(2, height / width) / 2));
+}
 
 /** Who or what produced an asset. */
 export const Provenance = z.object({
@@ -122,7 +130,7 @@ export const MediaAsset = z.object({
   hasAudio: z.boolean().optional(),
   hasAlpha: z.boolean().optional(),
   /**
-   * The colour a moving picture's file declares: an HDR transfer, which every picture Scarlet makes from it tone-maps
+   * The colour a moving picture's file declares: an HDR transfer, which Scarlet previews tone-mapped
    * to SDR, a camera Log curve it names (converted to ordinary colour when Scarlet knows it), the camera's gamut when
    * its own metadata names it, and its colour tags when they aren't BT.709. `{}` for ordinary SDR. Absent on a file
    * imported before Scarlet read colour, until it is read. `read` is how it was read: 2 includes the camera's own

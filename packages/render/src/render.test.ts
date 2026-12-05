@@ -695,7 +695,7 @@ describe("pure helpers", () => {
 
   it("sizes a preview to an even canvas that keeps the shape and never exceeds the project", () => {
     const portrait = createProject("Portrait", { width: 1080, height: 1920 }).settings;
-    expect(outputSize(portrait, "preview")).toEqual({ width: 304, height: 540 });
+    expect(outputSize(portrait, "preview")).toEqual({ width: 540, height: 960 });
     expect(outputSize(portrait, "preview", 4000)).toEqual({ width: 1080, height: 1920 });
     expect(outputSize(portrait, "delivery", 100)).toEqual({ width: 1080, height: 1920 });
     expect(outputSize(portrait, "delivery", undefined, 4000)).toEqual({ width: 1080, height: 1920 });

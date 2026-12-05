@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
-import { mediaSourceWindow, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
+import { mediaSourceWindow, previewPixelHeight, sha256, SOURCE_PREVIEW_SECONDS, stableStringify } from "@scarlet/timeline";
 import type { Clip, MediaAsset, Project, Timeline, TimeRange, Track, TransitionPlan } from "@scarlet/timeline";
 import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, resolveLutFile } from "./effects.js";
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
@@ -63,12 +63,12 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
     const placement = clipPlacement(clip, range, 0.5 / project.settings.fps);
     if (!placement) return false;
     const needed = proxyHeightForClip(clip, asset, size.width, size.height, track.effects);
-    if (needed === undefined || needed > Math.min(720, asset.height)) return false;
+    if (needed === undefined || needed > previewPixelHeight(asset, 720)) return false;
     // Stored absolute PTS alone cannot rule out leading audio in an older file.
     if (asset.previewClock?.videoStart !== 0) return true;
     const framesPerChunk = asset.fps * SOURCE_PREVIEW_SECONDS;
     const sourceEnd = clip.sourceIn + (placement.local0 + placement.vis) * clip.speed;
-    return asset.previewClock.startPts === 0 && needed <= Math.min(480, asset.height) &&
+    return asset.previewClock.startPts === 0 && needed <= previewPixelHeight(asset, 480) &&
       Math.abs(framesPerChunk - Math.round(framesPerChunk)) > 1e-6 && sourceEnd > SOURCE_PREVIEW_SECONDS;
   }));
 }
@@ -84,7 +84,7 @@ function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptio
     ...(format.pictureOnly || asset.audioTrack === undefined ? {} : { audioTrack: asset.audioTrack }),
     sourceAlpha: format.pictureOnly || format.allowProxy ? asset.hasAlpha : undefined,
     proxyGeometry: format.allowProxy ? [asset.width, asset.height, asset.fps, asset.previewClock] : undefined,
-    // An HDR source's picture is tone-mapped to SDR. Absent for every other source, so their keys stay as they were.
+    // An HDR source depends on the colour conversion revision. Absent for every other source, so their keys stay as they were.
     sdr: asset.color?.hdr ? TONE_MAP_REVISION : undefined,
   };
 }

@@ -179,3 +179,15 @@ it("follows a source clip's own cache, preparing it when asked", async () => {
   await after(10_000);
   expect(cache).toHaveBeenCalledTimes(3);
 });
+
+it("requests an HDR file separately and never labels an SDR response as HDR", async () => {
+  listed(render("done"));
+  const request = vi.spyOn(api, "requestRender").mockResolvedValue({ render: render("done") });
+  await show({ version, hdrPreview: true, automatic: true });
+  expect(state()).toBe("uncached");
+  await after(800);
+  expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ hdrPreview: true, quality: "preview", kind: "full" }));
+  expect(state()).toBe("failed");
+  await show({ version, automatic: true });
+  expect(state()).toBe(`ready ${api.renderFileUrl("rnd_cache")}`);
+});

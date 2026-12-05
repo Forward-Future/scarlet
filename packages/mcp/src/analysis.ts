@@ -419,7 +419,7 @@ function mediaWords(m: MediaAsset, requestedAt: string | undefined): string {
 export function colorEvidence(color: MediaAsset["color"]): string | undefined {
   if (!color) return undefined;
   const parts: string[] = [];
-  if (color.hdr) parts.push(`HDR ${color.hdr === "hlg" ? "HLG" : "PQ"}, shown, read and exported tone-mapped to SDR BT.709`);
+  if (color.hdr) parts.push(`HDR ${color.hdr === "hlg" ? "HLG" : "PQ"}, shown and read in SDR BT.709, preserved in Original quality exports`);
   if (color.log) {
     const shot = `camera Log (${[color.log, color.gamut].filter(Boolean).join(", ")})`;
     parts.push(CONVERTED_LOG_CURVES.includes(color.log)

@@ -37,6 +37,7 @@ import {
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
+import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, sectionMixSpan } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
@@ -91,6 +92,8 @@ export {
 };
 
 export interface GraphOptions extends FontOptions {
+  /** Fixed for every segment of a 10-bit Original quality export. */
+  outputHdr?: HdrTransfer;
   decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda";
   /** Look for an original picture the delivery encoder can read directly. */
   directPicture?: boolean;
@@ -177,6 +180,7 @@ interface MediaPicture {
   /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
   countsFrames: boolean;
   toneMap: string[];
+  sourceHdr?: HdrTransfer;
   /** Fully opaque until its corners are rounded (a picture without alpha and no effect that could give it some), over several frames. */
   opaque: boolean;
   /** Resolved transform (computed once so input setup and filter graph agree on smooth animation). */
@@ -214,6 +218,9 @@ async function writeFilterGraph(
   tmp: string, cleanup: () => Promise<void>,
 ): Promise<FilterGraph> {
   const settings = project.settings;
+  const hdrOutput = opts.outputHdr;
+  const overlayFormat = hdrOutput ? ":format=yuv420p10" : "";
+  const hdrTags = hdrOutput ? "setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=" + transferTag(hdrOutput) : "";
   const W = even(opts.width ?? settings.width);
   const H = even(opts.height ?? settings.height);
   const frameAspect = roundedCanvasAspect(W, H, settings);
@@ -357,7 +364,12 @@ async function writeFilterGraph(
   };
 
   // Canvas.
-  if (!opts.audioOnly) lines.push(`color=c=${ffColor(timeline.background)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)}[base]`);
+  if (!opts.audioOnly) {
+    const background = ffColor(timeline.background);
+    const canvas = !hdrOutput ? "" : /^(black|0x000000|#000000)$/i.test(background)
+      ? ",format=yuv420p10le," + hdrTags : "," + convertTransfer("sdr", hdrOutput).join(",");
+    lines.push(`color=c=${background}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)}${canvas}[base]`);
+  }
   let stack = "[base]";
   const audioLabels: string[] = [];
   const includeAudio = !opts.singleFrame && !opts.pictureOnly;
@@ -405,7 +417,7 @@ async function writeFilterGraph(
       lines.push(`${botC0}format=gbrp${botC}`);
       lines.push(`${botC}${topC}blend=all_mode=${ffMode}:enable='${enable}',format=yuva420p${blended}`);
       lines.push(`${blended}${alphaM}alphamerge${blendedA}`);
-      lines.push(`${botOrig}${blendedA}overlay=0:0:eof_action=pass:enable='${enable}'${out}`);
+      lines.push(`${botOrig}${blendedA}overlay=0:0:eof_action=pass:enable='${enable}'${overlayFormat}${out}`);
       stack = out;
       return;
     }
@@ -414,13 +426,14 @@ async function writeFilterGraph(
     // long as its source showed it, which can be past the clip, so its window also ends on the clip's last
     // frame, as a caption's does. Any other layer keeps the frame it has when its clip ends just after one.
     lines.push(
-      `${stack}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}'${out}`,
+      `${stack}${layer}overlay=x='${x}':y='${y}':eof_action=pass:enable='${enable}'${overlayFormat}${out}`,
     );
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, countsFrames, toneMap, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
+    const tenBit = !!hdrOutput && !!sourceHdr;
     const freeze = Boolean(clip.freezeFrame);
     const reversed = Boolean(clip.reverse) && !freeze;
     const ramped = !freeze && Boolean(rampSlices?.length);
@@ -455,7 +468,7 @@ async function writeFilterGraph(
     if (smooth && (still || freeze)) {
       // Static image or freeze frame with animated zoom/pan: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad),
       // then loop that single prepared frame and apply subpixel `perspective` per project frame.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, frameAspect, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, { tenBit, fps, startTime: smoothStart, source, frameAspect, nextName: () => `tf${labelN++}` });
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
@@ -469,7 +482,7 @@ async function writeFilterGraph(
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
       // smoothly by `1/fps` per frame even for VFR, non-project-fps, or slow-motion sources.
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: smoothStart, source, frameAspect, constantAlpha: opaque, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, { tenBit, fps, startTime: smoothStart, source, frameAspect, constantAlpha: opaque, nextName: () => `tf${labelN++}` });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
@@ -497,7 +510,7 @@ async function writeFilterGraph(
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
-      const fit = transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }, frameAspect);
+      const fit = transformChain(tf, W, H, { tenBit, opaque, name: () => `round${labelN++}` }, frameAspect);
       const fittedOnce = opaque && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
@@ -538,12 +551,12 @@ async function writeFilterGraph(
         clipTime.push(`setpts=(PTS-STARTPTS)${div}${localStart > 0 ? offset(localStart) : ""}`);
       }
       if (!fittedOnce) chain.push(...clipTime);
-      // An HDR picture becomes SDR before anything else is done to it, so effects, looks and the canvas see what a normal screen shows.
+      // Standard outputs work in SDR. Original quality keeps the source's HDR signal through the transform.
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
-      chain.push(...transformChain(tf, W, H, { opaque, name: () => `round${labelN++}` }, frameAspect));
+      chain.push(...transformChain(tf, W, H, { tenBit, opaque, name: () => `round${labelN++}` }, frameAspect));
       if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
 
@@ -551,7 +564,10 @@ async function writeFilterGraph(
     if (clip.videoFadeOut > 0) {
       chain.push(`fade=t=out:st=${fnum(Math.max(0, p.clipDur - clip.videoFadeOut))}:d=${fnum(clip.videoFadeOut)}:alpha=1`);
     }
-    if (clip.opacity < 1) chain.push(`format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
+    if (clip.opacity < 1) chain.push(tenBit
+      ? `lut=a='val*${fnum(clip.opacity)}'`
+      : `format=rgba,colorchannelmixer=aa=${fnum(clip.opacity)},format=yuva420p`);
+    if (hdrOutput) chain.push(...convertTransfer(sourceHdr ?? "sdr", hdrOutput, true));
     // Clip-local → output time.
     if (shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
@@ -602,6 +618,7 @@ async function writeFilterGraph(
       "format=yuva420p",
       ...(trackEffects?.length ? effectFilters(trackEffects, "video", effectCtx) : []),
       ...body,
+      ...(hdrOutput ? convertTransfer("sdr", hdrOutput, true) : []),
     ];
     if (p.pos > 0) chain.push(`setpts=PTS+round(${fnum(p.pos)}/TB)`);
     // A colour can be the picture a transition leaves: it fades, dips or moves on the output clock as footage does.
@@ -713,6 +730,7 @@ async function writeFilterGraph(
   // The HDR transfer of a moving picture: from its import, or read from the file for one imported before colour was.
   const hdrOf = async (asset: MediaAsset) => asset.color ? asset.color.hdr : (await verifiedProbe(asset))?.color?.hdr;
   const colorOf = async (asset: MediaAsset) => asset.color ?? (await verifiedProbe(asset))?.color;
+  let hasHdrSource = false;
   let zscale: Promise<boolean> | undefined;
   let perspectiveOk: Promise<boolean> | undefined;
   const toneMapFor = async (hdr: HdrTransfer | undefined) => hdr ? toneMapChain(hdr, await (zscale ??= canZscale(opts.ffmpegPath))) : [];
@@ -779,6 +797,7 @@ async function writeFilterGraph(
       const accelerate = opts.decoder && wantVideo && asset.kind === "video" && codec &&
         (opts.decoder !== "videotoolbox-hevc" || codec === "hvc1");
       const hdr = wantVideo && !still ? await hdrOf(asset) : undefined;
+      if (hdr) hasHdrSource = true;
       // Camera Log converted to ordinary colour before the clip's own effects: the file's curve, or the clip's own
       // `fromLog` (`clipLogConversion`). The effect itself is taken out of the list, so it isn't drawn twice.
       const ownLog = clipEffects.find(e => e.type === "fromLog");
@@ -814,7 +833,7 @@ async function writeFilterGraph(
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
         const pictureSeek = Math.max(seek, firstPicture);
         let proxy: { file: string; start: number } | undefined;
-        if (opts.pictureSource && !still && !freeze && !reversed && !ramped) {
+        if (!hdrOutput && opts.pictureSource && !still && !freeze && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
           if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + visible.vis * speed, needed);
         }
@@ -850,7 +869,8 @@ async function writeFilterGraph(
           // A preview copy is an MP4, on a fine clock whatever its original's.
           countsFrames: !proxy && FRAME_CLOCKED.test(file),
           // A preview copy of an HDR file is SDR already. One of a Log file is as shot, as the file is.
-          toneMap: [...proxy ? [] : await toneMapFor(hdr), ...logConversionFilters(logConversion)],
+          sourceHdr: hdr,
+          toneMap: [...(proxy || hdrOutput ? [] : await toneMapFor(hdr)), ...logConversionFilters(logConversion)],
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
@@ -930,6 +950,14 @@ async function writeFilterGraph(
     }
   }
 
+  // Graphics and captions use SDR white, even over HDR video.
+  function captionLayer(input: string) {
+    if (!hdrOutput) return input;
+    const converted = label("hdrCaption");
+    lines.push(`${input}${convertTransfer("sdr", hdrOutput, true).join(",")}${converted}`);
+    return converted;
+  }
+
   // Captions, always above video.
   let hasCaptionLayer = false;
   let captionFallback = false;
@@ -979,7 +1007,7 @@ async function writeFilterGraph(
           lines.push(`${srcLbl}format=rgba,crop=${blur.box.width}:${blur.box.height}:${blur.box.x}:${blur.box.y},gblur=sigma=${fnum(blur.sigma)}:steps=2:enable='${enable}'${blurLbl}`);
           lines.push(`[${maskIdx}:v]format=rgba,alphaextract${maskLbl}`);
           lines.push(`${blurLbl}${maskLbl}alphamerge${pillLbl}`);
-          lines.push(`${mainLbl}${pillLbl}overlay=x=${blur.box.x}:y=${blur.box.y}:eof_action=pass:enable='${enable}'${outLbl}`);
+          lines.push(`${mainLbl}${pillLbl}overlay=x=${blur.box.x}:y=${blur.box.y}:eof_action=pass:enable='${enable}'${overlayFormat}${outLbl}`);
           stack = outLbl;
         }
         // Direct cropped PNG overlays (fast path for normal segments and single frames).
@@ -987,7 +1015,7 @@ async function writeFilterGraph(
           const idx = addInput([], ov.file);
           const out = label("s");
           lines.push(
-            `${stack}[${idx}:v]overlay=x=${ov.x}:y=${ov.y}:eof_action=repeat:enable='between(t,${fnum(ov.start - FRAME_SLACK)},${fnum(ov.end - FRAME_SLACK)})'${out}`,
+            `${stack}${captionLayer(`[${idx}:v]`)}overlay=x=${ov.x}:y=${ov.y}:eof_action=repeat:enable='between(t,${fnum(ov.start - FRAME_SLACK)},${fnum(ov.end - FRAME_SLACK)})'${overlayFormat}${out}`,
           );
           stack = out;
         }
@@ -999,7 +1027,7 @@ async function writeFilterGraph(
           const capLbl = label("cc");
           const out = label("s");
           lines.push(`[${idx}:v]fps=${fnum(fps)},format=rgba${capLbl}`);
-          lines.push(`${stack}${capLbl}overlay=x=${ct.x}:y=${ct.y}:eof_action=pass${out}`);
+          lines.push(`${stack}${captionLayer(capLbl)}overlay=x=${ct.x}:y=${ct.y}:eof_action=pass${overlayFormat}${out}`);
           stack = out;
         }
       }
@@ -1010,13 +1038,22 @@ async function writeFilterGraph(
         // Before any work: a build without drawtext fails the whole render, and FFmpeg's words don't say what to do.
         await requireDrawtext("draw the video’s captions", opts.ffmpegPath);
         const out = label("s");
-        lines.push(`${stack}${drawtexts.join(",")}${out}`);
+        if (hdrOutput) {
+          const text = label("text");
+          lines.push(`color=c=black@0:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(D)},format=rgba,${drawtexts.join(",")}${text}`);
+          lines.push(`${stack}${captionLayer(text)}overlay=0:0:eof_action=pass${overlayFormat}${out}`);
+        } else lines.push(`${stack}${drawtexts.join(",")}${out}`);
         stack = out;
       }
     }
   }
 
-  if (!opts.audioOnly) lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,format=yuv420p${opts.pictureFilter ? "," + opts.pictureFilter : ""}[vout]`);
+  if (!opts.audioOnly) {
+    // The canvas supplies the final stream's tags. Restore the transfer and primaries lost when overlaying on black.
+    const output = hdrOutput ? "format=yuv420p10le," + hdrTags : hasHdrSource
+      ? "format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" : "format=yuv420p";
+    lines.push(`${stack}trim=duration=${fnum(D)},setpts=PTS-STARTPTS,${output}${opts.pictureFilter ? "," + opts.pictureFilter : ""}[vout]`);
+  }
 
   // Audio mix, padded/trimmed to the exact duration, with optional master bus effects.
   if (includeAudio) {

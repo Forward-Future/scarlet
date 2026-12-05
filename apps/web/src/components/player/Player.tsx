@@ -63,11 +63,11 @@ export const Player = memo(function Player({ source, autoPlaySource, cut, hidden
     if (el) player.attach(el);
     else player.detach();
   }, []);
-  if (source?.kind === "video" && source.duration && (source.previewMode === "on-demand" || (chosenTrack && isPlayableMedia(source)) ||
+  if (source?.kind === "video" && source.duration && (source.color?.hdr || source.previewMode === "on-demand" || (chosenTrack && isPlayableMedia(source)) ||
     (!startedOnOriginal && isPlayableMedia(source) && canPlayOriginal(source) && source.id !== rejectedOriginal))) {
     // Another track picked plays from the start of its own preview, not the old track's bytes.
     return <SourcePlayer key={chosenTrack ? `track-${source.audioTrack ?? 0}` : undefined} id={source.id} name={source.name} duration={source.duration}
-      autoPlay={autoPlaySource && active && !hidden} hidden={hidden} original={chosenTrack ? api.mediaFileUrl(source.id, true) : undefined} />;
+      autoPlay={autoPlaySource && active && !hidden} hidden={hidden} previewOnly={!!source.color?.hdr} original={chosenTrack ? api.mediaFileUrl(source.id, true) : undefined} />;
   }
   // The monitor stays transparent round the picture so it floats against the stage.
   if (!src && head && current && timeline) return <div hidden={hidden} className="absolute inset-0">

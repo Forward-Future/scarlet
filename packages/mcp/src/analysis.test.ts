@@ -191,7 +191,7 @@ describe("colorEvidence", () => {
     expect(colorEvidence(undefined)).toBeUndefined();
     expect(colorEvidence({})).toBeUndefined();
     expect(colorEvidence({ bitDepth: 10 })).toBeUndefined();
-    expect(colorEvidence({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67" })).toBe("HDR HLG, shown, read and exported tone-mapped to SDR BT.709");
+    expect(colorEvidence({ hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67" })).toBe("HDR HLG, shown and read in SDR BT.709, preserved in Original quality exports");
     expect(colorEvidence({ log: "Apple Log", primaries: "bt2020" })).toMatch(/^camera Log \(Apple Log\), converted to normal Rec\.709 colour wherever Scarlet shows, reads or exports it.*fromLog effect switched off keeps it flat/);
     expect(colorEvidence({ log: "S-Log3", gamut: "S-Gamut3.Cine", read: 2 })).toMatch(/^camera Log \(S-Log3, S-Gamut3\.Cine\), converted/);
     expect(colorEvidence({ log: "RED Log" })).toMatch(/^camera Log \(RED Log\), flat and low in contrast as shot: Scarlet has no conversion/);
@@ -208,7 +208,7 @@ describe("colorEvidence", () => {
       ],
     } as unknown as Parameters<typeof summarizeProject>[0];
     const lines = summarizeProject(project, null).split("\n");
-    expect(lines.find(line => line.includes("phone"))).toContain("HDR PQ, shown, read and exported tone-mapped to SDR BT.709");
+    expect(lines.find(line => line.includes("phone"))).toContain("HDR PQ, shown and read in SDR BT.709, preserved in Original quality exports");
     expect(lines.find(line => line.includes("Cam.mp4"))).not.toMatch(/HDR|Log|colour/);
   });
 });

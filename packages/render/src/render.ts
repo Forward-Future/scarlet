@@ -4,12 +4,13 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_PREVIEW_HEIGHT, snapToFrame } from "@scarlet/timeline";
+import { previewPixelHeight, snapToFrame } from "@scarlet/timeline";
 import type { MediaAsset, Project, ProjectSettings, Timeline, TimeRange } from "@scarlet/timeline";
 import { FfmpegError, even, failureReason, fnum, machineBusy, runFfmpeg, sampleCount, threadedAvcPreview, withStreamInfoFallback } from "./exec.js";
 import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
+import { hdrEncoder } from "./hdrExport.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
 import type { ProbeResult } from "./probe.js";
 
@@ -30,6 +31,8 @@ export function timelinePreviewDecoder(accel: HwAccel | undefined, decoder: Grap
 export interface RenderOptions extends FontOptions {
   /** Interactive playback only. Estimate master gain while the full mix is measured. */
   temporaryLevels?: boolean;
+  /** A separate 10-bit playback copy, always made from the originals. */
+  hdrPreview?: boolean;
   /** A seekable sound copy for temporary playback. Exact mixes always read originals. */
   previewSound?: (asset: MediaAsset, signal?: AbortSignal) => Promise<MediaAsset | undefined>;
   pictureSource?: GraphOptions["pictureSource"];
@@ -42,11 +45,11 @@ export interface RenderOptions extends FontOptions {
   lutRoots?: readonly string[];
   /** preview: fast, scaled to `height`; delivery: slow, full resolution. Default preview. */
   quality?: RenderQuality;
-  /** Preview height in pixels (default 540, never upscaled). Ignored for delivery. */
+  /** Preview height in pixels (default 540 on the short edge, never upscaled). Ignored for delivery. */
   height?: number;
   /** Explicit output size for a user-requested export, independent of encoder quality. */
   exportHeight?: number;
-  /** An export at original quality: the software encoder at CRF 10 and 320 kb/s sound. */
+  /** Original quality preserves HDR in 10 bits and uses 320 kb/s sound. */
   best?: boolean;
   hwaccel?: HwAccel;
   /** The encoder already probed for this pass. Keep every part in its matching cache. */
@@ -112,7 +115,7 @@ export interface RenderResult {
 
 /** Canvas size for a quality level: previews keep aspect and cap the height. */
 export function outputSize(settings: ProjectSettings, quality: RenderQuality, height?: number, exportHeight?: number) {
-  const h = Math.min(exportHeight ?? (quality === "delivery" ? settings.height : height ?? DEFAULT_PREVIEW_HEIGHT), settings.height);
+  const h = Math.min(exportHeight ?? (quality === "delivery" ? settings.height : height ?? previewPixelHeight(settings)), settings.height);
   const w = Math.round((settings.width * h) / settings.height);
   return { width: even(w), height: even(h) };
 }
@@ -138,6 +141,8 @@ export async function renderRange(
   const snapped = snapRange(range, settings.fps);
   const size = outputSize(settings, quality, opts.height, opts.exportHeight);
   if (!opts.videoEncoder) {
+    const hdr = await hdrEncoder(project, timeline, opts, snapped);
+    if (hdr) return renderRange(project, timeline, range, output, { ...opts, videoEncoder: hdr });
     return withRenderEncoder({ ...size, fps: settings.fps }, opts,
       attempt => renderRange(project, timeline, range, output, attempt));
   }
@@ -164,6 +169,7 @@ export async function renderRange(
   const splitEnd = opts.splits?.length ? Math.max(...opts.splits.map(s => sampleCount(snapped.start, s.range.end, settings.sampleRate))) : 0;
   const audioSamples = opts.pictureOnly ? undefined : Math.max(1, sampleCount(snapped.start, snapped.end, settings.sampleRate), splitEnd);
   const graph = await buildFilterGraph(project, timeline, snapped, {
+    outputHdr: opts.videoEncoder.hdr,
     directPicture: !!device,
     transitions: opts.transitions,
     transitionPacks: opts.transitionPacks,

@@ -2,7 +2,7 @@ import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
-import { clipEnd, intervalCandidates, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, intervalCandidates, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
@@ -147,7 +147,7 @@ export function renderRoutes(ctx: Ctx) {
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
-      const targetHeight = Math.min(height, ctx.settings().render.previewHeight, Math.ceil(size * height / Math.max(width, height)));
+      const targetHeight = Math.min(previewPixelHeight({ width, height }, ctx.settings().render.previewHeight), Math.ceil(size * height / Math.max(width, height)));
       const preview = await ctx.renders.coveringPreview(project, version, range, targetHeight);
       const file = preview?.path && await fileInDirectoryAsync(ctx.paths.renders(project.id), preview.path);
       if (preview && file) {
@@ -283,6 +283,8 @@ export function renderRoutes(ctx: Ctx) {
     }
     const wait = c.req.query("wait") === "1";
     if (wait && body.kind !== "playback") throw badRequest("invalid_wait", "Only playback fragments support an inline response.");
+    if (body.hdrPreview && (body.kind !== "full" || body.range || body.quality !== "preview" || body.export))
+      throw badRequest("invalid_hdr_preview", "HDR playback needs a full preview.");
     if (body.exportOptions && body.kind !== "export") throw badRequest("invalid_export_options", "Use an export render for custom output settings.");
     if (body.kind === "export" && body.range) {
       const timeline = ctx.repos.versions.get(project.id, version)?.timeline;
@@ -311,6 +313,7 @@ export function renderRoutes(ctx: Ctx) {
         range: body.range ?? null,
         quality: body.quality,
         temporaryLevels,
+        hdrPreview: body.hdrPreview,
         exportOptions: body.exportOptions,
         projectSettings: project.settings,
       }, owner, body.export);
@@ -402,10 +405,11 @@ export function renderRoutes(ctx: Ctx) {
     const fullRenderKeys = full ? {
       context: fullRenderContext({ ...project, head: target }),
       delivery: ctx.renders.keyFor(project, { ...full, quality: "delivery" }),
+      hdrPreview: ctx.renders.keyFor(project, { ...full, quality: "preview", hdrPreview: true }),
       preview: ctx.renders.keyFor(project, { ...full, quality: "preview" }),
     } : undefined;
     const currentRows = async (rows: Render[]) => {
-      const checked = (row: Render) => row.state === "done" && (row.key === fullRenderKeys?.preview || row.key === fullRenderKeys?.delivery);
+      const checked = (row: Render) => row.state === "done" && (row.key === fullRenderKeys?.hdrPreview || row.key === fullRenderKeys?.preview || row.key === fullRenderKeys?.delivery);
       if (!target || !rows.some(checked)) return rows;
       let inputs: Project | undefined;
       return ctx.renders.withSources(project.id, target, () => rows.filter(row => {

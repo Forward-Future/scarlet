@@ -1,3 +1,4 @@
+import type { HdrTransfer } from "./hdr.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, failureReason, ffmpegEncoders, fnum, logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 
 /**
@@ -16,6 +17,7 @@ export type HwAccel = "none" | "auto" | "nvenc" | "qsv" | "amf" | "videotoolbox"
 interface VideoFormat { width: number; height: number; fps: number }
 
 export interface VideoEncoder {
+  hdr?: HdrTransfer;
   name: string;
   args: string[];
   pixelFormat: string;
