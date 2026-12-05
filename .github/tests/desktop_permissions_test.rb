@@ -119,6 +119,31 @@ class DesktopPermissionsTest < Minitest::Test
     assert_equal false, watchdog.dig("jobs", "watch", "steps").first.dig("with", "persist-credentials")
   end
 
+  def test_the_weekly_price_refresh_runs_its_code_without_the_push_token
+    prices = YAML.safe_load(File.read(File.expand_path("../workflows/model-prices.yml", __dir__)))
+    refresh, propose = prices.fetch("jobs").values_at("refresh", "propose")
+    assert_equal({"contents" => "read"}, prices.fetch("permissions"))
+    assert_equal({"contents" => "read"}, refresh.fetch("permissions"))
+    assert_equal({"contents" => "write", "pull-requests" => "write"}, propose.fetch("permissions"))
+    assert_equal "refresh", propose.fetch("needs")
+    # The job that installs and runs the workspace's code never sees a token that can push.
+    refute_match(/secrets\.|github\.token/, refresh.to_s)
+    [prices, refresh, propose].each { |where| refute where.key?("env") && where.fetch("env").key?("GH_TOKEN") }
+    # No checkout leaves a token in .git/config for a later step to read.
+    [refresh, propose].each do |job|
+      checkout = job.fetch("steps").first
+      assert checkout.fetch("uses").start_with?("actions/checkout@")
+      assert_equal({"persist-credentials" => false}, checkout.fetch("with"))
+    end
+    # The job that can push runs none of the workspace's code, and only its last step holds the token.
+    steps = propose.fetch("steps")
+    refute(steps.any? { |step| step["uses"].to_s.start_with?("./") })
+    refute_match(/\b(pnpm|npm|npx|node|tsx|vitest)\b/, steps.map { |step| step["run"].to_s }.join("\n"))
+    assert_equal [steps.last], steps.select { |step| step.to_s.match?(/secrets\.|github\.token/) }
+    assert_equal "${{ secrets.MODEL_PRICES_TOKEN || github.token }}", steps.last.dig("env", "GH_TOKEN")
+    assert_includes steps.last.fetch("run"), "gh auth setup-git"
+  end
+
   def test_every_action_outside_the_repository_is_pinned_to_a_commit
     files = Dir[File.expand_path("../{workflows,actions}/**/*.yml", __dir__)]
     refute_empty files
@@ -180,6 +205,15 @@ class DesktopPermissionsTest < Minitest::Test
     [@jobs.fetch("version"), @build, @jobs.fetch("publish")].each do |job|
       assert_equal false, job.fetch("steps").first.fetch("with").fetch("persist-credentials")
     end
+    # Signing re-bundles what the installer build made. Its bundle hook (build tools and dependency scripts) already ran
+    # there with no secrets, and doesn't run again beside the signing identity, the Apple ID or the Azure secret.
+    mac = File.read(File.expand_path("../scripts/sign-macos-release.sh", __dir__))
+    bundles = mac.lines.grep(/tauri bundle/)
+    assert_equal 1, bundles.length
+    assert_includes bundles.first, %q(--config '{"build":{"beforeBundleCommand":""}}')
+    windows = @build.fetch("steps").find { |step| step["name"] == "Sign the Windows application and installers" }.fetch("run")
+    assert_match(/@\{ build = @\{ beforeBundleCommand = '' \}; bundle = @\{ windows = /, windows)
+    assert_includes windows.lines.grep(/tauri bundle/).first, '--config "$config"'
   end
 
   def test_early_access_is_an_explicit_read_only_dispatch

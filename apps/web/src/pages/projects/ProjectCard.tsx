@@ -254,7 +254,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
         </label>
         {unavailable ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
-          : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`}
+          : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
               aria-describedby={`project-meta-${p.id}${p.activity?.length ? ` project-activity-${p.id}` : ""} project-review-${p.id}`} onClick={onRowClick}>{contents}</Link>}
         {!!sends?.length && <div className="project-sends">
           {sends.map(send => <SendProgress key={send.id} send={send} />)}

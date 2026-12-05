@@ -508,6 +508,20 @@ describe("gemini ACP parser", () => {
     // A built-in tool stays refused whatever its title says.
     expect(isScarletMcpPermission({ toolCall: { name: "run_command", title: "mcp_scarlet_timeline_get" } })).toBe(false);
     expect(isScarletMcpPermission({ toolCall: { name: "write_to_file", title: "scarlet/notes.md" } })).toBe(false);
+    // A call that names nothing is read by its title only while its kind isn't one of agy's own: a command, an edit, a
+    // read titled with a Scarlet tool's name is agy's, and another server's tool is never Scarlet's.
+    expect(isScarletMcpPermission({ toolCall: { title: "mcp_scarlet_timeline_get", kind: "other" } })).toBe(true);
+    expect(isScarletMcpPermission({ toolCall: { title: "scarlet: ; id", kind: "execute" } })).toBe(false);
+    expect(isScarletMcpPermission({ toolCall: { name: "write_file", title: "scarlet.md", kind: "edit" } })).toBe(false);
+    expect(isScarletMcpPermission({ toolCall: { _meta: { mcpServer: "other" }, title: "mcp__scarlet__timeline_get" } })).toBe(false);
+    expect(isScarletMcpPermission({ toolCall: { _meta: { mcpServer: "scarlet" }, server: "other", title: "mcp_scarlet_timeline_get" } })).toBe(false);
+    expect(isScarletMcpPermission({ toolCall: { name: "mcp_scarlet_timeline_get", toolName: "run_command" } })).toBe(false);
+    for (const kind of ["execute", "edit", "delete", "move", "fetch", "read", "search"]) {
+      expect(isScarletMcpPermission({ toolCall: { title: "mcp_scarlet_timeline_get", kind } })).toBe(false);
+    }
+    // Then its paths are checked as any of agy's own tools' are.
+    expect(workspacePermission({ toolCall: { title: "mcp_scarlet_timeline_get", kind: "read",
+      locations: [{ path: "/Users/me/Library/Application Support/com.forwardfuture.scarlet/data/access-token" }] } }, roots)).toBe(false);
 
     const opts = [{ optionId: "a1", kind: "allow_once" }, { optionId: "r1", kind: "reject_once" }];
     expect(permissionOutcome({ options: opts }, true)).toEqual({ outcome: "selected", optionId: "a1" });

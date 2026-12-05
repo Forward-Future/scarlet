@@ -135,19 +135,23 @@ function throughToolCall(rawName: string, input: unknown): { rawName: string; in
 
 /**
  * Whether an ACP `session/request_permission` request targets a Scarlet MCP tool: agy names the scarlet server, or
- * the tool's name is a Scarlet tool's. A title is display text (agy shows the model's own `toolSummary` there), so it
- * counts only when the request gives no name at all.
+ * the tool's name is a Scarlet tool's. Whatever names the call decides it: a call that names another server, or a tool
+ * of its own, isn't Scarlet's whatever else it says. A title is display text (agy shows the model's own `toolSummary`
+ * there), so it counts only when nothing names the call, and only for a call of no built-in kind: a command, an edit or
+ * a read of agy's own, titled with a Scarlet tool's name, is still agy's, and its paths are checked as any other's.
  */
 export function isScarletMcpPermission(params: unknown): boolean {
   const p = asRecord(params);
   const tc = asRecord(p?.toolCall);
   if (!tc) return false;
   const meta = asRecord(tc._meta);
-  for (const server of [meta?.mcpServer, meta?.server, meta?.serverName, tc.mcpServer, tc.server, tc.serverName]) {
-    if (typeof server === "string" && server.toLowerCase() === "scarlet") return true;
-  }
-  const names = [tc.name, tc.toolName].filter((name) => typeof name === "string" && name.trim());
-  return (names.length ? names : [tc.title]).some(namesScarletTool);
+  const named = (values: unknown[]) => values.filter((v): v is string => typeof v === "string" && !!v.trim());
+  const servers = named([meta?.mcpServer, meta?.server, meta?.serverName, tc.mcpServer, tc.server, tc.serverName]);
+  if (servers.length) return servers.every((server) => server.trim().toLowerCase() === "scarlet");
+  const names = named([tc.name, tc.toolName]);
+  if (names.length) return names.every(namesScarletTool);
+  const kind = asString(tc.kind)?.trim().toLowerCase();
+  return (!kind || kind === "other") && namesScarletTool(tc.title);
 }
 
 /**

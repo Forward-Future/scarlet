@@ -38,7 +38,9 @@ codesign --force --timestamp --options runtime --entitlements apps/desktop/src-t
   --sign "$APPLE_SIGNING_IDENTITY" "$chrome"
 codesign --verify --strict --verbose=2 "$chrome"
 
-pnpm --filter @scarlet/desktop exec tauri bundle --target "$1" --bundles app,dmg
+# The installer build already ran the bundle hook (FFmpeg and headless browser checks, licence notices) with no
+# secrets. Skip it here, so no build tool or dependency script runs while the signing identity and Apple ID can be read.
+pnpm --filter @scarlet/desktop exec tauri bundle --target "$1" --bundles app,dmg --config '{"build":{"beforeBundleCommand":""}}'
 app="$BUNDLE/macos/Scarlet.app"
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$app/Contents/Resources/chrome-headless-shell/chrome-headless-shell"
