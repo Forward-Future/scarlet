@@ -25,7 +25,7 @@ import {
 } from "./masterSound.js";
 import type { RenderOptions } from "./render.js";
 import { DELIVERY_AUDIO_REVISION } from "./segmentKey.js";
-import { concatFile, exportSegments, fileHasContent, publishSegment, renderBatch, segmentTimelines, withStagedFile, withTempDir } from "./segmentUtils.js";
+import { concatFile, exportSegments, fileHasContent, publishRenderFile, renderBatch, segmentTimelines, withStagedFile, withTempDir } from "./segmentUtils.js";
 
 export interface ProgramAudioOptions extends RenderOptions {
   exportRange?: TimeRange;
@@ -75,7 +75,7 @@ async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>,
     try {
       await runFfmpeg(["-y", ...graph.args, "-map_chapters", "-1", ...codec, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), temp],
         { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
-      await publishSegment(temp, file);
+      await publishRenderFile(temp, file, "cache", opts.signal);
       return graph.warnings;
     } finally {
       await graph.cleanup();
@@ -197,7 +197,7 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
     await runFfmpeg(["-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
       "-af", afChain, "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
       { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
-    await publishSegment(staged, file);
+    await publishRenderFile(staged, file, "cache", opts.signal);
     return file;
   }));
 }
@@ -441,7 +441,7 @@ async function measureLoudness(project: Project, timeline: Timeline, cacheDir: s
     const lufs = await measure(project, audible, range, duration, effects, cacheDir, media, { ...opts, signal });
     await withStagedFile(file, "part.json", async staged => {
       await fs.writeFile(staged, JSON.stringify({ lufs }));
-      await publishSegment(staged, file);
+      await publishRenderFile(staged, file, "cache", signal);
     });
     return lufs;
   });

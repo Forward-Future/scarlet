@@ -1,21 +1,12 @@
-import { constants, accessSync, existsSync, statSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { findOnPath } from "@scarlet/agent";
 import { selectedLocalModel, type LocalModelStatus, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
+import { usableFile } from "./runtimeFile.js";
 import { bundledWhisperOnGpu } from "./whispercpp.js";
 
 type Settings = ServerSettings["transcription"];
-
-/** Check a local installation without running code or reading its weights into memory. */
-function usableFile(path: string, mode = constants.R_OK) {
-  try {
-    const file = statSync(path);
-    if (!file.isFile() || file.size === 0) return false;
-    accessSync(path, mode);
-    return true;
-  } catch { return false; }
-}
 
 function crisperPaths(root: string) {
   const dir = join(root, "models", "crisperwhisper");

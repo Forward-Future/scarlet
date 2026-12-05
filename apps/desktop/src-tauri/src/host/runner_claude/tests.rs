@@ -339,6 +339,14 @@ mod runs {
         assert!(run.error.as_deref().unwrap().contains("No conversation found"));
         assert!(events.lock().unwrap().is_empty(), "the failed resume showed in the task log");
 
+        // Starting over will not repair rejected credentials, even before the session opens.
+        let denied = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"errors":["Not logged in · Please run /login"]}"#;
+        let (mut opts, _) = options("claude", dir.path(), Some(fake_cli(dir.path(), &[denied], "exit 1")));
+        opts.resume_session = Some("s9".into());
+        let run = run_claude(opts).await;
+        assert!(!run.ok && !run.resume_failed, "{run:?}");
+        assert_eq!(run.error.as_deref(), Some("Not logged in · Please run /login"));
+
         // A resumed session that did open, then failed, is an ordinary failure in that session.
         let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Tool crashed"}"#;
         let (mut opts, events) = options("claude", dir.path(), Some(fake_cli(dir.path(), &[TEXT, failed], "exit 1")));

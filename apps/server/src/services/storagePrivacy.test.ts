@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
 import { openDb } from "../db.js";
-import { Paths } from "../paths.js";
+import { Paths, startupFileAccess } from "../paths.js";
 import { createApp } from "../app.js";
 import { sweepLeftovers } from "./leftovers.js";
 import { seedSkills } from "./skills.js";
@@ -13,6 +13,45 @@ import { seedSkills } from "./skills.js";
 let sandbox: string;
 beforeEach(() => { sandbox = mkdtempSync(join(tmpdir(), "scarlet-storage-privacy-")); });
 afterEach(() => { rmSync(sandbox, { recursive: true, force: true }); });
+
+describe("private files at engine startup", () => {
+  const platform = process.platform;
+  beforeEach(() => {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+  });
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: platform });
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["library", "EACCES", "open"], ["token", "EBUSY", "link"], ["session", "EPERM", "rename"],
+  ] as const)("retries a temporary Windows lock during %s setup without logging the path", (stage, code, syscall) => {
+    const locked = Object.assign(new Error("locked: private name"), { code, syscall, path: "private name" });
+    const run = vi.fn().mockImplementationOnce(() => { throw locked; }).mockReturnValue("ready");
+    const log = vi.fn();
+    expect(startupFileAccess(stage, run, log)).toBe("ready");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls).toEqual([[`[lifecycle] startup-access stage=${stage} operation=${syscall} code=${code} delayMs=50`]]);
+  });
+
+  it("fails closed on persistent denial and never retries a blocked permission check or a non-Windows error", () => {
+    const denied = Object.assign(new Error("denied"), { code: "EACCES", syscall: "open" });
+    const run = vi.fn(() => { throw denied; });
+    const log = vi.fn();
+    expect(() => startupFileAccess("library", run, log)).toThrow(denied);
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(Atomics.wait).toHaveBeenCalledTimes(3);
+    denied.syscall = "spawnSync private name";
+    expect(() => startupFileAccess("library", run, log)).toThrow(denied);
+    expect(log.mock.calls.flat().join(" ")).not.toContain("private name");
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    denied.syscall = "open";
+    expect(() => startupFileAccess("library", run, log)).toThrow(denied);
+    expect(run).toHaveBeenCalledTimes(6);
+  });
+});
 
 function windowsFixture(path: string, command: string) {
   return execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),

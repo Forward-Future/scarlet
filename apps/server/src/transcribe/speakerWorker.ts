@@ -2,7 +2,8 @@ import { clusterExcerpts } from "./speakerClusters.js";
 import type { SpeakerTurn } from "./speakerLabels.js";
 import type { SpeakerProgress } from "@scarlet/shared";
 import { createRequire } from "node:module";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { usableFile } from "./runtimeFile.js";
 import { dirname, join } from "node:path";
 import { isSea } from "node:sea";
 import { availableParallelism } from "node:os";
@@ -15,7 +16,7 @@ import { availableParallelism } from "node:os";
 export function speakerGpuRuntime(env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (process.platform !== "win32") return;
   return [env.SCARLET_BIN_DIR, dirname(process.execPath)].flatMap(dir => dir ? [join(dir, "speaker-gpu")] : [])
-    .find(dir => !!statSync(join(dir, "sherpa-onnx.node"), { throwIfNoEntry: false })?.size && existsSync(join(dir, "DirectML.dll")));
+    .find(dir => usableFile(join(dir, "sherpa-onnx.node")) && usableFile(join(dir, "DirectML.dll")));
 }
 
 // The synchronous native inference runs in a child process. Cancelling a project

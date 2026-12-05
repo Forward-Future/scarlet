@@ -9,6 +9,7 @@ import type { MediaClip, Project, Timeline } from "@scarlet/timeline";
 import * as ffmpeg from "./exec.js";
 import * as programAudio from "./programAudio.js";
 import { pictureTimeline } from "./segmentKey.js";
+import { publishRenderFile, withStagedFile } from "./segmentUtils.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import {
   atempoFactors,
@@ -2012,6 +2013,52 @@ describe("render", () => {
     }finally{release();guard.mockRestore();}
   });
 
+  it("finishes a delivery through brief locks on the picture, sound and final file without re-encoding", async () => {
+    const { project, timeline } = fixture();
+    const output = path.join(dir, "briefly-locked.mp4");
+    const cache = path.join(dir, "briefly-locked");
+    const original = fs.rename.bind(fs);
+    const attempts = new Map<string, number>();
+    const rename = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      const code = String(from).endsWith(".assembly.mp4") ? "EBUSY" : String(from).endsWith(".part.m4a") ? "EPERM"
+        : String(from).endsWith(".part.mp4") ? "EACCES" : undefined;
+      if (code) {
+        const n = (attempts.get(String(from)) ?? 0) + 1;
+        attempts.set(String(from), n);
+        if (n === 1) throw Object.assign(new Error("scan in progress"), { code });
+      }
+      return original(from, to);
+    });
+    try {
+      const result = await renderFullCached(project, timeline, cache, output, {
+        mediaRoot: dir, omitCaptions: true, quality: "delivery", hwaccel: "none",
+      });
+      expect(attempts.size).toBe(result.rendered + 2);
+      expect([...attempts.values()].every(n => n === 2)).toBe(true);
+      expect(await probeOut(output)).toMatchObject({ duration: 5, hasAudio: true, width: 320, height: 180 });
+    } finally { rename.mockRestore(); }
+  });
+
+  it("leaves a previous export alone when a locked replacement is cancelled", async () => {
+    const output = path.join(dir, "previous-export.mp4");
+    await fs.writeFile(output, "previous");
+    const stop = new AbortController();
+    const locked = Object.assign(new Error("file in use"), { code: "EBUSY" });
+    const rename = vi.spyOn(fs, "rename").mockImplementationOnce(async () => {
+      setImmediate(() => stop.abort());
+      throw locked;
+    });
+    try {
+      await expect(withStagedFile(output, "assembly.mp4", async staged => {
+        await fs.writeFile(staged, "replacement");
+        await publishRenderFile(staged, output, "output", stop.signal);
+      })).rejects.toMatchObject({ name: "AbortError" });
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(await fs.readFile(output, "utf8")).toBe("previous");
+      expect((await fs.readdir(dir)).filter(name => name.startsWith("previous-export"))).toEqual(["previous-export.mp4"]);
+    } finally { rename.mockRestore(); }
+  });
+
   it("recovers from a locked cache destination only if another export published the segment", async () => {
     const { project, timeline } = fixture();
     const cache = path.join(dir, "locked-cache");
@@ -2019,10 +2066,10 @@ describe("render", () => {
     const render = () => renderFullCached(project, timeline, cache, output, { mediaRoot: dir, height: 90 });
     const locked = Object.assign(new Error("Destination is locked"), { code: "EPERM" });
     const publish = fs.rename.bind(fs);
-    let attempts = 0;
+    let competing = false;
     const rename = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
       if (!String(from).endsWith(".part.mp4")) return publish(from, to);
-      if (++attempts === 2) await fs.copyFile(from, to); // A competing export published the same completed segment.
+      if (competing) await fs.copyFile(from, to); // A competing export published the same completed segment.
       throw locked;
     });
     try {
@@ -2030,6 +2077,7 @@ describe("render", () => {
       // The independent mix can already be complete.
       const pictureFiles = async () => (await fs.readdir(cache)).filter(name => !/^program-[a-f0-9]{64}\.m4a$/.test(name));
       expect(await pictureFiles()).toEqual([]);
+      competing = true;
       const result = await render();
       expect(await pictureFiles()).toEqual(result.segments.map(s => path.basename(s.file)));
       expect((await probeOut(output)).duration).toBeCloseTo(5, 1);

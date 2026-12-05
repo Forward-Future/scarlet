@@ -38,7 +38,7 @@ import {
   concatFile,
   exportSegments,
   fileHasContent,
-  publishSegment,
+  publishRenderFile,
   renderBatch,
   segmentTimelines,
   withStagedFile,
@@ -147,7 +147,7 @@ async function writeSegment(project: Project, timeline: Timeline, segment: Segme
   return withStagedFile(segment.file, "part.mp4", async temp => {
     const result = await renderRange(project, timeline, segment.range, temp, { ...opts, cacheIntermediate: true });
     const drawtext = result.captionFallback ? segment.drawtext : undefined;
-    await publishSegment(temp, drawtext?.file ?? segment.file);
+    await publishRenderFile(temp, drawtext?.file ?? segment.file, "cache", opts.signal);
     return { warnings: result.warnings, ...(drawtext && { drawtext: true as const }) };
   });
 }
@@ -197,7 +197,7 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
     });
     for (const [k, segment] of segments.entries()) {
       if (result.captionFallback) keepAsDrawtext(segment);
-      await publishSegment(temps[k]!, segment.file);
+      await publishRenderFile(temps[k]!, segment.file, "cache", opts.signal);
     }
     return result.warnings;
   } finally {
@@ -312,7 +312,8 @@ export async function renderPlaybackSegment(project: Project, timeline: Timeline
   await withStagedFile(remux, "part.mp4", async staged => {
     await remuxForPlayback(seg.file, samples, staged, opts, sound);
     // A copy that can't be kept beside the section (one being cleared, a name in use on Windows) still serves this render.
-    const kept = await publishSegment(staged, remux).then(() => true, (error: Error) => {
+    const kept = await publishRenderFile(staged, remux, "cache", opts.signal).then(() => true, (error: Error) => {
+      opts.signal?.throwIfAborted();
       logRender(`[render] playback copy of ${path.basename(seg.file)} not kept: ${error.message.split("\n")[0]}`);
       return false;
     });
@@ -387,7 +388,7 @@ async function copyWholeOriginal(project: Project, timeline: Timeline, picture: 
     });
     if (!ok) return false;
     opts.signal?.throwIfAborted();
-    await fs.rename(staged, output);
+    await publishRenderFile(staged, output, "output", opts.signal);
     return true;
   });
 }
@@ -567,7 +568,7 @@ export async function renderFullCached(
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
-    await fs.rename(assembled, output);
+    await publishRenderFile(assembled, output, "output", opts.signal);
   });
   opts.onProgress?.(1);
 

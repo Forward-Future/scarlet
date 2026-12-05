@@ -90,7 +90,8 @@ export function hostRoutes(ctx: Ctx) {
       const remaining = deadline - Date.now();
       const fired = await waitFor(ctx.bus, "task.queued", Math.min(remaining, 25_000), undefined, signal);
       if (!fired || signal.aborted) break;
-      task = claimTask(ctx, fresh, undefined, body.agents, desktopPid, body.checkAgents);
+      // An in-flight edit may have invalidated a sign-in while this claim was waiting.
+      task = claimTask(ctx, requireHost(host.id), undefined, body.agents, desktopPid, body.checkAgents);
     }
     // A dialogue pass reads its recordings first. Start on them while the host starts the agent.
     // What it can't start, the pass's own calls start or report.

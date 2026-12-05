@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { clipRange, firstIndex } from "@scarlet/timeline";
 import type { Timeline, TimeRange } from "@scarlet/timeline";
 
@@ -48,14 +49,26 @@ export async function fileHasContent(file: string): Promise<boolean> {
   }
 }
 
-export async function publishSegment(temp: string, file: string): Promise<void> {
-  try {
-    await fs.rename(temp, file);
-  } catch (err) {
-    // Windows can lock a segment that a competing export has already started reading.
-    const code = (err as NodeJS.ErrnoException).code;
-    if (!["EPERM", "EACCES", "EEXIST"].includes(code ?? "") || !(await fileHasContent(file))) throw err;
-    await fs.rm(temp);
+/**
+ * A Windows scanner can briefly hold the just-closed file. Retry only the rename so we
+ * never have to re-encode it. An existing export may be unrelated to this render, while
+ * a completed cache entry at the same content key can be used by both writers.
+ */
+export async function publishRenderFile(temp: string, file: string, kind: "cache" | "output", signal?: AbortSignal): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      await fs.rename(temp, file);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const locked = code === "EPERM" || code === "EACCES" || code === "EBUSY";
+      // The staging scope removes our temporary file when another writer won.
+      if (kind === "cache" && (locked || code === "EEXIST") && await fileHasContent(file)) return;
+      const wait = [50, 150, 350][attempt];
+      if (!locked || wait === undefined) throw err;
+      await delay(wait, undefined, { signal });
+    }
   }
 }
 

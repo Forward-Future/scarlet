@@ -32,6 +32,16 @@ it.skipIf(process.platform === "win32").each([
   expect(result.warnings.join("\n")).toContain("h264_nvenc could not encode this preview");
 });
 
+it.each([
+  [0xc0000374, ""], // STATUS_HEAP_CORRUPTION
+  [-1073740791, ""], // STATUS_STACK_BUFFER_OVERRUN, also used for fast-fail
+  [1, "[vost#0:0/h264_nvenc @ 0x1] Error submitting video frame to the encoder: Generic error in an external library"],
+] as const)("recognizes a driver failure during delivery (exit %i)", (code, stderr) => {
+  const failed = new FfmpegError("ffmpeg failed", "ffmpeg", ["-c:v", "h264_nvenc"], code, stderr);
+  expect(hardwareEncoderFailure(failed, "h264_nvenc")).toBe(true);
+  expect(hardwareEncoderFailure(failed, "h264_qsv")).toBe(false);
+});
+
 it("limits crash retries to FFmpeg runs that used the hardware encoder", () => {
   const crash = (encoder: string, code: number) => new FfmpegError("crashed", "ffmpeg", ["-c:v", encoder], code, "");
   expect(hardwareEncoderFailure(crash("h264_nvenc", -1073741819), "h264_nvenc")).toBe(true);

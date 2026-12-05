@@ -29,6 +29,8 @@ export const FAILURE_REASONS = [
   "crashed",
   "transcription_model_missing",
   "media_unreadable",
+  "file_access",
+  "ffmpeg_error",
   "out_of_disk",
   "network",
   "other",

@@ -129,7 +129,7 @@ describe("render.finished and export.finished", () => {
     recordRenderFinished(ctx, render({ kind: "full", quality: "delivery", state: "cancelled" }), { exported: true });
     expect(record.mock.calls).toEqual([
       ["render.finished", { kind: "full", state: "done", quality: "delivery" }],
-      ["render.finished", { kind: "full", state: "failed", quality: "delivery", failureReason: "crashed" }],
+      ["render.finished", { kind: "full", state: "failed", quality: "delivery", failureReason: "ffmpeg_error" }],
       ["render.finished", { kind: "full", state: "cancelled", quality: "delivery" }],
     ]);
     expect(recordExport).toHaveBeenCalledTimes(1);
