@@ -864,6 +864,37 @@ it("remembers a linked computer’s last build offline without offering its cach
   expect(await laptop.links.updates.others()).toEqual([expect.objectContaining({ version: "1.6.0", release: true })]);
 }, 60000);
 
+it("shares live preparation progress without caching it or offering an older update", async () => {
+  const { studio, laptop } = await paired();
+  const installed = { version: "1.3.0", release: true };
+  const building = { revision: "1.5.0", done: 0, step: 0, stepStarted: 0, stepSeconds: 0 };
+  const report = async (done: number, ready?: string) => {
+    const response = await fetch(studio.baseUrl + "/api/devices/app-update", {
+      method: "PUT", headers: { authorization: "Bearer " + studio.token, "content-type": "application/json" },
+      body: JSON.stringify({ ...installed, ready, building: { ...building, done } }),
+    });
+    expect(response.ok).toBe(true);
+    return (await laptop.links.updates.others())[0];
+  };
+  expect(await report(0)).toMatchObject({ preparingPercent: 0 });
+  const underway = await report(0.42, "1.4.0");
+  expect(underway).toMatchObject({ preparingPercent: 42 });
+  expect(underway?.ready).toBeUndefined();
+  expect(studio.links.updates.current()).not.toHaveProperty("building");
+  expect(() => studio.links.updates.ask("1.4.0")).toThrow(/no longer ready/);
+  expect(await report(1)).toMatchObject({ preparingPercent: 99 });
+  const peers = laptop.links.peers();
+  const offline = vi.spyOn(laptop.links, "peers").mockReturnValue(peers.map(peer => ({ ...peer, online: false, status: "offline" })));
+  try {
+    const [remembered] = await laptop.links.updates.others();
+    expect(remembered).toMatchObject({ ...installed, unavailable: "offline" });
+    expect(remembered?.preparingPercent).toBeUndefined();
+  } finally { offline.mockRestore(); }
+  const ready = await report(1, "1.5.0");
+  expect(ready?.preparingPercent).toBeUndefined();
+  expect(ready?.ready).toBe("1.5.0");
+}, 60000);
+
 it("sends a fresh check to every linked app without asking any to restart", async () => {
   const { studio, laptop, account } = await paired();
   const mini = await machine("Mac mini", account);

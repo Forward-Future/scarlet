@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AppUpdateState, ComputerUpdate } from "@scarlet/shared";
+import { buildPercent, type AppUpdateState, type ComputerUpdate } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { conflict } from "../errors.js";
 import type { DeviceLinks } from "./links.js";
@@ -24,9 +24,16 @@ const UpdateState = z.object({
   error: z.string().max(500).optional(),
 });
 export const AppUpdateReport = UpdateState.extend({
+  building: z.object({
+    revision: Version, done: z.number().finite().nonnegative(), step: z.number().finite().nonnegative(),
+    stepStarted: z.number().finite().nonnegative(), stepSeconds: z.number().finite().nonnegative(),
+  }).optional(),
   checked: z.object({ id: z.string().uuid(), result: CheckResult }).optional(),
 });
-const PeerUpdate = UpdateState.extend({ check: z.union([z.literal("checking"), CheckResult]).optional() });
+const PeerUpdate = UpdateState.extend({
+  check: z.union([z.literal("checking"), CheckResult]).optional(),
+  preparingPercent: z.number().int().min(0).max(99).optional(),
+});
 export const RestartAsk = z.object({ ready: Version });
 type Offer = { id: string; ready: string; release: boolean };
 type Installed = Pick<AppUpdateState, "version" | "appVersion" | "release">;
@@ -49,7 +56,14 @@ export class AppUpdates {
   constructor(private readonly links: DeviceLinks) {}
 
   /** Each report can deliver one restart or manual check requested by a linked computer. */
-  report({ checked, ...update }: z.infer<typeof AppUpdateReport>) {
+  report({ checked, building, ...reported }: z.infer<typeof AppUpdateReport>) {
+    const update: AppUpdateState = reported;
+    // Use this computer's clock and the same estimate as its window. Only the percentage crosses the link.
+    if (building && building.revision !== update.ready) {
+      update.preparingPercent = buildPercent(building, Date.now());
+      // As in the local window, don't offer a previous version while a newer one is being prepared.
+      delete update.ready;
+    }
     if (this.current()?.version !== update.version) this.check = undefined;
     this.state = { update, at: Date.now() };
     if (this.check && checked?.id === this.check.id) this.check.result = checked.result;
@@ -166,6 +180,7 @@ export class AppUpdates {
       const identity: ComputerUpdate = {
         id: peer.id, name: peer.name, kind: peer.kind, release: false, ...installed,
         ...(update?.check && { check: update.check }),
+        ...(update?.preparingPercent != null && { preparingPercent: update.preparingPercent }),
         unavailable: update ? undefined : peer.online ? "unreported" : peer.status === "reconnecting" ? "reconnecting" : "offline",
       };
       if (row?.update_request) {

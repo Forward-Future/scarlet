@@ -37,6 +37,7 @@ function ComputerRow({ device, here, installed, status, working, children }: {
 }
 
 const WAITING = "Update found. Not ready yet.";
+const preparing = (percent: number) => `Preparing update · ${percent}%`;
 
 function peerStatus(computer: ComputerUpdate, pending: boolean) {
   const { restarting, blocked, error, ready, release, unavailable } = computer;
@@ -47,6 +48,7 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
   if (unavailable === "offline") return "Offline";
   if (unavailable === "reconnecting") return "Reconnecting…";
   if (unavailable) return computer.version ? "No response" : "";
+  if (!ready && computer.preparingPercent != null) return preparing(computer.preparingPercent);
   if (computer.check === "checking") return "Checking for updates…";
   if (ready) return release ? `v${ready} ready` : "Update ready";
   switch (computer.check) {
@@ -78,7 +80,7 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   const count = readyCount({ local, others });
   const busy = local.restarting || others.asking || others.checking;
   const hereStatus = local.restarting ? "Restarting Scarlet…"
-    : local.updating ? `Preparing update · ${local.percent}%`
+    : local.updating ? preparing(local.percent)
     : check.waiting ? WAITING : check.message || "No update ready";
 
   function update(label: string, run?: () => void) {

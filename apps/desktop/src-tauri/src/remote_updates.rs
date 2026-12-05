@@ -109,7 +109,12 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
                 api = Some((url.to_string(), token.to_string(), Api::new(url, Some(token))));
             }
             let (_, _, client) = api.as_ref().unwrap();
-            let ready = if source.is_some() { crate::updates::update_status(app.clone()).await.ready } else { None };
+            let (ready, building) = if source.is_some() {
+                let status = crate::updates::update_status(app.clone()).await;
+                (status.ready, status.building)
+            } else {
+                (None, None)
+            };
             if failed.as_ref().is_some_and(|(about, _)| Some(about) != ready.as_ref()) {
                 failed = None;
             }
@@ -117,6 +122,7 @@ pub fn start(app: AppHandle, engine: std::sync::Arc<EngineManager>) {
             if source == Some(Source::Local) { report["appVersion"] = json!(env!("CARGO_PKG_VERSION")); }
             if let Some(result) = &checked { report["checked"] = result.clone(); }
             if let Some(ready) = &ready { report["ready"] = json!(ready); }
+            if let Some(building) = building { report["building"] = json!(building); }
             if let Some(reason) = source.and_then(blocked) { report["blocked"] = json!(reason); }
             if let Some((_, error)) = &failed { report["error"] = json!(error); }
             let reply = match client.put::<Reply>("/devices/app-update", report).await {

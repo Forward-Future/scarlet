@@ -196,6 +196,25 @@ it("shows Update as soon as a check finds a version and enables it only after ve
   expect(requests).toEqual([{ ids: [studio.id], offers: [offer(studio)] }]);
 });
 
+it("follows live preparation on a linked computer even without a manual check", async () => {
+  listed = [{ ...studio, ready: undefined, preparingPercent: 0 }];
+  await open();
+  expect(container.textContent).toContain("Preparing update · 0%");
+  expect(named("Update Mac Studio").disabled).toBe(true);
+  for (const preparingPercent of [42, 99]) {
+    listed = [{ ...studio, ready: undefined, preparingPercent, check: "available" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(container.textContent).toContain(`Preparing update · ${preparingPercent}%`);
+    expect(named("Update Mac Studio").disabled).toBe(true);
+  }
+  listed = [studio];
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(container.textContent).not.toContain("Preparing update");
+  expect(named("Update Mac Studio").disabled).toBe(false);
+  expect(checked).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
 it("lets About update just this computer or one linked computer, leaving the others alone", async () => {
   listed = [studio, mini];
   status.mockResolvedValue({ ready: "1.5.0", building: null });

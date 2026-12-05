@@ -14,7 +14,8 @@ export function canUpdate(computer: ComputerUpdate): computer is ReadyComputer {
 }
 
 export function waitingForUpdate(computer: ComputerUpdate) {
-  return computer.check === "available" && !computer.ready && !computer.unavailable && !computer.blocked && !computer.error;
+  return (computer.preparingPercent != null || computer.check === "available")
+    && !computer.ready && !computer.unavailable && !computer.blocked && !computer.error;
 }
 
 let state = { requestingCheck: false, computers: [] as ComputerUpdate[], pending: [] as string[], error: "" };
