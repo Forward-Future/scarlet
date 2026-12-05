@@ -582,7 +582,7 @@ export const ServerSettings = z.object({
   taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX).default(DEFAULT_TASK_MODELS),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
-  /** Unfinished alpha features opted into for testing (all off by default for public releases). */
+  /** Workspace switches saved by this computer. */
   alphaFeatures: AlphaFeatures,
 });
 export type ServerSettings = z.infer<typeof ServerSettings>;

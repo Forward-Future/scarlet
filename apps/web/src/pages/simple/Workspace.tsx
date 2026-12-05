@@ -2629,7 +2629,8 @@ export function Workspace() {
     const ui = useUiStore.getState();
     // Clearing an edit in the combined list starts an independent conversation.
     // Leave any unfinished revision with its edit, including when returning from a thread.
-    const parkRevision = unified && why === "new" && !!replyTo;
+    // An answer whose question disappeared must travel with the box, never into the next question.
+    const parkRevision = unified && why === "new" && !!replyTo && !replyQuestionGone;
     const carry = why === "take" || (why === "new" && !parkRevision);
     // A message being spoken can't be brought along: its recording is in this box, and aiming the box elsewhere builds
     // it again, which would drop it. The tag's × waits until it is out.

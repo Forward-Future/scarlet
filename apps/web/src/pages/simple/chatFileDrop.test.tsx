@@ -68,6 +68,7 @@ afterEach(() => {
   setFileDragActive(false);
   useAttachmentsStore.setState({ byProject: {} });
   useProjectStore.setState(initialStore);
+  useUiStore.setState({ alphaFeatures: useUiStore.getInitialState().alphaFeatures });
   vi.restoreAllMocks();
 });
 
@@ -97,6 +98,7 @@ it("routes chat drops to message attachments and stage drops to project media", 
   const chatArea = container.querySelector<HTMLElement>(".simple-chat")!;
   const stage = container.querySelector<HTMLElement>(".workspace-stage")!;
   expect(fileDropZone(chatArea)).toBe(thread);
+  expect(fileDropZone(container.querySelector(".review-rail"))).toBe(thread);
   expect(fileDropZone(stage)).toBe(stage);
   // The rest of the workspace hands its drops to Media, as the stage does; the chat and the stage stay their own zones.
   expect(fileDropZone(container.querySelector(".simple-header"))).toBe(container.querySelector(".edit-workspace"));
@@ -146,7 +148,8 @@ it("routes chat drops to message attachments and stage drops to project media", 
   act(() => { stop(); });
 });
 
-it("adds footage let go over the edits column to Media, lighting the stage while it is held there", async () => {
+it("adds footage dropped over the separate edits column to Media, lighting the stage while it is held there", async () => {
+  useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
   type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
   let fire!: (event: Drop) => void;
   vi.spyOn(desktop, "onDropFiles").mockImplementation(handler => { fire = handler; return Promise.resolve(() => {}); });

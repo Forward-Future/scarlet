@@ -194,7 +194,7 @@ interface UiState {
   showRunTokens: boolean;
   setShowRunTokens(v: boolean): void;
 
-  /** Per-feature alpha switches synced from ServerSettings (all off by default). */
+  /** Workspace switches synced from ServerSettings. */
   alphaFeatures: AlphaFeatures;
   setAlphaFeatures(features: Partial<AlphaFeatures>): void;
 
@@ -323,7 +323,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   alphaFeatures: { ...DEFAULT_ALPHA_FEATURES },
   setAlphaFeatures: (features) => {
-    // Each settings response describes one computer. An absent opt-in there means off.
+    // Each settings response describes one computer. Use defaults for any missing switches.
     const merged: AlphaFeatures = { ...DEFAULT_ALPHA_FEATURES, ...features };
     set({ alphaFeatures: merged });
   },
