@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyTimeline, frameAligned, makeMediaClip, type TimelineOp } from "@scarlet/timeline";
-import { boundedRippleOps, cutScope, rippleDrift, selectedRange } from "./cutScope.js";
+import { boundedRippleOps, cutScope, driftOp, rippleDrift, selectedRange } from "./cutScope.js";
 
 const ripple = (start: number, end: number): TimelineOp => ({ op: "rippleDelete", start, end });
 
@@ -20,6 +20,24 @@ describe("rippleDrift", () => {
     expect(drift.place({ start: 5, end: 10.01 })).toEqual({ start: 5, end: 10.01 });
     // A start at the join is the first footage kept after it.
     expect(drift.place({ start: 10.01, end: 11 }).start).toBeCloseTo(10.0533, 4);
+  });
+
+  it("moves any other timed op after a removal by what the removal's rounding left in, and nothing before it", () => {
+    const drift = rippleDrift();
+    drift.removed({ start: 10.01, end: 12.02 }, frameAligned({ start: 10.01, end: 12.02 }, 30));
+    const caption = driftOp({ op: "addClip", trackId: "c", clip: { id: "c", kind: "caption", timelineIn: 20, timelineOut: 21, text: "x",
+      words: [{ text: "x", start: 20, end: 21 }] } } as TimelineOp, drift) as Extract<TimelineOp, { op: "addClip" }>;
+    expect(caption.clip.timelineIn).toBeCloseTo(20.0433, 4);
+    expect((caption.clip as { timelineOut: number }).timelineOut).toBeCloseTo(21.0433, 4);
+    expect((caption.clip as { words: Array<{ start: number }> }).words[0]!.start).toBeCloseTo(20.0433, 4);
+    const marker = driftOp({ op: "addMarker", marker: { id: "m", time: 5, end: 30, kind: "note", text: "x", resolved: false } } as TimelineOp, drift) as Extract<TimelineOp, { op: "addMarker" }>;
+    expect(marker.marker.time).toBe(5);
+    expect(marker.marker.end).toBeCloseTo(30.0433, 4);
+    expect(driftOp({ op: "splitClip", clipId: "a", at: 40 } as TimelineOp, drift)).toMatchObject({ at: expect.closeTo(40.0433, 4) });
+    // A gap opened before the join moves it later for what comes after.
+    drift.inserted(2, 1);
+    expect(drift.place({ start: 10.5, end: 10.5 }).start).toBeCloseTo(10.5, 6);
+    expect(drift.place({ start: 11.5, end: 11.5 }).start).toBeCloseTo(11.5433, 4);
   });
 
   it("follows each earlier removal in the edit it was written on", () => {

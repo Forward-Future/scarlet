@@ -6781,6 +6781,35 @@ it("puts an agent's ripple removals on whole frames and leaves the editor's as g
   expect(own.change.ops).toEqual([{ op: "rippleDelete", start: 1.013, end: 1.387 }]);
 });
 
+it("moves a caption and a marker saved after an agent's removals by what their rounding to whole frames left in", async () => {
+  const { ctx } = workspace;
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Cut and caption", createdBy: { type: "human", name: "Editor" } });
+  ctx.repos.projects.putMedia(project.id, { id: "mic", name: "mic", path: "mic.wav", kind: "audio", duration: 120, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Assemble", ops: [
+    { op: "addTrack", track: { id: "cap", kind: "caption", name: "Captions", muted: false, hidden: false, clips: [] } },
+    { op: "addClip", trackId: "a1", clip: { id: "raw", kind: "media", mediaId: "mic", timelineIn: 0, sourceIn: 0, sourceOut: 120 } }] });
+  // Five removals, each written on the edit the ones before leave as asked, then a caption and a marker on the word at
+  // 60 s of the recording, where it plays after those removals as asked.
+  const asked: Array<{ op: "rippleDelete"; start: number; end: number }> = [];
+  let gone = 0;
+  for (const [s, e] of [[10.01, 11.02], [20.01, 21.02], [30.01, 31.02], [40.01, 41.02], [50.01, 51.02]] as const) {
+    asked.push({ op: "rippleDelete", start: Number((s - gone).toFixed(4)), end: Number((e - gone).toFixed(4)) });
+    gone += e - s;
+  }
+  const at = Number((60 - gone).toFixed(4));
+  const saved = proposeChange(ctx, localUser(ctx), project.id, { intent: "requested", taskId: task.id, description: "Cut and caption", ops: [...asked,
+    { op: "addClip", trackId: "cap", clip: { id: "line", kind: "caption", timelineIn: at, timelineOut: at + 1, text: "here" } },
+    { op: "addMarker", marker: { id: "note", time: at, kind: "note", text: "here" } }] });
+  const sound = saved.timeline.tracks.find(t => t.id === "a1")!.clips;
+  const recordingAt = (time: number) => {
+    const clip = sound.find(c => c.timelineIn <= time + 1e-9 && clipEnd(c) > time) as { timelineIn: number; sourceIn: number };
+    return clip.sourceIn + time - clip.timelineIn;
+  };
+  const caption = saved.timeline.tracks.find(t => t.id === "cap")!.clips[0]!;
+  expect(Math.abs(recordingAt(caption.timelineIn) - 60)).toBeLessThan(0.5 / 30 + 1e-6);
+  expect(Math.abs(recordingAt(saved.timeline.markers[0]!.time) - 60)).toBeLessThan(0.5 / 30 + 1e-6);
+});
+
 it("reads an agent's time within a millisecond of a frame as that frame, so later clips stay on the frames", async () => {
   const { ctx } = workspace;
   const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Put the line back", createdBy: { type: "human", name: "Editor" } });
