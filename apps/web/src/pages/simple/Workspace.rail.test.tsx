@@ -139,7 +139,8 @@ describe("the workspace and its column of edits", () => {
       const project = { changes, tasks: [{ ...task, state: "running" as const }, owner], handOffs: [listening] };
       vi.spyOn(api, "cancelTask").mockResolvedValue({ task });
       recordUndo({ kind: "revision", projectId: PRJ, taskId: task.id });
-      const revert = vi.fn().mockRejectedValue(new ScarletApiError(409, "revert_conflict", "A later edit depends on the timing of this edit."));
+      const revert = vi.fn().mockRejectedValue(new ScarletApiError(409, "revert_conflict",
+        "Couldn’t keep “Trim” while undoing this edit: a later edit also depends on the timing of this edit. The edit is unchanged."));
       await undoLast(PRJ, project, revert, undefined, { getProject: () => project });
       expect(api.cancelTask).toHaveBeenCalledWith(task.id, false, true);
       expect(revert).toHaveBeenCalledOnce();
@@ -154,7 +155,7 @@ describe("the workspace and its column of edits", () => {
     expect(dots()).toHaveLength(1);
     expect(dots()[0]!.getAttribute("aria-label")).toContain("Removed both cameras");
     await act(async () => dots()[0]!.click());
-    const panel = container.querySelector("#conversation-panel")!;
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
     expect(panel.textContent).toContain(message);
     expect(panel.textContent).toContain("Both edits are still applied");
     expect(panel.textContent).toContain("Review 2 edits");

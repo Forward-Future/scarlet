@@ -400,7 +400,7 @@ async function undoRevision(projectId: string, taskId: string, project: { change
         await revert(change.appliedVersion ?? change.toVersion);
       } catch (error) {
         // Only a confirmed conflict leaves this save intact. A lost response is ambiguous.
-        if (cancelled && error instanceof ScarletApiError && error.code === "revert_conflict") {
+        if (cancelled && error instanceof ScarletApiError && error.code === "revert_conflict" && error.message.endsWith("The edit is unchanged.")) {
           const check = listening?.context.listenCheck;
           const after = options.getProject?.()?.handOffs?.find(h => h.id === listening?.id);
           const audio = check && (!after || after.state === "cancelled" || isActiveTask(after.state))
