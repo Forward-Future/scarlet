@@ -239,4 +239,33 @@ describe("OpenAI transcription", () => {
       expect(uploads.every(u => u.fields.prompt === undefined)).toBe(true);
     });
   });
+
+  describe("of a short voice dictation", () => {
+    it("uploads compact audio directly without probing or decoding, skipping word timestamps on whisper-1 and using json on gpt-4o-transcribe", async () => {
+      const probe = vi.spyOn(fallbackAdapter, "probeMedia");
+      const decode = vi.spyOn(ffmpeg, "extractWav");
+      const file = join(dir, "dictation.webm");
+      await writeFile(file, Buffer.alloc(4096, 1));
+
+      api(
+        { language: "en", segments: [{ start: 0, end: 1.4, text: "Tighten the intro." }] },
+        { text: "Add a zoom here." },
+      );
+
+      const whisperRes = await provider().transcribe({ path: file, tmpDir: dir, dictation: true });
+      expect(probe).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+      expect(whisperRes.segments.map(s => s.text)).toEqual(["Tighten the intro."]);
+      expect(uploads[0]).toMatchObject({
+        file: "dictation.webm",
+        bytes: 4096,
+        fields: { model: ["whisper-1"], response_format: ["verbose_json"], "timestamp_granularities[]": ["segment"] },
+      });
+
+      const gpt4o = new OpenAIProvider({ apiKey: "key-for-tests", model: "gpt-4o-transcribe" });
+      const gptRes = await gpt4o.transcribe({ path: file, tmpDir: dir, dictation: true });
+      expect(gptRes.segments.map(s => s.text)).toEqual(["Add a zoom here."]);
+      expect(uploads[1]!.fields).toEqual({ model: ["gpt-4o-transcribe"], response_format: ["json"] });
+    });
+  });
 });

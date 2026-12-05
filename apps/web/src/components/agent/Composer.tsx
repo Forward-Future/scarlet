@@ -3,7 +3,8 @@ import { agentTarget, expectedQuestionOf, type PictureMarks, type Task, type Tas
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
-import { errorMessage } from "../../lib/client";
+import { activeDevice, api, errorMessage } from "../../lib/client";
+import { player } from "../../lib/player";
 import { pastedWordsWithPicture } from "../../lib/dropTargets";
 import { aimKind, failure, requestLog } from "../../lib/requestLog";
 import { messageTimestamps, type MessageClock } from "../../lib/messageTimestamps";
@@ -25,7 +26,7 @@ import { draftInserter, editTargetAt, markedRangeOf, pointOf, spliceDraft, useUi
 import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
 import { SkillCommandInput } from "./SkillCommandInput";
-import { MicButton } from "./MicButton";
+import { MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { AttachedFiles, NO_FILES, NO_MEDIA_IDS, sendMarks } from "./ComposerAttachments";
 import { ComposerHintGlow } from "./ComposerHintGlow";
@@ -378,9 +379,10 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   const submitText = async () => {
     if (rewording) {
       const words = rewording.text.trim();
-      const held = !words ? "empty" : busy ? "still-sending" : speech.busy ? "listening" : undefined;
+      const held = !words ? "empty" : busy ? "still-sending" : (recording || micState !== "idle") ? "recording" : speech.busy ? "listening" : undefined;
       if (held) requestLog("send-ignored", { how: "reword", reason: held, task: rewording.id });
       else {
+        speech.clearRetry();
         requestLog("send", { how: "reword", task: rewording.id, chars: words.length });
         await saveWords(rewordSession, words);
       }
@@ -389,13 +391,14 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     const text = draft.trim();
     // Enter with nothing it can send does nothing on screen. The log says which, so a message that seemed to go
     // nowhere can be told from one that went.
-    const ignored = !text ? "empty" : !noteMode && text === "/" ? "slash-only" : !noteMode && text === "@" ? "at-only" : onlyTime ? "time-only" : busy ? "still-sending" : speech.busy ? "listening" : undefined;
+    const ignored = !text ? "empty" : !noteMode && text === "/" ? "slash-only" : !noteMode && text === "@" ? "at-only" : onlyTime ? "time-only" : busy ? "still-sending" : (recording || micState !== "idle") ? "recording" : speech.busy ? "listening" : undefined;
     if (ignored) return requestLog("send-ignored", { reason: ignored, ...sendFields("typed", text.length) });
     // Nothing can take the message. Enter says why under the box, where it used to do nothing.
     if (unavailable) {
       requestLog("send-refused", { reason: "no-model", why: unavailableReason, ...sendFields("typed", text.length) }, "warn");
       return setRefused(true);
     }
+    speech.clearRetry();
     requestLog("send", sendFields("typed", text.length));
     setError("");
     setRefused(false);
@@ -467,6 +470,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   // keeps the box aimed where it was meanwhile, as it does for typed words: aiming it elsewhere builds the box again,
   // which would drop the recording, or put the rest of what is said into whatever the box is aimed at then.
   const [recording, setRecording] = useState(false);
+  const [micState, setMicState] = useState<MicActivityState>("idle");
   const [heard, setHeard] = useState(false);
   const setSpeaking = useUiStore(s => s.setSpeaking);
   useEffect(() => setSpeaking(recording || heard), [recording, heard, setSpeaking]);
@@ -483,6 +487,15 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     setHeard(true);
     try {
       return await speech.handle(r);
+    } finally {
+      setHeard(false);
+    }
+  };
+  const retryVoice = async () => {
+    setError("");
+    setHeard(true);
+    try {
+      return await speech.retry();
     } finally {
       setHeard(false);
     }
@@ -626,6 +639,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
   function changeText(text: string) {
     dismissFirstEditHint();
     setError("");
+    speech.clearRetry();
     if (rewording) return rewording.onChange(text);
     if (text.trim()) {
       rangeTakenOff.current = undefined;
@@ -655,6 +669,19 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     field.focus();
     field.setSelectionRange(caret, caret);
   }, [value]);
+  const dictating = micState !== "idle" || recording;
+  const isRecording = micState === "recording" || (recording && micState !== "requesting");
+  const transcribing = speech.busy;
+  const voiceBar = dictating || transcribing;
+  const hasDraft = value.trim().length > 0;
+  const boxClass = [
+    "composer-box",
+    firstEditHint && "first-edit-hint",
+    isRecording && "is-recording",
+    voiceBar && (!hasDraft && !wordTag ? "is-voice-only" : "is-voice-docked"),
+  ].filter(Boolean).join(" ");
+  const errorText = error || (refused && unavailable && unavailableReason) || "";
+
   const editor = (
     <div className="composer-input">
       <div className="composer-context-row">
@@ -720,7 +747,7 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
       {/* Esc leaves a queued request's words as they were, unless the skill list took it first. */}
       {/* While an input method composes, Esc is its own: it puts away its candidates, and the words stay in the box. */}
       {/* Backspace in an empty box takes the tag off, as its × does, and ⌘Z puts it back. A held Backspace that just emptied the box doesn't. */}
-      <div className={firstEditHint ? "composer-box first-edit-hint" : "composer-box"} onKeyDown={e => {
+      <div className={boxClass} onKeyDown={e => {
         if (rewording && e.key === "Escape" && !e.defaultPrevented && !isComposing(e)) rewording.onCancel();
         const emptyBox = !e.defaultPrevented && !isComposing(e) && !recording && !heard && e.target === inputRef.current && !inputRef.current.value;
         // Esc or Option/Alt+X in an empty box takes a range off at once, as they do elsewhere on the page. A popover
@@ -773,17 +800,21 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
           <SkillCommandInput key={owner} id={inputId} inputRef={inputRef} value={value} skills={skills} plain={noteMode}
             placeholder={rewording ? "What should it ask instead?" : noteMode ? "Add a note…" : choices ? "Or type your own answer…" : question ? "Answer Scarlet…" : displayAnchor?.changeId && context ? (placeTag ? "What should change here?" : "What should change?") : conversation ? "Ask a follow-up…" : replying ? "Write a follow-up…" : newRequestHint ?? NEW_EDIT_HINT}
             timestamps={sameClock ? times : undefined} onTimestamp={inputClock?.seek ?? chipClock?.seek} onChange={changeText} onSubmit={() => void submitText()} />
-          {/* The reason is only for a mic with no agent to talk to. While a message sends or is written down the spinner says why. */}
+          {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
           <MicButton onResult={(r) => void onVoice(r)} onStart={() => {
             dismissFirstEditHint();
             setError("");
+            speech.clearRetry();
             rangeTakenOff.current = undefined;
             voiceReword.current = rewording ? rewordSession : undefined;
             if (!voiceReword.current) voiceAnchor.current = captureTarget();
-          }} onRecording={setRecording} onError={setError} followHold review disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
-          {(busy || speech.busy) && <Spinner className="size-3.5 shrink-0" />}
-          {/* Shown once there's something to send (Enter sends too). Stopping an edit is on its card, where its progress is. */}
-          {value.trim() && !onlyTime && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
+            // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
+            if (usePlayerStore.getState().playing) player.pause();
+            void api.warmSpeech?.()?.catch(() => {});
+          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold review disabled={unavailable || busy || speech.busy} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
+          {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
+          {/* Shown once there's something to send (Enter sends too), hidden while recording or transcribing to prevent partial sends. */}
+          {hasDraft && !onlyTime && !dictating && !transcribing && <button type="button" className={rewording ? "btn-primary composer-send is-save shrink-0" : "btn-primary composer-send shrink-0"} data-log-control={rewording ? "save-queued-request" : "send-request"} aria-label={saveLabel} title={saveLabel}
             disabled={busy || speech.busy || (!rewording && !noteMode && (draft.trim() === "/" || draft.trim() === "@" || unavailable))} onClick={() => void submitText()}>
             <Icon name={rewording || noteMode ? "check" : "arrow"} size={15} />
           </button>}
@@ -801,7 +832,14 @@ function ComposerBox({ project, conversation, newRequestHint, thread, onCreated,
     {mediaDropActive && !mediaDropOver && <div className="composer-media-hint" aria-hidden="true">Drop here for context</div>}
     {editor}
     {/* Why a message couldn't be sent reads right under the box it was written in, not over the question, tag and files. */}
-    <InlineError>{error || (refused && unavailable && unavailableReason)}</InlineError>
+    <InlineError>
+      {errorText ? <>
+        <span>{errorText}</span>
+        {error && speech.canRetry && !busy && !dictating && !transcribing && (
+          <button type="button" className="simple-link composer-retry" onClick={() => void retryVoice()}>Retry</button>
+        )}
+      </> : null}
+    </InlineError>
     {dropping && <div className="composer-drop" aria-hidden="true">Attach to your message</div>}
     {mediaDropOver && <div className="composer-drop is-media-drop" aria-hidden="true">
       <span>Add to your message</span>

@@ -284,3 +284,11 @@ it("keeps delayed edit and timed-note requests on their originating mix", async 
   expect(await timed.json()).toMatchObject({ task: { context: { branch: "main", time: 4, version } } });
   expect(ctx.repos.projects.header(project.id)?.branch).toBe("Short");
 });
+
+it("accepts /speech/warm immediately with 204 whether transcription is configured or off", async () => {
+  const res = await app.app.request("/api/speech/warm", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken(app.ctx)}` },
+  });
+  expect(res.status).toBe(204);
+});

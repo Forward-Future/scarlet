@@ -429,6 +429,21 @@
 @container (max-width: 280px) {
   .cut-preview[data-expanded="true"] .playback-speed-panel { top: calc(100% + 4px); bottom: auto; }
 }
+.mic-root { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.mic-root.is-bar { display: flex; flex: 1; min-width: 0; }
+.mic-bar { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; }
+.mic-bar-status { order: 1; display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; color: var(--color-muted); font-size: 12.5px; }
+.mic-bar-label { color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mic-bar-title { font-weight: 500; color: var(--color-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mic-discard { order: 2; }
+.mic-stop { order: 3; }
+.mic-timer { color: var(--color-fg); font-family: var(--font-time); font-variant-numeric: tabular-nums; flex: none; }
+.mic-bars { display: inline-flex; align-items: center; gap: 2.5px; height: 16px; flex: none; }
+.mic-bar-level { width: 2px; height: 4px; border-radius: 2px; background: var(--color-dim); transition: height 75ms ease-out, background-color 75ms ease-out; }
+.mic-bar-level.is-hot { background: var(--color-fg); }
+@media (prefers-reduced-motion: reduce) {
+  .mic-bar-level { height: 5px; transition: none; }
+}
 .mic-ready {
   background: var(--color-raised);
   color: var(--color-accent-soft);
@@ -436,7 +451,7 @@
 }
 .mic-ready:not(:disabled):hover { color: #e5cef8; background: #302b35; }
 /* While recording, a ring round the mic moves with the voice (--voice, 0 to 1, set by the button each frame). */
-.mic-voice { box-shadow: 0 0 0 calc(1.5px + var(--voice, 0) * 6px) color-mix(in srgb, var(--color-bad) 32%, transparent); }
+.mic-voice { box-shadow: 0 0 0 calc(1.5px + var(--voice, 0) * 4.5px) color-mix(in srgb, var(--color-bad) 32%, transparent); }
 .skill-search { margin-bottom: 24px; padding-block: 12px; border-block: 1px solid var(--color-line); }
 .skill-list { overflow: hidden; }
 .skill-row { display: flex; align-items: center; gap: 12px; padding: 14px; }

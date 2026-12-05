@@ -8,6 +8,7 @@ import { builtInCommand, commandGuides } from "@scarlet/shared";
 /** The skill that guides the dialogue pass, by what its header says. */
 const dialogueGuide = (skills: Parameters<typeof commandGuides>[1]) => commandGuides(builtInCommand("first-cut").name, skills)[0];
 import { api } from "../../lib/client";
+import { player } from "../../lib/player";
 import { flushAppLog, startAppLog, stopAppLog } from "../../lib/appLog";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { dropTargets, fileDropZone } from "../../lib/dropTargets";
@@ -2370,4 +2371,70 @@ it("turns question timestamps, fallback sections, and the question subject into 
   expect(trailJump?.textContent).toBe("2:35–2:36");
   await act(async () => trailJump.click());
   expect(onFallback).toHaveBeenCalledTimes(1);
+});
+
+it("pauses playback, warms speech, locks send while recording, and supports cancelling or retrying transcription", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => {
+    micProps = props;
+    return (
+      <div className="mic-mock">
+        {props.transcribing && (
+          <button type="button" aria-label="Cancel transcription" onClick={props.onCancelTranscribe}>Cancel</button>
+        )}
+      </div>
+    );
+  });
+  const pauseSpy = vi.spyOn(player, "pause");
+  const warmSpy = vi.spyOn(api, "warmSpeech").mockResolvedValue(undefined);
+  usePlayerStore.setState({ playing: true });
+
+  await show();
+  await type("Keep the intro and");
+
+  // Starting recording pauses active playback, pre-warms local Whisper, docks the dictation bar, and hides/blocks Send.
+  await act(async () => {
+    micProps.onStart?.();
+    micProps.onState?.("recording");
+    micProps.onRecording?.(true);
+  });
+  expect(pauseSpy).toHaveBeenCalledTimes(1);
+  expect(warmSpy).toHaveBeenCalledTimes(1);
+  expect(container.querySelector(".composer-box")?.className).toContain("is-recording");
+  expect(container.querySelector(".composer-box")?.className).toContain("is-voice-docked");
+  expect(container.querySelector(".composer-send")).toBeNull();
+  const field = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+  await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
+
+  // Stopping recording enters Transcribing…; cancelling aborts cleanly without showing an error.
+  let rejectFirst!: (err: unknown) => void;
+  const transcribe = vi.spyOn(api, "speechToText").mockImplementationOnce((_blob, opts) =>
+    new Promise((_resolve, reject) => {
+      rejectFirst = reject;
+      opts?.signal?.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")));
+    }),
+  );
+  const clip = { blob: new Blob(["voice"], { type: "audio/wav" }), seconds: 1.5, mimeType: "audio/wav" };
+  await act(async () => {
+    micProps.onState?.("idle");
+    micProps.onRecording?.(false);
+    void micProps.onResult(clip);
+  });
+  expect(micProps.transcribing).toBe(true);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Cancel transcription"]')!.click());
+  void rejectFirst;
+  expect(micProps.transcribing).toBe(false);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+
+  // A failed transcription shows a Retry button that re-transcribes the saved clip without re-recording.
+  transcribe.mockRejectedValueOnce(new Error("Upstream busy"));
+  await act(async () => { await micProps.onResult(clip); });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Upstream busy");
+  const retryBtn = container.querySelector<HTMLButtonElement>("button.composer-retry")!;
+  expect(retryBtn?.textContent).toBe("Retry");
+  transcribe.mockResolvedValueOnce({ text: "add a gentle zoom" });
+  await act(async () => retryBtn.click());
+  expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Keep the intro and add a gentle zoom");
+  expect(container.querySelector("button.composer-retry")).toBeNull();
 });

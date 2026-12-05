@@ -663,3 +663,49 @@ it("reads a custom whisper-cli with a run for each reading, as before", async ()
     expect(helper).not.toHaveBeenCalled();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+it("skips FFmpeg extraction when the input is already a 16 kHz mono 16-bit PCM WAV", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-wav-"));
+  try {
+    const wavPath = join(dir, "direct.wav");
+    const samples = 16000;
+    const wav = Buffer.alloc(44 + samples * 2);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(36 + samples * 2, 4);
+    wav.write("WAVEfmt ", 8, "ascii");
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(16000, 24);
+    wav.writeUInt32LE(32000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36, "ascii");
+    wav.writeUInt32LE(samples * 2, 40);
+    await writeFile(wavPath, wav);
+
+    const extract = vi.spyOn(ffmpeg, "extractWav");
+    vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", JSON.stringify({ result: { language: "en" }, transcription: [{ offsets: { from: 0, to: 500 }, text: "Hello" }] }));
+      return Buffer.alloc(0);
+    });
+    const whisper = new WhisperCppProvider({ binary: "my/whisper-cli", model: "model.bin" });
+    const result = await whisper.transcribe({ path: wavPath, tmpDir: dir, dictation: true });
+    expect(extract).not.toHaveBeenCalled();
+    expect(result.segments.map(s => s.text)).toEqual(["Hello"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("pre-warms the bundled helper only when an on-disk model is ready", async () => {
+  const warmSpy = vi.spyOn(whisperWorker, "warm").mockReturnValue(true);
+  const notReady = new WhisperCppProvider({ binary: "bundled/whisper-cli", serve: true, warmModel: async () => undefined });
+  await notReady.warm();
+  expect(warmSpy).not.toHaveBeenCalled();
+
+  const ready = new WhisperCppProvider({ binary: "bundled/whisper-cli", serve: true, warmModel: async () => "/models/small.bin" });
+  await ready.warm();
+  expect(warmSpy).toHaveBeenCalledWith(expect.objectContaining({
+    binary: "bundled/whisper-cli",
+    args: expect.arrayContaining(["--serve", "-m", "/models/small.bin", "-ojf", "-np"]),
+  }));
+});

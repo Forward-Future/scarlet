@@ -1,10 +1,11 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TranscriptSegment } from "@scarlet/timeline";
 import { SAMPLE_RATE } from "./ctcAlign.js";
-import { filterDictationText, isSilenceHallucination, readDictation } from "./dictation.js";
+import { filterDictationText, isSilenceHallucination, readDictation, trimSilenceBounds } from "./dictation.js";
+import { openWav } from "./wordAlign.js";
 import { editorFirst } from "../services/editorFirst.js";
 import type { TranscriptionProvider } from "./index.js";
 
@@ -138,4 +139,47 @@ it("reads a dictation as the one thing the editor waits on, and logs how long ea
   await expect(readDictation(ctx, broken, { audioPath: spoken, wavPath: spoken })).rejects.toThrow("code 3");
   expect(editorFirst.waiting()).toBe(false);
   expect(lines).toEqual([expect.stringMatching(/^\[transcribe\] dictation outcome=failed provider=whispercpp seconds=1\.5 chars=0 ms=\d+ (cpu_busy=\d+ )?free_gb/)]);
+});
+
+it("short-circuits silent or quiet-room-tone WAV dictations before invoking the transcription provider", async () => {
+  const silent = join(dir, "silent.wav");
+  await writeWav(silent, 1.2, () => 0);
+  const quiet = join(dir, "quiet.wav");
+  await writeWav(quiet, 1.2, roomNoise(0.005));
+
+  const transcribe = vi.fn(async () => ({ segments: [seg("Thank you.", 0, 1.2)] }));
+  const provider: TranscriptionProvider = { name: "whispercpp", transcribe };
+  const ctx = { paths: { tmp: dir }, log: () => {} };
+
+  expect(await readDictation(ctx, provider, { audioPath: silent, wavPath: join(dir, "s.wav") })).toBe("");
+  expect(await readDictation(ctx, provider, { audioPath: quiet, wavPath: join(dir, "q.wav") })).toBe("");
+  expect(transcribe).not.toHaveBeenCalled();
+});
+
+it("trims long leading and trailing silence before invoking Whisper while keeping natural padding", async () => {
+  // 4 seconds total: 1.5 s silence, 1.0 s speech (1.5..2.5 s), 1.5 s silence -> trims ~2.5 s of dead air.
+  const padded = join(dir, "padded.wav");
+  await writeWav(padded, 4.0, i => {
+    const t = i / SAMPLE_RATE;
+    if (t < 1.5 || t > 2.5) return 0;
+    const env = 0.5 + 0.5 * Math.sin(2 * Math.PI * 4 * t);
+    return Math.sin(2 * Math.PI * 180 * t) * env * 0.25;
+  });
+
+  let seenDuration = 0;
+  const provider: TranscriptionProvider = {
+    name: "whispercpp",
+    async transcribe(input) {
+      const wav = await openWav(input.path);
+      try { seenDuration = wav.samples / SAMPLE_RATE; } finally { await wav.close(); }
+      return { segments: [seg("Cut that pause.", 0.2, 1.1)] };
+    },
+  };
+  const ctx = { paths: { tmp: dir }, log: () => {} };
+  expect(await readDictation(ctx, provider, { audioPath: padded, wavPath: join(dir, "out.wav") })).toBe("Cut that pause.");
+  // 1.0 s speech + 0.25 s pad on each end ≈ 1.5 s (far shorter than the 4.0 s original).
+  expect(seenDuration).toBeGreaterThan(1.3);
+  expect(seenDuration).toBeLessThan(1.9);
+  // Already tight clips skip unnecessary trimming.
+  expect(trimSilenceBounds({ from: 0, to: 1.2, rms: new Array(60).fill(0.2) }, -14)).toBeUndefined();
 });

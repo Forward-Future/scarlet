@@ -175,3 +175,21 @@ it("logs the helper's start and its exit, with its code and why it went", async 
     "[transcribe] the Whisper helper (pid <pid>) exited with code 11 after <time>, after whisper-cli reported a failure",
   ]);
 });
+
+it("pre-warms an editor helper for the first dictation, refreshes its idle timer, and retires it if unused", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  expect(whisperWorker.warm({ binary: process.execPath, args: [helper, "--serve", "-m", "model.bin"] })).toBe(true);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+  // Refreshing warm while speaking extends the idle timer instead of starting a second helper.
+  vi.advanceTimersByTime(20_000);
+  expect(whisperWorker.warm({ binary: process.execPath, args: [helper, "--serve", "-m", "model.bin"] })).toBe(true);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+  // The first editor reading reuses that pre-warmed helper immediately.
+  vi.useRealTimers();
+  const first = await read("a.wav");
+  expect(first.served).toBe(1);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+  const second = await read("b.wav");
+  expect(second.pid).toBe(first.pid);
+  expect(second.served).toBe(2);
+});

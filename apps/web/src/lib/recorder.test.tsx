@@ -5,9 +5,10 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MicButton } from "../components/agent/MicButton";
 import { ProjectLayout } from "../components/shell/ProjectLayout";
+import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 import { useUiStore } from "../stores/ui";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { useRecorder } from "./recorder";
+import { encodeWav16k, useRecorder } from "./recorder";
 
 let root: Root | undefined;
 let grant: (stream: MediaStream) => void;
@@ -479,4 +480,72 @@ it("names the red button for review when what was said waits in the box, and sti
   expect(button().title).toBe("Talk to Scarlet");
   await act(async () => host.unmount());
   el.remove();
+});
+
+it("encodes mono PCM chunks directly into a 16 kHz mono 16-bit RIFF WAV", async () => {
+  // 0.1 s at 48 kHz = 4800 samples -> 1600 samples at 16 kHz -> 44 + 3200 bytes.
+  const samples = new Float32Array(4800).fill(0.5);
+  const blob = encodeWav16k([samples.subarray(0, 2400), samples.subarray(2400)], 48_000);
+  expect(blob.type).toBe("audio/wav");
+  expect(blob.size).toBe(44 + 1600 * 2);
+  const view = new DataView(await blob.arrayBuffer());
+  const ascii = (start: number, len: number) => String.fromCharCode(...new Uint8Array(view.buffer, start, len));
+  expect(ascii(0, 4)).toBe("RIFF");
+  expect(ascii(8, 8)).toBe("WAVEfmt ");
+  expect(view.getUint16(20, true)).toBe(1); // PCM
+  expect(view.getUint16(22, true)).toBe(1); // mono
+  expect(view.getUint32(24, true)).toBe(16_000);
+  expect(view.getUint16(34, true)).toBe(16);
+  expect(ascii(36, 4)).toBe("data");
+  expect(view.getUint32(40, true)).toBe(3200);
+  expect(view.getInt16(44, true)).toBeCloseTo(16384, -1);
+});
+
+it("shows the configured Hold-to-talk shortcut in the tooltip and omits it when unbound", async () => {
+  const el = document.createElement("div");
+  const host = createRoot(el);
+  try {
+    useShortcutsStore.getState().setBinding("voiceHold", "B");
+    await act(async () => host.render(<MicButton followHold onResult={result} label="Talk to Scarlet" />));
+    expect(el.querySelector("button")!.title).toBe("Talk to Scarlet (hold B)");
+    await act(async () => useShortcutsStore.getState().setBinding("voiceHold", null));
+    expect(el.querySelector("button")!.title).toBe("Talk to Scarlet");
+  } finally {
+    resetShortcutsStore();
+    await act(async () => host.unmount());
+  }
+});
+
+it("shows Starting microphone… and Transcribing… bars with Cancel actions and Esc support", async () => {
+  const el = document.createElement("div");
+  document.body.append(el);
+  const host = createRoot(el);
+  const cancelTranscribe = vi.fn();
+  const lateEsc = vi.fn();
+  document.addEventListener("keydown", lateEsc);
+  try {
+    await act(async () => host.render(<MicButton onResult={result} label="Talk to Scarlet" />));
+    await act(async () => el.querySelector<HTMLButtonElement>("button")!.click());
+    expect(el.textContent).toContain("Starting microphone…");
+    expect(el.querySelector('button[aria-label="Cancel microphone request"]')).not.toBeNull();
+    // Esc cancels the pending microphone open without propagating to the page.
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(el.textContent).not.toContain("Starting microphone…");
+    expect(lateEsc).not.toHaveBeenCalled();
+
+    // Transcribing bar shows clear status and cancels on button click or Esc.
+    await act(async () => host.render(<MicButton onResult={result} transcribing onCancelTranscribe={cancelTranscribe} label="Talk to Scarlet" />));
+    expect(el.textContent).toContain("Transcribing…");
+    const cancelBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Cancel transcription"]')!;
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => cancelBtn.click());
+    expect(cancelTranscribe).toHaveBeenCalledTimes(1);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(cancelTranscribe).toHaveBeenCalledTimes(2);
+    expect(lateEsc).not.toHaveBeenCalled();
+  } finally {
+    document.removeEventListener("keydown", lateEsc);
+    await act(async () => host.unmount());
+    el.remove();
+  }
 });

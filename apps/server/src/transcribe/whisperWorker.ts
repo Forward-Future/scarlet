@@ -92,12 +92,9 @@ function stop(helper: Helper, why: string, signal: NodeJS.Signals = "SIGTERM") {
   helper.child.kill(signal);
 }
 
-function finish(helper: Helper, job: Job, settle: () => void) {
-  if (helper.job !== job) return;
-  helper.job = undefined;
-  job.cancel?.();
-  settle();
-  if (helper.gone) return;
+function armIdle(helper: Helper) {
+  clearTimeout(helper.idle);
+  if (helper.gone || helper.job) return;
   hold(helper, false);
   const rest = () => {
     helper.idle = setTimeout(() => {
@@ -109,7 +106,16 @@ function finish(helper: Helper, job: Job, settle: () => void) {
   rest();
 }
 
-function start(request: WhisperRequest, key: string, background: boolean): Helper {
+function finish(helper: Helper, job: Job, settle: () => void) {
+  if (helper.job !== job) return;
+  helper.job = undefined;
+  job.cancel?.();
+  settle();
+  if (helper.gone) return;
+  armIdle(helper);
+}
+
+function start(request: Pick<WhisperRequest, "binary" | "args" | "log">, key: string, background: boolean): Helper {
   const { binary, args } = request;
   const child = spawn(binary, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const helper: Helper = { key, child, named: `the Whisper helper${child.pid !== undefined ? ` (pid ${child.pid})` : ""}`, errors: "",
@@ -210,6 +216,23 @@ function send(job: Job) {
 }
 
 export const whisperWorker = {
+  /**
+   * Ensure an editor helper is started and loading its model before the recording arrives.
+   * Refreshes an existing idle helper's timer so it stays warm while the editor speaks.
+   */
+  warm(request: Pick<WhisperRequest, "binary" | "args" | "log">): boolean {
+    const started = [request.binary, ...request.args].join("\0");
+    const key = `editor\0${started}`;
+    const existing = [...helpers].find(each => each.key === key && !each.gone);
+    if (existing) {
+      if (!existing.job) armIdle(existing);
+      return true;
+    }
+    for (const idle of [...helpers]) if (!idle.job && !idle.key.endsWith(`\0${started}`)) stop(idle, "replaced by one started another way");
+    const helper = start(request, key, false);
+    armIdle(helper);
+    return true;
+  },
   /** Read one WAV in a helper. Aborting stops the reading, and its helper with it. */
   async transcribe(request: WhisperRequest): Promise<void> {
     const { signal } = request;

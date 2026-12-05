@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
 import * as ffmpeg from "../render/ffmpeg.js";
 import { crisperWorker } from "./crisperWorker.js";
-import { effectiveProviderName, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
+import { effectiveProviderName, getDictationProvider, getTranscriptionProvider, importTranscriptionPolicy, spokenText } from "./index.js";
 
 it("reads what was said in a short recording, without whisper's labels for silence and sounds", () => {
   const said = (...texts: string[]) => spokenText(texts.map(text => ({ text })));
@@ -328,6 +328,25 @@ describe("choosing a transcription provider", () => {
     late.settings.mockImplementation(() => { if (++checks === 2) throw new Error("This project no longer allows cloud transcription."); });
     await expect(getTranscriptionProvider(late.ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} })).rejects.toThrow("no longer allows cloud transcription");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes dictation to bundled whisper-cli instead of CrisperWhisper when bundled Whisper is available", async () => {
+    const base = join(dir, "models", "crisperwhisper");
+    const python = join(base, "venv", ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
+    const script = join(base, "crisper_cli.py");
+    const model = join(base, "model", "model.safetensors");
+    for (const file of [python, script, model]) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "fixture", { mode: 0o755 });
+    }
+    const { ctx } = engine({ provider: "whispercpp", localModel: "crisperwhisper" }, { whisperCli: "/app/whisper-cli" });
+    expect(getTranscriptionProvider(ctx)?.localModel).toBe("crisperwhisper");
+    const dictation = getDictationProvider(ctx);
+    expect(dictation?.name).toBe("whispercpp");
+    expect(dictation?.localModel).toBe("whispercpp");
+    // Without a bundled whisper-cli, dictation falls back to the configured CrisperWhisper provider.
+    const noBundled = engine({ provider: "whispercpp", localModel: "crisperwhisper" }, {});
+    expect(getDictationProvider(noBundled.ctx)?.localModel).toBe("crisperwhisper");
   });
 
   it("snapshots the available provider with the settings' revision for an import", async () => {
