@@ -23,6 +23,7 @@ export const FAILURE_REASONS = [
   "rate_limited",
   "model_unavailable",
   "provider_error",
+  "request_rejected",
   "tools_unavailable",
   "timeout",
   "interrupted",

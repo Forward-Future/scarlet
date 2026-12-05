@@ -43,7 +43,8 @@ Every event also carries its capture time, a random UUID for delivery deduplicat
 | `agent_incompatible` | The agent's tool refused the options or settings Scarlet starts it with, as an older or much newer version does |
 | `rate_limited` | A usage limit, quota, credit balance or rate limit |
 | `model_unavailable` | The chosen model doesn't exist or this account can't use it |
-| `provider_error` | The model provider answered with a server error or was overloaded |
+| `provider_error` | The model provider answered with a server error, timed out or was overloaded |
+| `request_rejected` | The model provider refused the request as sent, such as a prompt too long or a picture too large |
 | `tools_unavailable` | Scarlet's editing tools didn't start for the agent |
 | `timeout` | The host stopped a run at its time limit or after it went silent |
 | `interrupted` | Scarlet quit, paused or stopped the run before it finished |

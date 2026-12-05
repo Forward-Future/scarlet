@@ -475,16 +475,17 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       "Save your revision of the skill the editor asked you to change. For a change to part of the skill, give edits: each replaces one passage of the instructions, quoted in find word for word as the skill has it now and found there once, with replace (empty to take it out); the rest of the skill stays exactly as it is. Only when most of the skill changes, give instructions instead: the complete Markdown instructions without frontmatter, which replace them whole. Give description only to change the one-line description. Scarlet keeps the name and the earlier version.",
       SkillEditDraft,
       async ({ description, instructions, edits }) => {
-        if (!instructions === !edits?.length) return errorText("Give either edits or the complete instructions, not both.");
-        // Edits are made to the skill as it reads now, and a description left out stays as it is.
+        if (instructions && edits?.length) return errorText("Give either edits or the complete instructions, not both.");
+        if (!instructions && !edits?.length && !description) return errorText("Nothing was saved: give edits, the complete instructions, or a new description.");
+        // Edits are made to the skill as it reads now, and the instructions or the description left out stay as they are.
         let current: Skill | undefined;
-        if (edits?.length || !description) {
+        if (!instructions || !description) {
           current = (await client.skills({ projectId })).skills.find(s => s.id === editing.skillId);
           if (!current) return errorText("The skill being revised wasn't found.");
         }
-        let revised = instructions ?? "";
+        let revised = instructions ?? stripFrontmatter(current!.content).trim();
         if (edits?.length) {
-          const applied = applySkillEdits(stripFrontmatter(current!.content).trim(), edits);
+          const applied = applySkillEdits(revised, edits);
           if ("error" in applied) return errorText(applied.error);
           revised = applied.text;
         }

@@ -2373,8 +2373,19 @@ describe("skills_list and misc", () => {
         expect(refused.isError).toBe(true);
         expect(textOf(refused)).toContain("Nothing was saved");
       }
-      expect((await session.callTool({ name: "skill_save_edit", arguments: { ...draft, edits: [{ find: "Cut every laugh.", replace: "" }] } })).isError).toBe(true);
+      const both = await session.callTool({ name: "skill_save_edit", arguments: { ...draft, edits: [{ find: "Cut every laugh.", replace: "" }] } }) as CallToolResult;
+      expect(both.isError).toBe(true);
+      expect(textOf(both)).toBe("Give either edits or the complete instructions, not both.");
+      // Nothing to save says what to give, not that two things were given.
+      const empty = await session.callTool({ name: "skill_save_edit", arguments: {} }) as CallToolResult;
+      expect(empty.isError).toBe(true);
+      expect(textOf(empty)).toBe("Nothing was saved: give edits, the complete instructions, or a new description.");
       expect(mock.requests.filter(q => q.path === endpoint)).toHaveLength(posts);
+      // A new description alone keeps the instructions as the skill has them.
+      const described = await session.callTool({ name: "skill_save_edit", arguments: { description: "The house's own rules" } });
+      expect(described.isError).toBeFalsy();
+      expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: endpoint, body: { description: "The house's own rules", hostId: "host_a",
+        skillId: "skl_house", instructions: "# House style\n\nCut every laugh.\n\nKeep the intro short.\n\nNo music under speech." } });
     } finally {
       mock.state.extra = undefined;
       await session.close();

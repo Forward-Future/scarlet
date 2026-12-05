@@ -68,12 +68,20 @@ const AGENT: readonly Rule[] = [
 ];
 
 const LAST: readonly Rule[] = [
+  // The provider answered with a 4xx and refused the request as sent: a prompt too long, a picture too big, a conversation
+  // it can't carry on. Asked the same way it refuses again, so this comes before the bare "API Error" of a provider error
+  // and the connection words a refusal can quote. 408 and 429 aren't refusals: the first is a timeout, the second a limit.
+  ["request_rejected", new RegExp([
+    /\b(?:api error|unexpected status|status code):?\s*4(?!08|29)\d\d\b|\[4(?!08|29)\d\d\]/,
+    /invalid_request_error|request_too_large|invalid_argument|(?:request|payload|entity) (?:is )?too large|prompt is too long/,
+    /exceeds? (?:the )?(?:\d+ ?mb )?maximum|context (?:length|window)/,
+  ].map(re => re.source).join("|"), "i")],
   ["network", new RegExp([
     /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed/,
     /network|connection (?:refused|reset|closed|error|lost|timed out)|could(?:n['’]t| not) (?:connect|reach)|failed to connect/,
     /stream disconnected|error sending request|\bdns\b|tls handshake|certificate|\boffline\b|internet connection/,
   ].map(re => re.source).join("|"), "i")],
-  ["provider_error", /overloaded|internal server error|service unavailable|bad gateway|gateway time-?out|\bapi error\b|\b(?:500|502|503|504|529)\b/i],
+  ["provider_error", /overloaded|high traffic|internal server error|service unavailable|bad gateway|(?:gateway|request) time-?out|\bapi error\b|\b(?:408|500|502|503|504|529)\b/i],
   ["crashed", new RegExp([
     /exited with (?:code|signal)|exit code|exited unexpectedly|ended without|ended with stopreason|returned no result/,
     /\bkilled\b|\bsignal\b|SIG(?:KILL|SEGV|ABRT|TERM|BUS|ILL)\b|panick?ed|crash|stopped (?:taking input|before it answered)|device lost/,

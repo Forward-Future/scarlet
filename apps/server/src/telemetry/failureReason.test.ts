@@ -40,6 +40,17 @@ describe("a failed request's reason", () => {
     ["Scarlet's MCP server failed to start, so Claude Code had no editing tools.", "tools_unavailable"],
     ["API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", "provider_error"],
     ["unexpected status 500 Internal Server Error", "provider_error"],
+    ["unexpected status 408 Request Timeout", "provider_error"],
+    ["API Error: Request timed out.", "provider_error"],
+    ["Our servers are experiencing high traffic right now, please try again in a minute.", "provider_error"],
+    // The provider answered, and refused the request as sent: it would refuse it the same way again.
+    ["API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 215204 tokens > 200000 maximum\"},\"request_id\":\"req_011CVx3Lw4\"}", "request_rejected"],
+    ["claude exited with code 1: API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.41.content.1.image.source.base64: image exceeds 5 MB maximum: 7340032 bytes > 5242880 bytes\"}}", "request_rejected"],
+    ["API Error: 413 {\"type\":\"error\",\"error\":{\"type\":\"request_too_large\",\"message\":\"Request exceeds the maximum size\"}}", "request_rejected"],
+    ["API Error: 400 due to tool use concurrency issues. Run /rewind to recover the conversation.", "request_rejected"],
+    ["unexpected status 400 Bad Request: {\"error\":{\"message\":\"Your input exceeds the context window of this model.\",\"type\":\"invalid_request_error\"}}", "request_rejected"],
+    ["unexpected status 422 Unprocessable Entity", "request_rejected"],
+    ["Gemini session/prompt failed: [400] Request contains an invalid argument.", "request_rejected"],
     ["stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)", "network"],
     ["API Error: Connection error.", "network"],
     ["getaddrinfo ENOTFOUND api.anthropic.com", "network"],
@@ -108,7 +119,7 @@ describe("a failed request's reason", () => {
   });
 
   it("only ever names a listed reason", () => {
-    for (const error of ["", "anything at all", "/Users/me/Secret film.mov", "claude exited with code 1"]) {
+    for (const error of ["", "anything at all", "/Users/me/Secret film.mov", "claude exited with code 1", "API Error: 413 request_too_large"]) {
       expect(FAILURE_REASONS).toContain(agentTask(error));
       expect(FAILURE_REASONS).toContain(transcription(error));
       expect(FAILURE_REASONS).toContain(renderFailureReason({ error }));

@@ -237,7 +237,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
       }).join(", ")}.`
       : "";
     return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(answered ? `The editor answered: "${last!.text.trim()}"${answerMediaNote}\nContinue the task with that answer.`
-      : `${task.resumesAfterProjectStop ? PAUSED : task.retryAfter ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`), resumeSession, ...launch };
+      : `${task.resumesAfterProjectStop ? PAUSED : before?.connectionLost ? RECONNECTED : INTERRUPTED}${since ? `\n\n${since}` : ""}`), resumeSession, ...launch };
   }
   // Every reader takes the prompt: the desktop host's JSON reader refuses a message with half a character in it.
   return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(firstMessage(instruction.trim())), ...launch };
