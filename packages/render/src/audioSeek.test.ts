@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -8,6 +8,8 @@ import * as exec from "./exec.js";
 import { resolveFfmpeg, runCapture, runFfmpeg, spawnStats } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { probeMedia } from "./probe.js";
+import { renderSectionSound } from "./programAudio.js";
+import { segmentKey } from "./segmentKey.js";
 
 let dir: string;
 const rate = 48000;
@@ -43,24 +45,106 @@ it("leaves accurate clocks alone and shares one bounded probe across seeks", asy
 it("does not change other codecs or require a local file for a virtual input", async () => {
   const wave = join(dir, "raw.wav");
   await runFfmpeg(["-f", "lavfi", "-i", "sine=duration=1", wave]);
+  await probeMedia(wave);
+  const before = spawnStats.ffprobe;
   for (const input of [wave, join(dir, "virtual")]) {
     expect(await planAudioSeek(input, first, 0.5, 0, {})).toEqual({ start: 0.5, skip: 0 });
   }
+  expect(spawnStats.ffprobe).toBe(before);
 });
 
-it("retries an interrupted probe, and can still play a file when its timestamps cannot be inspected", async () => {
-  const file = join(dir, "retry.mkv");
+it("never caches an uncorrected section after a failed inspection, then retries on a healthy request", async () => {
+  const file = join(dir, "retry.mkv"), cache = join(dir, "retry-cache");
   await copyFile(join(dir, "rounded.mkv"), file);
+  await mkdir(cache);
+  const project = createProject("Retry");
+  project.media.push({ id: "source", name: "source", kind: "audio", path: file, hasAudio: true });
+  const timeline = emptyTimeline(project.id);
+  timeline.tracks[1]!.clips = [makeMediaClip("source", 0, 4, 0)];
+  const render = () => renderSectionSound(project, timeline, { start: 2, end: 3 }, cache, { mediaRoot: dir });
   const read = vi.spyOn(exec, "runCapture");
+  const probes = () => read.mock.calls.filter(([, args]) => args.includes("-read_intervals")).length;
   try {
     read.mockRejectedValueOnce(new Error("busy")).mockRejectedValueOnce(new Error("busy"));
-    expect(await planAudioSeek(file, first, 2, 0, {})).toEqual({ start: 2, skip: 0 });
-    expect(read).toHaveBeenCalledTimes(2);
-    // The failed probe was not remembered. A retry on the next request recovers the rounded clock.
+    await expect(render()).rejects.toThrow("busy");
+    expect(probes()).toBe(2);
+    expect(await readdir(cache)).toEqual([]);
     read.mockRejectedValueOnce(new Error("busy"));
+    const result = await render();
+    expect(probes()).toBe(4);
     expect((await planAudioSeek(file, first, 2, 0, {})).filters).toBeDefined();
-    expect(read).toHaveBeenCalledTimes(4);
+    expect(await render()).toBe(result);
+    expect(probes()).toBe(4);
   } finally { read.mockRestore(); }
+});
+
+async function decodedSection(file: string, sourceIn: number, track: AudioTrackSelection = 0) {
+  const project = createProject("Trimmed recording");
+  const probe = await probeMedia(file);
+  project.media.push({ id: "source", name: "source", kind: "audio", path: file, hash: file,
+    hasAudio: true, audioStreams: probe.audioStreams, audioTrack: track });
+  const timeline = emptyTimeline(project.id);
+  timeline.tracks[1]!.clips = [makeMediaClip("source", sourceIn, sourceIn + 2, 0)];
+  const cache = join(dir, "trim-cache");
+  await mkdir(cache, { recursive: true });
+  const read = async (start: number) => {
+    const result = await renderSectionSound(project, timeline, { start: start / rate, end: 2 }, cache, { mediaRoot: dir });
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", result, "-ac", "1", "-f", "f32le", "-"]);
+    return { result, samples: new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + stdout.length)) };
+  };
+  const range = { start: 0, end: 2 };
+  return {
+    read,
+    key: segmentKey(project, timeline, range, "preview"),
+    previous: segmentKey(project, timeline, range, { quality: "preview", previousMix: 5 }),
+    picture: segmentKey(project, timeline, range, { quality: "preview", pictureOnly: true }),
+  };
+}
+
+function expectAligned(full: Float32Array, tail: Float32Array, start: number) {
+  expect(tail.length).toBe(full.length - start);
+  let energy = 0, error = 0;
+  for (let i = 0; i < tail.length; i++) {
+    energy += full[start + i]! ** 2;
+    error += (tail[i]! - full[start + i]!) ** 2;
+  }
+  expect(energy).toBeGreaterThan(1);
+  expect(error / energy).toBeLessThan(1e-5);
+}
+
+it("anchors fractional source trims once and keeps opposite sides of half a sample in different caches", async () => {
+  const file = join(dir, "rounded.mkv");
+  // Both in-points print as 1.000010 in the graph. The second belongs to the next sample.
+  const a = await decodedSection(file, 1.0000104), b = await decodedSection(file, 1.00001049);
+  expect(a.key).not.toBe(b.key);
+  expect(a.previous).toBe(b.previous);
+  expect(a.picture).toBe(b.picture);
+  const first = await a.read(0), next = await b.read(0);
+  expect(first.result).not.toBe(next.result);
+  // Adding three ticks before serializing the first in-point used to advance it by four samples.
+  const split = rate + 3;
+  expectAligned(first.samples, (await a.read(split)).samples, split);
+  expectAligned(next.samples, (await b.read(split)).samples, split);
+});
+
+it("also anchors the direct seek on ordinary PCM without a packet correction", async () => {
+  const file = join(dir, "fractional.wav");
+  await runFfmpeg(["-f", "lavfi", "-i", "sine=f=701:r=48000:d=4", file]);
+  const { read } = await decodedSection(file, 1.0000104);
+  const split = rate + 3;
+  expectAligned((await read(0)).samples, (await read(split)).samples, split);
+});
+
+it("aligns a rounded 11,025 Hz track alone and when mixing it with a 48 kHz track", async () => {
+  const file = join(dir, "low-rate.mkv");
+  await runFfmpeg(["-f", "lavfi", "-i", "sine=f=550:r=11025:d=4",
+    "-f", "lavfi", "-i", "sine=f=330:r=48000:d=4", "-map", "0:a", "-map", "1:a", "-c:a", "aac", file]);
+  expect((await planAudioSeek(file, first, 1.1, 0, {})).filters).toBeDefined();
+  for (const track of [0, "all"] as const) {
+    const { read } = await decodedSection(file, 0, track);
+    const split = Math.round(1.1 * rate);
+    expectAligned((await read(0)).samples, (await read(split)).samples, split);
+  }
 });
 
 it.each(["rounded.mkv", "rounded.mp4"])("keeps every sample aligned across independent seeks into %s", async name => {

@@ -41,7 +41,7 @@ import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, e
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
-import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan } from "./masterSound.js";
+import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
 import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
@@ -931,9 +931,12 @@ async function writeFilterGraph(
         const audioRampSlices = ramped ? speedRampSlices(clip, audio.local0, audio.vis) : undefined;
         const endSpeed = ramped ? speedAt(clip, audio.local0 + audio.vis) : speed;
         const lateSrc = late * endSpeed;
-        const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sound.start;
+        const sample = sourceSampleOverride(clip, audio, SR);
+        // Use the same microsecond value for the input seek and the relative trim after any preroll.
+        const audioSeek = reversed ? Math.max(0, sound.start - lateSrc) : sample === undefined ? Number(fnum(sound.start)) : sample / SR;
         const audioTrack = resolveAudioTrack(selectedTrack, streamCount);
-        const input = await planAudioSeek(file, audioTrack, audioSeek, firstPicture, opts);
+        const input = await planAudioSeek(file, audioTrack, audioSeek, firstPicture,
+          { sampleRate: SR, ffprobePath: opts.ffprobePath, signal: opts.signal });
         const readAudioDur = reversed
           ? sound.end - audioSeek
           : ramped

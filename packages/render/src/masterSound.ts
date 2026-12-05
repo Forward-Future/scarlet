@@ -104,6 +104,18 @@ export function samplePlacement(clip: Clip, range: TimeRange, rate: number): Pla
     vis: (end - start) / rate, clipDur: (limit - origin) / rate };
 }
 
+/**
+ * Keep a normal-speed take on the same source samples when a section seeks independently.
+ * Rounding (sourceIn + local0) to FFmpeg's microseconds first can skip a sample near a half-sample
+ * boundary. Anchor the in-point once and advance by whole samples. Only override a seek that
+ * would land on a different sample, so ordinary picture and sound reads can still share an input.
+ */
+export function sourceSampleOverride(clip: MediaClip, p: Placement, rate: number): number | undefined {
+  if (clip.speed !== 1 || clip.reverse || clip.speedKeyframes?.length) return;
+  const sample = Math.round(clip.sourceIn * rate) + Math.round(p.local0 * rate);
+  return Math.round(Number(fnum(clip.sourceIn + p.local0)) * rate) === sample ? undefined : sample;
+}
+
 /** Everything the mix of `range` is made of, on the range's own clock: the same sound anywhere on the timeline is the same. */
 export function soundInputs(project: Project, timeline: Timeline, range: TimeRange, media: Map<string, MediaAsset>, previousMix?: PreviousMix): unknown[] {
   const { sampleRate } = project.settings;
@@ -123,6 +135,7 @@ export function soundInputs(project: Project, timeline: Timeline, range: TimeRan
       ...(clip.speedKeyframes?.length ? { speedKeyframes: clip.speedKeyframes,
         localStart: previousMix !== 4 && p.local0 && clip.speedKeyframes.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined,
         sourceDuration: fnum(win.duration) } : {}),
+      sourceSample: previousMix ? undefined : sourceSampleOverride(clip, p, sampleRate),
       seek: fnum(win.start), visible: fnum(p.vis), delay: Math.round(p.pos * sampleRate),
       context: previousMix === 4 ? undefined : clipSoundContext(p, mergedEffects, sampleRate),
       effects: mergedEffects.filter(effect => effectKind(effect.type) !== "video"),

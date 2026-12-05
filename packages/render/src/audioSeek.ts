@@ -1,6 +1,8 @@
+import type { BigIntStats } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { ResolvedAudioTrack } from "./audioTrack.js";
-import { LOCAL_MEDIA_INPUT, logReason, logRender, resolveFfprobe, runCapture } from "./exec.js";
+import { LOCAL_MEDIA_INPUT, resolveFfprobe, runCapture } from "./exec.js";
+import { cachedMediaHeaders } from "./probe.js";
 import { shareAudio, type SharedAudio } from "./sharedAudio.js";
 
 interface Clock {
@@ -41,20 +43,34 @@ function roundedClock(probe: Probe): Clock | undefined {
   return { rate, frame, firstEnd };
 }
 
-const clocks = new Map<string, Clock | undefined>();
-const pending = new Map<string, SharedAudio<Clock | undefined>>();
+// Keep every selected stream's rate, even when only its neighbor needs timestamp correction.
+interface StreamClock { rate: number; clock?: Clock }
+const clocks = new Map<string, StreamClock>();
+const pending = new Map<string, SharedAudio<StreamClock>>();
 
-async function readClock(file: string, stream: number, bin: string, stamp: string, signal?: AbortSignal) {
+async function readClock(file: string, stream: number, bin: string, info: BigIntStats, signal?: AbortSignal) {
+  const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
   const key = JSON.stringify([bin, file, stamp, stream]);
   signal?.throwIfAborted();
-  if (clocks.has(key)) return clocks.get(key);
+  const known = clocks.get(key);
+  if (known) return known;
   return shareAudio(pending, key, signal, async stop => {
-    const probe = () => runCapture(bin, ["-v", "error", "-select_streams", `a:${stream}`, "-read_intervals", "%+#8",
-      "-show_entries", "frame=pts_time,nb_samples:stream=codec_name,sample_rate,start_time:format=start_time",
-      "-of", "json", ...LOCAL_MEDIA_INPUT, file], { signal: stop, maxStdout: 64 * 1024 });
-    // Retry a transient failure before rendering anything cacheable. Never remember a failed read.
-    const { stdout } = await probe().catch(() => { stop.throwIfAborted(); return probe(); });
-    const clock = roundedClock(JSON.parse(stdout.toString()));
+    // A late microphone can be a long scan from the start. Reuse verified headers for other codecs.
+    const header = bin === resolveFfprobe()
+      ? cachedMediaHeaders(file, info)?.streams?.filter(s => s.codec_type === "audio")[stream] : undefined;
+    const probe = async (): Promise<StreamClock> => {
+      if (header?.codec_name && header.codec_name !== "aac") return { rate: Number(header.sample_rate) };
+      const { stdout } = await runCapture(bin, ["-v", "error", "-select_streams", `a:${stream}`, "-read_intervals", "%+#8",
+        "-show_entries", "frame=pts_time,nb_samples:stream=codec_name,sample_rate,start_time:format=start_time",
+        "-of", "json", ...LOCAL_MEDIA_INPUT, file], { signal: stop, maxStdout: 64 * 1024 });
+      const parsed: Probe = JSON.parse(stdout.toString());
+      const selected = parsed.streams?.[0];
+      if (!selected) throw new Error(`Could not inspect audio stream ${stream + 1}.`);
+      return { rate: Number(selected.sample_rate), clock: roundedClock(parsed) };
+    };
+    // A failed inspection must not publish uncorrected samples under a corrected mix or loudness key.
+    // Retry once, then let the caller retry the render. An inspected, ordinary clock still uses normal seeks.
+    const clock = await probe().catch(() => { stop.throwIfAborted(); return probe(); });
     clocks.set(key, clock);
     if (clocks.size > 256) clocks.delete(clocks.keys().next().value!);
     return clock;
@@ -62,12 +78,11 @@ async function readClock(file: string, stream: number, bin: string, stamp: strin
 }
 
 /**
- * Seek a little early on a tenth of a second shared by ordinary sample rates. Restore the
- * frame clock before trimming off the first 100 ms by timestamp. That discards the partial
- * packet at the seek and lets the ordinary sample clock handle delayed tracks and mixing.
+ * Seek a little early on a boundary shared by every sample rate. Restore the frame clock
+ * before trimming the partial packet at the seek and resuming ordinary mixing.
  */
-function correction(clock: Clock | undefined, start: number): string {
-  const trim = "atrim=start=0.1,asetpts=PTS-round(0.1/TB)";
+function correction(clock: Clock | undefined, start: number, lead: number): string {
+  const trim = `atrim=start=${lead},asetpts=PTS-round(${lead}/TB)`;
   if (!clock) return trim;
   const { rate, frame, firstEnd } = clock;
   const offset = Math.round(start * rate) - firstEnd;
@@ -82,28 +97,28 @@ function correction(clock: Clock | undefined, start: number): string {
 }
 
 export async function planAudioSeek(file: string, track: ResolvedAudioTrack, seek: number, firstPicture: number,
-  opts: { ffprobePath?: string; signal?: AbortSignal }): Promise<{ start: number; skip: number; filters?: string[] }> {
+  opts: { ffprobePath?: string; signal?: AbortSignal; sampleRate?: number }): Promise<{ start: number; skip: number; filters?: string[] }> {
   const { signal } = opts;
   signal?.throwIfAborted();
   if (seek <= firstPicture) return { start: 0, skip: seek };
   const normal = { start: seek, skip: 0 };
-  try {
-    const bin = resolveFfprobe(opts.ffprobePath);
-    const info = await stat(file, { bigint: true });
-    // Never consume a pipe or another one-shot input to inspect it before the actual render.
-    if (!info.isFile()) return normal;
-    const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
-    const selected = track.mode === "single" ? [track.stream] : Array.from({ length: track.count }, (_, i) => i);
-    const inputs = [];
-    for (const stream of selected) inputs.push(await readClock(file, stream, bin, stamp, signal));
-    if (!inputs.some(Boolean)) return normal;
-    const start = (Math.floor(seek * 10) - 2) / 10;
-    if (start <= firstPicture) return { start: 0, skip: seek };
-    return { start, skip: seek - start - 0.1, filters: inputs.map(clock => correction(clock, start)) };
-  } catch (error) {
-    signal?.throwIfAborted();
-    // FFmpeg can sometimes read recordings that FFprobe cannot inspect.
-    logRender(() => `[render] Using the recording's own audio timestamps: ${logReason(error)}`, `audio-clock:${file}`);
-    return normal;
-  }
+  const info = await stat(file, { bigint: true }).catch(error => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  // Never consume a pipe or another one-shot input to inspect it before the actual render.
+  if (!info?.isFile()) return normal;
+  const bin = resolveFfprobe(opts.ffprobePath);
+  const selected = track.mode === "single" ? [track.stream] : Array.from({ length: track.count }, (_, i) => i);
+  const inputs = [];
+  for (const stream of selected) inputs.push(await readClock(file, stream, bin, info, signal));
+  if (!inputs.some(input => input.clock)) return normal;
+  // A tenth is half a sample off at 11,025 Hz. A fifth is exact there and at all standard AAC rates.
+  const rates = [opts.sampleRate ?? 48000, ...inputs.map(input => input.rate)];
+  const grid = rates.every(rate => rate % 10 === 0) ? 10 : 5;
+  if (!rates.every(rate => rate % grid === 0)) return normal;
+  const start = (Math.floor(seek * grid) - 2) / grid;
+  if (start <= firstPicture) return { start: 0, skip: seek };
+  const lead = 1 / grid;
+  return { start, skip: seek - start - lead, filters: inputs.map(input => correction(input.clock, start, lead)) };
 }

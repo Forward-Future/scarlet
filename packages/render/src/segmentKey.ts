@@ -10,7 +10,7 @@ import { audioEffectDelay, effectKind, hasPixelSizedEffect, hasRevisedSound, res
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
 import { resolveFontFile, resolveWebFontFile, type CaptionFontWeight, type FontOptions } from "./fonts.js";
 import { mergeCaptionStyle, NEEDS_WIDE_FONT } from "./graphCaptions.js";
-import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey } from "./masterSound.js";
+import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, sourceSampleOverride } from "./masterSound.js";
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
@@ -152,7 +152,10 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // Keep the picture reusable and distinguish just the samples that are actually played.
   const moved = audio && (Math.abs(audio.local0 - p.local0) > 1e-9 || Math.abs(audio.pos - p.pos) > 1e-9 ||
     Math.abs(audio.vis - p.vis) > 1e-9 || (rest.audioFadeOut && Math.abs(audio.clipDur - p.clipDur) > 1e-9));
-  const sampleWindow = heard && moved && audio && audioWin ? {
+  const sourceSample = heard && audio && clip.kind === "media" && !format.previousMix
+    ? sourceSampleOverride(clip, audio, settings.sampleRate) : undefined;
+  const sampleWindow = heard && (moved || sourceSample !== undefined) && audio && audioWin ? {
+    sourceSample,
     start: fnum(audioWin.start), length: Math.round(audio.vis * settings.sampleRate),
     delay: Math.round(audio.pos * settings.sampleRate),
     local: rest.audioFadeIn || rest.audioFadeOut || rest.volumeKeyframes?.length || rest.speedKeyframes?.length ? fnum(audio.local0) : undefined,
