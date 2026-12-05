@@ -1697,8 +1697,10 @@ export function Workspace() {
     return [collapsed ?? rawDot];
   }) : [];
   // The waiting pass's edits that ask for a look are with its calls when the timeline is on another request. While the
-  // timeline is the pass's own, its dots above draw them.
-  const passDots: TimelineDot[] = !callsShown || !passThread || suggestion || (playerView && focusThread?.id === passThread.id) ? []
+  // timeline is the pass's own, its dots above draw them. A call shown as reviewed is on an older version, where their
+  // times on the working cut aren't where their footage is: they go there, as the other calls' dots do.
+  const passDots: TimelineDot[] = !callsShown || !passThread || suggestion || (playerView && focusThread?.id === passThread.id)
+    || (pinnedCallVersion && !callView) ? []
     : passEdits.flatMap(e => {
       if (!e.check || passReviewed(e) || passRevising(e)) return [];
       const at = e.reviewRange?.start ?? (e as ThreadEdit).at ?? e.range.start;

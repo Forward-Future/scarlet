@@ -4544,6 +4544,38 @@ it("uses the reviewed footage and preview for a call revised on a newer timeline
   expect(onVideo()).toBe("Showing cut at 0:08 · Before · As reviewed");
 });
 
+it("leaves the pass's flagged edits off the timeline while a call shows as reviewed on an older version", async () => {
+  finishedPass();
+  vi.spyOn(api, "transcript").mockResolvedValue({ ...buildTranscript(), segments: [] });
+  const before = data.timeline!;
+  const range = { start: 8, end: 10 };
+  const preview = { ...applyOps(before, [{ op: "rippleDelete", ...range }]), version: "pickup-preview" };
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === preview.version ? preview : before }));
+  // The pass's request has an edit in the video already.
+  data = { ...data, changes: data.changes.map(c => c.id === "chg_ready" ? { ...c, fromVersion: "old-pass",
+    cutEdits: [{ index: 0, version: before.version, range, previewVersion: preview.version }] }
+    : c.id === "chg_pause_v1" ? { ...c, state: "approved" as const } : c) };
+  useProjectStore.setState({ current: data });
+  // The pass's request also made an edit that asks for a look, a title card at 0:14, listed on the working cut.
+  const passThreadId = threadWith("chg_ready").id;
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== passThreadId ? [] : [{ changeId: "chg_ready", spot: 0, label: "title card", range: { start: 14, end: 15 }, previous: [], check: "The title may cover the speaker" }] }));
+  await show();
+  await reviewCalls();
+  await click(passRow(STAGED[0]!.reason));
+  await press("0");
+  const marks = () => [...container.querySelectorAll<HTMLElement>(".simple-timeline-mark")].map(m => m.style.left);
+  // On the working cut, the title card's tick is with the calls'.
+  expect(marks()).toContain("87.5%");
+  await pauses();
+  await event(d => ({ ...d, project: { ...d.project, head: "newer" }, timeline: { ...d.timeline!, version: "newer" } }));
+  await press("0");
+  // The call is now shown on the version it was reviewed on, where the title card's time on the working cut isn't
+  // where its footage is. Its tick goes, as the other calls' do.
+  expect(onVideo()).toContain("As reviewed");
+  expect(marks()).not.toContain("87.5%");
+});
+
 it.each([false, true])("answers the carried cut after another part moved and renumbered it (saved current index: %s)", async savedIndex => {
   runningPass();
   const request = callRequest("task_queued_revision", 1, { kind: "revise" });
