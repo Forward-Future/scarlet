@@ -29,9 +29,9 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
         return;
       }
       const latest = await desktop.latestUpdateRevision();
-      setAnswer({ found: latest, text: latest === __SCARLET_REVISION__ ? "Scarlet is up to date."
-        : __SCARLET_REVISION__ ? `An update is available. Latest build: ${latest.slice(0, 7)}.`
-          : `Latest build: ${latest.slice(0, 7)}. This build’s revision is unknown.` });
+      if (!__SCARLET_REVISION__) setAnswer({ text: "Couldn’t identify the installed version." });
+      else if (latest === __SCARLET_REVISION__) setAnswer({ text: "Scarlet is up to date." });
+      else setAnswer({ found: latest, text: "An update is available." });
       refreshUpdateStatus();
     } catch (error) {
       setAnswer({ text: error instanceof Error ? error.message : String(error) });
@@ -43,10 +43,10 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
   function message() {
     if (error) return error;
     if (restarting) return "";
-    if (updating) return release ? `Updating to version ${updating.revision}.` : `Updating to build ${updating.revision.slice(0, 7)}.`;
+    if (updating) return release ? `Updating to version ${updating.revision}.` : "Preparing update…";
     if (checking) return "Checking for updates…";
     if (answer && !(ready && answer.found === ready)) return answer.text;
-    if (ready) return release ? `Version ${ready} is ready.` : `Build ${ready.slice(0, 7)} is ready.`;
+    if (ready) return release ? `Version ${ready} is ready.` : "Update ready";
     return published ? `Scarlet ${published.version} is available.` : "";
   }
 
@@ -54,5 +54,6 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
     if (published) void desktop.openUrl(published.url).catch(() => setAnswer({ text: "Couldn’t open the download page. Try again." }));
   }
 
-  return { checking, check, message: message(), published, download };
+  const waiting = !!answer?.found && !ready && !!updateSource();
+  return { checking, check, waiting, message: message(), published, download };
 }

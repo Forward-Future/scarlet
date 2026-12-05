@@ -4,7 +4,7 @@
  * a random loopback port), the engine/agent-host status, and
  * a few native helpers. The renderer checks this bridge before loading the editor.
  */
-import type { AgentAvailability, AgentEffort, AgentId, HandoffFile } from "@scarlet/shared";
+import type { AgentAvailability, AgentEffort, AgentId, HandoffFile, UpdateBuild } from "@scarlet/shared";
 import { invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { appLog, errorName, withoutAddresses } from "./appLog";
 
@@ -194,11 +194,7 @@ export interface LibraryTargetInfo {
   enoughSpace: boolean;
 }
 
-/**
- * A build the updater has under way. `done` and `step` are shares of the whole build: what finished before the current
- * part began, and that part's own share, expected to take `stepSeconds` from `stepStarted` (seconds since 1970).
- */
-export interface UpdateBuild { revision: string; done: number; step: number; stepStarted: number; stepSeconds: number }
+export type { UpdateBuild } from "@scarlet/shared";
 export interface UpdateStatus { ready: string | null; building: UpdateBuild | null; source?: UpdateSource | null }
 
 export interface FfmpegStatus {

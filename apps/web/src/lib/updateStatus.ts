@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { desktop, type UpdateBuild, type UpdateSource, type UpdateStatus } from "./desktop";
+import { desktop, type UpdateSource, type UpdateStatus } from "./desktop";
 
 const NONE: UpdateStatus = { ready: null, building: null };
 const POLL_MS = 5000;
@@ -55,12 +55,4 @@ export function refreshUpdateStatus() {
   void poll();
 }
 
-/**
- * How far along a build is, in whole percent. The updater says where its current part starts, how much of the build it
- * is and how long it took last time; the figure moves through that part at that pace. A part that runs longer than
- * last time waits at its end, and the figure never reads 100 before the updater says the build is verified.
- */
-export function buildPercent(build: UpdateBuild, nowMs: number): number {
-  const within = build.stepSeconds > 0 ? Math.min(1, Math.max(0, (nowMs / 1000 - build.stepStarted) / build.stepSeconds)) : 1;
-  return Math.max(0, Math.min(99, Math.floor((build.done + build.step * within) * 100)));
-}
+export { buildPercent } from "@scarlet/shared";

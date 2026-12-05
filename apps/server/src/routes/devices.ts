@@ -25,6 +25,7 @@ export function deviceRoutes(ctx:Ctx) {
   r.put("/app-update", async c => c.json(devices(ctx).updates.report(await jsonBody(c, AppUpdateReport))));
   // The editor's other computers, their installed versions, and any updates ready to install.
   r.get("/updates", async c => c.json({ computers: await devices(ctx).updates.others() }));
+  r.post("/updates/check", async c => c.json({ computers: await devices(ctx).updates.others(true) }));
   r.post("/updates/restart", async c => {
     const { ids, offers } = await jsonBody(c, z.object({
       ids: z.array(DeviceId).max(64).optional(),

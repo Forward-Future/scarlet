@@ -173,7 +173,7 @@ pub struct UpdateBuild {
 pub struct UpdateStatus {
     /// A verified build that installs on restart.
     pub(crate) ready: Option<String>,
-    building: Option<UpdateBuild>,
+    pub(crate) building: Option<UpdateBuild>,
     pub(crate) source: Option<Source>,
 }
 

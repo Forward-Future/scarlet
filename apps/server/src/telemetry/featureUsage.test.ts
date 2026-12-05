@@ -137,7 +137,7 @@ const NOT_FEATURES = new Set([
   "POST /sign-in", "POST /sign-out", "POST /reconnect", "PUT /stay-awake", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
   "POST /sends", "PUT /sends/:x", "DELETE /sends/:x",
   // Updating your other computers: each app reporting its ready update, and asking the others to restart into theirs.
-  "PUT /app-update", "POST /updates/restart",
+  "PUT /app-update", "POST /updates/check", "POST /updates/restart",
 ]);
 
 it("counts every request that changes something, unless it is listed as not an editor's choice", () => {

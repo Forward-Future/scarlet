@@ -3,7 +3,7 @@ import type { ComputerUpdate } from "@scarlet/shared";
 import type { useAppUpdate } from "../../lib/appUpdate";
 import { cachedComputer } from "../../lib/linkedDevices";
 import type { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
-import { canUpdate, type useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
+import { canUpdate, waitingForUpdate, type useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { ComputerIcon } from "../ui/ComputerIcon";
 
 export type UpdateTargets = {
@@ -13,12 +13,6 @@ export type UpdateTargets = {
 
 export function readyCount({ local, others }: UpdateTargets) {
   return others.ready.length + Number(local.canInstall);
-}
-
-function versionLabel(version: string, release: boolean, appVersion?: string) {
-  if (release || version === appVersion) return `v${version}`;
-  const build = `Build ${version.slice(0, 7)}`;
-  return appVersion ? `v${appVersion} · ${build}` : build;
 }
 
 function ComputerRow({ device, here, installed, status, working, children }: {
@@ -42,6 +36,9 @@ function ComputerRow({ device, here, installed, status, working, children }: {
   </div>;
 }
 
+const WAITING = "Update found. Not ready yet.";
+const preparing = (percent: number) => `Preparing update · ${percent}%`;
+
 function peerStatus(computer: ComputerUpdate, pending: boolean) {
   const { restarting, blocked, error, ready, release, unavailable } = computer;
   if (restarting) return "Restarting Scarlet…";
@@ -51,18 +48,29 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
   if (unavailable === "offline") return "Offline";
   if (unavailable === "reconnecting") return "Reconnecting…";
   if (unavailable) return computer.version ? "No response" : "";
-  return ready ? `${versionLabel(ready, release)} ready` : "No update ready";
+  if (!ready && computer.preparingPercent != null) return preparing(computer.preparingPercent);
+  if (computer.check === "checking") return "Checking for updates…";
+  if (ready) return release ? `v${ready} ready` : "Update ready";
+  switch (computer.check) {
+    case "current": return "Scarlet is up to date.";
+    case "available": return WAITING;
+    case "failed": return "Couldn’t check for updates.";
+    case "unsupported": return "Check on that computer.";
+    default: return "No update ready";
+  }
 }
 
 type UpdateControls = UpdateTargets & { check: ReturnType<typeof useLocalUpdateCheck> };
 
 export function UpdateActions({ local, others, check }: UpdateControls) {
-  const busy = local.restarting || others.asking;
+  const busy = local.restarting || others.asking || others.checking;
   return <div className="computer-update-actions">
     <button type="button" className="btn-ghost"
-      aria-label={others.visible ? "Check for updates" : "Check this computer for updates"}
-      disabled={check.checking || busy || !!local.updating}
-      onClick={() => { void check.check(); if (others.visible) void others.refresh(); }}>Check</button>
+      aria-label={others.visible ? "Check all computers for updates" : "Check this computer for updates"}
+      disabled={check.checking || busy || (!!local.updating && !others.visible)}
+      onClick={() => { void check.check(); void others.check(); }}>
+      {others.visible ? "Check all" : "Check"}
+    </button>
     {readyCount({ local, others }) > 1 && <button type="button" className="btn-primary" disabled={busy}
       onClick={() => local.canInstall ? local.install(others.request) : others.request()}>Update all</button>}
   </div>;
@@ -70,14 +78,14 @@ export function UpdateActions({ local, others, check }: UpdateControls) {
 
 export function ComputerUpdates({ local, others, check, showHeading = true }: UpdateControls & { showHeading?: boolean }) {
   const count = readyCount({ local, others });
-  const busy = local.restarting || others.asking;
+  const busy = local.restarting || others.asking || others.checking;
   const hereStatus = local.restarting ? "Restarting Scarlet…"
-    : local.updating ? `Preparing update · ${local.percent}%`
-    : check.message || "No update ready";
+    : local.updating ? preparing(local.percent)
+    : check.waiting ? WAITING : check.message || "No update ready";
 
-  function update(label: string, run: () => void) {
-    return <button type="button" className={count === 1 ? "btn-primary" : "btn-ghost"}
-      aria-label={label} disabled={busy} onClick={run}>Update</button>;
+  function update(label: string, run?: () => void) {
+    return <button type="button" className={run && count === 1 ? "btn-primary" : "btn-ghost"}
+      aria-label={label} disabled={busy || !run} onClick={run}>Update</button>;
   }
 
   return <section className="computer-updates" aria-label="Scarlet updates">
@@ -85,18 +93,20 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
       <h2>Scarlet updates</h2>
       <UpdateActions local={local} others={others} check={check} />
     </header>}
-    <ComputerRow device={cachedComputer()} here status={hereStatus} working={local.restarting || !!local.updating}
-      installed={local.release ? `v${__SCARLET_VERSION__}` : versionLabel(__SCARLET_REVISION__ || __SCARLET_VERSION__, false, __SCARLET_VERSION__)}>
+    <ComputerRow device={cachedComputer()} here status={hereStatus} working={local.restarting}
+      installed={`v${__SCARLET_VERSION__}`}>
       {local.canInstall ? update("Update this computer", () => local.install())
+        : local.updating || check.waiting ? update("Update this computer")
         : check.published && <button type="button" className="btn-ghost" onClick={check.download}>Download</button>}
     </ComputerRow>
     {others.computers.map(computer => {
       const { id, name, version, release, appVersion, unavailable } = computer;
       const pending = others.pending.includes(id);
-      const installed = version ? versionLabel(version, release, appVersion) : "Version unavailable";
+      const installed = release ? version : appVersion;
       return <ComputerRow key={id} device={computer} status={peerStatus(computer, pending)}
-        installed={unavailable && version ? `Last known ${installed}` : installed} working={computer.restarting || pending}>
-        {canUpdate(computer) && update(`Update ${name}`, () => { local.clearRefusal(); void others.requestOne(computer); })}
+        installed={installed ? `${unavailable ? "Last known " : ""}v${installed}` : "Version unavailable"} working={computer.restarting || pending}>
+        {canUpdate(computer) ? update(`Update ${name}`, () => { local.clearRefusal(); void others.requestOne(computer); })
+          : waitingForUpdate(computer) && update(`Update ${name}`)}
       </ComputerRow>;
     })}
     {others.error && <div role="alert">

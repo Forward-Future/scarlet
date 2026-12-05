@@ -58,6 +58,22 @@ export interface LinkedDevicesView {
 }
 
 /**
+ * A build the updater has under way. `done` and `step` are shares of the whole build: what finished before the current
+ * part began, and that part's own share, expected to take `stepSeconds` from `stepStarted` (seconds since 1970).
+ */
+export interface UpdateBuild { revision: string; done: number; step: number; stepStarted: number; stepSeconds: number }
+
+/**
+ * How far along a build is, in whole percent. The updater says where its current part starts, how much of the build it
+ * is and how long it took last time; the figure moves through that part at that pace. A part that runs longer than
+ * last time waits at its end, and the figure never reads 100 before the updater says the build is verified.
+ */
+export function buildPercent(build: UpdateBuild, nowMs: number): number {
+  const within = build.stepSeconds > 0 ? Math.min(1, Math.max(0, (nowMs / 1000 - build.stepStarted) / build.stepSeconds)) : 1;
+  return Math.max(0, Math.min(99, Math.floor((build.done + build.step * within) * 100)));
+}
+
+/**
  * Scarlet's own update on one computer, as its desktop app tells its engine every few seconds: the version (or, for a
  * build from source, the revision) running there and the one that installs when it restarts.
  */
@@ -70,6 +86,10 @@ export interface AppUpdateState {
   ready?: string;
   /** A release version rather than a build's revision. */
   release: boolean;
+  /** Live preparation progress, from 0 to 99 until verification finishes. */
+  preparingPercent?: number;
+  /** Last manual check on this computer, independent of whether an update is ready to install. */
+  check?: "checking" | "current" | "available" | "failed" | "unsupported";
   /** Why it can't restart into the update by itself, when it can't (Ubuntu asks for a password there). */
   blocked?: string;
   /** Why the last restart asked of it from another computer didn't install. */
@@ -86,6 +106,8 @@ export interface ComputerUpdate extends DeviceIdentity {
   release: boolean;
   blocked?: string;
   error?: string;
+  check?: AppUpdateState["check"];
+  preparingPercent?: number;
   /** Asked from here to restart into it, and not back on the new version yet. */
   restarting?: boolean;
 }
