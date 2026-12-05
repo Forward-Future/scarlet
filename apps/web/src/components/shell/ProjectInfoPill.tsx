@@ -132,7 +132,6 @@ export function ProjectInfoPill() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={triggerLabel}
-        title={open ? undefined : "Project info"}
         onClick={() => setOpen(v => !v)}
       >
         <span className="project-info-name">{project.name}</span>
