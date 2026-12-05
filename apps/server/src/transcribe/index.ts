@@ -53,6 +53,8 @@ export interface TranscriptionProvider {
   readonly modelLabel?: string;
   /** Schedule recognition separately when the backend can share the machine with other audio work. */
   readonly separateWhisperLane?: boolean;
+  /** Optional pre-warm hook so a local dictation helper starts loading while the editor speaks. */
+  warm?(signal?: AbortSignal): Promise<void>;
   transcribe(input: TranscribeInput): Promise<TranscribeResult>;
 }
 
@@ -126,9 +128,22 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
         : (signal?: AbortSignal) => ctx.whisperModel.get(signal ?? background));
       // Scarlet's own weights, read on the CPU: the editor's words go to the smaller model (dictationWhisperModel).
       const quick = !runtime.model && !runtime.adapterOwnsModel && !runtime.script && !bundledWhisperOnGpu();
+      const readyModel = async (target: Ctx["whisperModel"]) =>
+        (await target.status()).state === "ready" ? await target.get(background) : undefined;
+      const warmModel = runtime.bundled && !runtime.script ? async (useGpu: boolean) => {
+        if (runtime.model) return runtime.model;
+        if (runtime.adapterOwnsModel) return undefined;
+        try {
+          if (quick && !useGpu) return (await readyModel(ctx.dictationModel)) ?? (await readyModel(ctx.whisperModel));
+          return await readyModel(ctx.whisperModel);
+        } catch {
+          return undefined;
+        }
+      } : undefined;
       provider = new WhisperCppProvider({
         binary: runtime.binary, model, crisperScript: runtime.script,
         dictationModel: quick ? signal => dictationModelOnDisk(ctx, signal ?? background, background) : undefined,
+        warmModel,
         beforeRun: runtime.script ? () => {
           // The audio lane or decoding may have taken minutes since this run captured its model identity.
           if (!hasCrisperWhisper(ctx.paths.root)) throw new Error("The CrisperWhisper installation changed while this recording waited. Retry transcription after setup finishes.");
@@ -146,6 +161,15 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
     localModel,
     modelLabel,
     separateWhisperLane,
+    ...(provider.warm && {
+      async warm(callerSignal?: AbortSignal) {
+        const signals = [policy, ctx.shutdown];
+        if (callerSignal && callerSignal !== ctx.shutdown) signals.push(callerSignal);
+        const signal = AbortSignal.any(signals);
+        if (signal.aborted) return;
+        await provider.warm!(signal);
+      },
+    }),
     async transcribe(input) {
       const signals = [policy, ctx.shutdown];
       if (input.signal && input.signal !== ctx.shutdown) signals.push(input.signal);
@@ -172,6 +196,24 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
       }
     },
   };
+}
+
+/**
+ * Provider for short editor voice dictation (`/speech`, `/speech/warm`, voice notes).
+ * When CrisperWhisper is selected for footage and the bundled whisper-cli runtime is available,
+ * prefer bundled whisper-cli for dictation: CrisperWhisper is slow to load, preserves filler words
+ * on purpose, and serializes behind long footage transcription chunks.
+ */
+export function getDictationProvider(ctx: Ctx, snapshot = ctx.repos.settings.transcriptionPolicy()): TranscriptionProvider | null {
+  const primary = getTranscriptionProvider(ctx, undefined, snapshot);
+  if (!primary) return null;
+  if (primary.name === "whispercpp" && primary.localModel === "crisperwhisper" && ctx.whisperCli) {
+    const fastRuntime = resolveLocalRuntime(ctx, { ...snapshot.settings, localModel: "whispercpp" });
+    if (fastRuntime.binary && !fastRuntime.script) {
+      return getTranscriptionProvider(ctx, undefined, snapshot, fastRuntime, true) ?? primary;
+    }
+  }
+  return primary;
 }
 
 /** Settings and automatic imports agree on which configured runtime can take work now. */

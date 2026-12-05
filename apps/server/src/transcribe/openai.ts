@@ -9,8 +9,19 @@ import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from ".
 import { SEAM_CONTEXT, savedWindows } from "./seams.js";
 
 const CHUNK_SECONDS = 600; // 10 minutes of 16k mono wav ≈ 19 MB, with the 16 s either side under the 25 MB API limit
+/** Maximum size for uploading a dictation directly without probing or chunking (safely under OpenAI's 25 MB limit). */
+const DIRECT_DICTATION_BYTES = 20 * 1024 * 1024;
 /** A tenth of a second of that wav after FFmpeg's 78-byte header. The API rejects audio shorter than this. */
 const SHORTEST_CHUNK_BYTES = 78 + 3200;
+
+function audioMimeType(path: string): string {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".webm")) return "audio/webm";
+  if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
+  if (lower.endsWith(".ogg")) return "audio/ogg";
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  return "audio/wav";
+}
 
 /** Whether FFmpeg decoded next to nothing: a WAV header with under a tenth of a second of audio after it. */
 async function emptyDecode(wav: string) {
@@ -79,6 +90,15 @@ export class OpenAIProvider implements TranscriptionProvider {
       }
       return { language: json.language, segments: toSegments(json, 0) };
     }
+    if (input.dictation) {
+      const info = await stat(input.path).catch(() => undefined);
+      // OpenAI natively accepts WebM/M4A/OGG/MP3/WAV up to 25 MB. Sending short dictations directly
+      // skips ffprobe and repeated FFmpeg decodes, and avoids inflating compressed speech into PCM.
+      if (info && info.size > 0 && info.size <= DIRECT_DICTATION_BYTES) {
+        const json = await this.call(input.path, input.language ?? this.opts.language, input);
+        return { language: json.language, segments: toSegments(json, 0) };
+      }
+    }
     const { checkpoint } = input;
     const segments = [...(checkpoint?.result.segments ?? [])];
     let language = checkpoint?.result.language;
@@ -134,14 +154,20 @@ export class OpenAIProvider implements TranscriptionProvider {
     return { language, segments };
   }
 
-  private async call(path: string, language: string | undefined, { signal, beforeUpload, dialogueWindow }: TranscribeInput): Promise<VerboseJson> {
+  private async call(path: string, language: string | undefined, { signal, beforeUpload, dialogueWindow, dictation }: TranscribeInput): Promise<VerboseJson> {
     const fd = new FormData();
     const name = path.split(/[\\/]/).pop() ?? "audio";
-    fd.append("file", new Blob([await readFile(path, { signal })], { type: "audio/wav" }), name);
+    fd.append("file", new Blob([await readFile(path, { signal })], { type: audioMimeType(path) }), name);
     fd.append("model", this.opts.model);
-    fd.append("response_format", "verbose_json");
-    fd.append("timestamp_granularities[]", "word");
-    fd.append("timestamp_granularities[]", "segment");
+    const dictationOnly = !!dictation && !dialogueWindow;
+    const supportsVerbose = this.opts.model === "whisper-1" || this.opts.model.startsWith("whisper-");
+    if (dictationOnly && !supportsVerbose) {
+      fd.append("response_format", "json");
+    } else {
+      fd.append("response_format", "verbose_json");
+      if (!dictationOnly) fd.append("timestamp_granularities[]", "word");
+      fd.append("timestamp_granularities[]", "segment");
+    }
     if (language) fd.append("language", language);
     if (dialogueWindow?.prompt) fd.append("prompt", dialogueWindow.prompt);
     beforeUpload?.();

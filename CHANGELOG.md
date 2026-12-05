@@ -30,6 +30,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Scarlet now pulls full-resolution lossless stills from screen recordings without downscaling and supports capturing crisp 8K web screenshots whenever a fresh page or narrower side layout reads better.
 - Problems spotted during Scarlet’s watch-through that weren’t fixed now surface in Needs review on the affected edit (or as a To do where no edit covers that spot).
 - 4K motion graphics render much faster and take far less space by reusing unchanged frames during static holds and saving opaque full-screen templates as compact MP4s instead of large alpha video files.
+- Faster voice dictation: local transcription warms up while you speak, skips extra audio conversions and silent clips, trims dead air at the edges, and uses built-in Whisper instead of CrisperWhisper when dictating.
+- Cleaner voice dictation bar: recording and transcribing no longer squeeze the message box, playback pauses while the mic is live, Send stays locked until you stop, and you can cancel with Esc or retry a failed clip without re-recording.
 
 ## December 4, 2026
 

@@ -1,5 +1,5 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export function errorMessage(err: unknown): string {
@@ -83,6 +83,12 @@ export async function readWavDataLayout(
 ): Promise<{ data: number; samples: number } | undefined> {
   const head = Buffer.alloc(64 * 1024);
   const { bytesRead } = await handle.read(head, 0, head.length, 0);
+  if (
+    opts?.requireSampleRate !== undefined &&
+    (bytesRead < 44 || head.toString("ascii", 0, 4) !== "RIFF" || head.toString("ascii", 8, 12) !== "WAVE")
+  ) {
+    return undefined;
+  }
   const size = (await handle.stat()).size;
   let format: Buffer | undefined;
   for (let at = 12; at + 8 <= bytesRead;) {
@@ -94,6 +100,7 @@ export async function readWavDataLayout(
       if (opts?.requireSampleRate !== undefined) {
         if (
           !format ||
+          format.length < 16 ||
           format.readUInt16LE(0) !== 1 ||
           format.readUInt16LE(2) !== 1 ||
           format.readUInt32LE(4) !== opts.requireSampleRate ||
@@ -107,4 +114,17 @@ export async function readWavDataLayout(
     at = start + bytes + (bytes % 2);
   }
   return undefined;
+}
+
+/** True when `path` is already a valid 16-bit mono PCM WAV at `sampleRate` (default 16 kHz) with a `data` chunk. */
+export async function isPcmMonoWav(path: string, sampleRate = 16000): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(path, "r");
+    return (await readWavDataLayout(handle, { requireSampleRate: sampleRate })) !== undefined;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
 }

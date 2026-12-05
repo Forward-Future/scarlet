@@ -64,6 +64,7 @@
  *   POST   /projects/:id/notes/voice multipart (audio, time, end?, version, mediaId?, clipIds?, skillIds?, assignTo?) → { note, task? }
  *   GET    /projects/:id/notes?state=                    → { notes: Note[] }
  *   POST   /speech                  multipart (audio)    → { text }           (speech to text for voice actions; audio is not stored)
+ *   POST   /speech/warm                                  → 204                (pre-warm local dictation runtime while recording)
  *   PATCH  /notes/:noteId           UpdateNoteRequest    → { note: Note }
  *   POST   /notes/:noteId/reply     { text }             → { note: Note }     (agent → human reply thread)
  *

@@ -1,4 +1,4 @@
-import { open, readFile, rm } from "node:fs/promises";
+import { copyFile, open, readFile, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join, win32 } from "node:path";
 import { z } from "zod/v3";
@@ -6,7 +6,7 @@ import { normalizeTranscriptToken } from "@scarlet/shared";
 import { newId, type TranscriptSegment, type TranscriptWord } from "@scarlet/timeline";
 import { extractWav, FfmpegError, run } from "../render/ffmpeg.js";
 import { decodedRecording } from "../services/recordingAudio.js";
-import { readWavDataLayout } from "../util.js";
+import { isPcmMonoWav, readWavDataLayout } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
 import { clip } from "../logText.js";
 import { crisperWorker } from "./crisperWorker.js";
@@ -142,15 +142,42 @@ export class WhisperCppProvider implements TranscriptionProvider {
     serve?: boolean;
     /** The smaller model that reads a dictation on the CPU build, once it is on this computer. */
     dictationModel?: (signal?: AbortSignal) => Promise<string | undefined>;
+    /** Returns the already-verified on-disk model path for pre-warming a dictation helper, without downloading. */
+    warmModel?: (useGpu: boolean) => Promise<string | undefined>;
     log?: (message: string) => void;
   }) {}
+
+  /** Pre-start the bundled --serve helper so its model loads while the editor is still speaking. */
+  async warm(signal?: AbortSignal): Promise<void> {
+    if (!this.opts.serve || this.opts.crisperScript || signal?.aborted) return;
+    const gpu = this.opts.gpuBinary;
+    const useGpu = !!gpu && !failedGpu.has(gpu);
+    const binary = useGpu ? gpu : this.opts.binary;
+    if (oneShotHelpers.has(binary)) return;
+    const model = this.opts.warmModel ? await this.opts.warmModel(useGpu)
+      : typeof this.opts.model === "string" ? this.opts.model : undefined;
+    if (!model || signal?.aborted) return;
+    const args = ["--serve", "-m", model, "-ojf", "-np", "-t", String(whisperThreads())];
+    whisperWorker.warm({ binary, args, log: this.opts.log });
+  }
 
   async transcribe(input: TranscribeInput): Promise<TranscribeResult> {
     if (input.dialogueWindow) {
       return this.transcribeWav(input.path, input.tmpDir, input.signal, input.language, input.dialogueWindow.prompt);
     }
-    const wav = input.keepWavAt ?? join(input.tmpDir, newId("wcpp") + ".wav");
     const started = performance.now();
+    // Skip FFmpeg completely when the caller already provided a 16 kHz mono 16-bit PCM WAV (e.g. local dictation).
+    if (!input.audio && !input.checkpoint && await isPcmMonoWav(input.path, SAMPLE_RATE)) {
+      let wav = input.path;
+      if (input.keepWavAt && input.keepWavAt !== input.path) {
+        await copyFile(input.path, input.keepWavAt);
+        wav = input.keepWavAt;
+      }
+      const decoded = performance.now();
+      const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, undefined, input.onProgress, input.dictation);
+      return { ...result, timing: { decodeMs: decoded - started, recognizeMs: performance.now() - decoded, ...(build && { build }) } };
+    }
+    const wav = input.keepWavAt ?? join(input.tmpDir, newId("wcpp") + ".wav");
     try {
       await extractWav(input.path, wav, {
         signal: input.signal,

@@ -719,11 +719,19 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return this.latency(createNote(this.store, projectId, body), 200);
   }
-  async speechToText(_audio: Blob): Promise<{ text: string }> {
+  async speechToText(_audio: Blob, opts?: { signal?: AbortSignal }): Promise<{ text: string }> {
     this.requireAuth();
     this.store.requireTranscription();
-    await sleep(500);
+    if (opts?.signal?.aborted) throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
+    await new Promise<void>((resolve, reject) => {
+      const done = setTimeout(() => { opts?.signal?.removeEventListener("abort", onAbort); resolve(); }, 500);
+      const onAbort = () => { clearTimeout(done); reject(opts?.signal?.reason ?? new DOMException("Aborted", "AbortError")); };
+      opts?.signal?.addEventListener("abort", onAbort, { once: true });
+    });
     return { text: "Keep the pause a little longer, maybe a third of a second, so it still breathes." };
+  }
+  async warmSpeech(): Promise<void> {
+    this.requireAuth();
   }
   async createVoiceNote(projectId: string, audio: Blob, fields: Omit<CreateNoteRequest, "text" | "voiceTranscript">): Promise<{ note: Note; task?: Task }> {
     this.requireAuth();

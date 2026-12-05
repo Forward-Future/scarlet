@@ -123,7 +123,7 @@ fn support_path(value: &str) -> Option<String> {
             "dialogue-acoustic-words" | "dialogue-cuts" | "dialogue-checkpoints" | "restore" | "trash" | "cleanup" | "under-way" |
             "attachments" | "graphics" | "templates" | "documents" | "read" | "style-guide" | "style-guides" | "sounds" | "builtin" | "assets" | "source" | "active" |
             "batch-summaries" | "kept-edits" | "rejected-edits" | "adjusted-cut" | "adjusted-edit" | "youtube" | "publish" | "uploads" | "import-file" |
-            "default" | "preview-clip" | "stop-editing" | "resume-editing" | "status" | "channel" | "speech" |
+            "default" | "preview-clip" | "stop-editing" | "resume-editing" | "status" | "channel" | "speech" | "warm" |
             "decline" | "skills" | "skill" | "skill-edit" | "from-change" | "local-model" | "tool-diagnostic" | "health" | "ws" |
             ":id" | ":projectId" | ":taskId" | ":changeId" | ":mediaId" | ":attachmentId" | ":noteId" | ":version" | ":v" |
             ":renderId" | ":owner" | ":hostId" | ":index" | ":threadId" | ":skillId" | ":templateId" | ":learningId" | ":a" | ":b") {

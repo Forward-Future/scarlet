@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ScarletApiError } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
 import type { RecorderResult } from "./recorder";
@@ -39,7 +40,7 @@ it("turns a recording into text, trimmed, and is busy until the text has been ha
   let done!: Promise<void>;
   await act(async () => { done = speech.handle(recording); });
   expect(speech.busy).toBe(true);
-  expect(send).toHaveBeenCalledExactlyOnceWith(recording.blob);
+  expect(send).toHaveBeenCalledExactlyOnceWith(recording.blob, { signal: expect.any(AbortSignal) });
   await act(async () => { answer({ text: "  cut the first minute \n" }); });
   expect(heard).toHaveBeenCalledExactlyOnceWith("cut the first minute", recording);
   // Still busy while the message is being sent.
@@ -82,4 +83,41 @@ it("logs how each transcription went by its size and time, never by its words", 
   expect(lines.some(line => /\[voice\].* transcribed .*bytes=5 chars=14/.test(line))).toBe(true);
   expect(lines.some(line => /\[voice\].* transcribe-failed .*name=Error/.test(line))).toBe(true);
   expect(lines.join("\n")).not.toMatch(/trim the intro|downloading/);
+});
+
+it("aborts an in-flight transcription silently on cancel and keeps failed clips for retry", async () => {
+  let receivedSignal: AbortSignal | undefined;
+  let rejectPending!: (error: unknown) => void;
+  const send = vi.spyOn(api, "speechToText").mockImplementation((_blob, opts) => {
+    receivedSignal = opts?.signal;
+    return new Promise((_resolve, reject) => { rejectPending = reject; });
+  });
+  let run!: Promise<void>;
+  await act(async () => { run = speech.handle(recording); });
+  expect(speech.busy).toBe(true);
+  expect(receivedSignal?.aborted).toBe(false);
+  await act(async () => {
+    speech.cancel();
+    rejectPending(new DOMException("Cancelled", "AbortError"));
+    await run;
+  });
+  expect(receivedSignal?.aborted).toBe(true);
+  expect(speech.busy).toBe(false);
+  expect(speech.canRetry).toBe(false);
+  expect(failed).not.toHaveBeenCalled();
+
+  // A provider/network failure keeps the clip so retry() re-transcribes without re-recording.
+  send.mockRejectedValueOnce(new Error("Couldn't reach OpenAI"));
+  await act(() => speech.handle(recording));
+  expect(speech.canRetry).toBe(true);
+  expect(failed).toHaveBeenCalledWith("Couldn't reach OpenAI");
+  send.mockResolvedValueOnce({ text: "Cut the pause" });
+  await act(() => speech.retry());
+  expect(heard).toHaveBeenCalledExactlyOnceWith("Cut the pause", recording);
+  expect(speech.canRetry).toBe(false);
+
+  // Silent no_speech error doesn't offer Retry on an empty recording.
+  send.mockRejectedValueOnce(new ScarletApiError(400, "no_speech", "Didn't catch any words."));
+  await act(() => speech.handle(recording));
+  expect(speech.canRetry).toBe(false);
 });

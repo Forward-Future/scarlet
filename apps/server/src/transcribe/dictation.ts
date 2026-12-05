@@ -5,18 +5,19 @@
  * with WebRTC voice activity detection keeps genuine speech while dropping silent hallucinations.
  */
 import { existsSync } from "node:fs";
-import { rm, stat } from "node:fs/promises";
+import { open, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { speechActivityOf } from "@scarlet/render";
 import { newId, type TranscriptSegment } from "@scarlet/timeline";
 import { clip } from "../logText.js";
 import { extractWav } from "../render/ffmpeg.js";
+import { isPcmMonoWav } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
 import { spokenText, type TranscriptionProvider } from "./index.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { cpuBusy, cpuTicks, graphicsLoad, loadText } from "../services/machine.js";
 import { UNHEARD_DBFS, wavLevels, withoutUnheardSegments } from "./transcriptHoles.js";
-import { openWav } from "./wordAlign.js";
+import { openWav, pcmWavHeader } from "./wordAlign.js";
 
 /** Quiet room tone ceiling (dBFS) under which zero voice activity means nobody spoke. */
 const QUIET_ROOM_DBFS = -45;
@@ -26,6 +27,14 @@ const MIN_VOICE_SECONDS = 0.06;
 const VAD_WARMUP_SECONDS = 0.3;
 /** Maximum speech window length `speechActivityOf` accepts per call (leaving room for warm-up). */
 const VAD_WINDOW_SECONDS = 59;
+/** Padding kept on either side when trimming dead air from the start/end of a dictation. */
+const TRIM_PAD_SECONDS = 0.25;
+/** Only write a trimmed copy when doing so removes at least this much leading/trailing silence. */
+const MIN_TRIM_SAVED_SECONDS = 0.5;
+/** Never trim a recording shorter than this. */
+const MIN_TRIMMED_SECONDS = 0.3;
+
+type DictationLevels = Awaited<ReturnType<typeof wavLevels>>;
 
 /** Common Whisper silence hallucinations (normalized: lowercased, no punctuation). */
 const SILENCE_HALLUCINATIONS = new Set([
@@ -110,6 +119,63 @@ async function totalVoiceSeconds(wavPath: string, signal?: AbortSignal, log?: (m
   }
 }
 
+function peakDbfsOf(levels: DictationLevels): number {
+  let peak = 0;
+  for (let i = 0; i < levels.rms.length; i++) {
+    if (levels.rms[i]! > peak) peak = levels.rms[i]!;
+  }
+  return 20 * Math.log10(Math.max(peak, 1e-10));
+}
+
+/**
+ * Find a trimmed window that removes dead air from the start/end of a dictation while keeping
+ * `TRIM_PAD_SECONDS` of natural lead-in/tail. Returns undefined when trimming wouldn't save meaningfully.
+ */
+export function trimSilenceBounds(levels: DictationLevels, peakDb: number): { startIdx: number; endIdx: number; start: number; end: number } | undefined {
+  if (!levels.rms.length) return undefined;
+  const total = levels.to - levels.from;
+  const step = total / levels.rms.length;
+  if (!(step > 0)) return undefined;
+  const floorDb = Math.max(UNHEARD_DBFS, Math.min(peakDb - 30, -48));
+  const floorRms = 10 ** (floorDb / 20);
+  let first = -1, last = -1;
+  for (let i = 0; i < levels.rms.length; i++) {
+    if (levels.rms[i]! >= floorRms) {
+      if (first < 0) first = i;
+      last = i;
+    }
+  }
+  if (first < 0 || last < 0) return undefined;
+  const padSteps = Math.ceil(TRIM_PAD_SECONDS / step);
+  const startIdx = Math.max(0, first - padSteps);
+  const endIdx = Math.min(levels.rms.length, last + 1 + padSteps);
+  const trimmed = (endIdx - startIdx) * step;
+  if (total - trimmed < MIN_TRIM_SAVED_SECONDS || trimmed < MIN_TRIMMED_SECONDS) return undefined;
+  return { startIdx, endIdx, start: levels.from + startIdx * step, end: levels.from + endIdx * step };
+}
+
+async function writeWavSlice(wavPath: string, start: number, end: number, outPath: string): Promise<void> {
+  const wav = await openWav(wavPath);
+  try {
+    const from = Math.max(0, Math.round(start * SAMPLE_RATE));
+    const to = Math.min(wav.samples, Math.round(end * SAMPLE_RATE));
+    if (to <= from) return;
+    const pcm = await wav.read(from, to);
+    const bytes = Buffer.alloc(pcm.length * 2);
+    for (let i = 0; i < pcm.length; i++) {
+      bytes.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(pcm[i]! * 32768))), i * 2);
+    }
+    const handle = await open(outPath, "w");
+    try {
+      await writeFile(handle, Buffer.concat([pcmWavHeader(bytes.length), bytes]));
+    } finally {
+      await handle.close();
+    }
+  } finally {
+    await wav.close();
+  }
+}
+
 /**
  * Filter a short dictation recording's Whisper segments against the recorded audio so silent recordings
  * stay empty instead of returning hallucinations such as "Thank you.".
@@ -120,6 +186,8 @@ export async function filterDictationText(input: {
   tmpDir: string;
   signal?: AbortSignal;
   wavPath?: string;
+  /** Pre-measured 20 ms RMS levels matching `wavPath`, avoiding a duplicate disk read. */
+  levels?: DictationLevels;
   /** Where a dictation left empty, and checks that couldn't run, go. Never its words. The engine's log is its console. */
   log?: (message: string) => void;
 }): Promise<string> {
@@ -129,7 +197,7 @@ export async function filterDictationText(input: {
 
   let wav = input.wavPath && existsSync(input.wavPath) ? input.wavPath : undefined;
   let ownedWav = false;
-  if (!wav) {
+  if (!wav && !input.levels) {
     const scratch = join(input.tmpDir, `${newId("dict")}.wav`);
     try {
       await extractWav(input.audioPath, scratch, { signal: input.signal });
@@ -148,23 +216,21 @@ export async function filterDictationText(input: {
   }
 
   try {
-    let levels: Awaited<ReturnType<typeof wavLevels>>;
-    try {
-      levels = await wavLevels(wav, input.signal);
-    } catch (error) {
-      if (!input.signal?.aborted) log(`[transcribe] dictation: couldn't measure the recording's loudness, so its words are kept unchecked: ${reason(error)}`);
-      return initial;
+    let levels = input.levels;
+    if (!levels) {
+      try {
+        levels = await wavLevels(wav!, input.signal);
+      } catch (error) {
+        if (!input.signal?.aborted) log(`[transcribe] dictation: couldn't measure the recording's loudness, so its words are kept unchecked: ${reason(error)}`);
+        return initial;
+      }
     }
     if (!levels.rms.length) {
       log("[transcribe] dictation: the recording held no audio, so it is left empty");
       return "";
     }
 
-    let peak = 0;
-    for (let i = 0; i < levels.rms.length; i++) {
-      if (levels.rms[i]! > peak) peak = levels.rms[i]!;
-    }
-    const peakDb = 20 * Math.log10(Math.max(peak, 1e-10));
+    const peakDb = peakDbfsOf(levels);
     const loudest = `loudest ${peakDb.toFixed(0)} dBFS`;
     if (peakDb < UNHEARD_DBFS) {
       log(`[transcribe] dictation: heard nothing (${loudest}), so it is left empty`);
@@ -179,9 +245,11 @@ export async function filterDictationText(input: {
     }
     if (dropped.length) log(`[transcribe] dictation: left out ${dropped.length} of ${input.segments.length} lines written over silence`);
 
-    const voiceSeconds = await totalVoiceSeconds(wav, input.signal, log);
-    if (voiceSeconds !== undefined && voiceSeconds < MIN_VOICE_SECONDS) {
-      if (peakDb < QUIET_ROOM_DBFS || isSilenceHallucination(text)) {
+    // Only run WebRTC VAD when the recording is quiet room tone or the transcript matches a known Whisper
+    // silence hallucination — for clear spoken commands the VAD result is never needed.
+    if ((peakDb < QUIET_ROOM_DBFS || isSilenceHallucination(text)) && wav) {
+      const voiceSeconds = await totalVoiceSeconds(wav, input.signal, log);
+      if (voiceSeconds !== undefined && voiceSeconds < MIN_VOICE_SECONDS) {
         log(`[transcribe] dictation: no voice detected (${loudest}), so it is left empty`);
         return "";
       }
@@ -210,20 +278,104 @@ export async function readDictation(ctx: { paths: { tmp: string }; log(message: 
   let timing: Awaited<ReturnType<TranscriptionProvider["transcribe"]>>["timing"];
   let read: number | undefined;
   let outcome = "failed", chars = 0;
+  let preparedWav: string | undefined;
+  let trimmedWav: string | undefined;
+  let preDecodeMs = 0;
   try {
-    const result = await provider.transcribe({ path: recording.audioPath, tmpDir: ctx.paths.tmp, keepWavAt: recording.wavPath, signal: recording.signal, dictation: true });
-    timing = result.timing;
+    // Prepare a 16 kHz mono WAV once up front when possible so we can reject silent recordings before
+    // invoking Whisper or OpenAI, trim dead air at the edges, and avoid decoding or reading levels twice.
+    if (await isPcmMonoWav(recording.audioPath, SAMPLE_RATE)) {
+      preparedWav = recording.audioPath;
+    } else if (provider.name === "whispercpp") {
+      const decodeStart = performance.now();
+      try {
+        await extractWav(recording.audioPath, recording.wavPath, { signal: recording.signal });
+        preDecodeMs = performance.now() - decodeStart;
+        preparedWav = recording.wavPath;
+      } catch {
+        recording.signal?.throwIfAborted();
+        // Leave preparedWav undefined so provider.transcribe (or mocked tests) handles the original input.
+      }
+    }
+
+    let levels: DictationLevels | undefined;
+    let activeLevels: DictationLevels | undefined;
+    if (preparedWav) {
+      try {
+        levels = await wavLevels(preparedWav, recording.signal);
+      } catch {
+        recording.signal?.throwIfAborted();
+      }
+      if (levels) {
+        if (!levels.rms.length) {
+          ctx.log("[transcribe] dictation: the recording held no audio, so it is left empty");
+          outcome = "empty";
+          return "";
+        }
+        const peakDb = peakDbfsOf(levels);
+        const loudest = `loudest ${peakDb.toFixed(0)} dBFS`;
+        if (peakDb < UNHEARD_DBFS) {
+          ctx.log(`[transcribe] dictation: heard nothing (${loudest}), so it is left empty`);
+          outcome = "empty";
+          return "";
+        }
+        if (peakDb < QUIET_ROOM_DBFS) {
+          const voiceSeconds = await totalVoiceSeconds(preparedWav, recording.signal, message => ctx.log(message));
+          if (voiceSeconds !== undefined && voiceSeconds < MIN_VOICE_SECONDS) {
+            ctx.log(`[transcribe] dictation: no voice detected (${loudest}), so it is left empty`);
+            outcome = "empty";
+            return "";
+          }
+        }
+        const trim = trimSilenceBounds(levels, peakDb);
+        if (trim) {
+          const candidate = join(ctx.paths.tmp, `${newId("trim")}.wav`);
+          try {
+            await writeWavSlice(preparedWav, trim.start, trim.end, candidate);
+            if (existsSync(candidate)) {
+              trimmedWav = candidate;
+              const step = (levels.to - levels.from) / levels.rms.length;
+              activeLevels = { from: 0, to: (trim.endIdx - trim.startIdx) * step, rms: levels.rms.slice(trim.startIdx, trim.endIdx) };
+            }
+          } catch {
+            recording.signal?.throwIfAborted();
+            await rm(candidate, { force: true }).catch(() => {});
+          }
+        }
+      }
+    }
+
+    const inputPath = trimmedWav ?? (provider.name === "whispercpp" && preparedWav ? preparedWav : recording.audioPath);
+    const result = await provider.transcribe({
+      path: inputPath,
+      tmpDir: ctx.paths.tmp,
+      keepWavAt: preparedWav ? undefined : recording.wavPath,
+      signal: recording.signal,
+      dictation: true,
+    });
+    timing = result.timing && preDecodeMs > 0
+      ? { ...result.timing, decodeMs: result.timing.decodeMs + preDecodeMs }
+      : result.timing;
     read = performance.now();
-    const text = await filterDictationText({ audioPath: recording.audioPath, segments: result.segments, tmpDir: ctx.paths.tmp, signal: recording.signal,
-      wavPath: recording.wavPath, log: message => ctx.log(message) });
+    const text = await filterDictationText({
+      audioPath: recording.audioPath,
+      segments: result.segments,
+      tmpDir: ctx.paths.tmp,
+      signal: recording.signal,
+      wavPath: trimmedWav ?? preparedWav ?? recording.wavPath,
+      levels: activeLevels ?? levels,
+      log: message => ctx.log(message),
+    });
     outcome = text ? "read" : "empty";
     chars = text.length;
     return text;
   } finally {
     release();
+    if (trimmedWav) await rm(trimmedWav, { force: true }).catch(() => {});
     const ended = performance.now(), ms = (span: number) => Math.round(span);
     // 16 kHz, 16-bit, one channel: 32,000 bytes a second after the file's header.
-    const said = await stat(recording.wavPath).then(file => ` seconds=${Math.max(0, (file.size - 78) / 32_000).toFixed(1)}`, () => "");
+    const statPath = preparedWav ?? recording.wavPath;
+    const said = await stat(statPath).then(file => ` seconds=${Math.max(0, (file.size - 78) / 32_000).toFixed(1)}`, () => "");
     const steps = read === undefined ? ""
       : `${timing ? ` decode_ms=${ms(timing.decodeMs)} whisper_ms=${ms(timing.recognizeMs)}${timing.build ? ` whisper_build=${timing.build}` : ""}` : ` read_ms=${ms(read - started)}`} check_ms=${ms(ended - read)}`;
     ctx.log(`[transcribe] dictation outcome=${outcome} provider=${provider.name}${said} chars=${chars} ms=${ms(ended - started)}${steps} ${loadText(cpuBusy(ticks))} background=${beside}`);

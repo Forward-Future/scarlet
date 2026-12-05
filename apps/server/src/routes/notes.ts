@@ -15,7 +15,7 @@ import { createNote, validateSourceNote } from "../services/notes.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { notify } from "../services/notify.js";
 import { readDictation } from "../transcribe/dictation.js";
-import { getTranscriptionProvider } from "../transcribe/index.js";
+import { getDictationProvider } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { formFile, formString, jsonBody, multipartError, numberParam, requireProjectHeader, requireScoped } from "./util.js";
 
@@ -108,7 +108,7 @@ export function noteRoutes(ctx: Ctx) {
     let voiceTranscript: string | undefined;
     // Why there is no transcript, for a recording that was meant as a request.
     let unheard = badRequest("transcription_not_configured", NOT_CONFIGURED);
-    const provider = getTranscriptionProvider(ctx);
+    const provider = getDictationProvider(ctx);
     if (provider) {
       const wav = join(ctx.paths.tmp, `${newId("voice")}.wav`);
       try {
@@ -147,13 +147,25 @@ export function noteRoutes(ctx: Ctx) {
   });
 
   /**
+   * Pre-warm the local dictation runtime while the editor is speaking so the model
+   * is already loaded when the recording finishes. Returns immediately.
+   */
+  r.post("/speech/warm", (c) => {
+    const provider = getDictationProvider(ctx);
+    if (provider?.warm) {
+      void provider.warm(ctx.shutdown).catch(() => {});
+    }
+    return c.body(null, 204);
+  });
+
+  /**
    * Speech to text for voice-driven actions (revise a change, answer an agent,
    * give an instruction). The audio is transcribed and discarded.
    */
   r.post("/speech", async (c) => {
     const form = await voiceForm(c.req.raw);
     const { audio, ext } = voiceAudio(form);
-    const provider = getTranscriptionProvider(ctx);
+    const provider = getDictationProvider(ctx);
     if (!provider) throw badRequest("transcription_not_configured", NOT_CONFIGURED);
     const abs = join(ctx.paths.tmp, `${newId("speech")}${ext}`);
     const wav = join(ctx.paths.tmp, `${newId("speech")}.wav`);
