@@ -3,7 +3,7 @@ import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
 import type { ImportSource } from "../../components/media/importQueue";
-import { Fragment, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
@@ -15,7 +15,7 @@ import { SendProgress } from "../../components/media/SendProgress";
 import { Dropzone, UploadList, useImportCount, useUploader } from "../../components/media/UploadDropzone";
 import { Dropdown, MenuItem } from "../../components/shell/WorkspaceNavigation";
 import { ReconnectButton } from "../../components/shell/ReconnectButton";
-import { ComputerIcon } from "../../components/ui/ComputerIcon";
+import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
 import { ConfirmDialog, Field, Icon, InlineError, Modal } from "../../components/ui/primitives";
 
 /**
@@ -87,8 +87,12 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const moveGroupId = useId();
   // A linked computer can send a project only to the computer asking for it.
   const canMoveTo = (d: DeviceIdentity) => project.device ? d.id === here?.id : d.id !== here?.id;
+  const moveTargets = homes?.filter(canMoveTo) ?? [];
+  const hasMediaToggle = Boolean(project.mediaPaused || project.activity?.some(a => a.kind !== "editing"));
+  const menuWidth = moveTargets.length > 0 || hasMediaToggle ? 240 : 188;
 
   async function save(patch: Partial<Pick<ProjectSummary, "name" | "archived" | "mediaPaused">>) {
     if (busy) return;
@@ -107,21 +111,44 @@ function ProjectActions({ project, homes, here, refresh, onMove }: DeviceActions
 
   return <>
     <div className="project-actions">
-      <Dropdown label={`Actions for ${project.name}`} align="right" width={208}
+      <Dropdown label={`Actions for ${project.name}`} align="right" width={menuWidth}
         button={<span className="btn-icon" title="Project actions"><Icon name="more" size={18} /></span>}>
         {close => <>
-          <MenuItem onClick={() => { close(); setName(project.name); setError(""); setDialog("rename"); }}>Rename</MenuItem>
-          <MenuItem onClick={() => { close(); void save({ archived: !project.archived }); }}>{project.archived ? "Unarchive" : "Archive"}</MenuItem>
-          {(project.mediaPaused || project.activity?.some(a => a.kind !== "editing")) && (
-            <MenuItem disabled={busy} onClick={() => { close(); void save({ mediaPaused: !project.mediaPaused }); }}>
-              {project.mediaPaused ? "Resume media processing" : "Pause media processing"}
+          <MenuItem className="project-menu-item" onClick={() => { close(); setName(project.name); setError(""); setDialog("rename"); }}>
+            <Icon name="pencil" />Rename
+          </MenuItem>
+          <MenuItem className="project-menu-item" onClick={() => { close(); void save({ archived: !project.archived }); }}>
+            <Icon name="archive" />{project.archived ? "Unarchive" : "Archive"}
+          </MenuItem>
+          {hasMediaToggle && (
+            <MenuItem className="project-menu-item" disabled={busy} onClick={() => { close(); void save({ mediaPaused: !project.mediaPaused }); }}>
+              <Icon name={project.mediaPaused ? "play" : "pause"} />
+              <span className="truncate">{project.mediaPaused ? "Resume media processing" : "Pause media processing"}</span>
             </MenuItem>
           )}
-          {homes?.filter(canMoveTo).map(d=><MenuItem key={d.id} onClick={()=>{
-            close();setError("");void deviceCall("/moves","POST",{projectId:project.id,source:project.device?.id,destination:d.id})
-              .then(()=>onMove?.()).catch(e=>setError(errorMessage(e)));
-          }}><span>Move to <ComputerIcon device={d} connected={d.id !== here?.id} />{d.name}…</span></MenuItem>)}
-          <MenuItem danger onClick={() => { close(); setError(""); setDialog("trash"); }}>Move to Trash</MenuItem>
+          {moveTargets.length > 0 && <>
+            <div role="separator" className="project-menu-sep" />
+            <div role="group" aria-labelledby={moveGroupId}>
+              <div id={moveGroupId} className="project-menu-heading">Move to</div>
+              {moveTargets.map(d => {
+                const connected = d.id !== here?.id;
+                return (
+                  <MenuItem key={d.id} className="project-menu-item project-menu-move" aria-label={`Move to ${d.name}`} title={`Move to ${d.name}`} onClick={() => {
+                    close(); setError(""); void deviceCall("/moves", "POST", { projectId: project.id, source: project.device?.id, destination: d.id })
+                      .then(() => onMove?.()).catch(e => setError(errorMessage(e)));
+                  }}>
+                    <ComputerIcon device={d} />
+                    <span className="project-menu-move-name">{d.name}</span>
+                    {connected && <ConnectedDot />}
+                  </MenuItem>
+                );
+              })}
+            </div>
+          </>}
+          <div role="separator" className="project-menu-sep" />
+          <MenuItem className="project-menu-item" danger onClick={() => { close(); setError(""); setDialog("trash"); }}>
+            <Icon name="trash" />Move to Trash
+          </MenuItem>
         </>}
       </Dropdown>
     </div>

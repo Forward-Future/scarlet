@@ -70,7 +70,7 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
   }, [open, floating, align, width, above]);
   const panel = open && (
     <div ref={menu} role="menu" aria-label={label} onClickCapture={e => { pointer.current = e.detail > 0; }}
-      className={`${floating ? "fixed" : `absolute max-md:fixed max-md:inset-x-2 max-md:w-auto! ${above ? "bottom-full mb-1 max-md:bottom-10" : "top-full mt-1 max-md:top-10"} ${align === "right" ? "right-0" : "left-0"}`} z-50 card shadow-2xl p-1 max-h-[75dvh] overflow-y-auto`} style={{ width }}>
+      className={`${floating ? "fixed" : `absolute max-md:fixed max-md:inset-x-2 max-md:w-auto! ${above ? "bottom-full mb-1 max-md:bottom-10" : "top-full mt-1 max-md:top-10"} ${align === "right" ? "right-0" : "left-0"}`} z-50 rounded-[10px] bg-panel border border-line shadow-2xl p-1 max-h-[75dvh] overflow-y-auto`} style={{ width }}>
       {children(() => {
         setOpen(false);
         // A row chosen with the keyboard hands focus back to the menu's button, and Tab goes on from there. Chosen
@@ -120,18 +120,18 @@ export function Dropdown({ button, children, align = "left", width = 260, label,
 }
 
 /** A row of a menu. A control that isn't a MenuItem, such as the model selector's row, takes the same shape from it. */
-export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-sm text-left px-2.5 py-1.5 text-[12.5px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5";
+export const MENU_ITEM_CLASS = "w-full min-h-8 rounded-md text-left px-2.5 py-1.5 text-[12.5px] enabled:hover:bg-raised focus-visible:bg-raised disabled:text-dim flex items-center gap-2.5 [&>svg]:shrink-0";
 
-export function MenuItem({ onClick, children, to, danger, disabled, title, description, className }: { onClick?: () => void; children: ReactNode; to?: string; danger?: boolean; disabled?: boolean; title?: string; description?: string; className?: string }) {
+export function MenuItem({ onClick, children, to, danger, disabled, title, description, className, "aria-label": ariaLabel }: { onClick?: () => void; children: ReactNode; to?: string; danger?: boolean; disabled?: boolean; title?: string; description?: string; className?: string; "aria-label"?: string }) {
   const cls = `${MENU_ITEM_CLASS} ${danger ? "text-bad" : "text-fg"}${className ? ` ${className}` : ""}`;
   if (to)
     return (
-      <Link role="menuitem" to={to} className={cls + " hover:bg-raised"} title={title} aria-description={description} onClick={onClick}>
+      <Link role="menuitem" to={to} className={cls + " hover:bg-raised"} title={title} aria-label={ariaLabel} aria-description={description} onClick={onClick}>
         {children}
       </Link>
     );
   return (
-    <button type="button" role="menuitem" className={cls} disabled={disabled} title={title} aria-description={description} onClick={onClick}>
+    <button type="button" role="menuitem" className={cls} disabled={disabled} title={title} aria-label={ariaLabel} aria-description={description} onClick={onClick}>
       {children}
     </button>
   );
