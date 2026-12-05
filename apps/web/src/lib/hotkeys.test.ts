@@ -269,3 +269,54 @@ it("leaves Esc alone for an edits row that isn't focused, and for other keys", (
   other.focus();
   expect(focusRingTakesEscape(keyOn(other, "Escape"))).toBe(false);
 });
+
+it("lets Esc remove the focus ring on conversation rows, chat icons and section buttons in the edits rail", () => {
+  const rail = document.body.appendChild(document.createElement("aside"));
+  rail.className = "review-rail";
+  const conversation = rail.appendChild(document.createElement("button"));
+  conversation.className = "conversation-row";
+  const chatWrap = rail.appendChild(document.createElement("span"));
+  chatWrap.className = "edit-conversation";
+  const chatButton = chatWrap.appendChild(document.createElement("button"));
+  const section = rail.appendChild(document.createElement("button"));
+  section.className = "review-sec";
+
+  for (const control of [conversation, chatButton, section]) {
+    control.focus();
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    Object.defineProperty(esc, "target", { value: control });
+    expect(ignorePageShortcut(esc)).toBe(true);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(control);
+  }
+});
+
+it("leaves Space to playback for edits rail rows, workspace menu/dialog triggers and quiet-focused buttons", () => {
+  const workspace = document.body.appendChild(document.createElement("main"));
+  workspace.setAttribute("data-workspace", "");
+  const rail = workspace.appendChild(document.createElement("aside"));
+  rail.className = "review-rail";
+  const conversation = rail.appendChild(document.createElement("button"));
+  conversation.className = "conversation-row";
+  const edit = rail.appendChild(document.createElement("button"));
+  edit.className = "simple-edit";
+  const chatWrap = rail.appendChild(document.createElement("span"));
+  chatWrap.className = "edit-conversation";
+  const chatButton = chatWrap.appendChild(document.createElement("button"));
+  const section = rail.appendChild(document.createElement("button"));
+  section.className = "review-sec";
+
+  const more = workspace.appendChild(document.createElement("button"));
+  more.setAttribute("aria-haspopup", "menu");
+  const media = workspace.appendChild(document.createElement("button"));
+  media.setAttribute("aria-haspopup", "dialog");
+  const speed = workspace.appendChild(document.createElement("button"));
+  speed.className = "playback-speed-trigger";
+
+  const quiet = document.body.appendChild(document.createElement("button"));
+  quiet.dataset.quietFocus = "";
+
+  for (const control of [conversation, edit, chatButton, section, more, media, speed, quiet]) {
+    expect(ignorePageShortcut(spaceOn(control))).toBe(false);
+  }
+});

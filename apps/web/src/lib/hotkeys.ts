@@ -59,12 +59,27 @@ export function mediaPlaying(): boolean {
     || Array.from(document.querySelectorAll("video, audio")).some(m => !(m as HTMLMediaElement).paused);
 }
 
-/** A row of the edits column, lit by keyboard focus with its white ring. */
-const RINGED_ROW = ".review-rail :is(button.simple-edit, .simple-pass-list > li > button)";
+/** A row or section control of the edits column, lit by keyboard focus with its white ring. */
+const RINGED_ROW = [
+  ".review-rail button.simple-edit",
+  ".review-rail button.conversation-row",
+  ".review-rail .simple-pass-list > li > button",
+  ".review-rail .edit-conversation > button",
+  ".review-rail button.review-sec",
+].join(", ");
+/** Workspace controls that leave Space to playback even when focused (Enter still activates them). */
+const SPACE_FOR_PLAYER = [
+  "[data-range-handle]",
+  "[data-cut-handle]",
+  RINGED_ROW,
+  '[data-workspace] [aria-haspopup="menu"]',
+  '[data-workspace] [aria-haspopup="dialog"]',
+  "[data-workspace] .playback-speed-trigger",
+].join(", ");
 
 /**
- * Esc on a row of the edits column that wears the focus ring takes the ring off first, and does nothing else: the
- * open edit, the marked stretch and the rest of what Esc closes stay until the next Esc.
+ * Esc on a row or section control of the edits column that wears the focus ring takes the ring off first, and does
+ * nothing else: the open edit, the marked stretch and the rest of what Esc closes stay until the next Esc.
  */
 export function focusRingTakesEscape(e: KeyboardEvent): boolean {
   if (e.key !== "Escape" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
@@ -90,7 +105,10 @@ export function ignorePageShortcut(e: KeyboardEvent, owner?: Element | null): bo
   if (e.key === "Escape" && markedRangeOf(useUiStore.getState().agentContext)) return true;
   // A focused handle of the marked range takes its own Esc, and leaves Space to the player: neither it nor a cut's edge handle has a click of its own.
   if (e.key === "Escape" && e.target instanceof Element && e.target.closest("[data-range-handle]")) return true;
-  if (e.key === " " && e.target instanceof Element && !e.target.closest("[data-range-handle], [data-cut-handle]") && e.target.closest('button, a, [role="button"]') && !mediaPlaying()) return true;
+  if (e.key === " " && e.target instanceof Element && !mediaPlaying()) {
+    const control = e.target.closest('button, a, [role="button"]');
+    if (control && !control.closest(SPACE_FOR_PLAYER) && !(control instanceof HTMLElement && "quietFocus" in control.dataset)) return true;
+  }
   // A clip inside version history can handle its own keys while the drawer has focus.
   const dialog = owner?.closest("dialog[open]");
   if (dialog && e.target instanceof Element && e.target.closest("dialog[open]") === dialog) {

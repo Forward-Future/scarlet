@@ -9,6 +9,7 @@ import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
 import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
+import { startFocusRing } from "../../lib/focusRing";
 import { player } from "../../lib/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
@@ -4606,5 +4607,82 @@ describe("the workspace and its column of edits", () => {
     expect(band()?.textContent).toBe("Question");
     expect(trail.classList.contains("is-active")).toBe(true);
     expect(previewSpy).toHaveBeenLastCalledWith({ start: 38, end: 49 }, expect.any(Number), undefined, false);
+  });
+
+  it("removes the focus outline on conversation rows with Esc and lets Space play whenever landing on the main screen", async () => {
+    const { data } = setupReview();
+    const first = Task.parse({
+      id: "matt_head", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "/matt-talking-head", createdBy: { type: "human", name: "Editor" }, state: "done",
+      summary: "Finished the pass.", createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
+    });
+    useProjectStore.setState({ current: { ...data, tasks: [first], changes: [], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    const toggle = vi.spyOn(player, "toggle").mockImplementation(() => {});
+    const stopRing = startFocusRing();
+    try {
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const pressOnActive = async (key: string) => {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        await act(async () => { (document.activeElement ?? document.body).dispatchEvent(event); });
+        return event;
+      };
+
+      // Landing on the main screen: Space plays right away.
+      expect((await pressOnActive(" ")).defaultPrevented).toBe(true);
+      expect(toggle).toHaveBeenCalledTimes(1);
+
+      // Open the conversation, then leave with Esc (with keyboard mode active so the row wears the focus ring).
+      const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
+      await act(async () => { row.click(); });
+      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+      expect(panel.hidden).toBe(false);
+      await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); });
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      expect(panel.hidden).toBe(true);
+      expect(document.activeElement).toBe(row);
+      expect(row.dataset.quietFocus).toBeUndefined();
+
+      // Space plays immediately on the main screen without reopening the conversation.
+      expect((await pressOnActive(" ")).defaultPrevented).toBe(true);
+      expect(toggle).toHaveBeenCalledTimes(2);
+      expect(panel.hidden).toBe(true);
+
+      // Esc removes the focus outline from the conversation row.
+      expect((await pressOnActive("Escape")).defaultPrevented).toBe(true);
+      expect(document.activeElement).not.toBe(row);
+
+      // Leave the conversation with the mouse: row gets quiet focus, Space plays and keeps the ring off.
+      await act(async () => {
+        row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        row.click();
+      });
+      expect(panel.hidden).toBe(false);
+      const back = panel.querySelector<HTMLButtonElement>(".conversation-back")!;
+      await act(async () => {
+        back.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        back.click();
+      });
+      expect(panel.hidden).toBe(true);
+      expect(document.activeElement).toBe(row);
+      expect(row.dataset.quietFocus).toBe("");
+      expect((await pressOnActive(" ")).defaultPrevented).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(toggle).toHaveBeenCalledTimes(3);
+      expect(row.dataset.quietFocus).toBe("");
+
+      // Closing the More menu with Esc lands back on the main screen: Space plays instead of reopening the menu.
+      const more = container.querySelector<HTMLButtonElement>('[aria-label="More"]')!;
+      await act(async () => { more.click(); });
+      expect(container.querySelector('[role="menu"]')).toBeTruthy();
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      expect(container.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(more);
+      expect((await pressOnActive(" ")).defaultPrevented).toBe(true);
+      expect(toggle).toHaveBeenCalledTimes(4);
+      expect(container.querySelector('[role="menu"]')).toBeNull();
+    } finally {
+      stopRing();
+    }
   });
 });

@@ -27,14 +27,27 @@ const quiet = (el: EventTarget | null, on: boolean) => {
 export function startFocusRing(doc: Document = document): () => void {
   stop?.();
   keyboard = false;
+  let seq = 0;
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (!(editable(e.target) ? FIELD_KEYS : NAVIGATION).has(e.key)) return;
+    const wasKeyboard = keyboard;
+    const wasActive = doc.activeElement;
+    const turn = ++seq;
     keyboard = true;
-    // After the press is handled: Esc on a row that showed no ring still does what Esc does (focusRingTakesEscape).
-    setTimeout(() => quiet(doc.activeElement, false));
+    // After the press is handled: Esc on a row that showed no ring still does what Esc does (focusRingTakesEscape),
+    // and neither Esc staying put nor Space taken by playback wakes a quiet focus ring.
+    setTimeout(() => {
+      if (seq !== turn) return;
+      if (e.key === " " && e.defaultPrevented && doc.activeElement === wasActive) {
+        keyboard = wasKeyboard;
+        return;
+      }
+      if (e.key === "Escape" && doc.activeElement === wasActive) return;
+      quiet(doc.activeElement, false);
+    });
   };
-  const onPointerDown = () => { keyboard = false; };
+  const onPointerDown = () => { seq++; keyboard = false; };
   const onFocusIn = (e: FocusEvent) => quiet(e.target, !keyboard);
   const onFocusOut = (e: FocusEvent) => quiet(e.target, false);
   doc.addEventListener("keydown", onKeyDown, true);
