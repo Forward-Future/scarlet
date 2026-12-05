@@ -159,6 +159,40 @@ it("deletes only the confirmed project copy across the link and keeps linked ori
   expect((await remote.libraryMedia()).projects[0]!.files).toEqual([]);
 });
 
+it("lists videos on a linked computer without leaking paths and adds them to a new project across the link", async () => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const remote = laptop.remote(studio.links);
+  const { project: sourceProject } = await remote.createProject({ name: "Studio shoot" });
+  studio.ctx.paths.ensureProject(sourceProject.id);
+  const sourceFile = join(studio.ctx.paths.media(sourceProject.id), "med_clip.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=320x180:d=1", "-c:v", "libx264", "-y", sourceFile]);
+  studio.ctx.repos.projects.putMedia(sourceProject.id, {
+    id: "med_clip", name: "Interview A-cam.mp4", path: "med_clip.mp4", kind: "video", duration: 1, hash: "hash-a",
+  }, "ready");
+
+  const listing = await remote.libraryMedia();
+  const item = listing.projects.find(p => p.id === sourceProject.id)?.files[0];
+  expect(item).toMatchObject({ id: "med_clip", name: "Interview A-cam.mp4", kind: "video", hash: "hash-a" });
+  expect(item?.file).toBeUndefined();
+
+  // Passing a raw filesystem path over the link stays forbidden on the receiving computer.
+  const rawPath = await laptop.links.request(studio.links.id, `/api/projects/${sourceProject.id}/media/import`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: sourceFile }),
+  });
+  expect(rawPath.status).toBe(403);
+
+  // Adding the remote video by mediaId into a brand new project on studio succeeds without sending any file bytes or paths.
+  const { project: targetProject } = await remote.createProject({ name: "Recut" });
+  const { media } = await remote.importMedia(targetProject.id, { mediaId: "med_clip", importId: crypto.randomUUID() });
+  expect(media).toMatchObject({ name: "Interview A-cam.mp4", kind: "video", width: 320, height: 180 });
+  expect(media.id).not.toBe("med_clip");
+  expect(media.storage).toBeUndefined();
+  expect((await remote.media(targetProject.id)).media.map(m => m.id)).toEqual([media.id]);
+});
+
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
   expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
   const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };

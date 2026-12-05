@@ -17,6 +17,10 @@ export interface LibraryMediaFile {
   storage: "library" | "linked";
   /** The file can't be found where Scarlet keeps it. */
   missing?: boolean;
+  /** Scarlet couldn't read this file when it was imported. */
+  failed?: boolean;
+  /** Content fingerprint, when known, so duplicate copies across projects can be recognized. */
+  hash?: string;
   /** Where the file is, for showing it in its folder. Only this computer's own files carry it: paths stay on their computer. */
   file?: string;
 }

@@ -3,10 +3,30 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createProject, type MediaAsset } from "@scarlet/timeline";
+import type { LibraryMediaProject } from "@scarlet/shared";
+import * as client from "../../lib/client";
+import type { ScarletApi } from "../../lib/api";
+import * as deviceProjects from "./deviceProjects";
 import { NewProjectModal } from "./NewProjectModal";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+
+function mockPeerClient(overrides: Partial<ScarletApi> = {}): ScarletApi {
+  return {
+    libraryMedia: vi.fn().mockResolvedValue({ projects: [] }),
+    frameUrl: vi.fn((id: string) => `http://peer.test/media/${id}/frame`),
+    createProject: vi.fn().mockResolvedValue({ project: createProject("Remote") }),
+    importMedia: vi.fn(),
+    updateProject: vi.fn().mockResolvedValue({ project: createProject("Remote") }),
+    ...overrides,
+  } as unknown as ScarletApi;
+}
+
+const flush = async () => {
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+};
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -25,6 +45,8 @@ afterEach(async () => {
 });
 
 it("labels the linked-computer picker 'Work from' and remembers the chosen computer", async () => {
+  const peer = mockPeerClient();
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
   const homes = [
     { id: "dev-local", name: "MacBook Pro" },
     { id: "dev-studio", name: "Mac Studio" },
@@ -53,9 +75,176 @@ it("labels the linked-computer picker 'Work from' and remembers the chosen compu
   expect(option.querySelector(".computer-icon .computer-connected")).toBeNull();
   expect(option.querySelector(".computer-connected")).not.toBeNull();
   await act(async () => option.click());
+  await flush();
 
   expect(trigger.textContent).toBe("Mac Studio");
   expect(trigger.querySelector(".computer-icon .computer-connected")).toBeNull();
   expect(trigger.querySelector(".computer-connected")).not.toBeNull();
   expect(localStorage.getItem("scarlet.newProjectDevice")).toBe("dev-studio");
+});
+
+it("shows videos available on another computer, auto-names from selection, clears on device switch, and imports with best format", async () => {
+  const studioProjects: LibraryMediaProject[] = [
+    {
+      id: "prj_new", name: "Launch Shoot", files: [
+        { id: "med_a", name: "Interview A-cam.mov", kind: "video", duration: 125, size: 1024 * 1024 * 50, storage: "library", hash: "h-a" },
+        { id: "med_b", name: "Screen Vertical.mp4", kind: "video", duration: 40, size: 1024 * 1024 * 12, storage: "linked", hash: "h-b" },
+        { id: "med_aud", name: "Room tone.wav", kind: "audio", duration: 30, size: 5000, storage: "library" },
+        { id: "med_miss", name: "Missing.mov", kind: "video", duration: 10, storage: "linked", missing: true },
+        { id: "med_bad", name: "Corrupt.mov", kind: "video", duration: 10, storage: "library", failed: true },
+      ],
+    },
+    {
+      id: "prj_old", name: "Earlier Cut", files: [
+        // Duplicate of med_a by hash: shown once with "+1 more".
+        { id: "med_a_dup", name: "Interview A-cam.mov", kind: "video", duration: 125, size: 1024 * 1024 * 50, storage: "library", hash: "h-a" },
+      ],
+    },
+  ];
+
+  const created = createProject("Screen Vertical");
+  const verticalAsset: MediaAsset = { id: "med_new_1", kind: "video", name: "Screen Vertical.mp4", path: "med_new_1.mp4", width: 1080, height: 1920, fps: 30, duration: 40 };
+  const wideAsset: MediaAsset = { id: "med_new_2", kind: "video", name: "Interview A-cam.mov", path: "med_new_2.mp4", width: 3840, height: 2160, fps: 24, duration: 125 };
+  const studioClient = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue({ projects: studioProjects }),
+    createProject: vi.fn().mockResolvedValue({ project: created }),
+    importMedia: vi.fn()
+      .mockResolvedValueOnce({ media: verticalAsset })
+      .mockResolvedValueOnce({ media: wideAsset }),
+    updateProject: vi.fn().mockResolvedValue({ project: created }),
+  });
+  const miniClient = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue({ projects: [] }) });
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => id === "dev-studio" ? studioClient : miniClient);
+  const assign = vi.fn();
+  const prevLocation = window.location;
+  Object.defineProperty(window, "location", { value: { ...prevLocation, assign }, configurable: true });
+
+  const homes = [
+    { id: "dev-local", name: "MacBook Pro" },
+    { id: "dev-studio", name: "Matthew’s Mac Studio", kind: "mac-studio" as const },
+    { id: "dev-mini", name: "Mac mini", kind: "mac-mini" as const },
+  ];
+  localStorage.setItem("scarlet.newProjectDevice", "dev-studio");
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <NewProjectModal homes={homes} initialFiles={[]} empty={false} notice="" onClose={vi.fn()} />
+      </MemoryRouter>,
+    ));
+    await flush();
+
+    // Lists only available videos (skips audio, missing, failed; deduplicates by hash).
+    const rows = [...container.querySelectorAll(".remote-video-row")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("Interview A-cam.mov");
+    expect(rows[0]!.textContent).toContain("Launch Shoot · +1 more");
+    expect(rows[0]!.textContent).toContain("2:05");
+    expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("http://peer.test/media/med_a/frame");
+    expect(rows[1]!.textContent).toContain("Screen Vertical.mp4");
+    expect(container.textContent).not.toContain("Room tone.wav");
+    expect(container.textContent).not.toContain("Missing.mov");
+    expect(container.textContent).not.toContain("Corrupt.mov");
+
+    // Selecting the second video first auto-names the project after it.
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('.remote-video-row input[type="checkbox"]')];
+    await act(async () => boxes[1]!.click());
+    const nameInput = container.querySelector<HTMLInputElement>("#np-name")!;
+    expect(nameInput.value).toBe("Screen Vertical");
+
+    // Switching Work from to another computer clears remote selection and resets the auto-filled name.
+    const trigger = container.querySelector<HTMLButtonElement>("#np-home")!;
+    await act(async () => trigger.click());
+    const miniOption = [...container.querySelectorAll('[role="option"]')].find(el => el.textContent?.trim() === "Mac mini") as HTMLElement;
+    await act(async () => miniOption.click());
+    await flush();
+    expect(nameInput.value).toBe("");
+    expect(container.textContent).toContain("No videos in Scarlet on Mac mini yet.");
+
+    // Switch back to Mac Studio, select both videos (vertical first, then 4K 16:9), and create the project.
+    await act(async () => trigger.click());
+    const studioOption = [...container.querySelectorAll('[role="option"]')].find(el => el.textContent?.trim() === "Matthew’s Mac Studio") as HTMLElement;
+    await act(async () => studioOption.click());
+    await flush();
+
+    const boxesAgain = [...container.querySelectorAll<HTMLInputElement>('.remote-video-row input[type="checkbox"]')];
+    await act(async () => boxesAgain[1]!.click());
+    await act(async () => boxesAgain[0]!.click());
+    expect(nameInput.value).toBe("Screen Vertical");
+
+    const submit = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Create project")!;
+    await act(async () => submit.click());
+    await flush();
+
+    expect(studioClient.createProject).toHaveBeenCalledWith({ name: "Screen Vertical" });
+    expect(studioClient.importMedia).toHaveBeenCalledTimes(2);
+    expect(studioClient.importMedia).toHaveBeenNthCalledWith(1, created.id, expect.objectContaining({ mediaId: "med_b", deferFormat: true }));
+    expect(studioClient.importMedia).toHaveBeenNthCalledWith(2, created.id, expect.objectContaining({ mediaId: "med_a", deferFormat: true }));
+    // Matches the better 16:9 4K format rather than the vertical clip selected first.
+    expect(studioClient.updateProject).toHaveBeenCalledWith(created.id, {
+      settings: { aspect: "16:9", width: 3840, height: 2160, fps: 24 },
+      expectedFormat: { settings: created.settings, head: created.head },
+    });
+    expect(assign).toHaveBeenCalledWith(`/p/${created.id}?device=dev-studio&panel=media`);
+  } finally {
+    Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
+  }
+});
+
+it("explains when the other computer needs a Scarlet update and supports mixing local and remote videos", async () => {
+  const created = createProject("Combined");
+  const studioClient = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue({
+      projects: [{ id: "p1", name: "Existing", files: [{ id: "med_remote", name: "Studio.mov", kind: "video", duration: 10, storage: "library" }] }],
+    }),
+    createProject: vi.fn().mockResolvedValue({ project: created }),
+    importMedia: vi.fn()
+      .mockRejectedValueOnce(new Error("provide `path`, `url`, or `attachmentId`"))
+      .mockResolvedValueOnce({ media: { id: "med_new", kind: "video", name: "Studio.mov", path: "med_new.mov" } }),
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(studioClient);
+  const addLocal = vi.spyOn(deviceProjects, "addDeviceFiles").mockResolvedValue();
+  const assign = vi.fn();
+  const prevLocation = window.location;
+  Object.defineProperty(window, "location", { value: { ...prevLocation, assign }, configurable: true });
+
+  const homes = [
+    { id: "dev-local", name: "MacBook Pro" },
+    { id: "dev-studio", name: "Mac Studio" },
+  ];
+  localStorage.setItem("scarlet.newProjectDevice", "dev-studio");
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <NewProjectModal homes={homes} initialFiles={["/local/Screen.mov"]} empty={false} notice="" onClose={vi.fn()} />
+      </MemoryRouter>,
+    ));
+    await flush();
+
+    // Check remote video alongside the local file.
+    const box = container.querySelector<HTMLInputElement>('.remote-video-row input[type="checkbox"]')!;
+    await act(async () => box.click());
+
+    const submit = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Create project")!;
+    await act(async () => submit.click());
+    await flush();
+
+    // First attempt shows clear update message and keeps the dialog open without sending local files yet.
+    expect(container.textContent).toContain("Update Scarlet on Mac Studio to add videos from its library.");
+    expect(addLocal).not.toHaveBeenCalled();
+
+    // Retrying reuses the created project and same importId, then starts sending the local file.
+    await act(async () => submit.click());
+    await flush();
+
+    expect(studioClient.createProject).toHaveBeenCalledTimes(1);
+    const firstImportId = (studioClient.importMedia as ReturnType<typeof vi.fn>).mock.calls[0]![1].importId;
+    const secondImportId = (studioClient.importMedia as ReturnType<typeof vi.fn>).mock.calls[1]![1].importId;
+    expect(secondImportId).toBe(firstImportId);
+    expect(addLocal).toHaveBeenCalledWith("dev-studio", created.id, ["/local/Screen.mov"]);
+    expect(assign).toHaveBeenCalledWith(`/p/${created.id}?device=dev-studio&panel=media`);
+  } finally {
+    Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
+  }
 });

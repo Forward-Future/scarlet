@@ -179,7 +179,7 @@ export async function ingestMedia(
   ctx: Ctx,
   project: Pick<Project, "id">,
   source: IngestSource,
-  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
+  opts: { name?: string; kind?: MediaKind; deferFormat?: boolean; forceLibraryCopy?: boolean; hideSourcePath?: boolean; by?: MediaAsset["provenance"]; source?: MediaAsset["source"]; uploadedBy?: string; transcription: Awaited<ReturnType<typeof importTranscriptionPolicy>>; checkAttempt?: () => void; tryClone?: typeof tryCloneFile },
 ): Promise<MediaWithStatus> {
   const projectSignal = ctx.projectSignal(project.id);
   const clientSignal = source.type === "url" ? source.signal : undefined;
@@ -241,11 +241,13 @@ export async function ingestMedia(
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
       throw error;
     });
-    if (info?.isDirectory()) throw badRequest("path_is_directory", `${basename(source.path)} is a folder`);
-    if (!info?.isFile()) throw badRequest("path_not_found", `no file at ${source.path}`);
+    if (info?.isDirectory()) throw badRequest("path_is_directory", `${opts.hideSourcePath ? name : basename(source.path)} is a folder`);
+    if (!info?.isFile()) throw badRequest("path_not_found", opts.hideSourcePath ? `no file found for ${name}` : `no file at ${source.path}`);
     if (!opts.name) name = basename(source.path);
     const destination = join(mediaDir, mediaId + safeExt(name));
-    const storageMode = ctx.settings().mediaStorage;
+    // A copy owned by another Scarlet project is cloned or copied into this project rather than linked,
+    // so deleting or moving that project never breaks this one.
+    const storageMode = opts.forceLibraryCopy ? "copy" : ctx.settings().mediaStorage;
     const sizeLabel = `${(info.size / 1024 / 1024).toFixed(info.size < GiB ? 0 : 1)} MB`;
     const tag = `media=${logId(mediaId)} project=${logId(project.id)}`;
     if (storageMode === "link") {

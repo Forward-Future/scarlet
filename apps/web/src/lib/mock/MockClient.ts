@@ -237,6 +237,8 @@ export class MockClient implements ScarletApi {
           ...(m.addedAt && { addedAt: m.addedAt }),
           storage: m.storage === "linked" ? "linked" as const : "library" as const,
           ...(m.missing && { missing: true }),
+          ...(m.status === "failed" && { failed: true }),
+          ...(m.hash && { hash: m.hash }),
         })),
     })) });
   }
@@ -291,7 +293,7 @@ export class MockClient implements ScarletApi {
     this.requireAuth();
     return { files: [...paths], folders: 0, emptyFolders: [] };
   }
-  async importMedia(projectId: string, body: { path?: string; url?: string; kind?: string; importId?: string }, signal?: AbortSignal): Promise<{ media: MediaAsset }> {
+  async importMedia(projectId: string, body: { path?: string; url?: string; attachmentId?: string; mediaId?: string; kind?: string; name?: string; importId?: string; deferFormat?: boolean }, signal?: AbortSignal): Promise<{ media: MediaAsset }> {
     this.requireAuth();
     if (signal) {
       await sleep(400);

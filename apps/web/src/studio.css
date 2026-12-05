@@ -458,6 +458,7 @@
    header; finished healthy Cached/Transcribed words stay tucked away at rest with the Re-transcribe icon fading in on
    card hover or keyboard focus. */
 .media-header-add { padding: 4px 10px; font-size: 12px; }
+.media-header-remote > span:last-child { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-empty { border: 1px dashed rgba(255, 255, 255, .12); border-radius: 10px; background: rgba(255, 255, 255, .015); }
 .media-sections { display: flex; flex-direction: column; gap: 12px; }
 .media-section { padding-top: 12px; border-top: 1px solid var(--color-seam); }
@@ -3316,6 +3317,44 @@
 .new-project-files li:hover .new-project-file-remove, .new-project-file-remove:focus-visible { color: var(--color-muted); }
 .new-project-file-remove:hover { background: var(--color-line); color: var(--color-fg); }
 .new-project-file-remove:disabled { visibility: hidden; }
+
+/* Videos already in Scarlet on another computer: inline in New project and in the modal opened from Media. */
+.remote-library-picker { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--color-line); border-radius: 10px; background: color-mix(in srgb, var(--color-bg) 68%, var(--color-panel)); overflow: hidden; }
+.remote-library-picker.is-inline { margin-top: 12px; }
+.remote-library-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--color-seam); font-size: 12px; color: var(--color-muted); }
+.remote-library-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 500; color: var(--color-fg); }
+.remote-library-title > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-library-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.remote-library-count { font-size: 11.5px; color: var(--color-muted); font-family: var(--font-time, inherit); font-variant-numeric: tabular-nums; }
+.remote-library-clear { padding: 2px 6px; font-size: 11.5px; }
+.remote-library-refresh { width: 24px; height: 24px; color: var(--color-dim); }
+.remote-library-refresh:hover:not(:disabled) { color: var(--color-fg); }
+.remote-library-search { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--color-seam); color: var(--color-dim); }
+.remote-library-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--color-fg); font-size: 12.5px; line-height: 1.4; }
+.remote-library-search input::placeholder { color: var(--color-dim); }
+.remote-library-search .btn-icon { width: 20px; height: 20px; color: var(--color-dim); }
+.remote-library-state { display: flex; align-items: center; gap: 8px; padding: 14px 12px; font-size: 12px; color: var(--color-muted); }
+.remote-library-state.is-error { flex-direction: column; align-items: flex-start; gap: 6px; }
+.remote-library-state.is-error .mt-1 { margin-top: 0; }
+.remote-library-retry { padding: 3px 8px; font-size: 12px; }
+.remote-video-list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.remote-library-picker.is-inline .remote-video-list { max-height: 212px; }
+.remote-library-picker.is-modal .remote-video-list { max-height: 360px; }
+.remote-video-row { border-radius: 7px; transition: background .12s; }
+.remote-video-row > label { display: flex; align-items: center; gap: 10px; padding: 6px 8px; cursor: pointer; min-width: 0; }
+.remote-video-row:hover:not(.is-existing) { background: color-mix(in srgb, var(--color-raised) 65%, transparent); }
+.remote-video-row.is-selected { background: var(--color-raised); }
+.remote-video-row.is-existing > label { opacity: .55; cursor: default; }
+.remote-video-row input[type="checkbox"] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--color-hi); cursor: pointer; }
+.remote-video-row.is-existing input[type="checkbox"] { cursor: default; }
+.remote-video-thumb { flex: none; position: relative; width: 52px; height: 30px; border-radius: 4px; background: #0a0a0a; border: 1px solid var(--color-seam); overflow: hidden; display: inline-grid; place-items: center; color: var(--color-dim); }
+.remote-video-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.remote-video-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.remote-video-name { font-size: 12.5px; font-weight: 500; line-height: 1.3; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-video-sub { font-size: 11.5px; line-height: 1.3; color: var(--color-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-video-meta { flex: none; font-size: 11.5px; color: var(--color-muted); font-family: var(--font-time, inherit); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.remote-video-tag { flex: none; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--color-raised) 90%, transparent); font-size: 11px; color: var(--color-muted); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .remote-video-row { transition: none; } }
 
 
 /* Settings → Usage: unified tokens, plan limits and storage cards in Scarlet's neutral studio palette. */

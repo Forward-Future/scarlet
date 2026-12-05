@@ -79,7 +79,12 @@ export function deviceRoutes(ctx:Ctx) {
     if (c.req.method === "POST" && (media || attachment) && c.req.header("content-type")?.includes("application/json")) {
       const input = await jsonBody(c,z.object({path:z.string().optional(),name:z.string().optional(),importId:z.string().uuid().optional(),
         deferFormat:z.boolean().optional()}).passthrough());
-      if (!input.path) return devices(ctx).request(peer,route,jsonRequest(input));
+      if (!input.path) {
+        const links = devices(ctx);
+        const response = await links.request(peer, route, { ...jsonRequest(input), signal: c.req.raw.signal });
+        if (response.ok) links.invalidateCatalog(peer);
+        return response;
+      }
       const { importId } = input;
       let uploaded = 0;
       const upload = await fileUpload(input.path, { name: input.name || undefined, signal: c.req.raw.signal, onChunk: (bytes, size) => {

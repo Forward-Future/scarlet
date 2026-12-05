@@ -50,8 +50,13 @@ it("lists every project's own files with their size, and leaves out what Scarlet
 
 it("keeps where a file is on this computer when another computer asks", async () => {
   const id = workspace.ctx.repos.projects.insert(createProject("Shared")).id;
-  addMedia(id, { id: "med_a", name: "A-cam.mov", kind: "video", path: "med_a.mov" }, "1");
+  addMedia(id, { id: "med_a", name: "A-cam.mov", kind: "video", path: "med_a.mov", hash: "abc123" }, "1");
+  writeFileSync(join(workspace.ctx.paths.media(id), "med_bad.mov"), "x");
+  workspace.ctx.repos.projects.putMedia(id, { id: "med_bad", name: "Broken.mov", kind: "video", path: "med_bad.mov" }, "failed", "unreadable");
   const [project] = await askedFrom(true, () => libraryMedia(workspace.ctx));
-  expect(project!.files[0]).toMatchObject({ name: "A-cam.mov", size: 1 });
+  expect(project!.files[0]).toMatchObject({ name: "A-cam.mov", size: 1, hash: "abc123" });
   expect(project!.files[0]!.file).toBeUndefined();
+  expect(project!.files[0]!.failed).toBeUndefined();
+  expect(project!.files[1]).toMatchObject({ name: "Broken.mov", failed: true });
+  expect(project!.files[1]!.file).toBeUndefined();
 });

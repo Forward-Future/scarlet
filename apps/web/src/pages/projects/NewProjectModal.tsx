@@ -1,24 +1,28 @@
 import type { DeviceIdentity } from "@scarlet/shared";
+import type { Project } from "@scarlet/timeline";
 import { projectAddress } from "../../lib/deviceScope";
 import { addDeviceFiles } from "./deviceProjects";
 import { PreferenceSelect } from "../../components/ui/PreferenceSelect";
 import { computerChoice } from "../../components/ui/ComputerIcon";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { clientForDevice, errorMessage, IS_DESKTOP } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { emptyFolderMessage, expandDroppedPaths } from "../../lib/expandMediaPaths";
-import { matchFirstClip } from "../../lib/firstClipFormat";
+import { bestVideoFormat, matchFirstClip } from "../../lib/firstClipFormat";
 import { ACCEPTED_MEDIA, MEDIA_FORMAT_HINT } from "../../lib/upload";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { Dropzone, enqueueImports, filename, type ImportSource } from "../../components/media/UploadDropzone";
+import { importRemoteVideos, RemoteLibraryVideos, type RemoteVideoItem, type SelectedRemoteVideo } from "../../components/media/RemoteLibraryVideos";
 import { Field, Icon, InlineError, Modal, Spinner } from "../../components/ui/primitives";
 
 /** One file chosen twice is listed once: a path is itself, a browser file its name, size and date. */
 const sourceKey = (source: ImportSource) => typeof source === "string" ? source : `${source.name}:${source.size}:${source.lastModified}`;
 /** A project is named for its first video until the editor names it. */
-const nameFrom = (sources: ImportSource[]) => filename(sources[0]!).replace(/\.[^.]+$/, "") || "Untitled project";
+const nameStem = (fileName: string) => fileName.replace(/\.[^.]+$/, "") || "Untitled project";
+const nameFrom = (sources: ImportSource[], remote: readonly SelectedRemoteVideo[] = []) =>
+  sources.length ? nameStem(filename(sources[0]!)) : remote.length ? nameStem(remote[0]!.name) : "";
 
 export function NewProjectModal({ initialFiles, initialError, empty, notice, local, onClose, homes = [] }: {
   homes?: DeviceIdentity[];
@@ -28,28 +32,59 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     const saved=localStorage.getItem("scarlet.newProjectDevice");
     return homes.find(d=>d.id===saved)?.id??homes[0]?.id??"";
   } catch { return homes[0]?.id??""; }});
+  const remoteDevice = home && homes[0]?.id !== home ? homes.find(d => d.id === home) : undefined;
+  const remoteClient = useMemo(() => (remoteDevice ? clientForDevice(remoteDevice.id) : undefined), [remoteDevice?.id]);
   const createProject = useProjectStore((s) => s.createProject);
   const navigate = useNavigate();
   const initialName = initialFiles.length ? nameFrom(initialFiles) : "";
   const [name, setName] = useState(initialName);
   const [files, setFiles] = useState<ImportSource[]>(initialFiles);
+  const [remoteFiles, setRemoteFiles] = useState<SelectedRemoteVideo[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(initialError ?? null);
   const fileInput = useRef<HTMLInputElement>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
+  const remoteFilesRef = useRef(remoteFiles);
+  remoteFilesRef.current = remoteFiles;
   const busyRef = useRef(busy);
   busyRef.current = busy;
   // The name the first video last gave, so another selection renames a project the editor hasn't named themselves.
   const given = useRef(initialName);
 
+  const syncGivenName = (localSources: ImportSource[], remoteSources: readonly SelectedRemoteVideo[]) => {
+    // Videos chosen in the dialog name the project as videos dropped on the library do. A name the editor typed stays.
+    const was = given.current, next = nameFrom(localSources, remoteSources);
+    given.current = next;
+    setName(typed => !typed.trim() || typed === was ? next : typed);
+  };
+
   const selectFootage = (sources: ImportSource[]) => {
     filesRef.current = sources;
     setFiles(sources);
-    // Videos chosen in the dialog name the project as videos dropped on the library do. A name the editor typed stays.
-    const was = given.current, next = sources.length ? nameFrom(sources) : "";
-    given.current = next;
-    setName(typed => !typed.trim() || typed === was ? next : typed);
+    syncGivenName(sources, remoteFilesRef.current);
+  };
+
+  const selectRemoteFootage = (next: SelectedRemoteVideo[]) => {
+    remoteFilesRef.current = next;
+    setRemoteFiles(next);
+    syncGivenName(filesRef.current, next);
+  };
+
+  const toggleRemoteFootage = (video: RemoteVideoItem) => {
+    if (busyRef.current || video.alreadyInProject) return;
+    const current = remoteFilesRef.current;
+    selectRemoteFootage(
+      current.some(item => item.id === video.id)
+        ? current.filter(item => item.id !== video.id)
+        : [...current, { id: video.id, importId: crypto.randomUUID(), name: video.name }],
+    );
+  };
+
+  const chooseHome = (id: string) => {
+    setHome(id);
+    if (remoteFilesRef.current.length) selectRemoteFootage([]);
+    try { localStorage.setItem("scarlet.newProjectDevice", id); } catch {}
   };
 
   /** Videos chosen or dropped on the open dialog join the ones already there, once each. */
@@ -91,19 +126,38 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     }
   };
 
-  const made = useRef<{ home: string; id: string } | undefined>(undefined);
+  const made = useRef<{ home: string; project: Project } | undefined>(undefined);
+  const deferredRemoteFormat = useRef(false);
   const create = async () => {
     if (busy) return;
     setBusy(true);
     setErr(null);
     try {
-      if (home && homes[0]?.id!==home) {
+      if (remoteDevice && remoteClient) {
         // Files that couldn't be read leave the dialog open. Trying again adds to the project already made.
-        if (made.current?.home !== home) made.current = { home, id: (await clientForDevice(home).createProject({name:name.trim()||"Untitled project"})).project.id };
-        const { id } = made.current;
-        // The files are sent in the background. Media shows how far they are, as it does for a project here.
-        if(files.length) await addDeviceFiles(home,id,files);
-        window.location.assign(projectAddress(id,home,!!files.length));
+        if (made.current?.home !== remoteDevice.id) {
+          const { project } = await remoteClient.createProject({ name: name.trim() || "Untitled project" });
+          made.current = { home: remoteDevice.id, project };
+          deferredRemoteFormat.current = false;
+        }
+        const { project } = made.current;
+        if (remoteFiles.length) {
+          const deferFormat = remoteFiles.length > 1;
+          if (deferFormat) deferredRemoteFormat.current = true;
+          const imported = await importRemoteVideos(remoteClient, project.id, remoteFiles, remoteDevice.name, { deferFormat });
+          if (deferredRemoteFormat.current) {
+            const best = bestVideoFormat(imported);
+            if (best) {
+              await remoteClient.updateProject(project.id, {
+                settings: best,
+                expectedFormat: { settings: project.settings, head: project.head },
+              });
+            }
+          }
+        }
+        // Local files are sent in the background. Media shows how far they are, as it does for a project here.
+        if (files.length) await addDeviceFiles(remoteDevice.id, project.id, files);
+        window.location.assign(projectAddress(project.id, remoteDevice.id, files.length > 0 || remoteFiles.length > 0));
         return;
       }
       const project = await createProject({ name: name.trim() || "Untitled project" });
@@ -121,6 +175,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
   return (
     <Modal
       open
+      width={remoteDevice ? 500 : 440}
       onClose={() => { if (!busy) onClose(); }}
       title="New project"
       footer={
@@ -138,7 +193,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
             <input id="np-name" className="field" value={name} disabled={busy} onChange={e => setName(e.target.value)} placeholder="Untitled project" />
           </Field>
           {homes.length>1 && <Field label="Work from" htmlFor="np-home"><PreferenceSelect id="np-home" value={home} disabled={busy}
-            options={homes.map((d,i) => computerChoice(d.id, d, i ? { connected: true } : { label: "This device" }))} onChange={id=>{setHome(id);try{localStorage.setItem("scarlet.newProjectDevice",id);}catch{}}} /></Field>}
+            options={homes.map((d,i) => computerChoice(d.id, d, i ? { connected: true } : { label: "This device" }))} onChange={chooseHome} /></Field>}
           <fieldset>
             <legend className="label">Files</legend>
             <input ref={fileInput} type="file" hidden multiple accept={ACCEPTED_MEDIA} onChange={e => {
@@ -146,13 +201,15 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
               e.target.value = "";
             }} />
             <button type="button" className="btn-ghost" aria-describedby="np-file-types" disabled={busy} onClick={() => void pick()}>
-              {files.length ? "Add files…" : "Choose files…"}
+              {remoteDevice
+                ? (files.length ? "Add from this computer…" : "Choose from this computer…")
+                : (files.length ? "Add files…" : "Choose files…")}
             </button>
             {/* Each file has its own ×: Clear is for a longer list. */}
             {files.length > 1 && <button type="button" className="btn-quiet" disabled={busy} onClick={() => selectFootage([])}>Clear</button>}
             <p id="np-file-types" className="sr-only">{MEDIA_FORMAT_HINT}</p>
           </fieldset>
-          {files.length > 0 && <>
+          {files.length > 0 && (
             <ul aria-label="Selected files" className="new-project-files">
               {files.map((file, index) => <li key={sourceKey(file)}>
                 <span>{filename(file)}</span>
@@ -160,9 +217,20 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
                   onClick={() => removeFootage(index)}><Icon name="x" size={11} /></button>
               </li>)}
             </ul>
-            {/* Said only when audio leaves this computer or can't be transcribed: local transcription is the quiet default. */}
-            {notice && !local && <p className="mt-2 text-[12px] text-muted">{notice}</p>}
-          </>}
+          )}
+          {remoteDevice && remoteClient && (
+            <RemoteLibraryVideos
+              device={remoteDevice}
+              client={remoteClient}
+              selected={remoteFiles}
+              onToggle={toggleRemoteFootage}
+              onClear={() => selectRemoteFootage([])}
+              disabled={busy}
+              variant="inline"
+            />
+          )}
+          {/* Said only when audio leaves this computer or can't be transcribed: local transcription is the quiet default. */}
+          {(files.length > 0 || remoteFiles.length > 0) && notice && !local && <p className="mt-2 text-[12px] text-muted">{notice}</p>}
           <InlineError>{err}</InlineError>
         </Dropzone>
       </form>
