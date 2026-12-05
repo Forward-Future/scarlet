@@ -535,6 +535,8 @@ export function useCutAdjust({
     } catch (e) {
       appLog("action", "adjust-call-failed", { change: pass.id, cut: openCall.index, name: errorName(e) }, { level: "warn" });
       moved.current = undefined;
+      // The editor has moved on to another edit: why this one couldn't be saved isn't about what's open now.
+      if (selection.current !== origin) return;
       useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(e) } });
     } finally {
       busy.current = false;
