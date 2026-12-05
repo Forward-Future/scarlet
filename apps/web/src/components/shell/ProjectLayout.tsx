@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ScarletApiError, type LinkedDevicesView, type TrashedProject } from "@scarlet/shared";
+import { isAsideTask, ScarletApiError, type LinkedDevicesView, type TrashedProject } from "@scarlet/shared";
+import { hasInitialTimeline } from "@scarlet/timeline";
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, api, errorMessage } from "../../lib/client";
 import { deviceName, projectDevice, rememberDevice } from "../../lib/deviceScope";
@@ -308,9 +309,13 @@ export function ProjectLayout() {
     reload: () => load(id),
   });
   // Footage this computer is still sending to the project on the other one. A project with no requests or edits yet has
-  // nothing to work on until it arrives, so the window shows the sending instead.
+  // nothing to work on until it arrives, so the window shows the sending instead. Transcription tasks started for
+  // already-arrived files are background preparation, not editor requests, so multi-file sends stay on the sending view.
   const sends = useFileSends(!!remoteDevice).filter(s => s.projectId === id && s.destination === remoteDevice);
-  const fresh = useProjectStore(s => s.current?.id === id && !s.current.tasks.length && !s.current.changes.length);
+  const fresh = useProjectStore(s => s.current?.id === id
+    && hasInitialTimeline(s.current.project)
+    && !s.current.tasks.some(t => t.kind !== "transcribe" && !isAsideTask(t))
+    && !s.current.changes.length);
   const projectName = useProjectStore(s => s.current?.id === id ? s.current.project.name : "");
   const media = useProjectStore(s => s.current?.id === id ? s.current.media : undefined);
   const query = new URLSearchParams(location.search);
@@ -325,7 +330,8 @@ export function ProjectLayout() {
     useUiStore.getState().setAgentSetupOpen(false);
     useUiStore.getState().focusComposer();
   };
-  useEffect(() => { if (setup || creatingSkill) player.pause(); }, [setup, creatingSkill]);
+  const showingSending = opened && sends.length > 0 && fresh;
+  useEffect(() => { if (setup || creatingSkill || showingSending) player.pause(); }, [setup, creatingSkill, showingSending]);
 
   useEffect(() => {
     if (id) void load(id);
@@ -431,8 +437,8 @@ export function ProjectLayout() {
   };
   if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined}
     onRetry={reopen} retryLabel={remoteDevice ? "Reconnect" : "Retry"} /></div>);
-  if (sends.length && fresh) {
-    return <SendingProjectView projectName={projectName} computer={remoteReconnect.hostName || cachedComputer(remoteDevice).name}
+  if (showingSending) {
+    return <SendingProjectView projectName={projectName} computer={cachedComputer(remoteDevice).name || remoteReconnect.hostName}
       sends={sends} media={media ?? []} />;
   }
   if (needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);

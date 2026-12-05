@@ -2,10 +2,11 @@ import { create } from "zustand";
 import { importLinkFilename, ScarletApiError, type ProjectSummary } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { appLog } from "../../lib/appLog";
-import { api, engineUnavailable, errorMessage } from "../../lib/client";
+import { activeDevice, api, engineUnavailable, errorMessage } from "../../lib/client";
 import { expandDroppedPaths } from "../../lib/expandMediaPaths";
 import { canResumeFirstClip, matchAddedClip, resumeFirstClip, type FormatMatch } from "../../lib/firstClipFormat";
 import { fileBaseName } from "../../lib/format";
+import { changeFileSend } from "../../lib/linkedDevices";
 import { addPendingImports, isLink, markImportStarted, pendingImports, projectsWithPendingImports, removePendingImport, retryInterruptedImport, type PendingImport } from "../../lib/pendingImports";
 import { importLocalFile, uploadMedia } from "../../lib/upload";
 import { useProjectStore } from "../../stores/project";
@@ -87,6 +88,29 @@ function reportErrors(projectId: string, entries: Array<{ name: string; error: s
 }
 
 /**
+ * Hand local paths or links chosen inside a remote project to this computer's engine (`FileSends`) so they send in the
+ * background with Pause/Cancel, speed, route, files-on-the-way announcements, and the full-screen sending view on a
+ * fresh project — the same path as creating a project on another computer or dropping onto its card.
+ */
+async function sendRemotePaths(projectId: string, destination: string, paths: string[]) {
+  const unique = [...new Set(paths)];
+  if (!unique.length) return;
+  appLog("import", "remote-send", { project: projectId, count: unique.length, links: unique.filter(isLink).length });
+  update(projectId, state => ({ pending: state.pending + unique.length }));
+  try {
+    await changeFileSend("POST", "", { destination, projectId, sources: unique });
+    for (const source of unique) removePendingImport(projectId, source);
+  } catch (error) {
+    if (!engineUnavailable(error)) {
+      for (const source of unique) removePendingImport(projectId, source);
+    }
+    reportErrors(projectId, [{ name: unique.length === 1 ? filename(unique[0]!) : `${unique.length} files`, error: errorMessage(error) }]);
+  } finally {
+    update(projectId, state => ({ pending: Math.max(0, state.pending - unique.length) }));
+  }
+}
+
+/**
  * Each project's queue outlives its screen. Read one original at a time in selection order. `matchFormat` comes
  * with a new project's first files, which are remembered as such so a quit doesn't lose the match. The format
  * waits for all of them: a file stays saved after it arrives until the format is set, and one kept for another try
@@ -94,6 +118,14 @@ function reportErrors(projectId: string, entries: Array<{ name: string; error: s
  */
 export function enqueueImports(projectId: string, sources: ImportSource[], matchFormat?: FormatMatch) {
   if (!sources.length) return Promise.resolve();
+  let remoteJob: Promise<void> | undefined;
+  if (activeDevice) {
+    const remotePaths = sources.filter((source): source is string => typeof source === "string");
+    const browserFiles = sources.filter((source): source is File => typeof source !== "string");
+    if (remotePaths.length) remoteJob = sendRemotePaths(projectId, activeDevice, remotePaths);
+    if (!browserFiles.length) return remoteJob ?? Promise.resolve();
+    sources = browserFiles;
+  }
   const arrived: string[] = [], retrying: string[] = [];
   sources = sources.filter(source => {
     if (typeof source !== "string") return true;
@@ -219,7 +251,7 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
     if (queues.get(projectId) === job) queues.delete(projectId);
   });
   queues.set(projectId, job);
-  return job;
+  return remoteJob ? Promise.all([remoteJob, job]).then(() => undefined) : job;
 }
 
 /**

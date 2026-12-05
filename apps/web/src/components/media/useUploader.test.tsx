@@ -7,18 +7,29 @@ import { createProject, type MediaAsset, type Project } from "@scarlet/timeline"
 import { api } from "../../lib/client";
 
 const importLocalFile = vi.hoisted(() => vi.fn());
+const uploadMedia = vi.hoisted(() => vi.fn());
+const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
+const remote = vi.hoisted(() => ({ activeDevice: "" }));
 const store = vi.hoisted(() => ({
   upsertMedia: vi.fn(), updateProject: vi.fn(async () => {}),
   current: null as { id: string; project: Project; media: MediaAsset[] } | null,
 }));
-vi.mock("../../lib/upload", () => ({ importLocalFile, uploadMedia: vi.fn() }));
+vi.mock("../../lib/client", async (original) => {
+  const mod = await original<typeof import("../../lib/client")>();
+  return { ...mod, get activeDevice() { return remote.activeDevice; } };
+});
+vi.mock("../../lib/linkedDevices", () => ({ changeFileSend }));
+vi.mock("../../lib/upload", () => ({ importLocalFile, uploadMedia }));
 vi.mock("../../stores/project", () => ({ useProjectStore: { getState: () => store } }));
 
 let expandMediaPaths: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   localStorage.clear();
+  remote.activeDevice = "";
   importLocalFile.mockReset();
+  uploadMedia.mockReset();
+  changeFileSend.mockReset().mockResolvedValue(undefined);
   store.updateProject.mockClear();
   store.current = null;
   vi.restoreAllMocks();
@@ -163,4 +174,53 @@ it("expands a folder in place if enqueueImports receives a directory directly an
   expect(importLocalFile.mock.calls.map(call => call[1])).toEqual([folder, clip]);
   expect(store.updateProject).toHaveBeenCalledExactlyOnceWith(
     { settings: { width: 1920, height: 1080, aspect: "16:9", fps: 30 }, expectedFormat: { settings: project.settings, head: null } }, project.id);
+});
+
+it("sends files added on a remote project through FileSends instead of importLocalFile", async () => {
+  const studioId = "22222222-2222-4222-8222-222222222222";
+  remote.activeDevice = studioId;
+  const project = createProject("Remote shoot");
+  store.current = { id: project.id, project, media: [] };
+
+  // Media picker (expand: false) sends deduplicated paths straight to /api/devices/sends.
+  const { uploads, unmount } = await uploader(project.id);
+  await act(async () => {
+    await uploads.startPaths(["/clips/a.mov", "/clips/b.mov", "/clips/a.mov"], { expand: false });
+  });
+  expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", {
+    destination: studioId, projectId: project.id, sources: ["/clips/a.mov", "/clips/b.mov"],
+  });
+  expect(importLocalFile).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
+
+  // Dropped folders expand on the local computer and send the expanded files through FileSends too.
+  changeFileSend.mockClear();
+  expandMediaPaths.mockResolvedValueOnce({ files: ["/clips/raw/take1.mp4", "/clips/raw/take2.mp4"], folders: 1, emptyFolders: [] });
+  await act(async () => { await uploads.startPaths(["/clips/raw"]); });
+  expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", {
+    destination: studioId, projectId: project.id, sources: ["/clips/raw/take1.mp4", "/clips/raw/take2.mp4"],
+  });
+  expect(importLocalFile).not.toHaveBeenCalled();
+  await unmount();
+});
+
+it("reports remote FileSends errors in the upload list cleanly", async () => {
+  const studioId = "22222222-2222-4222-8222-222222222222";
+  remote.activeDevice = studioId;
+  const project = createProject("Remote error");
+  store.current = { id: project.id, project, media: [] };
+  changeFileSend.mockRejectedValueOnce(new Error("“locked.mov” can’t be read on this computer."));
+
+  const { useUploader } = await import("./UploadDropzone");
+  let latest!: ReturnType<typeof useUploader>;
+  function Probe() { latest = useUploader(project.id); return null; }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  await act(async () => { await latest.startPaths(["/clips/locked.mov"], { expand: false }); });
+  expect(latest.items).toEqual([expect.objectContaining({
+    name: "locked.mov",
+    state: "error",
+    error: "“locked.mov” can’t be read on this computer.",
+  })]);
+  await act(async () => root.unmount());
 });
