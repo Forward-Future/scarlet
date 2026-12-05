@@ -169,6 +169,7 @@ export function useYouTubePublish(current: ProjectData, active: boolean, hasCut:
     try {
       const { upload: job } = await api.youtubePublish(current.id, {
         version: project.head,
+        expectedChannelId: status.channel?.id,
         title: cleanTitle,
         description,
         visibility,

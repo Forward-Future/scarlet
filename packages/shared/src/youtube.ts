@@ -65,6 +65,8 @@ export type YouTubeChaptersResponse = z.infer<typeof YouTubeChaptersResponse>;
 
 export const YouTubePublishRequest = z.object({
   version: Id.optional(),
+  /** The channel shown to the editor when they pressed Publish. */
+  expectedChannelId: z.string().min(1).optional(),
   title: z.string().trim().min(1, "Enter a video title.").max(100, "Title must be 100 characters or fewer."),
   description: z.string().max(5000, "Description must be 5,000 characters or fewer.").default(""),
   visibility: YouTubeVisibility.default("private"),

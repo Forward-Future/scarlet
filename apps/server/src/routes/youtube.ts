@@ -71,7 +71,8 @@ export function youtubeRoutes(ctx: Ctx) {
     const body = await jsonBody(c, YouTubePublishRequest);
     const projectId = c.req.param("id");
     // The export it asks for is named by its source files, looked up first without holding the engine.
-    const upload = await ctx.renders.withSources(projectId, body.version ?? "head", () => startYouTubePublish(ctx, c.var.user, projectId, body));
+    const account = getYouTubeStatus(ctx);
+    const upload = await ctx.renders.withSources(projectId, body.version ?? "head", () => startYouTubePublish(ctx, c.var.user, projectId, body, account));
     return c.json({ upload }, 201);
   });
 

@@ -146,6 +146,7 @@ describe("ExportSheet — Publish to YouTube", () => {
     await act(async () => publishButton()!.click());
     expect(publishSpy).toHaveBeenCalledWith(current.id, {
       version: current.project.head,
+      expectedChannelId: "UC_1",
       title: current.project.name,
       description: sampleChapters.chaptersText,
       visibility: "unlisted",
