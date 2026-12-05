@@ -78,6 +78,23 @@ export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boo
   return (effects ?? []).some(e => e.enabled !== false && PIXEL_SIZED.has(e.type));
 }
 
+/**
+ * Whether any enabled video effect can change a layer's alpha over time.
+ * Audio and disabled effects never enter the video graph, and every registered video effect
+ * preserves opacity when the source carries no alpha channel (running before any alpha plane is
+ * added). When the input already has an alpha plane (such as a `ColorClip`), `grain` adds
+ * temporal noise to all planes including alpha.
+ */
+export function hasAlphaVaryingEffect(effects: readonly Effect[] | undefined, inputHasAlpha: boolean): boolean {
+  for (const e of effects ?? []) {
+    if (e.enabled === false) continue;
+    const reg = registry.get(e.type);
+    if (!reg || reg.kind !== "video") continue;
+    if (inputHasAlpha && e.type === "grain") return true;
+  }
+  return false;
+}
+
 function num(v: unknown, fallback: number): number {
   const n = typeof v === "string" ? Number(v) : v;
   return typeof n === "number" && Number.isFinite(n) ? n : fallback;

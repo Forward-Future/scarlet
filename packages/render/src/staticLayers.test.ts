@@ -65,39 +65,45 @@ it("keeps every colour and changing alpha sample and timestamp under a fixed har
 });
 
 it.each([
-  { name: "changing alpha", constantAlpha: false, shifted: false },
-  { name: "constant alpha", constantAlpha: true, shifted: false },
-  { name: "a transformed layer", constantAlpha: false, shifted: true },
-])("preserves 10-bit colour and alpha through a fixed mask on $name", async ({ constantAlpha, shifted }) => {
+  { name: "changing alpha", constantAlpha: false, shifted: false, mask: { shape: "rect" as const, x: 0.5, width: 0.5, height: 0.5, feather: 0, invert: false } },
+  { name: "constant alpha", constantAlpha: true, shifted: false, mask: { shape: "rect" as const, x: 0.5, width: 0.5, height: 0.5, feather: 0, invert: false } },
+  { name: "a transformed layer", constantAlpha: false, shifted: true, mask: { shape: "rect" as const, x: 0.5, width: 0.5, height: 0.5, feather: 0, invert: false } },
+  { name: "a feathered circle on constant alpha", constantAlpha: true, shifted: true, mask: { shape: "circle" as const, centerX: 0.5, centerY: 0.5, radius: 0.42, feather: 0.05, invert: false } },
+  { name: "a diagonal linear wipe on constant alpha", constantAlpha: true, shifted: false, mask: { shape: "linear" as const, angle: 20, progress: 0.55, feather: 0.04, invert: true } },
+])("preserves 10-bit colour and alpha while calculating fixed mask once on $name", async ({ constantAlpha, shifted, mask }) => {
   const input = "nullsrc=s=160x96:r=30000/1001:d=1,format=yuva420p10le," +
     "geq=lum='64+mod(3*X+Y+N,876)':cb='240+X':cr='560+Y':" +
     (constantAlpha ? "a=1023" : "a='mod(5*X+Y+31*N,1024)'");
   const tf = resolveTransform({ id: "hdr",
     transform: shifted ? { x: 0.25, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } : undefined,
-    mask: { shape: "rect", x: 0.5, width: 0.5, height: 0.5, feather: 0, invert: false } });
+    mask });
   const { prepare, animate } = smoothTransformStages(tf, 160, 96, { fps, startTime: 0, tenBit: true, constantAlpha });
   const chain = [...prepare, ...animate];
   const chosen = chain.pop()!;
-  const render = (mask: string) => frames(["-f", "lavfi", "-i", input,
-    "-filter_complex", `[0:v]${[...chain, mask].join(",")}[v]`, "-map", "[v]", "-pix_fmt", "yuva420p10le"]);
-  // Directly zero the outside of this known rectangle, leaving every interior sample alone.
-  const expected = "geq=lum='p(X,Y)':a='if(between(X,40,119)*between(Y,24,71),alpha(X,Y),0)':i=nearest";
-  expect(await render(chosen)).toEqual(await render(expected));
+  expect(chosen).toContain("trim=end_frame=1,extractplanes=a,geq=");
+  expect(chosen).toContain("mergeplanes=0x00102030:yuva420p10le");
+  const render = (m: string) => frames(["-f", "lavfi", "-i", input,
+    "-filter_complex", `[0:v]${[...chain, m].join(",")}[v]`, "-map", "[v]", "-pix_fmt", "yuva420p10le"]);
+  expect(await render(chosen)).toEqual(await render(maskFilter(tf.mask!)));
 });
 
-it("keeps every 10-bit luma value when rounding opaque corners", async () => {
+it("keeps every 10-bit luma value while drawing opaque rounded corners once", async () => {
   const input = "nullsrc=s=160x96:r=1:d=1,format=yuva420p10le,geq=lum='64+mod(X+160*Y,876)':cb=512:cr=512:a=1023";
   const tf = resolveTransform({ id: "corners", transform: { x: 0, y: 0, scale: 1, rotation: 0,
     cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, cornerRadius: 0.2 } });
   const plain = transformChain(tf, 160, 96, { tenBit: true, opaque: true, name: () => "corner" });
   const canvas = smoothTransformStages(tf, 160, 96, { fps, startTime: 0, tenBit: true, source: { hasAlpha: false } });
   for (const filters of [plain, canvas.prepare]) {
+    expect(filters.join(",")).toContain("trim=end_frame=1,extractplanes=a,geq=");
+    expect(filters.join(",")).toContain("mergeplanes=0x00102030:yuva420p10le");
     const pixels = await ff("-f", "lavfi", "-i", input, "-filter_complex", `[0:v]${filters.join(",")}[v]`,
       "-map", "[v]", "-pix_fmt", "yuva420p10le", "-f", "rawvideo", "-");
     const luma = new Uint16Array(pixels.buffer, pixels.byteOffset, 160 * 96);
     expect(luma.every((value, i) => value === 64 + i % 876)).toBe(true);
   }
 });
+
+const REPEAT_ALPHA_RE = /split\[(\w+)a\]\[\1b\];\[\1b\]trim=end_frame=1,alphaextract,geq=lum='[^']+':i=nearest\[\1m\];\[\1a\]\[\1m\]alphamerge/;
 
 it("keeps moving pictures, padding, fades and translucent colour identical when drawing fixed masks once", async () => {
   const { project, timeline, clip, render } = fixture();
@@ -107,24 +113,46 @@ it("keeps moving pictures, padding, fades and translucent colour identical when 
     mask: { shape: "rect", width: 0.7, height: 0.5, cornerRadius: 0.12, feather: 0.04, invert: false } }];
   timeline.tracks.push(top);
   const once = await render();
-  expect(once.graph.match(/trim=end_frame=1,geq=/g)).toHaveLength(2);
-  // The same pixels on paths where the renderer can't assume a constant incoming alpha.
+  expect(once.graph.match(/trim=end_frame=1,alphaextract,geq=/g)).toHaveLength(2);
+  // Compare against genuine per-frame geq.
+  const perFrameMask = (m: typeof clip.mask) => maskFilter(resolveTransform({ id: "ref", mask: m }).mask!);
+  let perFrameGraph = once.graph.replace(REPEAT_ALPHA_RE, perFrameMask(clip.mask));
+  perFrameGraph = perFrameGraph.replace(REPEAT_ALPHA_RE, perFrameMask(top.clips[0]!.mask));
+  expect(perFrameGraph).not.toContain("trim=end_frame=1");
+  const refPath = path.join(dir, "ref-fixed-masks.txt");
+  await fs.writeFile(refPath, perFrameGraph, "utf8");
+  const refArgs = once.args.map(a => a === once.scriptPath ? refPath : a);
+  expect(await frames(once.args)).toEqual(await frames(refArgs));
+
+  // Without a constant-alpha guarantee, the clip still computes the mask once via multiply blend.
   project.media[0]!.hasAlpha = true;
-  top.effects = [{ type: "grain", enabled: false, params: {} }];
-  const every = await render();
-  expect(every.graph).not.toContain("trim=end_frame=1,geq=");
-  expect(await frames(once.args)).toEqual(await frames(every.args));
+  top.effects = [{ type: "grain", enabled: true, params: { amount: 0.1 } }];
+  const varying = await render();
+  expect(varying.graph.match(/blend=all_mode=multiply/g)).toHaveLength(2);
+  expect(varying.graph.match(/alphamerge=ts_sync_mode=nearest/g)).toHaveLength(2);
 });
 
-it("keeps the per-frame path for clip or track effects and animated masks, even on opaque video", async () => {
+it("draws stationary masks once across audio/color/video effects while keeping animated masks per frame", async () => {
   const { timeline, clip, render } = fixture();
-  clip.mask = { shape: "linear", progress: 0, feather: 0, invert: false };
-  const effect = { type: "grain", enabled: true, params: { amount: 0.2 } };
-  clip.effects = [effect];
-  expect((await render()).graph).not.toContain("trim=end_frame=1,geq=");
+  clip.mask = { shape: "linear", angle: 12, progress: 0.55, feather: 0.03, invert: false };
+  clip.effects = [
+    { type: "compressor", enabled: true, params: { thresholdDb: -18 } },
+    { type: "color", enabled: true, params: { contrast: 1.15, saturation: 1.1 } },
+  ];
+  timeline.tracks[0]!.effects = [
+    { type: "loudnorm", enabled: true, params: { i: -16 } },
+    { type: "vignette", enabled: true, params: { amount: 0.3 } },
+  ];
+  const once = await render();
+  expect(once.graph).toContain("trim=end_frame=1,alphaextract,geq=");
+  const perFrameMask = maskFilter(resolveTransform({ id: "ref", mask: clip.mask }).mask!);
+  const refGraph = once.graph.replace(REPEAT_ALPHA_RE, perFrameMask);
+  expect(refGraph).not.toContain("trim=end_frame=1");
+  const refPath = path.join(dir, "ref-effects-mask.txt");
+  await fs.writeFile(refPath, refGraph, "utf8");
+  expect(await frames(once.args)).toEqual(await frames(once.args.map(a => a === once.scriptPath ? refPath : a)));
+
   clip.effects = [];
-  timeline.tracks[0]!.effects = [effect];
-  expect((await render()).graph).not.toContain("trim=end_frame=1,geq=");
   timeline.tracks[0]!.effects = [];
   clip.keyframes = [
     { time: 0, transform: {}, mask: { progress: 0 }, ease: "linear" },
@@ -132,7 +160,118 @@ it("keeps the per-frame path for clip or track effects and animated masks, even 
   ];
   const graph = await render();
   expect(graph.graph).toContain("geq=");
-  expect(graph.graph).not.toContain("trim=end_frame=1,geq=");
+  expect(graph.graph).not.toContain("trim=end_frame=1");
+});
+
+it("draws stationary masks once on split-screen transforms, borders, shadows, zooms, and transformed colour clips", async () => {
+  const { timeline, clip, render } = fixture();
+  // Shifted + scaled split-screen with rounded/feathered 1/3 rect mask + border.
+  clip.transform = Transform.parse({ x: -0.25, y: 0.04, scale: 1.08, rotation: -3, borderWidth: 4 });
+  clip.mask = { shape: "rect", x: 0.333, width: 1 / 3, height: 0.85, cornerRadius: 0.08, feather: 0.02, invert: false };
+  const top = makeTrack("video", "Accent", "accent");
+  top.clips = [{ id: "card", kind: "color", timelineIn: 0.25, timelineOut: 1.1, enabled: true, color: "#33aaff", opacity: 0.65,
+    transform: Transform.parse({ x: 0.2, scale: 0.7, rotation: 4 }),
+    mask: { shape: "circle", centerX: 0.7, centerY: 0.5, radius: 0.28, feather: 0.04, invert: false } }];
+  timeline.tracks.push(top);
+
+  const once = await render();
+  expect(once.graph.match(/trim=end_frame=1,alphaextract,geq=/g)).toHaveLength(2);
+  const clipRefMask = maskFilter(resolveTransform(clip).mask!);
+  const cardRefMask = maskFilter(resolveTransform(top.clips[0]!).mask!);
+  let refGraph = once.graph.replace(REPEAT_ALPHA_RE, clipRefMask);
+  refGraph = refGraph.replace(REPEAT_ALPHA_RE, cardRefMask);
+  expect(refGraph).not.toContain("trim=end_frame=1");
+  const refPath = path.join(dir, "ref-transformed-masks.txt");
+  await fs.writeFile(refPath, refGraph, "utf8");
+  expect(await frames(once.args)).toEqual(await frames(once.args.map(a => a === once.scriptPath ? refPath : a)));
+
+  // Keyframed full-canvas zoom (240x180 cropped to 16:9 -> 240x135) inside a stationary diagonal mask keeps exact pixels with 1-frame alphaextract.
+  timeline.tracks.pop();
+  clip.transform = Transform.parse({ cropTop: 0.125, cropBottom: 0.125 });
+  clip.mask = { shape: "linear", angle: -18, progress: 0.6, feather: 0.03, invert: false };
+  clip.keyframes = [
+    { time: 0, transform: { scale: 1 }, ease: "linear" },
+    { time: 1.4, transform: { scale: 1.12, x: -0.02 }, ease: "easeInOut" },
+  ];
+  const zoomOnce = await render();
+  expect(zoomOnce.graph).toContain("trim=end_frame=1,alphaextract,geq=");
+  const zoomRefMask = maskFilter(resolveTransform(clip).mask!);
+  const zoomRefGraph = zoomOnce.graph.replace(REPEAT_ALPHA_RE, zoomRefMask);
+  expect(zoomRefGraph).not.toContain("trim=end_frame=1");
+  const zoomRefPath = path.join(dir, "ref-zoom-mask.txt");
+  await fs.writeFile(zoomRefPath, zoomRefGraph, "utf8");
+  expect(await frames(zoomOnce.args)).toEqual(await frames(zoomOnce.args.map(a => a === zoomOnce.scriptPath ? zoomRefPath : a)));
+
+  // Keyframed pillarboxed zoom (moving transparent edges) under a stationary hard linear mask uses 1-frame multiply blend with exact pixels and timestamps.
+  clip.transform = Transform.parse({});
+  clip.mask = { shape: "linear", angle: 0, progress: 0.5, feather: 0, invert: false };
+  const edgeZoom = await render();
+  expect(edgeZoom.graph).toContain("trim=end_frame=1,alphaextract,geq=");
+  expect(edgeZoom.graph).toContain("blend=all_mode=multiply");
+  const edgeRefMask = maskFilter(resolveTransform(clip).mask!);
+  const edgeRefGraph = edgeZoom.graph.replace(
+    /split=3\[(\w+)a\]\[\1b\]\[\1c\];\[\1b\]alphaextract\[\1aa\];\[\1c\]trim=end_frame=1,alphaextract,geq=lum='[^']+':i=nearest\[\1m\];\[\1aa\]\[\1m\]blend=all_mode=multiply:eof_action=repeat\[\1am\];\[\1a\]\[\1am\]alphamerge=ts_sync_mode=nearest/,
+    edgeRefMask,
+  );
+  expect(edgeRefGraph).not.toContain("trim=end_frame=1");
+  const edgeRefPath = path.join(dir, "ref-edge-zoom-mask.txt");
+  await fs.writeFile(edgeRefPath, edgeRefGraph, "utf8");
+  expect(await frames(edgeZoom.args)).toEqual(await frames(edgeZoom.args.map(a => a === edgeZoom.scriptPath ? edgeRefPath : a)));
+});
+
+it("finishes static transform and stationary mask on frame 0 before looping a still or freeze frame", async () => {
+  const { project, timeline, clip, render } = fixture();
+  clip.freezeFrame = true;
+  clip.transform = Transform.parse({ x: 0.18, y: -0.06, scale: 0.72, rotation: 6 });
+  clip.mask = { shape: "circle", centerX: 0.6, centerY: 0.5, radius: 0.35, feather: 0.03, invert: false };
+  const graph = await render();
+  expect(graph.graph).toMatch(/perspective=.*geq=.*loop=loop=-1/);
+  // Moving perspective + geq after loop must produce identical frames.
+  const moved = graph.graph.replace(
+    /(perspective=.*?geq=lum='p\(X,Y\)':a='[^']+':i=nearest),(loop=loop=-1:size=1:start=0,settb=AVTB,setpts=[^,]+,fps=[^,]+,trim=[^,]+,setpts=[^,]+)/,
+    "$2,$1",
+  );
+  expect(moved).toMatch(/loop=loop=-1.*perspective=.*geq=/);
+  const movedPath = path.join(dir, "ref-freeze-mask.txt");
+  await fs.writeFile(movedPath, moved, "utf8");
+  expect(await frames(graph.args)).toEqual(await frames(graph.args.map(a => a === graph.scriptPath ? movedPath : a)));
+
+  // A still image (PNG with alpha) with static transform + stationary mask also finishes before looping.
+  project.media.push({ id: "img", kind: "image", name: "Still", path: "mask.png", width: 120, height: 60, hasAlpha: true });
+  timeline.tracks[0]!.clips = [makeMediaClip("img", 0, 1.4, 0.13, {
+    transform: Transform.parse({ x: -0.1, y: 0.05, scale: 0.8 }),
+    mask: { shape: "rect", x: 0.5, y: 0.5, width: 0.6, height: 0.6, cornerRadius: 0.1, feather: 0.02, invert: false },
+  })];
+  const stillGraph = await render();
+  expect(stillGraph.graph).toMatch(/perspective=.*geq=.*loop=loop=-1/);
+  const stillMoved = stillGraph.graph.replace(
+    /(perspective=.*?geq=lum='p\(X,Y\)':a='[^']+':i=nearest),(loop=loop=-1:size=1:start=0,settb=AVTB,setpts=[^,]+,fps=[^,]+,trim=[^,]+,setpts=[^,[\n]+)/,
+    "$2,$1",
+  );
+  expect(stillMoved).toMatch(/loop=loop=-1.*perspective=.*geq=/);
+  const stillMovedPath = path.join(dir, "ref-still-mask.txt");
+  await fs.writeFile(stillMovedPath, stillMoved, "utf8");
+  expect(await frames(stillGraph.args)).toEqual(await frames(stillGraph.args.map(a => a === stillGraph.scriptPath ? stillMovedPath : a)));
+});
+
+it("draws 10-bit HDR stationary masks once in the full graph while preserving exact frames and timestamps", async () => {
+  const { project, timeline, clip } = fixture();
+  project.media[0]!.color = { hdr: "hlg", primaries: "bt2020", transfer: "arib-std-b67", bitDepth: 10 };
+  clip.transform = Transform.parse({ x: -0.15, scale: 0.9, rotation: 3 });
+  clip.mask = { shape: "circle", centerX: 0.5, centerY: 0.5, radius: 0.4, feather: 0.04, invert: false };
+  const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, outputHdr: "hlg" });
+  graphs.push(graph);
+  expect(graph.graph).toContain("trim=end_frame=1,extractplanes=a,geq=");
+  expect(graph.graph).toContain("mergeplanes=0x00102030:yuva420p10le");
+  const refMask = maskFilter(resolveTransform(clip).mask!);
+  const refGraph = graph.graph.replace(
+    /split\[(\w+)a\]\[\1b\];\[\1a\]extractplanes=y\+u\+v\+a\[\1y\]\[\1u\]\[\1v\]\[\1aa\];\[\1b\]trim=end_frame=1,extractplanes=a,geq=lum='[^']+':i=nearest\[\1m\];\[\1aa\]\[\1m\]blend=all_mode=normal:all_opacity=0:eof_action=repeat\[\1am\];\[\1y\]\[\1u\]\[\1v\]\[\1am\]mergeplanes=0x00102030:yuva420p10le/,
+    refMask,
+  );
+  expect(refGraph).not.toContain("trim=end_frame=1");
+  const refPath = path.join(dir, "ref-hdr-mask.txt");
+  await fs.writeFile(refPath, refGraph, "utf8");
+  expect(await frames(graph.args)).toEqual(await frames(graph.args.map(a => a === graph.scriptPath ? refPath : a)));
 });
 
 it("fits a frozen frame once and keeps every frame and timestamp through a fade inside the clip", async () => {
