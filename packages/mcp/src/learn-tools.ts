@@ -160,7 +160,7 @@ export function registerLearnTools(deps: LearnToolsDeps) {
 
     tool(
       "learn_save_draft",
-      "Save or update the Learn session's Style draft, Skill draft, and optional suggested slug name. Omitted sections stay as they are. " +
+      "Save or update the Learn session's Style draft, Skill draft, and optional suggested slug name (which names only an untitled study). Omitted sections stay as they are. " +
         "Keep every rule 100% transferable to future videos with zero topic, person, brand, or product names from the reference clips. " +
         "In style.graphics, write clean reusable HTML/CSS templates using data-slot=\"name\" (and data-slot-lines=\"name\" for lists) so Scarlet can populate them on any future video. " +
         "In skill.instructions, describe pacing, structure, camera/framing, dialogue rhythm, graphic timing, and audio mix in clear plain English referencing the linked @style.",
@@ -179,6 +179,9 @@ export function registerLearnTools(deps: LearnToolsDeps) {
         return json({
           learnSessionId: learnSession.id,
           name: learnSession.name,
+          ...(name !== undefined && name !== learnSession.name && {
+            nameKept: `The study is already named "${learnSession.name}", so it keeps that name. A suggested name only names an untitled study.`,
+          }),
           graphicsCount: learnSession.styleDraft.graphics.length,
           transitionsCount: learnSession.styleDraft.transitions.length,
           soundsCount: learnSession.styleDraft.sounds.length,

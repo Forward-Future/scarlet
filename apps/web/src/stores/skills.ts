@@ -15,10 +15,11 @@ interface SkillsState {
   remove(id: string): Promise<void>;
 }
 
-/** Why Skills needs the editor: a skill whose same lines were changed on two of their computers. */
+/** Why Skills needs the editor: a skill whose same lines were changed on two of their computers, or by them and Learn. */
 export function useSkillConflict(): string | undefined {
-  const name = useSkillsStore(s => s.skills.find(skill => skill.conflicts?.length)?.name);
-  return name && `“${name}” was changed on two computers`;
+  const skill = useSkillsStore(s => s.skills.find(skill => skill.conflicts?.length));
+  if (!skill) return undefined;
+  return skill.conflicts![0]!.learnSessionId ? `“${skill.name}” was also changed in Learn` : `“${skill.name}” was changed on two computers`;
 }
 
 export type SkillCommand = Skill & { alias?: true };

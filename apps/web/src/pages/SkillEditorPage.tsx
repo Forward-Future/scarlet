@@ -2,7 +2,7 @@ import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
-import { expectedQuestionOf, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
+import { conflictPlace, expectedQuestionOf, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
@@ -559,7 +559,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
                 : <button type="button" className="simple-link" disabled={working} onClick={() => restore(picked)}>Restore v{picked.version}</button>}
               <button type="button" className="simple-link" onClick={() => setViewVersion("current")}>Done</button>
             </> : conflict ? <span className="skill-kept" role="status">
-              <span className="skill-kept-text">Also changed on {conflict.computer}, in the same place.</span>
+              <span className="skill-kept-text">Also changed {conflictPlace(conflict)}, in the same place.</span>
               <button type="button" className="simple-link is-warn" onClick={() => setViewVersion("other")}>Compare</button>
             </span> : kept[0] && loaded && <span className="skill-kept" role="status">
               {/* Edits set aside when others were brought back were made on the version that is saved now. */}

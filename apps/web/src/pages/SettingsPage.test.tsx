@@ -774,6 +774,14 @@ it("marks Skills while one was changed on two computers", async () => {
   useSkillsStore.setState(useSkillsStore.getInitialState());
 });
 
+it("marks Skills while Learn changed lines the editor changed in a skill", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [{ ...buildDb().skills[0]!, name: "my-brand", conflicts: [{ computer: "Learn", learnSessionId: "lrn_1", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] }] });
+  await open();
+  const marked = [...el.querySelectorAll(".settings-nav a")].filter(a => a.querySelector(".settings-nav-dot"));
+  expect(marked.map(a => [a.textContent, a.getAttribute("title")])).toEqual([["Skills", "“my-brand” was also changed in Learn"]]);
+  useSkillsStore.setState(useSkillsStore.getInitialState());
+});
+
 it("keeps the old import link in view as General loads and stops following it on user input", async () => {
   let resize = () => {};
   const disconnect = vi.fn();

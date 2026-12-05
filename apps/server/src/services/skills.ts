@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -267,6 +267,24 @@ export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { crea
   const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
   ctx.bus.publish({ type: "skill.updated", skill: next });
   return next;
+}
+
+/**
+ * Other wording for lines of a skill, set beside the wording in force for the editor to choose, as an edit made on two
+ * computers is. `changedAt` is when the skill's text was last saved: a question goes with a version saved at the moment
+ * it came up, so another computer that knows the version and not the question takes it as settled.
+ */
+export function offerWording(ctx: Ctx, user: User | null, skill: Skill, other: Omit<SkillConflict, "createdAt" | "beside">, changedAt?: string): Skill {
+  let createdAt = changedAt;
+  let version = skill.version;
+  if (!createdAt) {
+    createdAt = now();
+    version = skill.version + 1;
+    ctx.repos.skillVersions.append(skill.id, { version, content: skill.content, author: actorFor(user), createdAt });
+  }
+  const saved = ctx.repos.skills.put({ ...skill, version, updatedAt: createdAt, conflicts: [...skill.conflicts ?? [], { ...other, createdAt }] });
+  ctx.bus.publish({ type: "skill.updated", skill: saved });
+  return saved;
 }
 
 /**

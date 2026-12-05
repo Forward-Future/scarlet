@@ -74,6 +74,19 @@ export const LearnSkillDraft = z.object({
 });
 export type LearnSkillDraft = z.infer<typeof LearnSkillDraft>;
 
+/**
+ * What a study last wrote to its saved style and skill. Update brings over only what Learn changed since, so what the
+ * editor changed there in the meantime stays.
+ */
+export const LearnLastSave = z.object({
+  style: LearnStyleDraft,
+  skill: z.object({
+    description: z.string().default(""),
+    content: z.string().default(""),
+  }),
+});
+export type LearnLastSave = z.infer<typeof LearnLastSave>;
+
 /** A Learn session: reference videos, live Style + Skill drafts, and optional links to saved library records. */
 export const LearnSession = z.object({
   id: Id,
@@ -87,6 +100,7 @@ export const LearnSession = z.object({
   /** Saved library Skill created or updated by this session. */
   skillId: Id.optional(),
   savedAt: z.string().datetime().optional(),
+  lastSave: LearnLastSave.optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -134,7 +148,7 @@ export type RunLearnRequest = z.infer<typeof RunLearnRequest>;
 
 /** What Scarlet saves to a Learn session during an active `learn_from_video` task. */
 export const TaskLearnDraft = z.object({
-  name: SkillSlug.optional(),
+  name: SkillSlug.optional().describe("Suggested slug for an untitled study. Once the study has a name, it keeps it."),
   style: TaskStyleGuideDraft.optional(),
   skill: z.object({
     description: z.string().max(500).optional(),

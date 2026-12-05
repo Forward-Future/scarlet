@@ -8,14 +8,16 @@ import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, renderGraphicStill, resolveFfmpeg } from "@scarlet/render";
 import {
   LearnSession,
+  mergeText,
   SkillSlug,
   slugifyStyleGuideName,
   StyleGuideGraphic,
   type CreateLearnSessionRequest,
+  type LearnLastSave,
   type LearnPreviewRenderRequest,
   type LearnVideo,
   type LearnVideoKeyFrame,
@@ -28,7 +30,7 @@ import {
   type UpdateLearnSessionRequest,
   type User,
 } from "@scarlet/shared";
-import { newId } from "@scarlet/timeline";
+import { newId, sameJson } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -38,7 +40,8 @@ import { errorMessage } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { adoptLinkedFiles, attachmentName, swapInFolder } from "./graphics.js";
-import { createSkill, updateSkill } from "./skills.js";
+import { mergeLearnStyle, mergeValue, type LearnStyleValues } from "./learnMerge.js";
+import { createSkill, offerWording, parseFrontmatter, updateSkill } from "./skills.js";
 import { createStyleGuide, findDuplicateStyleGuide, updateStyleGuide } from "./styleGuides.js";
 import { aboutWebVideo, MAX_PART_SECONDS, readWebVideoPart, saveWebVideoPart } from "./webVideo.js";
 
@@ -930,7 +933,11 @@ export async function learnGraphicThumbnail(
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const cachePath = join(dir, `${graphicId}.png`);
   const htmlHashPath = join(dir, `${graphicId}.hash`);
-  const stamp = `${graphic.html.length}:${graphic.width ?? PREVIEW_WIDTH}x${graphic.height ?? PREVIEW_HEIGHT}`;
+  const width = graphic.width ?? PREVIEW_WIDTH;
+  const height = graphic.height ?? PREVIEW_HEIGHT;
+  const time = graphic.duration ? Math.min(graphic.duration * 0.5, 1.5) : 0.6;
+  // The picture is of this page, at this size and this moment: a change to any of them draws it again.
+  const stamp = createHash("sha256").update(`${width}x${height}@${time}\0${graphic.html}`).digest("hex");
   const prevStamp = await readFile(htmlHashPath, "utf8").catch(() => "");
   if (prevStamp === stamp) {
     const cached = await readFile(cachePath).catch(() => null);
@@ -945,9 +952,9 @@ export async function learnGraphicThumbnail(
     await writeFile(page, html, "utf8");
     const drawn = await renderGraphicStill({
       htmlFile: page,
-      width: graphic.width ?? PREVIEW_WIDTH,
-      height: graphic.height ?? PREVIEW_HEIGHT,
-      time: graphic.duration ? Math.min(graphic.duration * 0.5, 1.5) : 0.6,
+      width,
+      height,
+      time,
       outputWidth: GRAPHIC_THUMB_WIDTH,
       chromePath: chrome(ctx),
       signal,
@@ -1002,7 +1009,8 @@ export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnD
     ...(draft.skill?.instructions !== undefined && { instructions: draft.skill.instructions }),
   };
 
-  const nextName = draft.name && !current.name ? draft.name : draft.name ?? current.name;
+  // Scarlet's suggested name only names an untitled study: one the editor named, or saved under a name, keeps it.
+  const nextName = current.name || (draft.name ?? "");
 
   const updated = ctx.repos.learnSessions.put({
     ...current,
@@ -1044,6 +1052,39 @@ function uniqueSkillName(ctx: Ctx, base: string, excludeId?: string): string {
   return `${base}-${Date.now()}`;
 }
 
+/** How long after a save its own preview copy may still touch the saved style. */
+const SAVE_SETTLES_MS = 15_000;
+
+/**
+ * What the study last wrote to its saved style and skill. One saved before Scarlet kept that has the skill's in the
+ * skill's history, and the style's in the style itself when nothing has changed it since. A style changed since has
+ * nothing to tell Learn's changes from the editor's by, so the editor's stand.
+ */
+function lastSaveOf(ctx: Ctx, session: LearnSession, style: StyleGuideRecord | undefined, skill: Skill | undefined, learnStyle: LearnStyleValues): LearnLastSave {
+  if (session.lastSave) return session.lastSave;
+  const savedAt = session.savedAt ?? "";
+  const untouched = style && Date.parse(style.updatedAt ?? "") - Date.parse(savedAt) <= SAVE_SETTLES_MS;
+  const styleBase = untouched
+    ? {
+        description: style.description,
+        instructions: style.instructions,
+        ...(style.captionStyle && { captionStyle: style.captionStyle }),
+        transitions: style.transitions,
+        graphics: style.graphics,
+        sounds: style.sounds,
+        ...(style.colorLook && { colorLook: style.colorLook }),
+        ...(style.preview && { preview: style.preview }),
+      }
+    : { ...learnStyle, ...(session.styleDraft.preview && { preview: session.styleDraft.preview }) };
+  const written = skill && ctx.repos.skillVersions.list(skill.id).findLast(v => v.createdAt && v.createdAt <= savedAt)?.content;
+  return {
+    style: styleBase,
+    skill: written !== undefined
+      ? { description: parseFrontmatter(written).description ?? skill!.description, content: written }
+      : { description: skill?.description ?? "", content: skill?.content ?? "" },
+  };
+}
+
 export async function saveLearnSessionToLibrary(
   ctx: Ctx,
   user: User,
@@ -1060,57 +1101,73 @@ export async function saveLearnSessionToLibrary(
   }
   const slug = parsedSlug.data;
 
-  const { learnSession, styleGuide, skill } = ctx.db.transaction(() => {
+  const { learnSession, styleGuide, skill, copyPreview } = ctx.db.transaction(() => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
 
-    const existingStyle = current.styleGuideId ? ctx.repos.styleGuides.get(current.styleGuideId) : undefined;
+    const existingStyle = (current.styleGuideId && ctx.repos.styleGuides.get(current.styleGuideId)) || undefined;
     const dupStyle = findDuplicateStyleGuide(ctx, slug, existingStyle?.id);
     if (dupStyle) {
       throw conflict("style_guide_exists", `A style named "@${slug}" already exists. Choose another name.`);
     }
 
-    const existingSkill = current.skillId ? ctx.repos.skills.get(current.skillId) : undefined;
+    const existingSkill = (current.skillId && ctx.repos.skills.get(current.skillId)) || undefined;
     const dupSkill = ctx.repos.skills.select("LOWER(name) = LOWER(?)", [slug]).find(s => s.id !== existingSkill?.id);
     if (dupSkill) {
       throw conflict("skill_exists", `A skill named "/${slug}" already exists. Choose another name.`);
     }
 
     const s = current.styleDraft;
-    const baseStyle = {
-      name: slug,
+    // What the study writes to its style and skill: Learn's draft, as it lands in the library.
+    const learnStyle: LearnStyleValues = {
       description: s.description.trim() || `Learned from ${current.videos.length || 1} reference ${current.videos.length === 1 ? "video" : "videos"}`,
       instructions: s.instructions,
+      ...(s.captionStyle && Object.keys(s.captionStyle).length ? { captionStyle: s.captionStyle } : {}),
       transitions: s.transitions,
       graphics: s.graphics,
       sounds: s.sounds,
+      ...(s.colorLook ? { colorLook: s.colorLook } : {}),
     };
+    const k = current.skillDraft;
+    const skillDesc = k.description.trim() || `Match the editing pace, structure, and @${slug} look learned from reference videos.`;
+    const learnSkill = { description: skillDesc, content: skillMarkdown(slug, skillDesc, k.instructions) };
+
+    // Saved before: what Learn changed since comes over, and what the editor changed there since stays.
+    const before = lastSaveOf(ctx, current, existingStyle, existingSkill, learnStyle);
+    const style = existingStyle ? mergeLearnStyle(before.style, existingStyle, learnStyle) : learnStyle;
     const savedStyle = existingStyle
       ? updateStyleGuide(ctx, user, existingStyle, {
-          ...baseStyle,
-          captionStyle: s.captionStyle && Object.keys(s.captionStyle).length ? s.captionStyle : null,
-          colorLook: s.colorLook ?? null,
+          name: slug,
+          description: style.description,
+          instructions: style.instructions,
+          transitions: style.transitions,
+          graphics: style.graphics,
+          sounds: style.sounds,
+          captionStyle: style.captionStyle ?? null,
+          colorLook: style.colorLook ?? null,
         })
-      : createStyleGuide(
-          ctx,
-          user,
-          {
-            ...baseStyle,
-            ...(s.captionStyle && Object.keys(s.captionStyle).length ? { captionStyle: s.captionStyle } : {}),
-            ...(s.colorLook ? { colorLook: s.colorLook } : {}),
-          },
-          { source: `learn:${current.id}` },
-        );
+      : createStyleGuide(ctx, user, { name: slug, ...style }, { source: `learn:${current.id}` });
 
-    const k = current.skillDraft;
-    const skillName = existingSkill ? existingSkill.name : uniqueSkillName(ctx, slug);
-    const skillDesc = k.description.trim() || `Match the editing pace, structure, and @${slug} look learned from reference videos.`;
-    const skillContent = skillMarkdown(slug, skillDesc, k.instructions);
+    let savedSkill: Skill;
+    if (existingSkill) {
+      const merged = mergeText(before.skill.content, existingSkill.content, learnSkill.content);
+      savedSkill = updateSkill(ctx, user, existingSkill, {
+        name: slug,
+        description: mergeValue(before.skill.description, existingSkill.description, learnSkill.description),
+        content: merged.text,
+      });
+      // Where the editor and Learn changed the same lines the editor's words stay, and Learn's wait beside them in Skills.
+      if (merged.text.replace(/\s+/g, "") !== merged.other.replace(/\s+/g, "")) {
+        const changedAt = savedSkill.version !== existingSkill.version ? savedSkill.updatedAt : undefined;
+        savedSkill = offerWording(ctx, user, savedSkill, { computer: "Learn", learnSessionId: current.id, content: merged.other }, changedAt);
+      }
+    } else {
+      savedSkill = createSkill(ctx, user, { name: uniqueSkillName(ctx, slug), ...learnSkill, scope: "team" }, { source: `learn:${current.id}` });
+    }
 
-    const savedSkill = existingSkill
-      ? updateSkill(ctx, user, existingSkill, { name: slug, description: skillDesc, content: skillContent })
-      : createSkill(ctx, user, { name: skillName, description: skillDesc, content: skillContent, scope: "team" }, { source: `learn:${current.id}` });
-
+    // The preview goes over when Learn drew a new one and the style still has the one Learn gave it.
+    const copyPreview = Boolean(s.preview) && (!existingStyle
+      || (!sameJson(s.preview, before.style.preview) && sameJson(existingStyle.preview, before.style.preview)));
     const savedAt = now();
     const updatedSession = ctx.repos.learnSessions.put({
       ...current,
@@ -1118,28 +1175,34 @@ export async function saveLearnSessionToLibrary(
       styleGuideId: savedStyle.id,
       skillId: savedSkill.id,
       savedAt,
+      // Until it is copied, the preview Learn last gave the style is still the one before.
+      lastSave: { style: { ...learnStyle, preview: copyPreview ? before.style.preview : s.preview }, skill: learnSkill },
       updatedAt: savedAt,
     });
     ctx.bus.publish({ type: "learn_session.updated", learnSession: updatedSession });
-    return { learnSession: updatedSession, styleGuide: savedStyle, skill: savedSkill };
+    return { learnSession: updatedSession, styleGuide: savedStyle, skill: savedSkill, copyPreview };
   }, "immediate")();
 
   // Copy rendered 16:9 preview from the Learn session to the saved Style guide so it appears immediately on the Style card.
   const learnPreviewDir = ctx.paths.learnPreview(learnId);
   const learnPreviewPng = join(learnPreviewDir, "preview.png");
-  if ((await stat(learnPreviewPng).catch(() => null))?.isFile() && learnSession.styleDraft.preview) {
+  const preview = learnSession.styleDraft.preview;
+  if (copyPreview && preview && (await stat(learnPreviewPng).catch(() => null))?.isFile()) {
     const destPreviewDir = ctx.paths.styleGuidePreview(styleGuide.id);
     const staging = `${destPreviewDir}.${randomUUID()}`;
     try {
       await mkdir(dirname(destPreviewDir), { recursive: true, mode: 0o700 });
       await cp(learnPreviewDir, staging, { recursive: true });
       await swapInFolder(staging, destPreviewDir, line => ctx.log(`[learn] copy preview to ${styleGuide.id}: ${line}`));
-      const refreshed = ctx.db.transaction(() => {
+      return ctx.db.transaction(() => {
         const g = ctx.repos.styleGuides.get(styleGuide.id);
-        if (!g) return styleGuide;
-        return updateStyleGuide(ctx, null, g, { preview: learnSession.styleDraft.preview });
+        const refreshed = g ? updateStyleGuide(ctx, null, g, { preview }) : styleGuide;
+        const latest = ctx.repos.learnSessions.get(learnId);
+        if (!latest?.lastSave) return { learnSession, styleGuide: refreshed, skill };
+        const copied = ctx.repos.learnSessions.put({ ...latest, lastSave: { ...latest.lastSave, style: { ...latest.lastSave.style, preview } } });
+        ctx.bus.publish({ type: "learn_session.updated", learnSession: copied });
+        return { learnSession: copied, styleGuide: refreshed, skill };
       }, "immediate")();
-      return { learnSession, styleGuide: refreshed, skill };
     } catch (error) {
       await rm(staging, { recursive: true, force: true }).catch(() => undefined);
       ctx.log(`[learn] preview copy to ${styleGuide.id} skipped: ${clip(errorMessage(error))}`);
