@@ -302,7 +302,8 @@ jobs:
           Install-Module TrustedSigning -RequiredVersion 0.5.8 -Repository PSGallery -Force -Scope CurrentUser
           $hook = (Resolve-Path .github/scripts/sign-windows-release.ps1).Path
           $config = Join-Path $env:RUNNER_TEMP 'scarlet-signing.json'
-          @{ bundle = @{ windows = @{ signCommand = @{ cmd = 'pwsh'; args = @('-NoProfile','-NonInteractive','-File',$hook,'%1') } } } } |
+          # The installer build already ran the bundle hook with no secrets: skipped here, no build tool runs beside them.
+          @{ build = @{ beforeBundleCommand = '' }; bundle = @{ windows = @{ signCommand = @{ cmd = 'pwsh'; args = @('-NoProfile','-NonInteractive','-File',$hook,'%1') } } } } |
             ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 $config
           pnpm --filter @scarlet/desktop exec tauri bundle --target ${{ matrix.triple }} --bundles nsis,msi --config "$config"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
