@@ -86,6 +86,12 @@ export function carryingVersions(pass: Change | undefined, earlier: readonly Cha
  * was, or the edit moved on some other way.
  */
 export function carriedCall(pass: Change, from: Pick<Listening, "changeId" | "index" | "cut">, changes: readonly Change[], tasks: readonly Task[], footage: Footage): Pick<Listening, "index" | "cut"> | undefined {
+  // The live update can arrive before the drag response or the old pass's replacement notice.
+  // A manual revision keeps every slot, including the cut whose edges just moved.
+  if (pass.adjustedCut?.changeId === from.changeId) {
+    const cut = stagedCuts(pass)[from.index];
+    return cut && { index: from.index, cut };
+  }
   // A new batch can follow ordinary edits that changed the project's clock. The carried publication number
   // identifies the exact call on the new version, including after a retry or a requested revision.
   const previous = changes.find(c => c.id === from.changeId);

@@ -78,7 +78,7 @@ export {
   type TurnReason,
   type SpotRangeMapper,
 } from "./taskQueue.js";
-export { callNumbers, cutInPass, passRunOver, waitingCalls } from "./passCalls.js";
+export { callNumbers, cutInPass, passRunOver, stagingTask, waitingCalls } from "./passCalls.js";
 export * from "./cutScope.js";
 export {
   changeEdits,

@@ -67,20 +67,7 @@ export function notesStillAsked<N extends { id: string }>(notes: N[], tasks: rea
   return gone.size ? notes.filter(n => !gone.has(n.id)) : notes;
 }
 
-/**
- * The run that staged a pass. Revising one cut replaces the pass with a new one made by the revision's own request, so
- * from there it is found through the pass each revision replaced.
- */
-export function stagingTask(pass: Change, changes: readonly Change[], tasks: readonly Task[]) {
-  let task = tasks.find(t => t.id === pass.taskId);
-  for (let hops = 0; task && task.context.cutIndex !== undefined && task.context.changeId && hops < 50; hops++) {
-    const replaced = changes.find(c => c.id === task!.context.changeId);
-    const before = replaced && replaced.taskId !== task.id ? tasks.find(t => t.id === replaced.taskId) : undefined;
-    if (!before) break;
-    task = before;
-  }
-  return task;
-}
+export { stagingTask } from "@scarlet/shared";
 
 /** A request and the attempts that carried it on after an interruption: one run, one block in the chat. */
 export interface Run { root: string; task: Task; attempts: Task[] }

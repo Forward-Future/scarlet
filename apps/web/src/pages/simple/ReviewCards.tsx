@@ -70,9 +70,11 @@ function ScarletAsks({ question }: { question: string }) {
  * proposes keeping it, so there Keep keeps it and Reject edit cuts as first staged. Revise (R) aims the message box at this call, so feedback on it goes ahead of
  * requests waiting for the pass.
  */
-function CallActions({ choice, proposes = "cut", disabled, decide, revise }: { choice?: CutChoice; proposes?: CutChoice; disabled: boolean; decide(choice: CutChoice): void; revise(): void }) {
+function CallActions({ choice, proposes = "cut", adjusted, disabled, decide, revise }: { adjusted: boolean; choice?: CutChoice; proposes?: CutChoice; disabled: boolean; decide(choice: CutChoice): void; revise(): void }) {
   const skips: CutChoice = proposes === "cut" ? "keep" : "cut";
-  const keepBinding = useShortcutsStore(s => s.bindings.keep);
+  const accept = adjusted ? "markDone" : "keep";
+  const label = adjusted ? "Done" : "Keep";
+  const keepBinding = useShortcutsStore(s => s.bindings[accept]);
   const reviseBinding = useShortcutsStore(s => s.bindings.revise);
   const rejectBinding = useShortcutsStore(s => s.bindings.reject);
   const keepLabel = shortKeyLabel(keepBinding);
@@ -81,7 +83,7 @@ function CallActions({ choice, proposes = "cut", disabled, decide, revise }: { c
   useHotkeys(event => {
     if (disabled || event.repeat) return;
     if (matchesShortcut(event, "revise")) { event.preventDefault(); revise(); return; }
-    const chosen = matchesShortcut(event, "keep") ? proposes : matchesShortcut(event, "reject") ? skips : undefined;
+    const chosen = matchesShortcut(event, accept) ? proposes : matchesShortcut(event, "reject") ? skips : undefined;
     // Full screen hides the call's card, so Keep and Reject edit do not decide unseen.
     if (chosen && !inFullScreen()) { event.preventDefault(); decide(chosen); }
   });
@@ -89,8 +91,8 @@ function CallActions({ choice, proposes = "cut", disabled, decide, revise }: { c
   // Space would press it again on the next call while the video is paused. Pressed by keyboard, it keeps it.
   return <div className="review-actions">
     <button type="button" className="btn-ghost" data-key={reviseLabel || undefined} data-log-control="revise-call" aria-keyshortcuts={ariaKeyShortcut(reviseBinding)} title={reviseLabel ? `Revise (${reviseLabel})` : "Revise"} disabled={disabled} onClick={revise}>Revise</button>
-    <button type="button" className="btn-primary" data-key={keepLabel || undefined} data-log-control="approve-call" aria-keyshortcuts={ariaKeyShortcut(keepBinding)} title={keepLabel ? `Keep (${keepLabel})` : "Keep"} aria-pressed={choice === proposes} disabled={disabled}
-      onClick={letGo(() => decide(proposes))}>Keep</button>
+    <button type="button" className="btn-primary" data-key={keepLabel || undefined} data-log-control="approve-call" aria-keyshortcuts={ariaKeyShortcut(keepBinding)} title={keepLabel ? `${label} (${keepLabel})` : label} aria-pressed={choice === proposes} disabled={disabled}
+      onClick={letGo(() => decide(proposes))}>{label}</button>
     {/* Reject (X) is a pill after Keep, named in words so it isn't taken for a close button (Brian, 2026-11-29), as on an applied edit's card. */}
     <button type="button" className="btn-ghost edit-card-skip" data-key={rejectLabel || undefined} data-log-control="skip-call" aria-label="Reject edit" aria-keyshortcuts={ariaKeyShortcut(rejectBinding)} title={rejectLabel ? `Reject edit (${rejectLabel})` : "Reject edit"} aria-pressed={choice === skips}
       disabled={disabled} onClick={letGo(() => decide(skips))}>Reject</button>
@@ -382,7 +384,7 @@ export function CallCard({ projectId, pass, openCall, listening, callAt, callHis
         <TranscriptLink open={callScriptOpen} disabled={conflict && !heard} toggle={onToggleScript} />
       </span>
       {openCallBack ? <CallStanding run={callRun} answer={onAnswerCut} />
-        : <CallActions choice={choice} proposes={approves(openCall)} disabled={deciding} decide={onDecide} revise={onRevise} />}
+        : <CallActions adjusted={pass.adjustedCut?.index === openCall.index} choice={choice} proposes={approves(openCall)} disabled={deciding} decide={onDecide} revise={onRevise} />}
     </div>
   </section>;
 }
