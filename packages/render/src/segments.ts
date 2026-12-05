@@ -101,6 +101,10 @@ export async function assembleSegments(files: string[], output: string, opts: As
 export interface CachedRenderOptions extends RenderOptions {
   /** Publish the first sections sooner when resuming a preemptible preview. */
   shortPreviewRuns?: boolean;
+  /** Let interactive work go first between batches, before acquiring any shared segment. */
+  beforePictureBatch?(signal: AbortSignal): void | Promise<void>;
+  /** Both sound and picture are complete. The final copy needs no encoder. */
+  onAssembling?(): void;
   onCachedRanges?: (ranges: TimeRange[]) => void;
   /**
    * Called once, before encoding, when some sections were already encoded: their length in seconds and the progress
@@ -527,6 +531,8 @@ export async function renderFullCached(
       const run = runs[index]!;
       const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly: true };
       if (run.length > 1) {
+        await opts.beforePictureBatch?.(workerSignal);
+        workerSignal.throwIfAborted();
         for (const [, i] of run) eta?.markStarted(i);
         const messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
           // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
@@ -543,6 +549,8 @@ export async function renderFullCached(
         }
       }
       for (const [seg, i] of run) {
+        await opts.beforePictureBatch?.(workerSignal);
+        workerSignal.throwIfAborted();
         eta?.markStarted(i);
         const messages = await fillSegment(project, parts[i]!, seg, {
           ...partOpts,
@@ -569,6 +577,7 @@ export async function renderFullCached(
       signal,
     }));
 
+  opts.onAssembling?.();
   await withStagedFile(output, "assembly.mp4", async assembled => {
     const pictureDurations = ranges.map(r => r.end - r.start);
     await assembleSegments(segments.map(s => s.file), assembled, {

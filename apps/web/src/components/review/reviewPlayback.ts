@@ -10,18 +10,39 @@ function playbackBatch(version: string, times: number[]): PlaybackBatch {
   return { key: JSON.stringify(["passage", version, times]), version, times };
 }
 
-/** A long Before is seekable throughout, even when its default audition skips the middle.
- * Keep both ends in the first request, then fill each intervening player section once. */
-export function beforeBatches(version: string, sections: readonly TimeRange[], range: TimeRange, cut: TimeRange) {
-  const first = firstIndexBy(sections, section => section.end > range.start);
+/** Prepare what the default Before actually plays first. A staged long cut
+ * jumps to the last few seconds inside the cut, which can be a different
+ * section from the join. Its skipped middle remains available for seeks. */
+export function beforeBatches(version: string, sections: readonly TimeRange[], range: TimeRange & { skips: readonly TimeRange[] }, cut: TimeRange) {
+  const at = (time: number) => firstIndexBy(sections, section => section.end > time);
+  const first = at(range.start);
   const end = firstIndexBy(sections, section => section.start >= range.end);
-  const indices = new Set([first, firstIndexBy(sections, section => section.end > cut.end),
-    firstIndexBy(sections, section => section.end > cut.start)]);
+  const skip = range.skips[0];
+  const indices = new Set([first, at(skip?.end ?? cut.end)]);
+  if (skip) {
+    for (let i = first; i < end && sections[i]!.start < skip.start; i++) indices.add(i);
+    for (let i = at(skip.end); i < end; i++) indices.add(i);
+  } else indices.add(at(cut.start));
+  const edgeCount = Math.ceil(indices.size / 3);
   for (let i = first; i < end; i++) indices.add(i);
   const times = Array.from(indices).filter(i => i < end).map(i => sections[i]!.start);
   const batches: PlaybackBatch[] = [];
   for (let i = 0; i < times.length; i += 3) batches.push(playbackBatch(version, times.slice(i, i + 3)));
-  return batches;
+  return { edges: batches.slice(0, edgeCount), middle: batches.slice(edgeCount) };
+}
+
+/** Prioritize the section under a settled playhead and those ahead of it. Split an
+ * untouched batch if it would start by preparing earlier footage. Keep the array
+ * in time order for the next seek, and never split work already owned or finished. */
+export function focusBefore(batches: PlaybackBatch[], section: number, started: (key: string) => boolean) {
+  const index = firstIndexBy(batches, batch => batch.times[0]! > section) - 1;
+  const batch = batches[index];
+  if (!batch) return -1;
+  const at = batch.times.indexOf(section);
+  if (at < 0) return -1; // Already covered by the default listen.
+  if (!at || started(batch.key)) return index;
+  batches.splice(index, 1, playbackBatch(batch.version, batch.times.slice(0, at)), playbackBatch(batch.version, batch.times.slice(at)));
+  return index + 1;
 }
 
 /** Ordinary edits play the working timeline, including the lead-in and tail used by the player. */

@@ -114,6 +114,27 @@ it("keeps a section's copy with the whole mix's sound apart from the one made be
   expect((await fs.readFile(path.join(dir, "loud-a.mp4"))).equals(await fs.readFile(path.join(dir, "loud-b.mp4")))).toBe(false);
 }, 60_000);
 
+it("reuses a picture made by playback while a full preview waits to start its next batch", async () => {
+  const cache = path.join(dir, "yielding-preview");
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]);
+  const range = planPlaybackSegments(project, timeline)[1]!;
+  const order: string[] = [];
+  const full = await renderFullCached(project, timeline, cache, path.join(dir, "resumed.mp4"), {
+    ...opts(),
+    beforePictureBatch: async signal => {
+      if (order.length) return;
+      await renderPlaybackSegment(project, timeline, range, cache, path.join(dir, "watched.mp4"), { ...opts(), signal });
+      order.push("playback");
+    },
+    onAssembling: () => { order.push("assembly"); },
+  });
+  expect(order).toEqual(["playback", "assembly"]);
+  expect([full.rendered, full.reused]).toEqual([1, 1]);
+  expect(full.segments.map(s => s.cached)).toEqual([false, true]);
+  const frames = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", full.output, "-map", "0:v", "-f", "framemd5", "-"]);
+  expect(frames.stdout.toString().split("\n").filter(line => line.startsWith("0,"))).toHaveLength(240);
+}, 60_000);
+
 it("shares the picture between a full preview and playback, even after a level change", async () => {
   const cache = path.join(dir, "picture-only");
   const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]);

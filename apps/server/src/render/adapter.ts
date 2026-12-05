@@ -121,6 +121,8 @@ export interface RenderAdapter {
   renderFullCached(project: Project, timeline: Timeline, cacheDir: string, outputPath: string,
     opts: RenderOptions & {
       shortPreviewRuns?: boolean;
+      beforePictureBatch?(signal: AbortSignal): void | Promise<void>;
+      onAssembling?(): void;
       onCachedRanges?(ranges: TimeRange[]): void;
       onReused?(reused: { seconds: number; progress: number }): void;
       onRemainingSeconds?(seconds: number | undefined): void;

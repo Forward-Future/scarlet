@@ -14,8 +14,7 @@ import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js
 import { serveFile } from "../files.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../services/branches.js";
-import { AnalysisCache } from "../services/analysisCache.js";
-import { framePriority, machineBusy, pictureDecoder, pictureLane, type PicturePriority } from "../services/pictureWork.js";
+import { FrameCache, framePriority, machineBusy, pictureDecoder, type PicturePriority } from "../services/pictureWork.js";
 import { wantSourceProxy } from "../services/sourcePreviews.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
@@ -78,8 +77,7 @@ export function frameKey(parts: unknown[], transitions: boolean) {
 export function renderRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
-  // The picture lane alone decides how many frames decode at once, and keeps a slot for the editor's.
-  const frames = new AnalysisCache<Buffer>(jpeg => jpeg.length, undefined, Infinity);
+  const frames = new FrameCache();
   // A GPU or a preview copy that fails does so for every frame of a scrub, so the retry is logged once a minute.
   const retried = throttledLog(line => ctx.log(line));
   async function requestFrame(request: Request, projectId: string, key: string, priority: PicturePriority, cacheControl: string, decode: (signal: AbortSignal) => Promise<Buffer>, etag?: string) {
@@ -89,10 +87,7 @@ export function renderRoutes(ctx: Ctx) {
       editorFirst.touch();
       if (etag && request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
       // Frames share the engine's picture lane with the agent's contact sheets. The editor's own requests go first.
-      const job = frames.get(key, demand => {
-        const signal = AbortSignal.any([demand, ctx.projectSignal(projectId)]);
-        return ctx.track(pictureLane(ctx).run(() => decode(signal), { priority, signal }), projectId);
-      }, { signal: request.signal, priority });
+      const job = frames.get(ctx, projectId, key, priority, request.signal, decode);
       const jpeg = await ctx.track(job, projectId);
       return new Response(new Uint8Array(jpeg), { headers: { ...headers, "Content-Type": "image/jpeg" } });
     } catch (error) {
@@ -165,7 +160,7 @@ export function renderRoutes(ctx: Ctx) {
     const composition = transitions ? version : [timeline.background, timeline.captionStyle, layers];
     const key = frameKey([project.id, composition, frame, size, inputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
-    return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
+    return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
       const targetHeight = Math.min(previewPixelHeight({ width, height }, ctx.settings().render.previewHeight), Math.ceil(size * height / Math.max(width, height)));
       const preview = await ctx.renders.coveringPreview(project, version, range, targetHeight);
@@ -279,6 +274,38 @@ export function renderRoutes(ctx: Ctx) {
     } finally { ctx.renders.release(render.id, owner); }
   });
 
+  // A parked decoder can become the playhead and go back to standby before its bytes arrive.
+  // Only the newest update for that reader counts. A hint arriving before the request is kept
+  // briefly, but can never start a render by itself.
+  const priority = z.enum(["standby", "ahead", "playback"]);
+  const ticket = z.string().uuid();
+  const waitOptions = z.object({ priority: priority.optional(), ticket: ticket.optional() });
+  const update = z.object({ ticket, priority, revision: z.number().int().positive().safe() });
+  type Demand = Pick<z.infer<typeof update>, "priority" | "revision">;
+  type Reader = Demand & { owner: string; id?: string };
+  const waiting = new Map<string, Reader>();
+  const early = new Map<string, Demand & { expires: number }>();
+  const ticketKey = (project: string, ticket: string) => JSON.stringify([project, ticket]);
+  r.post("/projects/:id/renders/priority", async c => {
+    const { ticket, priority, revision } = await jsonBody(c, update);
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    requireProjectEditAttempt(ctx, requestAttempt(c.req.raw), project.id);
+    const key = ticketKey(project.id, ticket);
+    const pending = waiting.get(key);
+    if (pending) {
+      if (revision > pending.revision) {
+        pending.revision = revision;
+        pending.priority = priority;
+        if (pending.id) ctx.renders.setPlaybackPriority(pending.id, pending.owner, priority);
+      }
+    } else {
+      const now = Date.now(), prior = early.get(key);
+      if (!prior || prior.expires <= now || revision > prior.revision) early.set(key, { priority, revision, expires: now + 30_000 });
+      if (early.size > 256) early.delete(early.keys().next().value!);
+    }
+    return c.body(null, 204);
+  });
+
   r.post("/projects/:id/renders", async (c) => {
     const body = await jsonBody(c, RenderRequest);
     const id = c.req.param("id");
@@ -322,28 +349,44 @@ export function renderRoutes(ctx: Ctx) {
     if (body.export && (!body.owner || (body.kind !== "export" && body.kind !== "full")))
       throw badRequest("invalid_export", "Only an owned export can be kept across a restart.");
     if (wait && c.req.raw.signal.aborted) return new Response(null, { status: 499 });
-    const owner = wait ? randomUUID() : body.owner;
+    const options = waitOptions.safeParse(wait ? c.req.query() : {});
+    if (!options.success) throw badRequest("invalid_playback_priority", "Use a playback priority and a valid request ticket.");
+    const key = options.data.ticket && ticketKey(project.id, options.data.ticket);
     if (wait) requireProjectEditAttempt(ctx, attempt, project.id);
-    const temporaryLevels = wait ? await ctx.renders.playbackLevels(project, version, c.req.query("stream")?.slice(0, 64)) : undefined;
-    const render = await ctx.renders.withSources(project.id, version, () => ctx.db.transaction(() => {
-      requireProjectEditAttempt(ctx, attempt, project.id);
-      return ctx.renders.request({
-        projectId: project.id,
-        version,
-        kind: body.range && body.kind === "full" ? "segment" : body.kind,
-        range: body.range ?? null,
-        quality: body.quality,
-        temporaryLevels,
-        hdrPreview: body.hdrPreview,
-        exportOptions: body.exportOptions,
-        projectSettings: project.settings,
-      }, owner, body.export);
-    }, "immediate")(), body.range && body.kind !== "export" ? { ranges: [body.range], settings: project.settings } : undefined);
-    if (wait) {
-      try { return await playbackFile(c.req.raw, render); }
-      finally { ctx.renders.release(render.id, owner!); }
+    if (key && waiting.has(key)) throw conflict("duplicate_playback_ticket", "This playback ticket is already in use.");
+    const hint = key ? early.get(key) : undefined;
+    const demand = hint && hint.expires > Date.now() ? hint : { priority: options.data.priority ?? "playback", revision: 0 };
+    const reader: Reader | undefined = wait ? { ...demand, owner: randomUUID() } : undefined;
+    if (key && reader) {
+      early.delete(key);
+      waiting.set(key, reader);
     }
-    return c.json({ render }, 201);
+    try {
+      const temporaryLevels = wait ? await ctx.renders.playbackLevels(project, version, c.req.query("stream")?.slice(0, 64)) : undefined;
+      const render = await ctx.renders.withSources(project.id, version, () => ctx.db.transaction(() => {
+        requireProjectEditAttempt(ctx, attempt, project.id);
+        if (wait && c.req.raw.signal.aborted) return;
+        return ctx.renders.request({
+          projectId: project.id,
+          version,
+          playbackPriority: reader?.priority,
+          kind: body.range && body.kind === "full" ? "segment" : body.kind,
+          range: body.range ?? null,
+          quality: body.quality,
+          temporaryLevels,
+          hdrPreview: body.hdrPreview,
+          exportOptions: body.exportOptions,
+          projectSettings: project.settings,
+        }, reader?.owner ?? body.owner, body.export);
+      }, "immediate")(), body.range && body.kind !== "export" ? { ranges: [body.range], settings: project.settings } : undefined);
+      if (!render) return new Response(null, { status: 499 });
+      if (!reader) return c.json({ render }, 201);
+      reader.id = render.id;
+      return await playbackFile(c.req.raw, render);
+    } finally {
+      if (key) waiting.delete(key);
+      if (reader?.id) ctx.renders.release(reader.id, reader.owner);
+    }
   });
   r.get("/exports", c => c.json({ renders: ctx.renders.exports().filter(render => !render.export?.deviceId) }));
   r.delete("/renders/:renderId/owners/:owner", c => {

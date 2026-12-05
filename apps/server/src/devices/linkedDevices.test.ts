@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { ScarletClient, type ComputerKind, type FileSend } from "@scarlet/shared";
+import { timelineFromKeepRanges } from "@scarlet/timeline";
 import { WebSocket } from "ws";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { createApp } from "../app.js";
@@ -21,6 +22,8 @@ import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
 import { claimTask } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
+import { storeVersion } from "../services/timeline.js";
+import { editorFirst } from "../services/editorFirst.js";
 import { installRows, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
@@ -233,6 +236,39 @@ it("says when this build can't link computers",async()=>{
   expect(await links.view()).toMatchObject({state:"unavailable"});
   await expect(links.signIn()).rejects.toThrow();
   expect(links.keepAwake()).toBe(false);
+});
+
+it("promotes a playback request on a linked computer without opening a second render", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "camera", kind: "video", name: "Camera", path: "camera.mp4", duration: 8, hasAudio: true,
+  }, "ready");
+  const { version } = storeVersion(studio.ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 8 }]), { parent: null });
+  let finish!: () => void, background: (() => boolean) | undefined;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  const draw = vi.spyOn(studio.ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, _range, _cache, out) => {
+    background = editorFirst.current();
+    await ready;
+    await writeFile(out, "shared picture");
+  });
+  const url = laptop.baseUrl + "/api/devices/to/" + studio.links.id + "/api/projects/" + project.id + "/renders";
+  const post = (suffix: string, body: object) => fetch(url + suffix, {
+    method: "POST", headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const ticket = crypto.randomUUID();
+  const reading = post("?wait=1&priority=standby&ticket=" + ticket, { kind: "playback", quality: "preview", version, range: { start: 0, end: 4 } });
+  try {
+    await vi.waitFor(() => expect(background?.()).toBe(true));
+    expect((await post("/priority", { ticket, priority: "playback", revision: 1 })).status).toBe(204);
+    expect(background?.()).toBe(false);
+    finish();
+    expect(await (await reading).text()).toBe("shared picture");
+    expect(draw).toHaveBeenCalledTimes(1);
+  } finally {
+    finish();
+    draw.mockRestore();
+  }
 });
 
 it("moves project records and linked footage, retains a recoverable original, and can move back",async()=>{

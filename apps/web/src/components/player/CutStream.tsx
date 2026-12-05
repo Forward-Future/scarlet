@@ -70,7 +70,10 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       try {
         el.playbackRate = usePlayerStore.getState().rate;
         session.current = openCutStream(el, ranges, start, playbackLoader(project.id, version), failed, undefined,
-          () => parkedFrame.current, () => player.reviewBufferEnd(el));
+          () => parkedFrame.current, {
+            end: () => player.reviewBufferEnd(el),
+            resume: (from, boundary) => player.reviewResume(el, from, boundary),
+          });
       } catch (reason) {
         playbackLog("stream open-failed", { version, sections: ranges.length, error: String(reason) });
         failed(reason);
@@ -81,6 +84,9 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       const outgoing = wasActive.current;
       wasActive.current = false;
       if (!session.current) prepare(decoderLeadIn(parkedAt));
+      // Yield outstanding reads even if this decoder is still waiting for
+      // metadata and cannot seek to its parked position yet.
+      else if (outgoing) session.current.finishSeek();
       return parkVideo(el, parkedAt, project.settings.fps, time => {
         session.current?.seek(time);
         el.currentTime = time;
