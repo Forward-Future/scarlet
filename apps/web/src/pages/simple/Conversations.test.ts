@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { Task, type Thread } from "@scarlet/shared";
+import { ADD_MESSAGE, REJECT_MESSAGE, Task, type Thread } from "@scarlet/shared";
 import { conversationRow, indexThreadsByRun } from "./Conversations";
 
 const task = Task.parse({
@@ -23,11 +23,36 @@ describe("conversation rows", () => {
     expect(byRun.get("missing")).toBeUndefined();
   });
 
-  it("recognizes answers by the result, including a question about an edit, without duplicating edit summaries", () => {
+  it("recognizes answers, including a question about an edit, and ignores empty results", () => {
     expect(conversationRow(thread(task))?.status).toBe("New answer");
     expect(conversationRow(thread({ ...task, context: { changeId: "cut", editIndex: 0 } }))?.status).toBe("New answer");
-    expect(conversationRow(thread({ ...task, changeIds: ["saved"] }))).toBeUndefined();
     expect(conversationRow(thread({ ...task, summary: null }))).toBeUndefined();
+  });
+
+  it("keeps a timed review request visible when the answer also saved an edit", () => {
+    const review = { ...task, kind: "note" as const, context: { time: 450 }, changeIds: ["marker"] };
+    const row = conversationRow(thread(review))!;
+    expect(row).toMatchObject({ section: "you", answerTime: "7:30", answerRun: task.id });
+    const filed = { answer: row.answer!, done: true };
+    expect(conversationRow(thread(review), filed)?.section).toBe("done");
+    const revision = { ...task, id: "revision", summary: null, changeIds: ["update"],
+      context: { changeId: "marker", editIndex: 0, time: 452, message: "Show the screen here" } };
+    expect(conversationRow(thread(review, revision), filed)).toMatchObject({
+      section: "you", answerRun: revision.id, answerTime: "7:32", thread: { title: revision.context.message },
+    });
+  });
+
+  it.each([ADD_MESSAGE, REJECT_MESSAGE])("doesn't treat a card's %s action as a new message", message => {
+    const action = { ...task, context: { changeId: "cut", editIndex: 0, message }, changeIds: ["saved"] };
+    expect(conversationRow(thread(action))).toBeUndefined();
+  });
+
+  it("reopens the conversation when a parallel request finishes after a newer message was filed", () => {
+    const early = { ...task, id: "first", context: { changeId: "clip", editIndex: 0 }, state: "running" as const, finishedAt: undefined };
+    const later = { ...task, id: "second", context: { changeId: "clip", editIndex: 1 } };
+    const filed = { answer: conversationRow(thread(early, later))!.answer!, done: true };
+    const finished = { ...early, state: "done" as const, finishedAt: "2026-12-04T10:02:00.000Z", changeIds: ["fresh"] };
+    expect(conversationRow(thread(finished, later), filed)).toMatchObject({ section: "you", answerRun: early.id });
   });
 
   it("keeps the last answer if a follow-up is cancelled, and only applies Done to that answer", () => {
