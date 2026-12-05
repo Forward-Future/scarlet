@@ -142,7 +142,7 @@ export const scarletRenderAdapter: RenderAdapter = {
     const inputs = await cacheInputs(project, opts.mediaRoot, rangeSources(timeline));
     // A renderer that reports nothing for a playback section resolves with nothing.
     const result = await R.renderPlaybackSegment(inputs, timeline, range, cacheDir, output, {
-      ...opts, pictureSource: previewPictures(opts.mediaRoot), previewSound: previewSound(opts.mediaRoot),
+      ...opts, pictureSource: opts.pictureSource ?? previewPictures(opts.mediaRoot), previewSound: previewSound(opts.mediaRoot),
     });
     for (const warning of result?.warnings ?? []) (opts as RenderOptions).onWarning?.(warning);
     return result;
@@ -158,6 +158,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       exportHeight: opts.exportHeight,
       exportRange: opts.exportRange,
       previewSound: previewSound(opts.mediaRoot),
+      shortPreviewRuns: opts.shortPreviewRuns,
       onCachedRanges: opts.onCachedRanges,
       onReused: opts.onReused,
       onRemainingSeconds: opts.onRemainingSeconds,

@@ -37,7 +37,7 @@ import {
 } from "@scarlet/timeline";
 import { planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
-import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext } from "./exec.js";
+import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
@@ -780,9 +780,25 @@ async function writeFilterGraph(
 
   // The high-core Mac policy uses software for AVC and hardware for HEVC.
   // Nearby AVC cuts can still share their source read under that policy.
-  const sharedReads = opts.indexedInputs && opts.pictureOnly && !opts.singleFrame && !opts.pictureSource &&
+  // Choose the picture once, before grouping original reads. A copy can finish while
+  // this graph is being built, so remember misses as well as hits for this graph only.
+  const selected = new Map<MediaClip, { file: string; start: number } | undefined>();
+  const sharedReads = opts.indexedInputs && opts.pictureOnly && !opts.singleFrame &&
     (!opts.decoder || opts.decoder === "videotoolbox-hevc") && W * H <= 1920 * 1080
-    ? await adjacentPictureReads(timeline, range, media, fps, covered, verifiedProbe) : undefined;
+    ? await adjacentPictureReads(timeline, range, media, fps, covered, verifiedProbe, async (clip, asset, p, effects) => {
+      if (motionsOf(clip.id).length) return false;
+      if (hdrOutput || !opts.pictureSource) return true;
+      // The analyzer only passes normal-speed, matching-rate shots. A delayed
+      // video track needs its actual visible window calculated below instead.
+      const first = asset.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart;
+      if (first !== 0 || clip.sourceIn < 0) return false;
+      const needed = proxyHeightForClip(clip, asset, W, H, effects);
+      if (needed === undefined) return true;
+      const win = mediaSourceWindow(clip, p.local0, p.vis);
+      const proxy = await opts.pictureSource(asset, win.start, win.start + win.duration, needed);
+      selected.set(clip, proxy);
+      return !proxy;
+    }) : undefined;
   // Video and audio tracks, bottom first so later tracks composite on top.
   for (const [trackIndex, track] of timeline.tracks.entries()) {
     if (track.kind === "caption") continue;
@@ -851,17 +867,21 @@ async function writeFilterGraph(
         (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
       // FFmpeg's packet scan can discover AAC priming that is absent from the
       // movie index. Preserve it whenever the graph reads sound.
-      // A clip a transition moves reads its own picture: the shared read assumes plain cuts.
-      const shared = motionsOf(clip.id).length ? undefined : sharedReads?.get(clip);
+      const shared = sharedReads?.get(clip);
       const indexedPicture = opts.indexedInputs && !includeAudio;
       let indexedOriginal = !!asset.previewClock && hasIndexedAvc(asset);
       // Decided once per clip, so the clip's picture and sound still share one input.
       const rowThreads = !!opts.rowThreads && wantVideo && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
+      // A still needs just one output frame. Limit AVC frame-thread lookahead on high-core
+      // Macs so a 4K original doesn't decode extra pictures after the requested frame.
+      const shortAvc = opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
+        (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
       const open = (input: string, start: number, hardware: boolean, duration = p.vis * speed) => addInput([
         ...(indexedPicture && (input !== file || shared || indexedOriginal) ? INDEXED_MP4_INPUT : []),
         ...(hardware && cudaScale ? CUDA_FRAMES_INPUT :
           hardware && accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
-          rowThreads && input === file ? ["-thread_type", "slice"] : []),
+          rowThreads && input === file ? ["-thread_type", "slice"] :
+          shortAvc && input === file ? ["-threads", "8"] : []),
         ...(start > 0 ? ["-ss", fnum(start)] : []), "-t", fnum(duration),
       ], input);
       const pictureDelay = (still || freeze || reversed || ramped) ? 0 : Math.max(0, firstPicture - srcStart) / speed;
@@ -875,7 +895,8 @@ async function writeFilterGraph(
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !freeze && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
-          if (needed !== undefined) proxy = await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
+          if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
+            : await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
           // A chunk that begins after the requested read cannot supply its clock origin.
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
         }

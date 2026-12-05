@@ -514,7 +514,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .timeline-filmstrip > div, .filmstrip-held > div { min-width: 0; overflow: hidden; background: var(--color-raised); }
 .timeline-filmstrip img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .timeline-filmstrip img[hidden] { display: none; }
-/* A picture fades in once it has loaded instead of popping in, and once the whole lane has, unless it waited too long. */
+/* Ready pictures fade in while the other slots continue loading. */
 .timeline-filmstrip img { position: relative; opacity: 0; transition: opacity .25s ease; }
 .timeline-sheet-cell { display: flex; align-items: center; justify-content: center; container-type: size; }
 .timeline-sheet-cell > span { flex: none; position: relative; overflow: hidden; }

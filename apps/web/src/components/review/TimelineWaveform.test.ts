@@ -192,6 +192,63 @@ it("answers a window from one read already that holds it as finely, and reads ag
   }
 });
 
+it("keeps small windows from many recordings and reuses the active mix beyond the shared cache budget", async () => {
+  const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 1000) =>
+    ({ mediaId, from, to, peaks: new Array(points).fill(.5) }));
+  const mix = (count: number, seconds: number) => Array.from({ length: count }, (_, i) => ({
+    id: `mix-${count}-${i}`, track: 0 as const, start: seconds * i, end: seconds * (i + 1),
+    sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0,
+  }));
+  try {
+    const small = mix(40, 10);
+    await readPeaks(small, 0, 400, () => false);
+    expect(read).toHaveBeenCalledTimes(40);
+    expect(cachedPeaks(small, 1, 399).size).toBe(40);
+    await readPeaks(small, 0, 400, () => false);
+    expect(read).toHaveBeenCalledTimes(40);
+    const many = mix(70, 90);
+    const active = await readPeaks(many, 0, 6300, () => false);
+    expect(read).toHaveBeenCalledTimes(110);
+    expect(cachedPeaks(many, 0, 6300).size).toBeLessThan(70);
+    expect(cachedPeaks(many, 0, 6300, active).size).toBe(70);
+    await readPeaks(many, 0, 6300, () => false, active);
+    expect(read).toHaveBeenCalledTimes(110);
+  } finally { read.mockRestore(); }
+});
+
+it("shares adjacent excerpts but preserves detail on distant, reordered and reversed excerpts", async () => {
+  const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 1000) =>
+    ({ mediaId, from, to, peaks: Array.from({ length: points }, (_, i) => from === 3600 ? (i < points / 2 ? 1 : .25) : .5) }));
+  const span = { id: "sparse-take", track: 0 as const, gain: 1, fadeIn: 0, fadeOut: 0 };
+  const spans = [
+    { ...span, start: 0, end: 2, sourceIn: 3602, speed: -1 },
+    { ...span, start: 2, end: 3, sourceIn: 0, speed: 1 },
+    { ...span, start: 3, end: 4, sourceIn: 2, speed: 1 },
+  ];
+  try {
+    const loaded = await readPeaks(spans, 0, 4, () => false);
+    expect(read.mock.calls).toEqual([["sparse-take", 0, 3, 300], ["sparse-take", 3600, 3602, 200]]);
+    for (const waves of [loaded, cachedPeaks(spans, 0, 4)]) {
+      expect([...waveformBars(spans, waves, 0, 4, 4).peaks]).toEqual([.25, 1, .5, .5]);
+    }
+    await readPeaks(spans, .2, 3.8, () => false);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { read.mockRestore(); }
+});
+
+it("uses a finer cached excerpt even when a coarse overview covers both excerpts", async () => {
+  const id = "sparse-overview";
+  const read = vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 1000) =>
+    ({ mediaId, from, to, peaks: new Array(points).fill(from ? .75 : .25) }));
+  const span = { id, track: 0 as const, gain: 1, fadeIn: 0, fadeOut: 0, speed: 1 };
+  const spans = [{ ...span, start: 0, end: 2, sourceIn: 0 }, { ...span, start: 2, end: 4, sourceIn: 3600 }];
+  try {
+    await sourcePeaks(id, 0, 3602);
+    await sourcePeaks(id, 3600, 3602);
+    expect([...waveformBars(spans, cachedPeaks(spans, 0, 4), 0, 4, 4).peaks]).toEqual([.25, .25, .75, .75]);
+  } finally { read.mockRestore(); }
+});
+
 it("drops an in-flight read when a recording switches audio tracks", async () => {
   let finishFirst!: (wave: WaveformResponse) => void;
   const first = new Promise<WaveformResponse>(resolve => { finishFirst = resolve; });

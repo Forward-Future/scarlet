@@ -33,7 +33,8 @@ export function playbackLoader(projectId: string, version: string): Load {
 }
 
 /** One native media clock for the entire cut, including seeks into unrendered sections. */
-export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], start: number, load: Load, fail: (error: unknown) => void, loop?: TimeRange) {
+export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], start: number, load: Load, fail: (error: unknown) => void, loop?: TimeRange,
+  parkedAt?: () => number | undefined) {
   // Keep the engine's canonical segment boundaries so review and full playback share the cache.
   const ranges = loop ? segments.filter(range => range.end > loop.start && range.start < loop.end) : segments;
   const duration = Math.min(ranges.at(-1)?.end ?? 0, loop?.end ?? Infinity);
@@ -164,7 +165,12 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       }
       let last = current;
       const playing = !video.paused;
-      if (playing) {
+      // Standby decodes a short lead-in by playing it muted. Fetch through its target, including a seam
+      // it crosses, without spending foreground requests on the following seconds or an idle neighbor.
+      const parked = parkedAt?.();
+      if (parked !== undefined) {
+        if (playing) last = Math.min(current + ahead, indexAt(parked));
+      } else if (playing) {
         // Queue the seek target first, then its neighbor while the first encoder is busy.
         // Waiting for the first frame here leaves only a partial section to play.
         last += ready.has(current) ? ahead : 1;
@@ -263,7 +269,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     settledAt = -1;
     if (video.readyState < 1) video.currentTime = time;
     for (const [index, abort] of loading) {
-      if (index === target || (index === target + 1 && ready.has(target))) continue;
+      if (index === target || (index === target + 1 && ready.has(target) && parkedAt?.() === undefined)) continue;
       abort.abort();
       loading.delete(index);
     }

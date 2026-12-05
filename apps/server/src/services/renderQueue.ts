@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
 import type { Render } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type Project, type TimeRange } from "@scarlet/timeline";
@@ -35,7 +36,8 @@ import {
   type RenderVersion,
   type SourceStats,
 } from "./renderKeys.js";
-import { prepareSourceProxies } from "./sourcePreviews.js";
+import { prepareSourceProxies, wantSourceProxy } from "./sourcePreviews.js";
+import { previewPictures } from "./previewPictures.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
@@ -72,6 +74,9 @@ interface RenderJob {
   key: string;
   playback: boolean;
   previewSegment: boolean;
+  /** A background preview interrupted by playback rests briefly before trying again. */
+  restartDelay?: number;
+  rest?: { timer?: AbortController };
 }
 
 function jobFor(render: Render): RenderJob {
@@ -396,7 +401,9 @@ export class RenderQueue {
       // The export follows whichever render supplies its file, including one already finished.
       const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
       const same = kept ? this.ctx.repos.renders.put({ ...found, export: kept }) : found;
-      if (kept) this.ctx.db.afterCommit(() => this.backgroundCaches.delete(found.id));
+      if (kept) this.ctx.db.afterCommit(() => {
+        if (this.backgroundCaches.delete(found.id)) this.pump();
+      });
       // A finished local export can acquire a verified hash after the import completes.
       const updated = same.previewContentKey !== previewContentKey
         ? this.ctx.repos.renders.put({ ...same, previewContentKey })
@@ -413,7 +420,7 @@ export class RenderQueue {
         // An explicit long-lived request now needs the same bytes, even if every viewer leaves.
         this.ctx.db.afterCommit(() => {
           this.owners.delete(updated.id);
-          this.backgroundCaches.delete(updated.id);
+          if (this.backgroundCaches.delete(updated.id)) this.pump();
         });
         return this.ctx.repos.renders.put({ ...updated, demandPid: undefined });
       }
@@ -535,7 +542,7 @@ export class RenderQueue {
     if (!render) return null;
     const i = this.queue.findIndex(job => job.id === renderId);
     if (!orphaned && i < 0 && !this.running.has(renderId) && workerAlive(this.ctx, workerPid(render))) return render;
-    if (i >= 0) this.queue.splice(i, 1);
+    if (i >= 0) this.queue.splice(i, 1)[0]!.rest?.timer?.abort();
     this.running.get(renderId)?.controller.abort();
     if (render.state === "queued" || render.state === "running") {
       return this.finish(renderId, { state: "cancelled", finishedAt: now() });
@@ -623,6 +630,7 @@ export class RenderQueue {
       for (const [i, job] of this.queue.entries()) {
         if (this.activeKeys.has(job.key)) continue;
         const rank = this.priority(job);
+        if (rank === Priority.FullCache && job.rest?.timer) continue;
         if (index >= 0 && rank >= priority) continue;
         index = i;
         priority = rank;
@@ -633,8 +641,22 @@ export class RenderQueue {
         this.yieldFor(priority, this.queue[index]!.id);
         break;
       }
-      const job = this.queue.splice(index, 1)[0]!;
+      const job = this.queue[index]!;
       const { id, projectId, key } = job;
+      if (priority === Priority.FullCache && job.rest) {
+        // Start the grace period once a worker is free. A long playback request shouldn't
+        // exhaust it. Later seeks never extend the timer, so the cache still makes progress.
+        job.rest.timer = new AbortController();
+        const signal = AbortSignal.any([job.rest.timer.signal, this.ctx.shutdown]);
+        void this.ctx.track(delay(job.restartDelay, undefined, { signal }).then(() => {
+          delete job.rest;
+          this.pump();
+        }, () => {}), projectId);
+        continue;
+      }
+      this.queue.splice(index, 1);
+      job.rest?.timer?.abort(); // An explicit request promoted the preview during its delay.
+      delete job.rest;
       this.activeKeys.add(key);
       const ac = new AbortController();
       const worker = { job, controller: ac, release: priority === Priority.Playback ? editorFirst.hold() : undefined };
@@ -642,7 +664,7 @@ export class RenderQueue {
       // Recheck ownership while encoding: a preparation can become the section being watched.
       const background = () => this.backgroundCaches.has(id) || this.preparingOnly(id) || this.backgroundPreview(job);
       this.ctx.track(
-        editorFirst.run(background, () => this.run(id, AbortSignal.any([ac.signal, this.ctx.shutdown])))
+        editorFirst.run(background, () => this.run(job, AbortSignal.any([ac.signal, this.ctx.shutdown])))
           .catch((e) => this.ctx.log(`[render] ${id} crashed: ${errorMessage(e)}`))
           .finally(() => {
             worker.release?.();
@@ -654,6 +676,10 @@ export class RenderQueue {
                 if (queued) {
                   this.ctx.log(`[render] requeued render=${logId(id)} project=${logId(projectId)} reason=higher_priority`);
                   this.ctx.bus.publish({ type: "render.updated", projectId: queued.projectId, render: queued });
+                  if (this.backgroundCaches.has(id)) {
+                    job.restartDelay = Math.min(1_600, job.restartDelay ? job.restartDelay * 2 : 200);
+                    job.rest = {};
+                  }
                   this.queue.push(job);
                 }
               }
@@ -671,7 +697,8 @@ export class RenderQueue {
     }
   }
 
-  private async run(id: string, signal: AbortSignal) {
+  private async run(job: RenderJob, signal: AbortSignal) {
+    const { id } = job;
     let render = this.update(id, r => r.state === "queued" ? { state: "running", progress: 0, reused: undefined, remainingSeconds: undefined } : undefined);
     if (!render) return;
     this.ctx.bus.publish({ type: "render.updated", projectId: render.projectId, render });
@@ -767,13 +794,22 @@ export class RenderQueue {
         } : {};
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
           ...opts, ...custom, concurrency: Math.max(1, this.ctx.settings().render.concurrency),
+          shortPreviewRuns: this.backgroundCaches.has(id) && !!job.restartDelay,
           onCachedRanges: render.kind === "full" && render.quality === "preview" ? publishProgress : undefined,
           // The renderer reports this just before the progress it accounts for, which saves both.
           onReused: value => { reused = value; },
           onRemainingSeconds,
         });
       } else if (render.kind === "playback" && render.range) {
-        const result = await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, opts);
+        const pictures = previewPictures(opts.mediaRoot);
+        const result = await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, {
+          ...opts,
+          pictureSource: async (asset, from, to, height) => {
+            const copy = await pictures(asset, from, to, height);
+            if (!copy && !signal.aborted && !this.preparingOnly(id)) wantSourceProxy(this.ctx, asset.id, "playback", from);
+            return copy;
+          },
+        });
         if (result?.captionFallback) onCaptionFallback();
       } else {
         const range = render.range ?? { start: 0, end: timelineDuration(timeline) };

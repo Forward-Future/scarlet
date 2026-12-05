@@ -658,7 +658,7 @@ export function mediaRoutes(ctx: Ctx) {
             signal.throwIfAborted();
             frameFallback(media.id, `[media] frame_fallback media=${logId(media.id)} project=${logId(media.projectId)} reason=cached_preview: ${clip((error as Error)?.message ?? String(error))}`);
           }
-        } else wantSourceProxy(ctx, media.id, "frame"); // Its copy is made next, so the next frame reads that.
+        } else wantSourceProxy(ctx, media.id, "frame", priority === true ? t : undefined); // Its copy is made next, so the next frame reads that.
       }
       // The agent's frames read the movie's index too: the same picture, a third sooner on a long recording.
       const indexedMp4 = !!media.previewClock && hasIndexedAvc(media);

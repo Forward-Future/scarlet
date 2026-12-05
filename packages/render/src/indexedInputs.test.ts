@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
 import { createProject, timelineFromKeepRanges } from "@scarlet/timeline";
 import { buildFilterGraph, extractFrame, probeMedia, probeToAssetFields, renderRange, resolveFfmpeg, runCapture } from "./index.js";
+import type { GraphOptions } from "./graph.js";
 import type { ProbeResult } from "./probe.js";
 import type { MediaClip } from "@scarlet/timeline";
 
@@ -121,14 +122,30 @@ it("shares nearby frame-aligned picture reads without changing decoded frames or
       clip.effects.push({ type: "saturation", params: { value: 0.1 }, enabled: true });
     }
     const range = { start: 5 / fps, end: 83 / fps };
-    async function pictures(indexedInputs: boolean, expectedInputs: number) {
-      const g = await buildFilterGraph(project, cut, range, { mediaRoot: dir, pictureOnly: true, indexedInputs });
+    async function pictures(indexedInputs: boolean, expectedInputs: number, pictureSource?: GraphOptions["pictureSource"]) {
+      const g = await buildFilterGraph(project, cut, range, { mediaRoot: dir, pictureOnly: true, indexedInputs, pictureSource });
       try {
         expect(g.inputs).toHaveLength(expectedInputs);
         return (await runCapture(ffmpeg, ["-v", "error", ...g.args, "-c:v", "rawvideo", "-f", "framemd5", "-"])).stdout;
       } finally { await g.cleanup(); }
     }
     expect(await pictures(true, 1)).toEqual(await pictures(false, 4));
+    // Playback always supplies a lookup. Missing copies must still allow shared reads,
+    // and an available copy in the middle must break the run without a second lookup.
+    let calls = 0;
+    const separate = await pictures(false, 4);
+    expect(await pictures(true, 1, async () => { calls++; return undefined; })).toEqual(separate);
+    expect(calls).toBe(3); // the shot with a picture effect needs the original
+    calls = 0;
+    const mixed = await buildFilterGraph(project, cut, range, {
+      mediaRoot: dir, pictureOnly: true, indexedInputs: true,
+      pictureSource: async () => ++calls === 2 ? { file: "ready.mp4", start: 0 } : undefined,
+    });
+    try {
+      expect(calls).toBe(3);
+      expect(mixed.args.filter(arg => arg === "ready.mp4")).toHaveLength(1);
+      expect(mixed.args.filter(arg => arg === file)).toHaveLength(2);
+    } finally { await mixed.cleanup(); }
     // An older catalog can establish its missing clock from the actual file.
     project.media[0]!.previewClock = undefined;
     expect(await pictures(true, 1)).toEqual(await pictures(false, 4));

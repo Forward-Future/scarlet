@@ -1,6 +1,5 @@
 import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { TimeRange } from "@scarlet/timeline";
-import type { WaveformResponse } from "@scarlet/shared";
 import {
   audioSpans,
   cachedPeaks,
@@ -10,6 +9,7 @@ import {
   waveformBars,
   waveformPaths,
   waveformScale,
+  type PeakMap,
   type Span,
   type WaveformMedia,
 } from "./TimelineWaveform";
@@ -128,7 +128,7 @@ function useWaveformZoomBars({ waveform, time, start, end, windowStart, lensSpan
     () => shown.length && !preparing ? cachedPeaks(spans, chunkFrom, chunkTo) : undefined,
     [spans, shown.length, preparing, chunkFrom, chunkTo],
   );
-  const [loaded, setLoaded] = useState<{ spans: Span[]; waves: Map<string, WaveformResponse> }>();
+  const [loaded, setLoaded] = useState<{ spans: Span[]; waves: PeakMap }>();
 
   useEffect(() => {
     let stale = false;

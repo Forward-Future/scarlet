@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -16,6 +16,7 @@ import { clip, logId, throttledLog } from "../logText.js";
 import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../services/branches.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { framePriority, machineBusy, pictureDecoder, pictureLane, type PicturePriority } from "../services/pictureWork.js";
+import { wantSourceProxy } from "../services/sourcePreviews.js";
 import { previewPictures } from "../services/previewPictures.js";
 import { jsonBody, numberParam, requireProject, requireProjectHeader, requireScoped } from "./util.js";
 import { captionInputs, projectCaptionFonts, statSourceFiles } from "../services/renderKeys.js";
@@ -52,7 +53,17 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     const captions = captionInputs(ctx, project, frame, range, fontsNow());
     const stats = await statSourceFiles(files);
     const stamps = Array.from(stats, ([file, s]) => s ? [file, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs] : [file, null]);
-    return [...stamps, ...luts, ...(captions ? [captions] : [])];
+    const layers = visible.map(({ kind, captionStyle, effects, clips }) => ({
+      kind, captionStyle, effects: effects?.filter(e => effectKind(e.type) !== "audio"),
+      clips: clips.map(clip => {
+        if (clip.kind !== "media") return clip;
+        // A clip with effects uses the original for stills. Don't serve a resized copy
+        // from a plain shot in its place, even if the effect only changes the sound.
+        const { audioFadeIn, audioFadeOut, audioTrack, volume, volumeKeyframes, splitEdit, effects, ...picture } = clip;
+        return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio") };
+      }),
+    }));
+    return { layers, dependencies: [...stamps, ...luts, ...(captions ? [captions] : [])] };
   };
 }
 
@@ -91,7 +102,7 @@ export function renderRoutes(ctx: Ctx) {
   }
   // The strip requests several samples from the same immutable cut. Parse it once.
   let sampledTimeline: Timeline | undefined;
-  let sourcesAt: { projectInputs: string; read: ReturnType<typeof frameSources>; transitions: boolean } | undefined;
+  let sourcesAt: { projectInputs: string; read: ReturnType<typeof frameSources>; transitionsAt: (start: number, end: number) => TimeRange[] } | undefined;
   let sampledDuration = 0;
   let sampledProject: { revision: string; project: Project; inputs: string; paths: Map<string, string> } | undefined;
   function frameProject(id: string) {
@@ -133,7 +144,9 @@ export function renderRoutes(ctx: Ctx) {
     if (!timeline) throw notFound("timeline version");
     if (sourcesAt?.projectInputs !== inputs) {
       const { timeline: picture, motions } = planTransitions(timeline, new Map(project.media.map(asset => [asset.id, asset])), project.settings.fps);
-      sourcesAt = { projectInputs: inputs, read: frameSources(ctx, project, picture, paths), transitions: motions.size > 0 };
+      // Join overlays can be active even when their owning clip hasn't started yet.
+      const transitionsAt = intervalCandidates([...motions.values()].flat(), m => m.start, m => m.end);
+      sourcesAt = { projectInputs: inputs, read: frameSources(ctx, project, picture, paths), transitionsAt };
     }
     const frame = numberParam(c.req.query("frame"), "frame");
     const { fps, width, height } = project.settings;
@@ -142,8 +155,15 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: frame / fps, end: (frame + 1) / fps };
     const monitor = c.req.query("view") === "monitor";
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
-    const { read, transitions } = sourcesAt;
-    const key = frameKey([project.id, version, frame, size, inputs, await read(range)], transitions);
+    const { read, transitionsAt } = sourcesAt;
+    const transitions = transitionsAt(range.start, range.end).some(m => m.start < range.end && m.end > range.start);
+    const { layers, dependencies } = await read(range);
+    // The frame number fixes every animation's clock. Keep the ordered layers and
+    // their full placement, style, transforms and effects, but ignore edits elsewhere
+    // and sound-only changes. Transitions can depend on a neighbouring shot outside
+    // this interval, so retain the complete version identity during the transition.
+    const composition = transitions ? version : [timeline.background, timeline.captionStyle, layers];
+    const key = frameKey([project.id, composition, frame, size, inputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor || framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -181,6 +201,7 @@ export function renderRoutes(ctx: Ctx) {
           pictureSource: async (asset, ...args) => {
             const picture = await pictures(asset, ...args);
             if (picture) usedProxy = true;
+            else if (monitor) wantSourceProxy(ctx, asset.id, "monitor", args[0]);
             return picture;
           },
         });
@@ -381,7 +402,7 @@ export function renderRoutes(ctx: Ctx) {
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("version preview");
     const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout]);
-    return requestFrame(c.req.raw, render.projectId, key, false, "private, max-age=31536000, immutable",
+    return requestFrame(c.req.raw, render.projectId, key, "timeline", "private, max-age=31536000, immutable",
       signal => extractFilmstrip(file, samples, fps, signal, layout));
   });
 

@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { pauseForScrub, player } from "../../lib/player";
+import { joinClock } from "../../lib/joinClock";
 import { ScrubPreview } from "./ScrubPreview";
 
 let root: Root;
@@ -405,6 +407,96 @@ it("keeps a visible movie frame through the next hover seek", async () => {
   seeking = false;
   movie.dispatchEvent(new Event("seeked"));
   expect(at).toBe(90);
+});
+
+function attachMonitor() {
+  const monitor = document.createElement("video");
+  monitor.src = "/working-cut.mp4";
+  let callback: VideoFrameRequestCallback | undefined;
+  monitor.requestVideoFrameCallback = cb => { callback = cb; return 1; };
+  monitor.cancelVideoFrameCallback = () => { callback = undefined; };
+  const present = (mediaTime: number) => {
+    const draw = callback;
+    callback = undefined;
+    draw?.(performance.now(), { mediaTime } as VideoFrameCallbackMetadata);
+  };
+  Object.defineProperties(monitor, {
+    currentSrc: { value: monitor.src },
+    readyState: { value: 4 }, duration: { value: 100 }, videoWidth: { value: 960 }, videoHeight: { value: 540 },
+  });
+  player.attach(monitor);
+  const gesture = new AbortController();
+  const finish = pauseForScrub(gesture.signal);
+  return { monitor, present, release() { gesture.abort(); finish(); player.detach(); } };
+}
+
+it("draws exact drag frames from the same paused file without asking the engine to decode them again", async () => {
+  const bar = await show(100, 0, "/working-cut.mp4");
+  const { monitor, present, release } = attachMonitor();
+  try {
+    for (let i = 1; i <= 24; i++) {
+      await pointer(bar, i === 1 ? "pointerdown" : "pointermove", i * 10, { buttons: 1 });
+      player.seek(i, true);
+      monitor.dispatchEvent(new Event("seeked"));
+      // Drawing the old frame at the new seek time would show the wrong picture.
+      if (i === 1) {
+        present(0);
+        expect(drawn).toEqual([]);
+      }
+      present(i / 100 * 100);
+      // Serve any independent stills too, so this sequence also counts requests on the previous implementation.
+      if (asked.length > decoded.length) {
+        await asked.at(-1)!.answer();
+        await finishDecode();
+      }
+    }
+    await pointer(bar, "pointerup", 240);
+    expect(asked).toHaveLength(0);
+    expect(drawn).toEqual(Array.from({ length: 24 }, (_, i) => i + 1));
+    expect(monitor.currentTime).toBe(24);
+    expect(bubble().hidden).toBe(true);
+  } finally { release(); }
+});
+
+it("uses the engine for a different clock and falls back if the matching decoder stalls", async () => {
+  const bar = await show(100, 0, "/working-cut.mp4");
+  const { monitor, present, release } = attachMonitor();
+  try {
+    player.setJoins(monitor, joinClock([{ start: 5, end: 10 }], 30));
+    await pointer(bar, "pointerdown", 300, { buttons: 1 });
+    expect(asked[0]!.url.searchParams.get("t")).toBe("30");
+    await pointer(bar, "pointerup", 300);
+    player.setJoins(monitor, undefined);
+    await pointer(bar, "pointerdown", 400, { buttons: 1 });
+    await pointer(bar, "pointermove", 500, { buttons: 1 });
+    monitor.currentTime = 50;
+    monitor.dispatchEvent(new Event("seeked"));
+    present(40);
+    expect(drawn).toEqual([]);
+    expect(asked).toHaveLength(1);
+    vi.advanceTimersByTime(150);
+    expect(asked[1]!.url.searchParams.get("t")).toBe("50");
+    expect(asked[1]!.url.searchParams.get("exact")).toBe("1");
+    await pointer(bar, "pointerup", 500);
+    expect(asked[1]!.signal.aborted).toBe(true);
+  } finally { release(); }
+});
+
+it("cannot reuse a frame from a different edit or from a player replaced during the seek", async () => {
+  const bar = await show(100, 0, "/working-cut.mp4");
+  const { monitor, present, release } = attachMonitor();
+  try {
+    await pointer(bar, "pointerdown", 500, { buttons: 1 });
+    monitor.src = "/another-cut.mp4";
+    monitor.currentTime = 50;
+    present(50);
+    expect(drawn).toEqual([]);
+    await pointer(bar, "pointermove", 600, { buttons: 1 });
+    expect(asked[0]!.url.searchParams.get("t")).toBe("60");
+    await pointer(bar, "pointerup", 600);
+    vi.advanceTimersByTime(150);
+    expect(asked).toHaveLength(1);
+  } finally { release(); }
 });
 
 it("discards a late exact drag sample after the pointer moves", async () => {

@@ -2,21 +2,29 @@ import type { TimeRange } from "./schemaBase.js";
 import type { MediaClip, VolumeKeyframe } from "./timelineSchema.js";
 import { clipEnd } from "./time.js";
 import { eased } from "./easing.js";
+import { firstIndexBy } from "./intervals.js";
 
 export { eased };
 
 /** The level in dB a clip's volume keyframes give it `time` seconds from its start: 0 with none. */
 export function volumeDbAt(keys: readonly VolumeKeyframe[] | undefined, time: number): number {
   if (!keys?.length) return 0;
-  const sorted = keys.length > 1 ? [...keys].sort((a, b) => a.time - b.time) : keys;
+  return volumeCurve(keys)(time);
+}
+
+/** Prepare one clip's keys once for repeated samples, such as every visible waveform bar. */
+export function volumeCurve(keys: readonly VolumeKeyframe[]) {
+  const sorted = [...keys].sort((a, b) => a.time - b.time);
+  return (time: number) => sortedVolumeDbAt(sorted, time);
+}
+
+function sortedVolumeDbAt(sorted: readonly VolumeKeyframe[], time: number) {
+  if (!sorted.length) return 0;
   if (time <= sorted[0]!.time) return sorted[0]!.db;
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const a = sorted[i]!, b = sorted[i + 1]!;
-    if (time >= b.time) continue;
-    const span = b.time - a.time;
-    return span > 0 ? a.db + (b.db - a.db) * eased(a.ease, (time - a.time) / span) : b.db;
-  }
-  return sorted.at(-1)!.db;
+  const i = firstIndexBy(sorted, key => key.time > time);
+  if (i === sorted.length) return sorted.at(-1)!.db;
+  const a = sorted[i - 1]!, b = sorted[i]!;
+  return a.db + (b.db - a.db) * eased(a.ease, (time - a.time) / (b.time - a.time));
 }
 
 /** A clip's linear gain at a timeline second: its volume with its keyframes on top. */
@@ -91,5 +99,5 @@ export function levelLines(keys: readonly VolumeKeyframe[] | undefined, from: nu
     if (a.ease === "hold") times.add(Math.max(a.time, b.time - gap));
     else if (a.ease !== "linear") for (let s = 1; s < steps; s++) times.add(a.time + (b.time - a.time) * s / steps);
   });
-  return [...times].filter(t => t >= from - 1e-9 && t <= to + 1e-9).sort((a, b) => a - b).map(time => ({ time, db: volumeDbAt(sorted, time) }));
+  return [...times].filter(t => t >= from - 1e-9 && t <= to + 1e-9).sort((a, b) => a - b).map(time => ({ time, db: sortedVolumeDbAt(sorted, time) }));
 }

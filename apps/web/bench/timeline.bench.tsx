@@ -9,7 +9,8 @@ import { usePlayerStore } from "../src/stores/player";
 import { renderToString } from "react-dom/server";
 import { Change, emptyTimeline, makeMediaClip, makeTrack, type MediaAsset } from "@scarlet/timeline";
 import { changeEdits } from "@scarlet/shared";
-import { TimelineWaveform } from "../src/components/review/TimelineWaveform";
+import { readPeaks, TimelineWaveform, waveformBars } from "../src/components/review/TimelineWaveform";
+import { api } from "../src/lib/client";
 import { originalClipAt } from "../src/components/review/thumbs";
 
 const media: MediaAsset[] = [{ id: "video", kind: "video", name: "video", path: "video.mp4" }];
@@ -42,6 +43,44 @@ describe("one hour of dialogue with 1,800 two-second clips", () => {
       if (!originalClipAt(timeline, (i * 7919) % duration, media)) throw new Error("Missing clip");
     }
   }, options);
+});
+
+describe("waveform while moving the timeline", () => {
+  const audio = { sourceIn: 0, speed: 1, gain: 1, fadeIn: 0, fadeOut: 0, track: 0 as const };
+  const waves = new Map([["music", { mediaId: "music", from: 0, to: 3600,
+    peaks: Array(8192).fill(.55), rms: Array(8192).fill(.15) }]]);
+  for (const count of [0, 400, 1000]) {
+    const levels = Array.from({ length: count }, (_, i) => ({
+      time: 3600 * i / count, db: i % 4 === 0 || i % 4 === 3 ? 0 : -12,
+      ease: i % 2 === 0 ? "easeInOut" as const : "linear" as const,
+    }));
+    const music = [{ ...audio, id: "music", start: 0, end: 3600, levels: count ? levels : undefined }];
+    let offset = 0;
+    bench(`draw 500 bars with ${count} volume points`, () => {
+      const bars = waveformBars(music, waves, 400 + offset++ % 100 / 10, 2800, 500);
+      if (!bars.body[0]) throw Error("Missing music");
+    }, options);
+  }
+  const sources = Array.from({ length: 40 }, (_, i) => ({ ...audio, id: "source-" + i, start: 10 * i, end: 10 * (i + 1) }));
+  let reads = 0, passes = 0;
+  bench("revisit 40 ten-second sources", async () => {
+    const waves = await readPeaks(sources, 0, 400, () => false);
+    if (waves.size !== sources.length) throw Error("Missing recording");
+    passes++;
+  }, { ...options,
+    async setup() {
+      vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points = 1000) => {
+        reads++;
+        return { mediaId, from, to, peaks: Array(points).fill(.5), rms: Array(points).fill(.12) };
+      });
+      await readPeaks(sources, 0, 400, () => false);
+      reads = passes = 0;
+    },
+    teardown() {
+      console.log(`Waveform requests per repeat visit: ${reads / passes}`);
+      vi.mocked(api.waveform).mockRestore();
+    },
+  });
 });
 
 describe("timeline input and playback clock, 800px review rail", () => {

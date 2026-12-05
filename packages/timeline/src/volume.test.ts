@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyOps, clipGainAt, createProject, dipKeyframes, emptyTimeline, handoffLosses, levelLines, makeMediaClip, putBackLooks, toFcpxml,
-  toOtio, volumeDbAt, type HandoffSource, type MediaClip, type Timeline, type VolumeKeyframe,
+  toOtio, volumeCurve, volumeDbAt, type HandoffSource, type MediaClip, type Timeline, type VolumeKeyframe,
 } from "./index.js";
 
 const FPS = 30;
@@ -9,6 +9,17 @@ const dip: VolumeKeyframe[] = [
   { time: 1, db: 0, ease: "easeInOut" }, { time: 2, db: -18, ease: "linear" }, { time: 4, db: -18, ease: "easeInOut" }, { time: 5, db: 0, ease: "linear" }];
 
 describe("the level keyframes give", () => {
+  it("samples an unsorted curve in either direction and preserves steps at repeated times", () => {
+    const keys: VolumeKeyframe[] = [
+      { time: 2, db: -12, ease: "linear" }, { time: 0, db: 0, ease: "linear" },
+      { time: 2, db: -6, ease: "hold" }, { time: 4, db: 0, ease: "linear" },
+    ];
+    const at = volumeCurve(keys);
+    expect([4, 3, 2, 1, 0, 2, 5].map(at)).toEqual([0, -6, -6, -6, 0, -6, 0]);
+    expect(keys.map(k => k.time)).toEqual([2, 0, 2, 4]);
+    expect(volumeCurve([])(0)).toBe(0);
+  });
+
   it("holds the ends, eases between keys in dB and steps on a hold", () => {
     expect(volumeDbAt(undefined, 3)).toBe(0);
     expect(volumeDbAt(dip, 0)).toBe(0);

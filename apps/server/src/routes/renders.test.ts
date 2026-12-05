@@ -324,6 +324,48 @@ function makeSolidClip(file: string, color: string, duration = 2) {
   ]);
 }
 
+it("reuses a frame after sound and distant edits but redraws changes to its visible layers", async () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps: 25 } });
+  mkdirSync(ctx.paths.media(project.id), { recursive: true });
+  makeSolidClip(join(ctx.paths.media(project.id), "camera.mp4"), "red");
+  const cut = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 1 }, { start: 1.2, end: 2 }]);
+  const [first, later] = cut.tracks[0]!.clips;
+  if (first?.kind !== "media" || later?.kind !== "media") throw Error("Expected two shots");
+  const fetch = (etag?: string, frame = 10) => {
+    const saved = storeVersion(ctx, project.id, cut, { parent: null });
+    return workspace.app.request(`/api/projects/${project.id}/versions/${saved.version}/frame?frame=${frame}&format=160x90@25`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
+    });
+  };
+  const plain = await fetch();
+  first.effects.push({ type: "compressor", enabled: true, params: {} });
+  const before = await fetch(plain.headers.get("ETag")!), tag = before.headers.get("ETag")!;
+  expect(before.status).toBe(200);
+  const decodes = spawnStats.ffmpeg;
+  later.opacity = 0.3;
+  later.transitionIn = { type: "dip", duration: 0.2, direction: "left" };
+  first.volume = 0.7;
+  first.effects[0]!.params = { threshold: -10 };
+  expect((await fetch(tag)).status).toBe(304);
+  expect(Buffer.from(await (await fetch()).arrayBuffer())).toEqual(Buffer.from(await before.arrayBuffer()));
+  expect(spawnStats.ffmpeg).toBe(decodes);
+  const joinFrame = await fetch(undefined, 24);
+  expect(joinFrame.status).toBe(200);
+  later.transitionIn.duration = 0.4;
+  expect((await fetch(joinFrame.headers.get("ETag")!, 24)).status).toBe(200);
+  expect((await fetch(tag)).status).toBe(304);
+  first.opacity = 0.5;
+  const faded = await fetch(tag);
+  expect(faded.status).toBe(200);
+  cut.background = "#0000ff";
+  const blue = await fetch(faded.headers.get("ETag")!);
+  expect(blue.status).toBe(200);
+  expect(Buffer.from(await blue.arrayBuffer())).not.toEqual(Buffer.from(await faded.arrayBuffer()));
+  first.sourceIn = 0.08;
+  expect((await fetch(blue.headers.get("ETag")!)).status).toBe(200);
+});
+
 it("keeps cached timeline stills across preparation progress ticks while still invalidating on any other media, setting, or file change", async () => {
   const { ctx } = workspace;
   const mediaDir = ctx.paths.media(project.id);
