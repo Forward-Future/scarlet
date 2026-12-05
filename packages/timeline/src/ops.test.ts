@@ -144,12 +144,19 @@ describe("tracks and markers", () => {
   it("keeps markers in time order as they are added, patched and removed", () => {
     const added = applyOps(cut(), [{ op: "addMarker", marker: marker("late", 9) }, { op: "addMarker", marker: marker("early", 2, 3) }]);
     expect(added.markers.map(m => m.id)).toEqual(["early", "late"]);
+    const moved = applyOps(added, [{ op: "updateMarker", markerId: "late", patch: { time: 0 } }]);
+    expect(moved.markers.map(m => m.id)).toEqual(["late", "early"]);
     const patched = applyOps(added, [{ op: "updateMarker", markerId: "late", patch: { text: "Fix this", resolved: true } }, { op: "removeMarker", markerId: "early" }]);
     expect(patched.markers).toMatchObject([{ id: "late", time: 9, text: "Fix this", resolved: true }]);
   });
 });
 
 describe("a ripple", () => {
+  it("leaves picture, sound and captions intact when the requested gap has no length", () => {
+    const base = cut();
+    expect(applyOps(base, [{ op: "rippleInsertGap", at: 3, duration: 0 }])).toEqual(base);
+  });
+
   it("moves markers after a removal earlier and pulls ones inside it to where the footage now joins", () => {
     const base = cut();
     base.markers = [marker("before", 1), marker("inside", 5), marker("at end", 6), marker("after", 10), marker("into", 3, 5), marker("across", 3, 9), marker("out of", 5, 9)];

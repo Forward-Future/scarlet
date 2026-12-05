@@ -10,7 +10,8 @@ import {
   type YouTubeChaptersResponse,
 } from "@scarlet/shared";
 import {
-  clipDuration,
+  intervalCandidates,
+  sourceToTimeline,
   timelineDuration,
   type MediaClip,
   type Project,
@@ -55,20 +56,37 @@ export function collectFinalTimelineWords(
   for (const track of timeline.tracks) {
     if (track.kind === "caption" || track.muted || track.hidden) continue;
     for (const clip of track.clips) {
-      if (clip.kind !== "media" || !clip.enabled || !transcripts.has(clip.mediaId)) continue;
-      if (track.kind === "audio" && clip.volume > 0) audioClips.push(clip);
+      if (clip.kind !== "media" || !clip.enabled || clip.freezeFrame || clip.volume <= 0 || !transcripts.has(clip.mediaId)) continue;
+      if (track.kind === "audio") audioClips.push(clip);
       else if (track.kind === "video") videoClips.push(clip);
     }
   }
-  const sourceClips = audioClips.length ? audioClips : videoClips;
-  sourceClips.sort((a, b) => a.timelineIn - b.timelineIn);
+  // Prefer the separate microphone for words it captured, without losing the camera's
+  // dialogue before, after or in a pause in that recording.
+  const audio = wordsOnClips(audioClips, transcripts);
+  const audioAt = intervalCandidates(audio, w => w.start, w => w.end);
+  const camera = wordsOnClips(videoClips, transcripts).filter(word => {
+    const mid = (word.start + word.end) / 2;
+    return !audioAt(word.start, word.end).some(w => {
+      // Either recording can mark a much shorter span for the same word.
+      const micMid = (w.start + w.end) / 2;
+      const sameTime = (w.start <= mid && mid < w.end) || (word.start <= micMid && micMid < word.end);
+      return sameTime && normalizeTranscriptToken(w.text) === normalizeTranscriptToken(word.text);
+    });
+  });
+  const out = audio.concat(camera).sort((a, b) => a.start - b.start);
+  // Deduplicate simultaneous words from multi-track / dual-mic recordings.
+  return out.filter((w, i) => !out.slice(Math.max(0, i - 3), i).some(
+    p => Math.abs(p.start - w.start) < 0.03 && normalizeTranscriptToken(p.text) === normalizeTranscriptToken(w.text),
+  ));
+}
 
+function wordsOnClips(clips: MediaClip[], transcripts: Map<string, Transcript>): FinalTimelineWord[] {
   const out: FinalTimelineWord[] = [];
-  for (const clip of sourceClips) {
+  for (const raw of clips) {
+    const clip = raw.speed > 0 ? raw : { ...raw, speed: 1 };
     const tr = transcripts.get(clip.mediaId);
     if (!tr) continue;
-    const speed = clip.speed && clip.speed > 0 ? clip.speed : 1;
-    const clipLen = clipDuration(clip);
     for (const seg of tr.segments) {
       const words = seg.words && seg.words.length > 0
         ? seg.words
@@ -77,16 +95,14 @@ export function collectFinalTimelineWords(
         const text = w.text.trim();
         if (!text) continue;
         const mid = (w.start + w.end) / 2;
-        if (mid < clip.sourceIn - 1e-4 || mid > clip.sourceOut + 1e-4) continue;
-        const relStart = Math.max(0, w.start - clip.sourceIn) / speed;
-        const relEnd = Math.min(clip.sourceOut - clip.sourceIn, Math.max(w.start, w.end) - clip.sourceIn) / speed;
-        const start = round3(clip.timelineIn + Math.min(clipLen, relStart));
-        const end = round3(clip.timelineIn + Math.min(clipLen, Math.max(relStart, relEnd)));
+        if (mid < clip.sourceIn || mid >= clip.sourceOut) continue;
+        const a = sourceToTimeline(clip, Math.max(clip.sourceIn, w.start));
+        const b = sourceToTimeline(clip, Math.min(clip.sourceOut, w.end));
         out.push({
           mediaId: clip.mediaId,
           text,
-          start,
-          end,
+          start: round3(Math.min(a, b)),
+          end: round3(Math.max(a, b)),
           sourceStart: w.start,
           sourceEnd: w.end,
           ...(w.speaker && { speaker: w.speaker }),
@@ -95,11 +111,7 @@ export function collectFinalTimelineWords(
     }
   }
 
-  out.sort((a, b) => a.start - b.start);
-  // Deduplicate simultaneous words from multi-track / dual-mic recordings.
-  return out.filter((w, i) => !out.slice(Math.max(0, i - 3), i).some(
-    p => Math.abs(p.start - w.start) < 0.03 && normalizeTranscriptToken(p.text) === normalizeTranscriptToken(w.text),
-  ));
+  return out;
 }
 
 function segmentToPseudoWords(

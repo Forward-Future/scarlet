@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
-import { carriesAudio, timelineDuration, type MediaAsset, type Timeline, type Transcript } from "@scarlet/timeline";
+import { carriesAudio, clipEnd, mediaSourceWindow, timelineDuration, type MediaAsset, type Timeline, type Transcript } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
 import { mediaClipsFor, speechAssets } from "../../lib/transcriptMap";
 import { usePlayerStore } from "../../stores/player";
@@ -41,9 +41,11 @@ export function transcriptChunks(source: MediaAsset | undefined, assets: MediaAs
   else {
     const byId = new Map(assets.map(asset => [asset.id, asset]));
     for (const { clip } of clips) {
-      const speed = clip.speed ?? 1;
-      add(byId.get(clip.mediaId), Math.max(clip.sourceIn, clip.sourceIn + (from - clip.timelineIn) * speed),
-        Math.min(clip.sourceOut, clip.sourceIn + (to - clip.timelineIn) * speed));
+      const start = Math.max(from, clip.timelineIn);
+      const end = Math.min(to, clipEnd(clip));
+      if (end <= start) continue;
+      const window = mediaSourceWindow(clip, start - clip.timelineIn, end - start);
+      add(byId.get(clip.mediaId), Math.max(clip.sourceIn, window.start), Math.min(clip.sourceOut, window.end));
     }
   }
   return [...chunks.values()];

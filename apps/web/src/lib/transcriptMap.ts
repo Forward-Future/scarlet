@@ -33,7 +33,7 @@ export function mediaClipsFor(timeline: Timeline, mediaId?: string): Array<{ tra
   for (const track of timeline.tracks) {
     if (track.kind === "caption" || track.muted) continue;
     for (const clip of track.clips) {
-      if (clip.kind === "media" && (!mediaId || clip.mediaId === mediaId) && clip.enabled !== false && clip.volume !== 0) {
+      if (clip.kind === "media" && (!mediaId || clip.mediaId === mediaId) && clip.enabled !== false && !clip.freezeFrame && clip.volume !== 0) {
         out.push({ trackId: track.id, clip });
       }
     }
@@ -82,9 +82,9 @@ export function mapWords(transcript: Transcript, timeline: Timeline, mediaId: st
     }
     for (let i = lo; i < bySource.length && bySource[i]!.mid < clip.sourceOut; i++) {
       const mapped = bySource[i]!.word;
-      const start = sourceToTimeline(clip, Math.max(mapped.word.start, clip.sourceIn));
-      const end = sourceToTimeline(clip, Math.min(mapped.word.end, clip.sourceOut));
-      mapped.placements.push({ clipId: clip.id, trackId, start, end: Math.max(end, start) });
+      const a = sourceToTimeline(clip, Math.max(mapped.word.start, clip.sourceIn));
+      const b = sourceToTimeline(clip, Math.min(mapped.word.end, clip.sourceOut));
+      mapped.placements.push({ clipId: clip.id, trackId, start: Math.min(a, b), end: Math.max(a, b) });
       mapped.cut = false;
     }
   }
