@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveFontFile, spawnStats } from "@scarlet/render";
-import { createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
+import { applyOps, createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import type { Render, RenderFileInfo } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { frameKey } from "./renders.js";
@@ -364,6 +364,45 @@ it("reuses a frame after sound and distant edits but redraws changes to its visi
   expect(Buffer.from(await blue.arrayBuffer())).not.toEqual(Buffer.from(await faded.arrayBuffer()));
   first.sourceIn = 0.08;
   expect((await fetch(blue.headers.get("ETag")!)).status).toBe(200);
+});
+
+it("reuses a plain source frame after a ripple trim but keeps different frames and timed layers separate", async () => {
+  const { ctx } = workspace;
+  const fps = 24000 / 1001;
+  ctx.repos.projects.update(project.id, { settings: { width: 160, height: 90, fps } });
+  mkdirSync(ctx.paths.media(project.id), { recursive: true });
+  execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+    "testsrc2=size=160x90:rate=24000/1001:duration=2", "-c:v", "libx264", join(ctx.paths.media(project.id), "camera.mp4")]);
+  const camera = { ...ctx.repos.projects.get(project.id)!.media[0]!, fps, hasAlpha: false,
+    previewClock: { frameRate: "24000/1001", startPts: 0, videoStart: 0 } };
+  ctx.repos.projects.putMedia(project.id, camera, "ready");
+  const original = timelineFromKeepRanges(project.id, camera.id, [{ start: 0, end: 48 / fps }]);
+  const trimmed = applyOps(original, [{ op: "rippleDelete", start: 6 / fps, end: 12 / fps }]);
+  const frame = (timeline: typeof original, n: number, etag?: string) => {
+    const saved = storeVersion(ctx, project.id, timeline, { parent: null });
+    return workspace.app.request(`/api/projects/${project.id}/versions/${saved.version}/frame?frame=${n}&format=160x90@${fps}`, {
+      headers: { Authorization: `Bearer ${accessToken(ctx)}`, ...(etag && { "If-None-Match": etag }) },
+    });
+  };
+  const before = await frame(original, 20), tag = before.headers.get("ETag")!;
+  expect(before.status).toBe(200);
+  const decodes = spawnStats.ffmpeg;
+  expect((await frame(trimmed, 14, tag)).status).toBe(304);
+  expect(await (await frame(trimmed, 14)).arrayBuffer()).toEqual(await before.arrayBuffer());
+  expect(spawnStats.ffmpeg).toBe(decodes);
+  expect((await frame(trimmed, 15, tag)).status).toBe(200);
+
+  const later = trimmed.tracks[0]!.clips[1]!;
+  if (later.kind !== "media") throw Error("Expected the trimmed shot");
+  later.videoFadeIn = 1;
+  expect((await frame(trimmed, 14, tag)).status).toBe(200);
+  later.videoFadeIn = 0;
+  later.timelineIn += 0.2 / fps;
+  expect((await frame(trimmed, 14, tag)).status).toBe(200);
+  later.timelineIn -= 0.2 / fps;
+  ctx.repos.projects.putMedia(project.id, { ...camera, previewClock: undefined }, "ready");
+  const unverified = await frame(original, 20);
+  expect((await frame(trimmed, 14, unverified.headers.get("ETag")!)).status).toBe(200);
 });
 
 it("keeps cached timeline stills across preparation progress ticks while still invalidating on any other media, setting, or file change", async () => {

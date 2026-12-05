@@ -22,7 +22,7 @@ import { motionsIn, planTransitions, type TransitionMotion } from "./transitions
 
 export const RENDER_REVISION = 5;
 export const PROXY_CLOCK_REVISION = 3;
-export const DELIVERY_AUDIO_REVISION = 6;
+export const DELIVERY_AUDIO_REVISION = 7;
 /** Historical source fingerprints used only to verify interrupted jobs before rendering them again. */
 export type PreviousMix = 4 | 5 | "5-before-clock";
 export const TRANSITION_RENDER_REVISION = 3;

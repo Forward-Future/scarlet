@@ -12,7 +12,7 @@ interface Clock {
   firstEnd: number;
 }
 interface Probe {
-  format?: { start_time?: string };
+  format?: { start_time?: string; format_name?: string };
   streams?: { codec_name?: string; sample_rate?: string; start_time?: string }[];
   frames?: { pts_time?: string; nb_samples?: number }[];
 }
@@ -44,7 +44,11 @@ function roundedClock(probe: Probe): Clock | undefined {
 }
 
 // Keep every selected stream's rate, even when only its neighbor needs timestamp correction.
-interface StreamClock { rate: number; clock?: Clock }
+interface StreamClock { rate: number; clock?: Clock; moviePcm: boolean; aac?: boolean }
+
+export function moviePcm(format?: string, codec?: string) {
+  return !!format?.split(",").includes("mov") && /^pcm_s(?:16|24|32)(?:be|le)$/.test(codec ?? "");
+}
 const clocks = new Map<string, StreamClock>();
 const pending = new Map<string, SharedAudio<StreamClock>>();
 
@@ -56,20 +60,23 @@ async function readClock(file: string, stream: number, bin: string, info: BigInt
   if (known) return known;
   return shareAudio(pending, key, signal, async stop => {
     // A late microphone can be a long scan from the start. Reuse verified headers for other codecs.
-    const header = bin === resolveFfprobe()
-      ? cachedMediaHeaders(file, info)?.streams?.filter(s => s.codec_type === "audio")[stream] : undefined;
+    const headers = bin === resolveFfprobe() ? cachedMediaHeaders(file, info) : undefined;
+    const header = headers?.streams?.filter(s => s.codec_type === "audio")[stream];
     const probe = async (): Promise<StreamClock> => {
-      if (header?.codec_name && header.codec_name !== "aac") return { rate: Number(header.sample_rate) };
+      if (header?.codec_name && header.codec_name !== "aac") return {
+        rate: Number(header.sample_rate), moviePcm: moviePcm(headers?.format?.format_name, header.codec_name),
+      };
       const { stdout } = await runCapture(bin, ["-v", "error", "-select_streams", `a:${stream}`, "-read_intervals", "%+#8",
-        "-show_entries", "frame=pts_time,nb_samples:stream=codec_name,sample_rate,start_time:format=start_time",
+        "-show_entries", "frame=pts_time,nb_samples:stream=codec_name,sample_rate,start_time:format=start_time,format_name",
         "-of", "json", ...LOCAL_MEDIA_INPUT, file], { signal: stop, maxStdout: 64 * 1024 });
       const parsed: Probe = JSON.parse(stdout.toString());
       const selected = parsed.streams?.[0];
       if (!selected) throw new Error(`Could not inspect audio stream ${stream + 1}.`);
-      return { rate: Number(selected.sample_rate), clock: roundedClock(parsed) };
+      return { rate: Number(selected.sample_rate), clock: roundedClock(parsed), aac: selected.codec_name === "aac",
+        moviePcm: moviePcm(parsed.format?.format_name, selected.codec_name) };
     };
     // A failed inspection must not publish uncorrected samples under a corrected mix or loudness key.
-    // Retry once, then let the caller retry the render. An inspected, ordinary clock still uses normal seeks.
+    // Retry once, then let the caller retry the render.
     const clock = await probe().catch(() => { stop.throwIfAborted(); return probe(); });
     clocks.set(key, clock);
     if (clocks.size > 256) clocks.delete(clocks.keys().next().value!);
@@ -97,7 +104,7 @@ function correction(clock: Clock | undefined, start: number, lead: number): stri
 }
 
 export async function planAudioSeek(file: string, track: ResolvedAudioTrack, seek: number, firstPicture: number,
-  opts: { ffprobePath?: string; signal?: AbortSignal; sampleRate?: number }): Promise<{ start: number; skip: number; filters?: string[]; readAhead?: number }> {
+  opts: { ffprobePath?: string; signal?: AbortSignal; sampleRate?: number }): Promise<{ start: number; skip: number; filters?: string[]; readAhead?: number; pcmStreams?: number[] }> {
   const { signal } = opts;
   signal?.throwIfAborted();
   const normal = seek <= firstPicture ? { start: 0, skip: seek } : { start: seek, skip: 0 };
@@ -109,21 +116,28 @@ export async function planAudioSeek(file: string, track: ResolvedAudioTrack, see
   if (!info?.isFile()) return normal;
   const bin = resolveFfprobe(opts.ffprobePath);
   const selected = track.mode === "single" ? [track.stream] : Array.from({ length: track.count }, (_, i) => i);
-  const inputs = [];
+  const inputs: StreamClock[] = [];
   for (const stream of selected) inputs.push(await readClock(file, stream, bin, info, signal));
+  // Movie PCM has no codec priming. On a seek FFmpeg can reapply a leading edit-list
+  // skip, leaving a gap at every cut. Use the timestamp trim for these streams alone.
+  const pcmStreams = selected.filter((_, i) => inputs[i]!.moviePcm);
+  const manual = pcmStreams.length ? { pcmStreams } : {};
+  const direct = normal.start > 0 ? { ...normal, ...manual } : normal;
   // Even with exact packet timestamps, a seek between source samples resets the resampler at
   // the nearest source sample. Start on a tick shared with the output and trim after resampling.
   const outputRate = opts.sampleRate ?? 48000;
-  if (!inputs.some(input => input.clock || input.rate !== outputRate)) return normal;
+  // AAC overlaps neighboring packets. A direct seek can lose the first packet even
+  // on an exact clock. Decode a short lead-in, keeping a shared read from zero intact.
+  if (!inputs.some(input => input.clock || input.rate !== outputRate || (input.aac && normal.start > 0))) return direct;
   // A tenth is half a sample off at 11,025 Hz. A fifth is exact there and at all standard AAC rates.
   const rates = [outputRate, ...inputs.map(input => input.rate)];
   const grid = rates.every(rate => rate % 10 === 0) ? 10 : 5;
-  if (!rates.every(rate => rate % grid === 0)) return normal;
+  if (!rates.every(rate => rate % grid === 0)) return direct;
   // A precise output trim needs the same following samples for the resampler even when reading
   // from zero. Stopping the input at a rounded packet time can otherwise leave silence at the join.
   const readAhead = 0.1;
   const start = (Math.floor(seek * grid) - 2) / grid;
   if (start <= Math.max(0, firstPicture)) return { start: 0, skip: seek, readAhead };
   const lead = 1 / grid;
-  return { start, skip: seek - start - lead, filters: inputs.map(input => correction(input.clock, start, lead)), readAhead };
+  return { ...manual, start, skip: seek - start - lead, filters: inputs.map(input => correction(input.clock, start, lead)), readAhead };
 }

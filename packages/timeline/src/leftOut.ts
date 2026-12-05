@@ -12,10 +12,12 @@
  */
 import type { TimeRange } from "./schemaBase.js";
 import type { Clip, MediaClip, Timeline } from "./timelineSchema.js";
+import { firstIndex, firstIndexBy } from "./intervals.js";
 import { shiftClip, splitClip, straightenCrossfades } from "./ops.js";
 import { clipEnd, mergeRanges, timelineDuration } from "./time.js";
 
 const EPS = 1e-6;
+const EDGE = 1e-3;
 
 /**
  * Which reading of left-out footage a change's joins come from. 2: a join the version before already had on any track
@@ -35,15 +37,15 @@ export interface LeftOut {
   joins: Array<{ at: number; removed: TimeRange }>;
 }
 
-interface Pair { track: number; left: MediaClip; right: MediaClip; gap: number }
-interface Used { mediaId: string; sourceIn: number; sourceOut: number }
+interface Pair { track: number; left: MediaClip; right: MediaClip }
+interface Join { at: number; gap: number; tracks: Set<number>; back?: boolean }
 
 const plays = (clip: Clip): clip is MediaClip => clip.kind === "media" && clip.enabled !== false && (clip.speed ?? 1) === 1;
 const pairKey = (left: MediaClip, right: MediaClip) => `${left.mediaId}:${left.sourceOut.toFixed(3)}:${right.sourceIn.toFixed(3)}`;
 
 /** The footage of each recording a track plays, wherever on the track it plays it. */
-function usedOn(clips: readonly Clip[]): Used[] {
-  return clips.flatMap(c => c.kind === "media" && c.enabled !== false ? [{ mediaId: c.mediaId, sourceIn: c.sourceIn, sourceOut: c.sourceOut }] : []);
+function usedOn(clips: readonly Clip[]): MediaClip[] {
+  return clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false);
 }
 
 /**
@@ -52,37 +54,59 @@ function usedOn(clips: readonly Clip[]): Used[] {
  * first cut that put Matt's later Claude intro at the front was read as leaving out the 18:55 before it, all but a
  * couple of minutes of which it played straight after (2026-11-23).
  */
-function unusedBefore(used: readonly Used[], mediaId: string, sourceIn: number, touch: number): number {
-  let start = 0;
-  for (const u of used) {
-    if (u.mediaId !== mediaId) continue;
-    if (u.sourceIn < sourceIn - touch && u.sourceOut > sourceIn + touch) return 0;
-    if (u.sourceOut <= sourceIn + touch) start = Math.max(start, u.sourceOut);
+function indexUsage(used: readonly MediaClip[], touch: number) {
+  const recordings = new Map<string, MediaClip[]>();
+  for (const piece of used) {
+    const pieces = recordings.get(piece.mediaId);
+    if (pieces) pieces.push(piece);
+    else recordings.set(piece.mediaId, [piece]);
   }
-  return sourceIn - start;
+  return new Map([...recordings].map(([id, pieces]) => {
+    pieces.sort((a, b) => a.sourceIn - b.sourceIn);
+    const starts = pieces.map(p => p.sourceIn);
+    // A longer take may cover the join even if a later, shorter repeat ends before it.
+    let end = 0;
+    const furthest = pieces.map(p => end = Math.max(end, p.sourceOut));
+    const ends = pieces.map(p => p.sourceOut).sort((a, b) => a - b);
+    let ranges: TimeRange[] | undefined;
+    return [id, {
+      unusedBefore(sourceIn: number) {
+        const earlier = firstIndex(starts, start => start >= sourceIn - touch);
+        if (earlier && furthest[earlier - 1]! > sourceIn + touch) return 0;
+        const prior = firstIndex(ends, end => end > sourceIn + touch);
+        return sourceIn - (ends[prior - 1] ?? 0);
+      },
+      startsAt(sourceIn: number) {
+        const i = firstIndex(starts, start => start - sourceIn >= -touch);
+        return i < starts.length && Math.abs(starts[i]! - sourceIn) <= touch;
+      },
+      previousStart(sourceIn: number) {
+        ranges ??= mergeRanges(pieces.map(p => ({ start: p.sourceIn, end: p.sourceOut })), touch);
+        const at = sourceIn - touch;
+        const previous = ranges[firstIndexBy(ranges, r => r.end >= at)];
+        return previous && previous.start < at ? previous.start : undefined;
+      },
+    }] as const;
+  }));
 }
 
-/**
- * Every place on a track where one piece of a recording ends and another piece of the same recording begins, with the
- * footage before the second piece that the track never plays (`gap`). Pieces a hair apart or overlapping still meet
- * (`touch`): picture sync left Matt's sound pieces a millisecond off at their joins (2026-11-23), and the join its
- * picture shared with them was read as new footage left out. Where the second piece steps back in the recording, the
- * gap is that step back unless `rearranged` reads the footage the track never plays there too.
- */
-function pairs(timeline: Timeline, touch = 1e-3, rearranged = false): Pair[] {
-  const found: Pair[] = [];
-  timeline.tracks.forEach((track, index) => {
+/** Read centered audio crossfades at their straight cut, where they actually join. */
+function straightTracks(timeline: Timeline): Clip[][] {
+  return timeline.tracks.map(track => {
     const copy = { ...track, clips: [...track.clips].sort((a, b) => a.timelineIn - b.timelineIn) };
-    // A centered audio crossfade overlaps round the cut; straighten it to the cut at its centre to see the join.
     straightenCrossfades(copy, 0, Number.POSITIVE_INFINITY);
-    const clips = copy.clips;
-    const used = usedOn(clips);
+    return copy.clips;
+  });
+}
+
+/** Adjacent pieces of the same recording. Allow half a frame for sound slightly offset from picture. */
+function pairs(tracks: Clip[][], touch: number): Pair[] {
+  const found: Pair[] = [];
+  tracks.forEach((clips, track) => {
     for (let i = 1; i < clips.length; i++) {
       const left = clips[i - 1]!, right = clips[i]!;
       if (!plays(left) || !plays(right) || left.mediaId !== right.mediaId || Math.abs(clipEnd(left) - right.timelineIn) > touch) continue;
-      const step = right.sourceIn - left.sourceOut;
-      const gap = step > -touch || rearranged ? unusedBefore(used, right.mediaId, right.sourceIn, touch) : step;
-      found.push({ track: index, left, right, gap });
+      found.push({ track, left, right });
     }
   });
   return found;
@@ -107,50 +131,51 @@ function pairs(timeline: Timeline, touch = 1e-3, rearranged = false): Pair[] {
 export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, lengths?: ReadonlyMap<string, number>): LeftOut | null {
   const frame = 1 / fps;
   const touch = frame / 2;
-  const known = new Set(pairs(before, touch).map(p => pairKey(p.left, p.right)));
+  const earlier = straightTracks(before), later = straightTracks(after);
+  const known = new Set(pairs(earlier, touch).map(p => pairKey(p.left, p.right)));
   const byTime = new Map<number, Pair[]>();
-  const empty = timelineDuration(before) <= EPS;
-  // Clips present in `before` (with crossfades straightened) so moving a later clip earlier does not re-report
-  // footage before it that `before` already never played.
-  const beforeUsed = empty ? [] : before.tracks.flatMap(track => {
-    const copy = { ...track, clips: [...track.clips].sort((a, b) => a.timelineIn - b.timelineIn) };
-    straightenCrossfades(copy, 0, Number.POSITIVE_INFINITY);
-    return usedOn(copy.clips);
-  });
-  const movedJoin = (p: Pair, gap: number) => !empty
-    && beforeUsed.some(u => u.mediaId === p.right.mediaId && Math.abs(u.sourceIn - p.right.sourceIn) <= touch)
-    && unusedBefore(beforeUsed, p.right.mediaId, p.right.sourceIn, touch) >= gap - touch;
-  // A moved take can also lose a few seconds off its head. Only open the contiguous footage its previous
-  // version actually played there, stopping at an older source gap instead of restoring the entire gap.
-  const ranges = new Map<string, TimeRange[]>();
-  for (const clip of beforeUsed) {
-    const used = ranges.get(clip.mediaId) ?? [];
-    used.push({ start: clip.sourceIn, end: clip.sourceOut });
-    ranges.set(clip.mediaId, used);
-  }
-  for (const [id, used] of ranges) ranges.set(id, mergeRanges(used, touch));
-  for (const pair of pairs(after, touch, empty)) {
-    if (!empty && pair.gap > touch && pair.right.sourceIn - pair.left.sourceOut > pair.gap + touch) {
-      const previous = ranges.get(pair.right.mediaId)?.find(u => u.start < pair.right.sourceIn - touch && u.end >= pair.right.sourceIn - touch);
-      if (previous) pair.gap = Math.min(pair.gap, pair.right.sourceIn - previous.start);
-    }
+  for (const pair of pairs(later, touch)) {
     const key = Math.round(pair.right.timelineIn * fps * 2);
     const group = byTime.get(key);
     if (group) group.push(pair); else byTime.set(key, [pair]);
   }
+  // A level, caption or marker edit usually has no new joins. Only look up unused footage at new ones.
+  const groups = [...byTime.values()].filter(group => !group.some(p => known.has(pairKey(p.left, p.right))));
+  const empty = timelineDuration(before) <= EPS;
+  if (!empty && !groups.length) return null;
+  const previous = indexUsage(empty ? [] : earlier.flatMap(usedOn), touch);
+  const movedJoin = ({ right }: Pair, gap: number) => {
+    const recording = previous.get(right.mediaId);
+    return recording?.startsAt(right.sourceIn) && recording.unusedBefore(right.sourceIn) >= gap - touch;
+  };
+  const usage: ReturnType<typeof indexUsage>[] = [];
+  const gapAt = ({ track, left, right }: Pair) => {
+    const step = right.sourceIn - left.sourceOut;
+    // Stepping back is a rearrangement. Only a first assembly counts unused footage before the moved piece.
+    if (!empty && step <= -touch) return step;
+    const used = usage[track] ??= indexUsage(usedOn(later[track]!), touch);
+    const gap = used.get(right.mediaId)!.unusedBefore(right.sourceIn);
+    // A moved take can also lose a few seconds off its head. Stop at the previous source gap.
+    if (!empty && gap > touch && step > gap + touch) {
+      const start = previous.get(right.mediaId)?.previousStart(right.sourceIn);
+      if (start !== undefined) return Math.min(gap, right.sourceIn - start);
+    }
+    return gap;
+  };
   // `back`: the stretch left out runs up to the piece after the join but not from the piece before it, so the version
   // that plays it opens the later piece earlier instead of playing the earlier one on.
-  const found: Array<{ at: number; gap: number; tracks: Set<number>; back?: boolean }> = [];
+  const found: Join[] = [];
   const head = empty ? after.tracks.flatMap((track, index) => {
     const first = track.clips.find(c => c.timelineIn <= EPS);
-    return first && plays(first) ? [{ index, unused: unusedBefore(usedOn(track.clips), first.mediaId, first.sourceIn, touch) }] : [];
+    if (!first || !plays(first)) return [];
+    const used = indexUsage(usedOn(track.clips), touch);
+    return [{ index, unused: used.get(first.mediaId)!.unusedBefore(first.sourceIn) }];
   }) : [];
   const lead = head.length ? Math.min(...head.map(h => h.unused)) : 0;
   if (lead > frame / 2) found.push({ at: 0, gap: lead, tracks: new Set(head.map(h => h.index)) });
-  for (const group of [...byTime.values()]) {
-    const gap = group[0]!.gap;
-    if (gap <= frame / 2 || group.some(p => Math.abs(p.gap - gap) > frame)
-        || group.some(p => known.has(pairKey(p.left, p.right)))) continue;
+  for (const group of groups) {
+    const gap = gapAt(group[0]!);
+    if (gap <= frame / 2 || group.some((p, i) => i > 0 && Math.abs(gapAt(p) - gap) > frame)) continue;
     const changed = group.filter(p => !movedJoin(p, gap));
     if (!changed.length) continue;
     const back = changed.some(p => Math.abs(p.right.sourceIn - gap - p.left.sourceOut) > touch);
@@ -178,6 +203,8 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
   });
   const tracks = after.tracks.map((track, index) => {
     let clips = [...track.clips].sort((a, b) => a.timelineIn - b.timelineIn);
+    const opened = openStraightTrack(clips, index, found);
+    if (opened) return { ...track, clips: opened };
     // Last join first, so each is opened at the time it has on `after`.
     for (let j = found.length - 1; j >= 0; j--) {
       const { at, gap, tracks: changing, back } = found[j]!;
@@ -190,8 +217,8 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
       }
       const next: Clip[] = [];
       for (const clip of clips) {
-        if (clip.timelineIn >= at - 1e-3) next.push(shiftClip(clip, gap));
-        else if (clipEnd(clip) > at + 1e-3) {
+        if (clip.timelineIn >= at - EDGE) next.push(shiftClip(clip, gap));
+        else if (clipEnd(clip) > at + EDGE) {
           // A clip that plays on through the join keeps playing through the footage put back, as far as it has any.
           const [left, right] = splitClip(clip, at, `${clip.id}_after${j}`);
           const more = left.kind === "media" && right.kind === "media" ? Math.min(gap, right.sourceOut - right.sourceIn) : 0;
@@ -208,13 +235,13 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
       }
       if (back) {
         // The piece after the join begins that much earlier, where the footage it never played starts.
-        const first = clips.findIndex(clip => clip.kind === "media" && Math.abs(clip.timelineIn - (at + gap)) <= 1e-3);
+        const first = clips.findIndex(clip => clip.kind === "media" && Math.abs(clip.timelineIn - (at + gap)) <= EDGE);
         const right = clips[first];
         if (right?.kind === "media") clips[first] = { ...right, timelineIn: at, sourceIn: right.sourceIn - gap, audioFadeIn: 0, videoFadeIn: 0 };
         continue;
       }
       // The piece before the join plays on to where the piece after it begins.
-      const last = clips.findLastIndex(clip => clip.kind === "media" && Math.abs(clipEnd(clip) - at) <= 1e-3);
+      const last = clips.findLastIndex(clip => clip.kind === "media" && Math.abs(clipEnd(clip) - at) <= EDGE);
       const left = clips[last];
       if (left?.kind === "media") clips[last] = { ...left, sourceOut: left.sourceOut + gap, audioFadeOut: 0, videoFadeOut: 0 };
     }
@@ -225,4 +252,47 @@ export function leftOutJoins(before: Timeline, after: Timeline, fps = 30, length
     return { ...marker, time: moved(marker.time), ...(marker.end !== undefined && { end: moved(marker.end) }) };
   });
   return { original: { ...after, tracks, markers }, joins };
+}
+
+/**
+ * A straight assembly only extends existing clips at their edges. Walk backwards as in the full replay,
+ * but move each clip once when we pass its start. Keep adding the gaps in the same order so fractional
+ * frame rates give exactly the same timestamps and version hash. A split, overlap or rearrangement needs
+ * the full replay, which can also straighten crossfades and move words inside captions.
+ */
+function openStraightTrack(sorted: Clip[], index: number, joins: Join[]): MediaClip[] | undefined {
+  if (!sorted.length) return [];
+  const clips: MediaClip[] = [];
+  let end = 0;
+  for (const clip of sorted) {
+    if (clip.kind !== "media" || clip.timelineIn < end - EPS || clip.audioFadeOut ||
+        clip.speed !== 1 || clip.speedKeyframes?.length || clip.reverse || clip.freezeFrame) return;
+    end = clipEnd(clip);
+    // A clip short enough to match either edge needs the full search for the piece to extend.
+    if (end - clip.timelineIn <= 2 * EDGE) return;
+    clips.push({ ...clip });
+  }
+  let i = clips.length;
+  for (let j = joins.length - 1; j >= 0; j--) {
+    const { at, gap, tracks, back } = joins[j]!;
+    while (i && clips[i - 1]!.timelineIn >= at - EDGE) {
+      const clip = clips[--i]!;
+      for (let k = j; k >= 0; k--) clip.timelineIn += joins[k]!.gap;
+    }
+    const left = clips[i - 1];
+    if (left && clipEnd(left) > at + EDGE) return;
+    if (!tracks.has(index)) continue;
+    if (at <= EPS) {
+      if (j !== 0) return;
+      const first = clips[0]!;
+      first.timelineIn = 0;
+      first.sourceIn -= gap;
+      first.audioFadeIn = first.videoFadeIn = 0;
+    } else {
+      if (back || !left || Math.abs(clipEnd(left) - at) > EDGE) return;
+      left.sourceOut += gap;
+      left.audioFadeOut = left.videoFadeOut = 0;
+    }
+  }
+  return clips;
 }

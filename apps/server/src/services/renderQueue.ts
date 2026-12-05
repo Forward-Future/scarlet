@@ -66,9 +66,11 @@ async function awaitUnlessAborted(work: Promise<unknown>, signal: AbortSignal): 
     signal.removeEventListener("abort", onAbort);
   }
 }
-enum Priority { Playback, Requested, Ahead, Inspection, Preparation, Standby, FullCache }
+// Next is the immediate successor of a seek whose picture is already on screen.
+// Like standby it only uses a spare slot, but its process can run at normal speed.
+enum Priority { Playback, Requested, Ahead, Inspection, Preparation, Next, Standby, FullCache }
 
-const playbackRanks = { standby: Priority.Standby, ahead: Priority.Ahead, playback: Priority.Playback };
+const playbackRanks = { standby: Priority.Standby, next: Priority.Next, ahead: Priority.Ahead, playback: Priority.Playback };
 
 function readerPriority(input: RenderInput, exporting: boolean): Priority {
   if (!exporting && isFullPreview(input)) return Priority.FullCache;
@@ -152,6 +154,14 @@ export class RenderQueue {
 
   private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project)): void {
     const previousKey = render.previewContentKey;
+    // Mix 6 used the same source fingerprint, including the optional proxy clock.
+    // Only the assembled sound changed. Require an exact match before resuming,
+    // even if corrected bytes for the new key are already cached. Older request
+    // kinds without a source key still have none on both sides.
+    if (render.key.endsWith("-mix6")) {
+      if (previousKey === currentKey?.replace(ASSEMBLY_REVISION, "-mix6")) return;
+      throw conflict("render_source_changed", "This render’s original sources couldn’t be verified. Request a new render.");
+    }
     const mix5 = render.key.endsWith("-mix5");
     if (mix5 && !/-mix5(?:-clock\d+)?$/.test(previousKey ?? ""))
       throw conflict("render_source_changed", "This render’s original sources couldn’t be verified. Request a new render.");
@@ -662,12 +672,12 @@ export class RenderQueue {
     const worker = this.running.get(id);
     if (!worker) return false;
     const rank = worker.job.playback ? worker.priority : this.priority(worker.job);
-    return rank === Priority.Preparation || rank === Priority.Standby;
+    return rank === Priority.Preparation || rank === Priority.Next || rank === Priority.Standby;
   }
 
   private yieldFor(priority: Priority, blocker: string) {
     // Passive neighbors can fill idle slots but must never restart an active cache.
-    if (priority >= Priority.Standby) return;
+    if (priority >= Priority.Next) return;
     let victim: string | undefined;
     let lowest: Priority = priority;
     for (const [id, { controller, job, priority: active, finishing, assembling }] of this.running) {
@@ -738,6 +748,7 @@ export class RenderQueue {
       // Recheck ownership while encoding: a preparation can become the section being watched.
       const background = () => {
         const rank = job.playback ? worker.priority : this.priority(job);
+        if (rank === Priority.Next) return false;
         return rank >= Priority.Inspection || (rank === Priority.Ahead && this.waitingForPicture);
       };
       this.ctx.track(

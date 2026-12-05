@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { fileInDirectoryAsync, hasIndexedAvc, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { fileInDirectoryAsync, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -270,8 +270,7 @@ export function mediaRoutes(ctx: Ctx) {
       if (!c.req.raw.signal.aborted) ctx.log(`[media] import_frame project=${logId(project.id)}: couldn't read the original's colour, showing it without HDR tone mapping: ${clip((error as Error)?.message ?? String(error))}`);
       return undefined;
     });
-    // An MP4 camera original's index is read as the frame route reads it: the same picture, without scanning the file first.
-    const indexedMp4 = !!probed?.previewClock && hasIndexedAvc({ kind: probed.kind, hasAlpha: probed.hasAlpha, originalPlaybackType: probed.originalPlaybackType });
+    const indexedMp4 = probed && await indexedFrameInput(path, probed, c.req.raw.signal);
     const jpeg = await ctx.render.extractFrame(path, 0, { width: 960, signal: c.req.raw.signal, hdr: probed?.color?.hdr, log: logConversionOf(probed?.color), indexedMp4, fps: probed?.fps });
     return new Response(new Uint8Array(jpeg), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
   });
@@ -697,7 +696,7 @@ export function mediaRoutes(ctx: Ctx) {
         } else wantSourceProxy(ctx, media.id, "frame", priority === true ? t : undefined); // Its copy is made next, so the next frame reads that.
       }
       // The agent's frames read the movie's index too: the same picture, a third sooner on a long recording.
-      const indexedMp4 = !!media.previewClock && hasIndexedAvc(media);
+      const indexedMp4 = await indexedFrameInput(file, media, signal);
       // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
       const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
       return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, log, lut, still });

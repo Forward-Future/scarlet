@@ -8,13 +8,8 @@ import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@
 import { effectKind, escapeFilterPath } from "./effects.js";
 import { fnum } from "./exec.js";
 import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
-import { hasIndexedAvc, isMovingAsset, matchesCanvasFormat, parseRate, sampleAspectRatio, type ProbeResult } from "./probe.js";
+import { hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isMovingAsset, matchesCanvasFormat, parseRate, sampleAspectRatio, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
-
-export function hasIndexedClock(source: ProbeResult | undefined, fps: number | undefined): source is ProbeResult {
-  return source?.videoCodec === "h264" && !!source.formatName?.split(",").includes("mov") && source.videoStreamCount === 1 &&
-    !source.hasAlpha && source.fps === fps && source.previewClock?.startPts === 0 && source.videoStart === 0;
-}
 
 export interface SharedPictureRead {
   first: MediaClip;
@@ -44,7 +39,7 @@ export async function adjacentPictureReads(
           clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length) continue;
       const p = clipPlacement(clip, range, 0.5 / fps);
       const asset = media.get(clip.mediaId);
-      if (!p || covered(trackIndex, p) || !asset || !hasIndexedAvc(asset) ||
+      if (!p || covered(trackIndex, p) || !asset || (!hasIndexedAvc(asset) && !isQuickTimeAvc(asset)) ||
           asset.fps !== fps || (asset.width ?? 0) * (asset.height ?? 0) < 1920 * 1080) continue;
       const first = (clip.sourceIn + p.local0) * fps, last = first + p.vis * fps;
       const start = Math.round(first), end = Math.round(last);
@@ -69,8 +64,9 @@ export async function adjacentPictureReads(
   // recorded relative video origins. A lone or distant shot needs no probe.
   const rejected = new Set<string>();
   for (const id of new Set(Array.from(reads.keys(), clip => clip.mediaId))) {
-    const source = await getProbe(media.get(id)!);
-    if (!hasIndexedClock(source, fps)) rejected.add(id);
+    const asset = media.get(id)!, source = await getProbe(asset);
+    const verified = hasIndexedAvc(asset) ? hasIndexedClock(source, fps) : verifiedQuickTimeIndex(asset, source);
+    if (!verified) rejected.add(id);
   }
   if (rejected.size) for (const clip of reads.keys()) if (rejected.has(clip.mediaId)) reads.delete(clip);
   return reads;

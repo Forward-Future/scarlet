@@ -35,7 +35,7 @@ import {
   type TimeRange,
   type TransitionPlan,
 } from "@scarlet/timeline";
-import { planAudioSeek } from "./audioSeek.js";
+import { moviePcm, planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
@@ -47,7 +47,7 @@ import { clipLogConversion } from "./logConversion.js";
 import type { FontOptions } from "./fonts.js";
 import { hasVisibleCaptions, renderChromeCaptions, resolveCaptionRenderer, type CaptionRendererMode } from "./chromeCaptions.js";
 import { buildCaptionDrawtexts, wrapText } from "./graphCaptions.js";
-import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, hasIndexedClock, onCanvasClock, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
+import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExportPicture, onCanvasClock, overlayWindow, sectionPictureClock } from "./graphOptimize.js";
 import {
   FRAME_CLOCKED,
   FRAME_SLACK,
@@ -76,7 +76,7 @@ import {
   type Placement,
 } from "./graphTransform.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
-import { cudaDecodes, hasIndexedAvc, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
+import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 export {
@@ -332,14 +332,14 @@ async function writeFilterGraph(
   };
 
   const inputs: string[] = [];
-  const inputArgs: string[] = [];
+  const inputArgs: string[][] = [];
   const opened = new Map<string, number>();
   const addInput = (pre: string[], file: string, source: string[] = [...LOCAL_MEDIA_INPUT, "-i", file]): number => {
     const key = JSON.stringify([file, pre]);
     const previous = opened.get(key);
     if (previous !== undefined) return previous;
     opened.set(key, inputs.length);
-    inputArgs.push(...pre, ...source);
+    inputArgs.push([...pre, ...source]);
     inputs.push(file);
     return inputs.length - 1;
   };
@@ -903,15 +903,19 @@ async function writeFilterGraph(
       // and approved in, the SDR picture every preview and other export shows, and on HDR values they come out another
       // colour. Such a clip is tone-mapped first, as there, and goes into the HDR output as an SDR clip does.
       const sdrGraded = !!hdrOutput && !!hdr && hasSdrGrade(pictureEffects);
-      // FFmpeg's packet scan can discover AAC priming that is absent from the
-      // movie index. Preserve it whenever the graph reads sound.
+      // A verified, zero-based PCM movie needs no scan of its opening pictures to mix sound.
+      // The required seek inspection below handles sample selection even if this optional probe fails.
+      const sound = wantAudio && opts.audioOnly && opts.indexedInputs &&
+        (asset.originalPlaybackType?.includes("pcm_") ?? /\.(mov|mp4|m4v)$/i.test(file)) ? await verifiedProbe(asset) : undefined;
+      const indexedSound = sound?.audioStreams?.length === 1 && moviePcm(sound.formatName, sound.audioCodec) &&
+        sound.videoStart === 0 && sound.audioStart === 0;
       const shared = sharedReads?.get(clip);
       const indexedPicture = opts.indexedInputs && !includeAudio;
       let indexedOriginal = !!asset.previewClock && hasIndexedAvc(asset);
       // Use the same decoder arguments for the picture and sound so matching reads share one input.
       let originalDecode: readonly string[] = [];
       const open = async (input: string, start: number, duration = p.vis * speed) => addInput([
-        ...(indexedPicture && (input !== file || shared || indexedOriginal) ? INDEXED_MP4_INPUT : []),
+        ...(indexedSound || (indexedPicture && (input !== file || shared || indexedOriginal)) ? INDEXED_MP4_INPUT : []),
         ...originalDecode,
         ...(start > 0 ? ["-ss", fnum(start)] : []), "-t", fnum(duration),
       ], input, await seekInput(input, start, opts));
@@ -951,6 +955,9 @@ async function writeFilterGraph(
           !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
           (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
         const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
+        if (indexedPicture && !proxy && isQuickTimeAvc(asset)) {
+          indexedOriginal = verifiedQuickTimeIndex(asset, await verifiedProbe(asset));
+        }
         // A still needs just one output frame. Limit AVC frame-thread lookahead on high-core
         // Macs so a 4K original doesn't decode extra pictures after the requested frame.
         const shortAvc = !proxy && opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
@@ -1033,9 +1040,15 @@ async function writeFilterGraph(
             : (audio.vis + late) * speed;
         // The graph trims the exact source span after restoring the clock and resampling.
         const inputDuration = readAudioDur + (audioSeek - input.start) + (input.readAhead ?? 0);
+        const index = await open(file, input.start, inputDuration);
+        // Add stream-specific flags to the shared input so a matching picture still reads it just once.
+        for (const stream of input.pcmStreams ?? []) {
+          const flag = `-flags2:a:${stream}`;
+          if (!inputArgs[index]!.includes(flag)) inputArgs[index]!.unshift(flag, "+skip_manual");
+        }
         audioForMedia(
           clip,
-          await open(file, input.start, inputDuration),
+          index,
           audio,
           input.skip,
           audioTrack,
@@ -1149,7 +1162,7 @@ async function writeFilterGraph(
         // Frame-aligned ffconcat tracks (prevents hitting open-file limits on long unsegmented ranges).
         for (const ct of chromeCaptions.concatTracks) {
           const idx = inputs.length;
-          inputArgs.push("-f", "concat", "-safe", "0", "-i", ct.concatFile);
+          inputArgs.push(["-f", "concat", "-safe", "0", "-i", ct.concatFile]);
           inputs.push(ct.concatFile);
           const capLbl = label("cc");
           const out = label("s");
@@ -1211,7 +1224,7 @@ async function writeFilterGraph(
       for (const check of coverChecks.values()) if (!await check.complete()) return false;
       return true;
     } : undefined,
-    args: [...inputArgs, flag, scriptPath, ...(opts.audioOnly ? [] : ["-map", "[vout]"]), ...(includeAudio ? ["-map", "[aout]"] : [])],
+    args: [...inputArgs.flat(), flag, scriptPath, ...(opts.audioOnly ? [] : ["-map", "[vout]"]), ...(includeAudio ? ["-map", "[aout]"] : [])],
     inputs,
     warnings,
     graph,

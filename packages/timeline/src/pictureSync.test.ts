@@ -183,6 +183,20 @@ describe("pictureSyncOps sound copy", () => {
 describe("a picture against its own sound", () => {
   const leads = (tl: Timeline) => Object.fromEntries(pictureOffsets(tl).map(o => [o.clipId, Math.round(o.soundLeads * 1000) / 1000]));
 
+  it("keeps track order and the inclusive midpoint tolerance when several sounds overlap", () => {
+    const tl = edit();
+    clip(tl, "c1").volume = 0;
+    tl.tracks.push(dialogue("first", false, [
+      makeMediaClip("screen", 10, 20, 0),
+      makeMediaClip("cam", 10, 30, 0, { speed: 2 }),
+      makeMediaClip("cam", 14, 18, 5 + 1e-6),
+    ]), dialogue("second", false, [makeMediaClip("cam", 8, 18, 0)]));
+    // Both camera sounds cover 5 s. The first one in track order starts later, right at the tolerance.
+    expect(leads(tl).c1).toBe(1);
+    tl.tracks.at(-2)!.clips[2]!.timelineIn += 1e-6;
+    expect(leads(tl).c1).toBe(2);
+  });
+
   it("reads how far each picture plays from its sound, from the clip itself or the track beside it", () => {
     expect(leads(edit())).toEqual({ c1: 0, c2: 0 });
     const { timeline } = sync(edit(), 0.2);

@@ -58,7 +58,7 @@ export interface RenderInput {
   /** A viewer may need this playback fragment next. Its bytes are identical to an opened fragment. */
   speculative?: boolean;
   /** The urgency of this reader can change while playback is in flight. It never changes the bytes. */
-  playbackPriority?: "standby" | "ahead" | "playback";
+  playbackPriority?: "standby" | "next" | "ahead" | "playback";
   hdrPreview?: true;
   temporaryLevels?: true;
   changeId?: string;
@@ -142,7 +142,7 @@ export function isVideoExport(input: Pick<Render, "kind" | "quality">): boolean 
 export const ASSEMBLY_REVISION = `-mix${DELIVERY_AUDIO_REVISION}`;
 
 export function withoutOldMix(key: string): string {
-  return key.replace(/(?:-mix[345]|-pts1)(?=-clock\d+$|$)/, "");
+  return key.replace(/(?:-mix[3456]|-pts1)(?=-clock\d+$|$)/, "");
 }
 
 // Old assemblies can be rebuilt against the same sources after a delivery mix or proxy clock upgrade.

@@ -2,7 +2,7 @@ import { Author, Timeline, timelineDuration } from "@scarlet/timeline";
 import type { VersionSummary } from "@scarlet/shared";
 import type { Db } from "../db.js";
 
-interface VersionRow {
+export interface VersionRow {
   version: string;
   projectId: string;
   parent: string | null;

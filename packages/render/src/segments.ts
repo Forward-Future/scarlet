@@ -64,6 +64,8 @@ export {
 };
 
 export interface AssembleOptions {
+  /** Final export only. Estimate front index space from the video and AAC packet counts. */
+  deliveryFps?: number;
   /** Frame-snapped section lengths. Container audio padding must not move a later picture. */
   pictureDurations?: number[];
   /** Completed gapless AAC program. Keep its MP4 priming edit intact during remux. */
@@ -93,8 +95,24 @@ export async function assembleSegments(files: string[], output: string, opts: As
       : input;
     // The concat demuxer exposes AAC priming before zero. Rebasing that first
     // packet to zero would delay every picture of an assembled preview by 1024 samples.
-    await runFfmpeg(["-y", "-copyts", ...streams, "-map_chapters", "-1", "-avoid_negative_ts", "disabled", "-c", "copy", "-movflags", "+faststart", output],
+    const mux = (index: string[]) => runFfmpeg(
+      ["-y", "-copyts", ...streams, "-map_chapters", "-1", "-avoid_negative_ts", "disabled", "-c", "copy", ...index, output],
       { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+    if (audio && opts.deliveryFps) {
+      // Leave space for MP4 sample sizes, offsets, timing and sync tables. This saves moving
+      // the entire video a second time. The tables vary with interleaving and B frames.
+      const seconds = audio.pictureDurations.reduce((sum, d) => sum + d, 0);
+      const bytes = Math.ceil(8192 + seconds * (32 * opts.deliveryFps + 12 * audio.sampleRate / 1024));
+      if (bytes > 0 && bytes <= 64 * 1024 * 1024) {
+        try {
+          return await mux(["-moov_size", String(bytes)]);
+        } catch (error) {
+          if (opts.signal?.aborted || !(error instanceof FfmpegError) || !/moov_size/i.test(error.stderr)) throw error;
+          // A larger index or an older muxer needs the normal two-pass layout.
+        }
+      }
+    }
+    await mux(["-movflags", "+faststart"]);
   });
 }
 
@@ -585,6 +603,7 @@ export async function renderFullCached(
     const pictureDurations = ranges.map(r => r.end - r.start);
     await assembleSegments(segments.map(s => s.file), assembled, {
       ffmpegPath: opts.ffmpegPath, signal: opts.signal, tempDir: opts.tempDir,
+      deliveryFps: exporting ? project.settings.fps : undefined,
       completedAudio: { file: sound, pictureDurations, sampleRate: project.settings.sampleRate },
     });
     await publishRenderFile(assembled, output, "output", opts.signal);

@@ -2,7 +2,8 @@ import { firstIndex, type TimeRange } from "@scarlet/timeline";
 import { api, loggedFetch, readLoggedBody } from "./client";
 import { logId, mediaState, playbackLog, playbackLogging, timeRanges } from "./playbackLog";
 
-type Priority = "standby" | "ahead" | "playback";
+type Priority = "standby" | "next" | "ahead" | "playback";
+interface Pending { abort: AbortController; priority: Priority }
 interface Load {
   (range: TimeRange, signal: AbortSignal, priority: Priority): Promise<ArrayBuffer>;
   setPriority?(signal: AbortSignal, priority: Priority): void;
@@ -23,6 +24,7 @@ export interface CutStreamWaitState {
 export interface CutStreamSession {
   seek(time: number): void;
   finishSeek(): void;
+  stillReady?(time: number): void;
   sourceTime(): number;
   bufferThrough(start: number, end: number, signal: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<void>;
   dispose(): void;
@@ -92,13 +94,15 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
   let wanted = start >= duration ? loop?.start ?? 0 : start;
   let seekState: "pending" | "restoring" | "landed" = "pending";
   let disposed = false;
-  const loading = new Map<number, { abort: AbortController; priority: Priority }>();
+  const loading = new Map<number, Pending>();
   const staged = new Map<number, ArrayBuffer>();
   let appended = -1;
   let preroll: { first: number; last: number; lastDone: number; onProgress?: (done: number, total: number) => void; finish(error?: Error): void } | undefined;
   let seekTimer: ReturnType<typeof setTimeout> | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let settledAt = -1;
+  let releasedAt = -1;
+  let shownAt: number | undefined;
   const failedSections = new Set<number>();
   const ready = new Set<number>();
   const recent = new Map<number, ArrayBuffer>();
@@ -175,14 +179,24 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
 
   const haveOrLoading = (index: number) => ready.has(index) || index === appended || staged.has(index) || recent.has(index) || loading.has(index);
 
+  function reprioritize(pending: Pending, priority: Priority) {
+    if (pending.priority === priority) return;
+    pending.priority = priority;
+    load.setPriority?.(pending.abort.signal, priority);
+  }
   function request(index: number, current: number, neededThrough: number, priority: Priority) {
     if (loading.size >= 2 || haveOrLoading(index) ||
         (failedSections.has(index) && priority !== "playback" && (index < current || index > neededThrough))) return;
     const abort = new AbortController();
-    loading.set(index, { abort, priority });
+    // Send "next" only as an update. Older engines can ignore it and keep
+    // serving the original standby request, including its cancellation ticket.
+    const pending: Pending = { abort, priority: priority === "next" ? "standby" : priority };
+    loading.set(index, pending);
     const asked = performance.now();
     playbackLog("stream load", { id, section: index, range: [ranges[index]!.start, ranges[index]!.end], at: current, priority });
-    void load(ranges[index]!, abort.signal, priority).then(bytes => {
+    const read = load(ranges[index]!, abort.signal, pending.priority);
+    reprioritize(pending, priority);
+    void read.then(bytes => {
       if (abort.signal.aborted) return;
       playbackLog("stream loaded", { id, section: index, ms: performance.now() - asked, bytes: bytes.byteLength, t: position() });
       loading.delete(index);
@@ -245,19 +259,27 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       if (visible && ready.has(current) && settledAt !== current && (canLookBack || !playing)) {
         idleTimer ??= setTimeout(() => { idleTimer = undefined; settledAt = current; pump(); }, 450);
       }
+      const nearEnd = ranges[current]!.end - time <= video.playbackRate;
+      // On Play the editor needs moving video. Let the current section take
+      // precedence again until it is ready, then promote the imminent neighbor.
+      if (playing) { releasedAt = -1; shownAt = undefined; }
+      const nearRelease = visible && releasedAt === current && nearEnd;
       if (parked !== undefined) {
         if (playing) steps = Math.min(ahead, indexAt(parked) - current);
       } else if (playing) {
         // Keep both workers fed even when the second fragment arrives before the first.
         // Appends still wait for the playhead, and the usual lookahead bounds the work.
         steps = ahead;
-      } else if (visible && settledAt === current) steps = 1;
+      } else if ((visible && settledAt === current) || nearRelease) {
+        // With less than a second to watch, waiting for Play to fetch the next
+        // section can freeze the picture. Use a spare standby slot on release.
+        steps = 1;
+      }
       const neededThrough = Math.max(landingSection, preroll?.last ?? current);
       const path = pathFrom(time, current, steps, neededThrough);
       // Give the next section the last second of *watching* time at any speed.
       // WebKit can also stop just short of a seam without crossing it.
-      const imminent = playing && ready.has(current) &&
-        (video.readyState < 3 || ranges[current]!.end - time <= video.playbackRate);
+      const imminent = playing && ready.has(current) && (video.readyState < 3 || nearEnd);
       const wantedSections = new Set(path);
       const priorityOf = (i: number): Priority => {
         if (parked !== undefined) return "standby";
@@ -266,16 +288,14 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         if (movingBack && visible && current === anchor && ready.has(current) && i === anchor - 1) return "ahead";
         if (!wantedSections.has(i)) return "standby";
         if (i <= neededThrough || (imminent && i === path[1])) return "playback";
+        // Keep the next section preemptible. Only lift process throttling
+        // when the editor already has the requested picture.
+        if (nearRelease && shownAt !== undefined && i === path[1]) return "next";
         return playing ? "ahead" : "standby";
       };
       // Even with both slots occupied, move pending reads up or down as the
       // editor listens, pauses or changes sides. Only send changes.
-      for (const [i, pending] of loading) {
-        const priority = priorityOf(i);
-        if (pending.priority === priority) continue;
-        pending.priority = priority;
-        load.setPriority?.(pending.abort.signal, priority);
-      }
+      for (const [i, pending] of loading) reprioritize(pending, priorityOf(i));
       // A changed audition can redirect the next jump without a seek event.
       // Don't leave a missing playhead or landing behind two obsolete reads.
       if (loading.size === 2 && path.some(i => priorityOf(i) === "playback" && !haveOrLoading(i))) {
@@ -377,9 +397,13 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     clearTimeout(idleTimer);
     idleTimer = undefined;
     settledAt = -1;
+    releasedAt = -1;
+    // Pointerup may repeat the exact position whose still arrived during a drag.
+    if (shownAt !== undefined && Math.abs(shownAt - time) > SECTION_EDGE) shownAt = undefined;
+    for (const pending of loading.values()) if (pending.priority === "next") reprioritize(pending, "standby");
     if (video.readyState < 1) video.currentTime = time;
     clearTimeout(seekTimer);
-    seekTimer = setTimeout(finishSeek, ready.has(target) || recent.has(target) ? 0 : 70);
+    seekTimer = setTimeout(commitSeek, ready.has(target) || recent.has(target) ? 0 : 70);
   }
   function settleSeek(time: number) {
     const target = indexAt(time);
@@ -413,6 +437,16 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     failedSections.clear();
   }
   function finishSeek() {
+    // A pause during a drag also commits the target, but isn't a release.
+    releasedAt = indexAt(wanted);
+    commitSeek();
+  }
+  function stillReady(time: number) {
+    if (Math.abs(time - wanted) > SECTION_EDGE) return;
+    shownAt = time;
+    if (releasedAt >= 0) pump();
+  }
+  function commitSeek() {
     // Crossing a section mid-drag shouldn't cancel it if the pointer comes
     // right back. Choose which reads to keep only when committing the seek.
     const commit = seekTimer !== undefined;
@@ -484,5 +518,5 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     const landing = indexAt(time + SECTION_EDGE);
     return { ranges, first: current, last: landing, isReady: i => ready.has(i) || staged.has(i) || recent.has(i) };
   }
-  return { seek, finishSeek, sourceTime: position, bufferThrough, dispose, waitingState };
+  return { seek, finishSeek, stillReady, sourceTime: position, bufferThrough, dispose, waitingState };
 }

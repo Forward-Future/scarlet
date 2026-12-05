@@ -912,16 +912,18 @@ describe("render", () => {
 
   it("uses the probed playback codec for hardware decoding older imports", async () => {
     const { project, timeline } = fixture();
-    // Match the camera's sample rate so its picture and sound can share the same seek.
+    // At the recording's start even AAC can share the picture input. Later it needs an earlier audio read.
     project.settings.sampleRate = 44100;
     const asset = project.media[0]!;
     for (const [codec, accelerated] of [["avc1", true], ["hvc1", true], ["av01", false]] as const) {
       asset.originalPlaybackType = `video/mp4; codecs="${codec},mp4a.40.2"`;
-      const graph = await buildFilterGraph(project, timeline, { start: .5, end: 1.5 }, { mediaRoot: dir, decoder: "videotoolbox" });
-      try {
-        expect(graph.args.includes("-hwaccel")).toBe(accelerated);
-        expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-"))).toHaveLength(1);
-      } finally { await graph.cleanup(); }
+      for (const start of [0, 0.5]) {
+        const graph = await buildFilterGraph(project, timeline, { start, end: start + 1 }, { mediaRoot: dir, decoder: "videotoolbox" });
+        try {
+          expect(graph.args.includes("-hwaccel")).toBe(accelerated);
+          expect(graph.inputs.filter(f => !path.basename(f).startsWith("caption-"))).toHaveLength(start === 0 ? 1 : 2);
+        } finally { await graph.cleanup(); }
+      }
       const threaded = await buildFilterGraph(project, timeline, { start: .5, end: 1.5 }, { mediaRoot: dir, decoder: "videotoolbox-hevc" });
       try { expect(threaded.args.includes("-hwaccel")).toBe(codec === "hvc1"); }
       finally { await threaded.cleanup(); }
@@ -1361,7 +1363,7 @@ describe("render", () => {
         .toBe(".".repeat(5) + "u".repeat(10) + "l".repeat(5) + ".".repeat(10));
     });
 
-    it("renders a cut on whole frames, of footage at the project's rate, from the graph and under the keys it had", async () => {
+    it("keeps whole-frame pictures and their keys unchanged while reading AAC early at cuts", async () => {
       // This graph includes sound. Give its fixtures the audio stream their catalog entries
       // declare, keeping the silent originals for the picture-only cases.
       const mediaRoot = await fs.mkdtemp(path.join(dir, "whole-frames-"));
@@ -1398,9 +1400,9 @@ describe("render", () => {
       };
       const fit = "scale=w='max(2,trunc(iw*sar*min(64/(iw*sar),64/ih)*1/2+1e-9)*2)':h='max(2,trunc(ih*min(64/(iw*sar),64/ih)*1/2+1e-9)*2)':flags=bicubic,format=yuva420p";
       const over = "overlay=x='(W-w)/2':y='(H-h)/2':eof_action=pass";
-      const sound = (seconds: string) => `aresample=first_pts=0,atrim=start=0:duration=${seconds},asetpts=PTS-STARTPTS`;
+      const sound = (seconds: string) => `atrim=start=0.1,asetpts=PTS-round(0.1/TB),aresample=first_pts=0,atrim=start=0.1:duration=${seconds},asetpts=PTS-STARTPTS`;
       const stereo = "aformat=sample_rates=48000:channel_layouts=stereo";
-      // Every value below is what the renderer made of this cut before a clip's sliver was placed or a layer's frames were filled.
+      // Preserve the original keys and picture graph. Only the sound reads need AAC history.
       const unchanged = async () => {
         expect(keys(preview)).toEqual([
           "1a0f1984583dcc0501cf73bdc65b53af60c78123e3a7652233a24dc9c2a6c009",
@@ -1417,31 +1419,34 @@ describe("render", () => {
           "697b6852a16b5e90869209a90e59c98ccdc96ad297c7ab62af43ab48fc2c7c99",
         ]);
         expect(await built({ start: 0, end: 4 }, false)).toEqual({
-          reads: "-ss 1 -t 0.666667 -i red.mp4 -ss 1 -t 0.7 -i blue.mp4 -ss 1 -t 1.266667 -i red.mp4 -t 0.333333 -i red.png -ss 2 -t 0.333333 -i red.mp4",
+          reads: "-ss 1 -t 0.666667 -i red.mp4 -ss 0.8 -t 0.966667 -i red.mp4 " +
+            "-ss 1 -t 0.7 -i blue.mp4 -ss 0.8 -t 1 -i blue.mp4 " +
+            "-ss 1 -t 1.266667 -i red.mp4 -ss 0.8 -t 1.566667 -i red.mp4 -t 0.333333 -i red.png " +
+            "-ss 2 -t 0.333333 -i red.mp4 -ss 1.8 -t 0.633333 -i red.mp4",
           graph: [
             "color=c=0x000000:s=64x64:r=30:d=4[base]",
             `[0:v]trim=duration=0.666667,setpts=(PTS-STARTPTS),${fit}[v0]`,
             `[base][v0]${over}:enable='between(t,-0.001,0.666667)'[s1]`,
-            `[0:a]${sound("0.666667")},${stereo}[a2]`,
-            `[1:v]trim=duration=0.7,setpts=(PTS-STARTPTS),${fit},setpts=PTS+0.666667/TB[v3]`,
+            `[1:a]${sound("0.666667")},${stereo}[a2]`,
+            `[2:v]trim=duration=0.7,setpts=(PTS-STARTPTS),${fit},setpts=PTS+0.666667/TB[v3]`,
             `[s1][v3]${over}:enable='between(t,0.665667,1.366667)'[s4]`,
-            `[1:a]${sound("0.7")},${stereo},adelay=32000S:all=1[a5]`,
+            `[3:a]${sound("0.7")},${stereo},adelay=32000S:all=1[a5]`,
             `[0:v]trim=duration=0.666667,setpts=(PTS-STARTPTS),${fit},setpts=PTS+1.366667/TB[v6]`,
             `[s4][v6]${over}:enable='between(t,1.365667,2.033333)'[s7]`,
-            `[0:a]${sound("0.666667")},${stereo},adelay=65600S:all=1[a8]`,
-            `[1:v]trim=duration=0.7,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.033333/TB[v9]`,
+            `[1:a]${sound("0.666667")},${stereo},adelay=65600S:all=1[a8]`,
+            `[2:v]trim=duration=0.7,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.033333/TB[v9]`,
             `[s7][v9]${over}:enable='between(t,2.032333,2.733333)'[s10]`,
-            `[1:a]${sound("0.7")},${stereo},adelay=97600S:all=1[a11]`,
-            `[2:v]trim=duration=1.266667,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.733333/TB[v12]`,
+            `[3:a]${sound("0.7")},${stereo},adelay=97600S:all=1[a11]`,
+            `[4:v]trim=duration=1.266667,setpts=(PTS-STARTPTS),${fit},setpts=PTS+2.733333/TB[v12]`,
             `[s10][v12]${over}:enable='between(t,2.732333,4)'[s13]`,
-            `[2:a]${sound("1.266667")},${stereo},adelay=131200S:all=1[a14]`,
+            `[5:a]${sound("1.266667")},${stereo},adelay=131200S:all=1[a14]`,
             `color=c=0x00FF00@0.5:s=64x64:r=30:d=0.333333,format=yuva420p,${fit},setpts=PTS+round(0.166667/TB)[c15]`,
             `[s13][c15]${over}:enable='between(t,0.165667,0.5)'[s16]`,
-            `[3:v]setsar=1,${fit},loop=loop=-1:size=1:start=0,settb=AVTB,setpts=N/30/TB,fps=30,trim=duration=0.333333,setpts=(PTS-STARTPTS),setpts=PTS+round(0.833333/TB)[v17]`,
+            `[6:v]setsar=1,${fit},loop=loop=-1:size=1:start=0,settb=AVTB,setpts=N/30/TB,fps=30,trim=duration=0.333333,setpts=(PTS-STARTPTS),setpts=PTS+round(0.833333/TB)[v17]`,
             `[s16][v17]${over}:enable='between(t,0.832333,1.166667)'[s18]`,
-            `[4:v]trim=duration=0.333333,setpts=(PTS-STARTPTS),${fit},fade=t=out:st=0.233333:d=0.1:alpha=1,setpts=PTS+3.166667/TB[v19]`,
+            `[7:v]trim=duration=0.333333,setpts=(PTS-STARTPTS),${fit},fade=t=out:st=0.233333:d=0.1:alpha=1,setpts=PTS+3.166667/TB[v19]`,
             `[s18][v19]${over}:enable='between(t,3.165667,3.5)'[s20]`,
-            `[4:a]${sound("0.333333")},volume=0.5,${stereo},adelay=152000S:all=1[a21]`,
+            `[8:a]${sound("0.333333")},volume=0.5,${stereo},adelay=152000S:all=1[a21]`,
             "[s20]trim=duration=4,setpts=PTS-STARTPTS,format=yuv420p[vout]",
             "[a2][a5][a8][a11][a14][a21]amix=inputs=6:normalize=0:duration=longest:dropout_transition=0,apad=whole_dur=4,atrim=duration=4,asetpts=PTS-STARTPTS[aout]",
           ].join(";\n") + "\n",

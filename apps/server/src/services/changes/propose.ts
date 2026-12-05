@@ -324,7 +324,8 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   }
 
   const author = authorFor(user, body.author);
-  const stored = storeValidatedVersion(ctx, next, { parent: fromVersion, author, changeId, description: body.description }, base);
+  const savedVersion = storeValidatedVersion(ctx, next, { parent: fromVersion, author, changeId, description: body.description }, base);
+  const stored = savedVersion.timeline;
   const diff = diffTimelines(base, stored, project.settings.fps);
   // A range says where to look. One that starts on the timeline and runs past its end means "to the end"; refusing it
   // cost a pass a turn spent guessing the timeline's length.
@@ -535,7 +536,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   // onto the video as it is now. One that does isn't applied, and its agent is told what met and where.
   let notApplied: ProposeResult["notApplied"];
   if (autoApply) {
-    const applied = approveChange(ctx, user, change, { automatic: requested, branch: project.branch });
+    const applied = approveChange(ctx, user, change, { automatic: requested, branch: project.branch }, { base, savedVersion });
     change = applied.change;
     const current = branchHead(ctx, projectId, project.branch);
     if (applied.outcome === "conflict" && applied.reason && current) {

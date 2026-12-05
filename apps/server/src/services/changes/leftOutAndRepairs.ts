@@ -1,5 +1,5 @@
 import type { Task } from "@scarlet/shared";
-import { LEFT_OUT_READING, leftOutJoins, type Change, type Project } from "@scarlet/timeline";
+import { LEFT_OUT_READING, leftOutJoins, type Change, type Project, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { errorMessage } from "../../util.js";
 import { runAttemptIds, runRoot } from "../runAttempts.js";
@@ -34,13 +34,15 @@ export function retireOtherVersions(ctx: Ctx, applied: Change): Change[] {
  * stretch between two pieces and the end it didn't use. It was once skipped as having nothing to read, and Matt's
  * 28-minute talking head, cut to 15 that way, listed none of its 104 cuts and said 20 s had come out (2026-11-23).
  */
-export function leftOutOf(ctx: Ctx, project: Omit<Project, "media">, change: Change): Change["leftOut"] {
+export function leftOutOf(ctx: Ctx, project: Omit<Project, "media">, change: Change, head?: Timeline, applied?: Timeline): Change["leftOut"] {
   if (change.cutReasons?.length) return undefined;
   const whole = !!change.firstCut && !change.ops?.length;
   if (!whole && (!change.ops?.length || change.firstCut)) return undefined;
   if (change.ops?.length && change.ops.every(op => op.op === "rippleDelete")) return undefined;
   try {
-    const before = resolveTimeline(ctx, project, change.fromVersion), after = resolveTimeline(ctx, project, change.toVersion);
+    // A rebase or partial approval may have applied different versions. Always compare the original proposal.
+    const before = head?.version === change.fromVersion ? head : resolveTimeline(ctx, project, change.fromVersion);
+    const after = applied?.version === change.toVersion ? applied : resolveTimeline(ctx, project, change.toVersion);
     // A first cut that replaced a video already there is read from the versions either side, as any whole save is.
     if (whole && before.tracks.some(track => track.clips.length)) return { joins: [] };
     const sources = new Set(whole ? after.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" ? [clip.mediaId] : [])) : []);

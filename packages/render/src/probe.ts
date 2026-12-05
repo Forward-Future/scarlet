@@ -132,6 +132,33 @@ export function hasIndexedAvc(asset: Pick<MediaAsset, "kind" | "hasAlpha" | "ori
     /^video\/mp4; codecs="avc1[.,"]/i.test(asset.originalPlaybackType ?? "");
 }
 
+export function hasIndexedClock(source: ProbeResult | undefined, fps: number | undefined): source is ProbeResult {
+  return source?.videoCodec === "h264" && !!source.formatName?.split(",").includes("mov") && source.videoStreamCount === 1 &&
+    !source.hasAlpha && source.fps === fps && source.previewClock?.startPts === 0 && source.videoStart === 0;
+}
+
+type CameraInput = Pick<MediaAsset, "kind" | "hasAlpha" | "originalPlaybackType" | "previewClock" | "fps" | "width" | "height">;
+
+/** QuickTime AVC can use the same sample index as MP4. Its MIME type alone
+ * cannot identify a single, ordinary camera stream. Check the actual file too. */
+export function isQuickTimeAvc(asset: CameraInput) {
+  return asset.kind === "video" && asset.hasAlpha === false && asset.previewClock?.videoStart === 0 &&
+    asset.previewClock.startPts === 0 && /^video\/quicktime; codecs="avc1[.,"]/i.test(asset.originalPlaybackType ?? "");
+}
+
+export function verifiedQuickTimeIndex(asset: CameraInput, source: ProbeResult | undefined) {
+  return isQuickTimeAvc(asset) && hasIndexedClock(source, asset.fps) && source.videoCodecTag === "avc1" && storedAsShown(source) &&
+    source.width === asset.width && source.height === asset.height &&
+    (source.pixFmt === "yuv420p" || source.pixFmt === "yuv422p10le");
+}
+
+/** Probe headers are shared by file stamp, including with an import that just read them. */
+export async function indexedFrameInput(file: string, asset: CameraInput & Pick<MediaAsset, "duration" | "fingerprintStamp">, signal: AbortSignal) {
+  if (!isQuickTimeAvc(asset)) return !!asset.previewClock && hasIndexedAvc(asset);
+  const source = await probeMedia(file, { signal, imported: asset }).catch(() => { signal.throwIfAborted(); return undefined; });
+  return verifiedQuickTimeIndex(asset, source);
+}
+
 /** Parse "30000/1001" or "30" into a number; 0 for "0/0" or garbage. */
 export function parseRate(rate: string | undefined): number {
   if (!rate) return 0;

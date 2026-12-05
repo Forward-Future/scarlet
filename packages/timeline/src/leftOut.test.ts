@@ -24,6 +24,40 @@ function screenAndCamera(keep: Array<[number, number]>, { offset = 2, screenFrom
 describe("leftOutJoins", () => {
   const empty = emptyTimeline("p");
 
+  it("checks all uses of a recording, including a long take that surrounds shorter repeats", () => {
+    const built = timelineFromKeepRanges("p", "m", [
+      { start: 0, end: 30 }, { start: 5, end: 6 }, { start: 15, end: 18 }, { start: 35, end: 40 },
+    ]);
+    // The first take covers the apparent gaps at 5 and 15. The only unused footage is 30–35.
+    const found = leftOutJoins(empty, built)!;
+    expect(found.joins).toEqual([{ at: 34, removed: { start: 34, end: 39 } }]);
+    expect((found.original.tracks[0]!.clips.at(-1) as MediaClip).sourceIn).toBe(30);
+  });
+
+  it("keeps a half-frame edge distinct from footage that runs through a join", () => {
+    const built = timelineFromKeepRanges("p", "m", [
+      { start: 0, end: 10 }, { start: 2, end: 3 }, { start: 10.015625, end: 13 },
+    ]);
+    expect(leftOutJoins(empty, built, 32)).toBeNull();
+    expect(leftOutJoins(empty, built, 60)?.joins).toEqual([{ at: 11, removed: { start: 11, end: 11.015625 } }]);
+  });
+
+  it("opens a long assembly in the same exact clock as opening the last join first", () => {
+    const ranges = Array.from({ length: 120 }, (_, i) => ({ start: i * 2 + 0.13, end: i * 2 + 1.7 }));
+    const built = timelineFromKeepRanges("p", "m", ranges);
+    const clips = built.tracks[0]!.clips as MediaClip[];
+    const found = leftOutJoins(empty, built, 30, new Map([["m", 240]]))!;
+    expect(found.joins).toHaveLength(121);
+    const expected = clips.map((clip, i) => {
+      let at = clip.timelineIn;
+      for (let j = i; j > 0; j--) at += ranges[j]!.start - ranges[j - 1]!.end;
+      return { ...clip, timelineIn: i ? at + 0.13 : 0, sourceIn: i ? clip.sourceIn : 0,
+        sourceOut: clip.sourceOut + ((ranges[i + 1]?.start ?? 240) - clip.sourceOut) };
+    });
+    expect(found.original.tracks[0]!.clips).toEqual(expected);
+    expect(clips[0]!.sourceIn).toBe(0.13);
+  });
+
   it("reads the footage a version built from pieces of two recordings left out between them", () => {
     const built = screenAndCamera([[10, 20], [25, 40], [40, 50], [80, 90]]);
     const found = leftOutJoins(empty, built)!;

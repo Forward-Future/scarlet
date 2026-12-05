@@ -119,6 +119,7 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
       },
       seek(time) { session.current?.seek(time); },
       finishSeek() { session.current?.finishSeek(); },
+      stillReady(time) { session.current?.stillReady?.(time); },
       sourceTime() { return session.current?.sourceTime() ?? el.currentTime; },
     }, parkedFrame.current);
     wasActive.current = true;

@@ -29,6 +29,54 @@ export type { CutAdjustOptions, TimelineDot, TimelineGap };
 /** Hovering a chat row lights its marker without re-rendering the workspace. */
 export const EditHoverContext = createContext(createStore<number | undefined>(() => undefined));
 
+/** Moving between edits only changes the cursor and the old and new highlights. The scrubber
+ * itself needs to draw again only when a waiting edit's note or pinned preview time changes. */
+function useHighlights(cursor: RefObject<HTMLElement | null>, marks?: MarkLayout[]) {
+  const cursorClass = marks ? "is-aimed" : "is-gap-aimed";
+  const aimed = useRef(false);
+  const row = useContext(EditHoverContext);
+  const [hover] = useState(() => createStore<string | undefined>(() => undefined));
+  const [nodes] = useState(() => new Map<string, HTMLElement>());
+  const previous = useRef<HTMLElement[]>([]);
+  function paint() {
+    cursor.current?.classList.toggle(cursorClass, aimed.current);
+    const lit: HTMLElement[] = [];
+    const light = (key?: string) => {
+      const node = key && nodes.get(key);
+      if (node) lit.push(node);
+    };
+    light(hover.getState());
+    const time = row.getState();
+    if (marks && time !== undefined) {
+      for (const mark of marks) if (mark.times.includes(time)) light(mark.key);
+    }
+    for (const node of previous.current) if (!lit.includes(node)) node.classList.remove("is-hot");
+    for (const node of lit) if (!node.classList.contains("is-hot")) node.classList.add("is-hot");
+    previous.current = lit;
+  }
+  useLayoutEffect(() => {
+    // Removing the layer under a stationary pointer doesn't fire pointerleave.
+    if (!cursor.current) {
+      aimed.current = false;
+      hover.setState(undefined);
+    }
+    // A redraw can replace a node or its class while the pointer stays still.
+    paint();
+    return marks && row.subscribe(paint);
+  });
+  const ref = useCallback((key: string) => (node: HTMLElement | null) => {
+    if (node) nodes.set(key, node);
+    else nodes.delete(key);
+  }, [nodes]);
+  function point(key?: string, clickable = !!key) {
+    if (aimed.current === clickable && hover.getState() === key) return;
+    aimed.current = clickable;
+    hover.setState(key);
+    paint();
+  }
+  return { hover, ref, point, aimed };
+}
+
 interface TimelineScrubberProps {
   activeShortcuts?: boolean;
   /** Sits in the timeline's bottom row, between the clock and the zoom: what ⌘Z takes back. */
@@ -155,7 +203,6 @@ export function TimelineScrubber(props: TimelineScrubberProps) {
 function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, subject, kept, nudged, foot,
   pictureAspect = 16 / 9, frameAt, previewStrip, hoverVideo, onSeek, onSelectTime, onScrubStart, highlight, marks, typedTimes, gaps, skippedRanges, onGap, onBand, cutAdjust, fit, range, onRange, onAddTime, fps = 30, displayClock }:
   TimelineScrubberProps & { subject: string; kept: RefObject<KeptView | undefined>; nudged: RefObject<NudgedEdge | undefined> }) {
-  const litMark = useStore(useContext(EditHoverContext));
   // The message box's icon is open: the passage the message is about lights up.
   const aimLit = useUiStore(s => s.aimLit);
   const total = Number.isFinite(duration) ? Math.max(0, duration) : 0;
@@ -259,7 +306,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     ? bandLabel(highlight.bandLabel, (Math.min(100, percent(highlight.band.end)) - Math.max(0, percent(highlight.band.start))) * width / 100) : undefined;
   // A zoom on its way works out its runs for where it is going, so its pills don't change on the way there.
   const markLayout = useMemo(() => marks ? layoutMarks(marks, from, span, width, shownSpan) : [], [marks, from, span, width, shownSpan]);
-  const [hotMark, setHotMark] = useState<string>();
+  const markLayer = useRef<HTMLDivElement>(null);
+  const { hover: markHover, ref: markRef, point: setHotMark, aimed } = useHighlights(markLayer, markLayout);
   // An edit's arrival plays once. Markers are drawn again as the cut's timeline settles, a pill takes in a newer edit
   // or the view moves, and each would start the moment over, so a marker drawn again picks it up where it is, and one
   // drawn after it ended is simply there. The offset is fixed the first time a marker is drawn for a landing, since
@@ -278,9 +326,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     const closing = (id: string, left: number, delay: number) =>
       <i key={id} aria-hidden="true" className="simple-timeline-closing" style={{ left: `${left}%`, animationDelay: `${-delay}ms` }} />;
     return <>{markLayout.map(mark => {
-      const { key, times, dots, at } = mark;
+      const { key, dots, at } = mark;
       const on = dots.some(dot => dot.current);
-      const hot = key === hotMark || (litMark !== undefined && times.includes(litMark));
       // Only a marker that is new arrives: one made of edits that all just landed. A pill that was already there takes
       // a newer edit in quietly, and only that cut's red closes up, where it is.
       const arrived = dots.filter(fresh);
@@ -288,8 +335,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       const landed = !isNew ? undefined : arrived.some(dot => dot.landed === "cut") ? "cut" : "edit";
       const landedAt = Math.max(...arrived.map(dot => dot.landedAt ?? now));
       const delay = isNew ? elapsed(`${key}|${landedAt}`, landedAt) : 0;
-      const node = <i key={key} aria-hidden="true" data-state={dotState(dots)} data-landed={landed} data-leaving={dots.length === 1 && dots[0]!.leaving ? "" : undefined}
-        className={`simple-timeline-mark is-tick${isPill(mark) ? " is-cluster" : ""}${on ? " is-on" : ""}${hot ? " is-hot" : ""}`}
+      const node = <i key={key} ref={markRef(key)} aria-hidden="true" data-state={dotState(dots)} data-landed={landed} data-leaving={dots.length === 1 && dots[0]!.leaving ? "" : undefined}
+        className={`simple-timeline-mark is-tick${isPill(mark) ? " is-cluster" : ""}${on ? " is-on" : ""}`}
         style={{ left: `${at}%`, ...landed && delay > 0 && { animationDelay: `${(landed === "cut" ? 260 : 0) - delay}ms` } }} />;
       // A cut just applied: a sliver of its red closes up where the footage came out, then its marker arrives.
       if (landed === "cut") return [closing(`${key}-closing`, at, delay), node];
@@ -299,11 +346,11 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         return closing(id, percent(dot.time), elapsed(`${id}|${dot.landedAt}`, dot.landedAt ?? now));
       }), node] : node;
     })}</>;
-  }, [markLayout, hotMark, litMark]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [markLayout, markRef]); // eslint-disable-line react-hooks/exhaustive-deps
   // Hovering a marker shows the frame and its time, as anywhere on the timeline. One holding what waits on the editor
   // shows its title, and the frame is that one's.
-  const hotDots = hotMark === undefined ? undefined : markLayout.find(mark => mark.key === hotMark)?.dots;
-  const waiting = hotDots?.find(dot => dot.state === "check" && dot.need);
+  const waiting = useStore(markHover, key => key === undefined ? undefined
+    : markLayout.find(mark => mark.key === key)?.dots.find(dot => dot.state === "check" && dot.need));
   const markNote = waiting && <span className="simple-timeline-need"><span className="simple-timeline-need-text">{waiting.need}</span></span>;
   // With Shift held, a click adds the time under the pointer to the message being written, and the hover says so.
   const [shiftHeld, setShiftHeld] = useState(false);
@@ -319,7 +366,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const addNote = shiftHeld && onAddTime && <span className="simple-timeline-add">Click to add this time · drag for a range</span>;
   // A click on another cut's footage opens its edit, whichever side plays (the editor asked for it on 2026-11-30: a press
   // on a cut should pick it). Skipped footage no edit is known for can be heard: a press hands it to the caller.
-  const [hotGap, setHotGap] = useState<string>();
+  const { ref: gapRef, point: setHotGap } = useHighlights(slider);
   const pressedGap = useRef<TimelineGap | undefined>(undefined);
   const interactiveGaps = useMemo(() => gaps?.filter(g => !!g.open || !!onGap) ?? [], [gaps, onGap]);
   const gapNodes = useMemo(() => <>{gaps?.map(gap => {
@@ -332,8 +379,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
     const key = `${gap.start}/${gap.end}`;
     // Pointer only, like the band: the keyboard reaches Before with \.
     const label = gapLabel(gap, (right - left) * width / 100);
-    return <span key={key} aria-hidden="true"
-      className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable && !skipped ? " is-clickable" : ""}${hotGap === key ? " is-hot" : ""}`}
+    return <span key={key} ref={gapRef(key)} aria-hidden="true"
+      className={`simple-timeline-gap${gap.call ? " is-call" : ""}${skipped ? " is-skipped" : ""}${clickable && !skipped ? " is-clickable" : ""}`}
       style={{ left: `${left}%`, width: `${right - left}%` }}
       onPointerDown={hears ? e => {
         if (e.button !== 0 || !e.isPrimary || drag.current) return;
@@ -347,9 +394,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       } : undefined}>
       {label && <span className="simple-timeline-gap-label">{label}</span>}
     </span>;
-  })}</>, [gaps, from, span, width, onGap, hotGap]); // eslint-disable-line react-hooks/exhaustive-deps
+  })}</>, [gaps, from, span, width, onGap, gapRef]); // eslint-disable-line react-hooks/exhaustive-deps
   // Hovering reaches a marker from further away than a press does, so a press beside one still scrubs.
-  const [aimed, setAimed] = useState(false);
   // A pill opens into its edits: a press zooms to its run, where each has its own dot, and opens nothing. Zoomed in
   // as far as the timeline goes, it opens its first. A marker of one edit opens it.
   const openMark = (mark: MarkLayout) => {
@@ -370,16 +416,17 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const hoverMark = (e: PointerEvent<HTMLElement>) => {
     if (drag.current || e.pointerType === "touch") return;
     const { mark, open } = markUnder(e);
-    setHotMark(mark?.key);
-    setAimed(!!open);
+    setHotMark(mark?.key, !!open);
   };
   // A press on a marker opens its edit, or zooms to a pill's run, instead of starting a scrub.
   const pressMark = (e: PointerEvent<HTMLElement>) => {
-    setHotMark(undefined);
     const { open } = markUnder(e);
-    if (!open || e.button !== 0 || !e.isPrimary || drag.current) return;
+    if (!open || e.button !== 0 || !e.isPrimary || drag.current) {
+      setHotMark(undefined, aimed.current);
+      return;
+    }
+    setHotMark();
     e.stopPropagation();
-    setAimed(false);
     open();
   };
   const zoomOutBinding = useShortcutsStore(s => s.bindings.zoomOut);
@@ -453,7 +500,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
       drag.current = null;
       gesture.lifetime.abort();
       if (e.type === "pointerup") {
-        setHotGap(undefined);
+        setHotGap();
         if (gap.open) gap.open();
         else onGap?.(gap, pressedTimeIn(e.clientX, gap));
       }
@@ -519,7 +566,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
   const waveZoomActive = !!waveform && !!waveLens
     && waveformLensLayout({ time: waveLens.time, at: waveLens.at, span, start, end, width, fps }) !== null
     && hasZoomableAudio(waveform, waveLens.time, start, end);
-  const sliderClass = `timeline-slider${hotGap ? " is-gap-aimed" : ""}${waveZoomActive ? " is-wave-zoom" : ""}`;
+  const sliderClass = `timeline-slider${waveZoomActive ? " is-wave-zoom" : ""}`;
 
   return <div className="timeline-panel" onKeyDown={e => handleZoomKey(e.nativeEvent)}>
     <div ref={track} className={marking.marking || cutTrim.active ? "timeline-track is-marking" : "timeline-track"}><ScrubPreview suspended={!!lens} start={from} duration={span} pictureAspect={pictureAspect} frameAt={frameAt} hoverVideo={hoverVideo} note={markNote || addNote || undefined} pin={waiting?.time} displayClock={displayClock}
@@ -566,17 +613,17 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
             const onRuler = !!(e.target as Element).closest(".timeline-range-zone") || (ruler > 0 && box.height > 0 && e.clientY - box.top < ruler);
             const onLiveBand = !!(e.target as Element).closest(".simple-timeline-band.is-live");
             const onCutHandle = !!(e.target as Element).closest(".timeline-cut-handle");
-            const hit = !onRuler && !onLiveBand && !onCutHandle && !aimed && box.width > 0 ? gapAt(interactiveGaps, from, span, box.width, e.clientX - box.left) : undefined;
+            const hit = !onRuler && !onLiveBand && !onCutHandle && !aimed.current && box.width > 0 ? gapAt(interactiveGaps, from, span, box.width, e.clientX - box.left) : undefined;
             const key = hit ? `${hit.start}/${hit.end}` : undefined;
-            setHotGap(previous => previous === key ? previous : key);
-          } else if (hotGap !== undefined) setHotGap(undefined);
+            setHotGap(key);
+          } else setHotGap();
           return;
         }
         if (gesture.id !== e.pointerId) return;
         if (gesture.gap) {
           if (Math.abs(e.clientX - gesture.x0) <= 3 && Math.abs(e.clientY - gesture.y0) <= 3) return;
           gesture.gap = undefined;
-          setHotGap(undefined);
+          setHotGap();
           stopZoom();
           gesture.finish = onScrubStart?.(gesture.lifetime.signal);
           gesture.x = e.clientX;
@@ -595,7 +642,7 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
         gesture.x = e.clientX;
         gesture.paint ??= requestAnimationFrame(seek);
       }}
-      onPointerLeave={() => setHotGap(undefined)}
+      onPointerLeave={() => setHotGap()}
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
       <TimelineRuler start={from} duration={span} width={width} endInset={zoomSpace} displayClock={displayClock} />
       {onRange && total > 0 && <div aria-hidden="true" className="timeline-range-zone"
@@ -626,8 +673,8 @@ function Scrubber({ duration, start = 0, playhead, waveform, activeShortcuts, su
           <span aria-hidden="true" className={`simple-timeline-cut${highlight?.tone ? ` is-${highlight.tone}` : ""}${highlight?.undecided ? " is-proposed" : ""}${highlight?.leaving ? " is-leaving" : ""}`} style={{ left: `${percent(activeBand.start)}%` }}>
             {liveBandLabel && <span>{liveBandLabel}</span>}</span>)}
       {gapNodes}
-      {markLayout.length > 0 && <div aria-hidden="true" className={aimed ? "simple-timeline-hover is-aimed" : "simple-timeline-hover"}
-        onPointerMove={hoverMark} onPointerLeave={() => { setHotMark(undefined); setAimed(false); }} onPointerDown={pressMark} />}
+      {markLayout.length > 0 && <div ref={markLayer} aria-hidden="true" className="simple-timeline-hover"
+        onPointerMove={hoverMark} onPointerLeave={() => setHotMark()} onPointerDown={pressMark} />}
       {markNodes}
       {typedTimes?.filter(time => time >= from && time <= to).map(time =>
         <span key={time} className="timeline-message-time" aria-hidden="true" data-time={time} style={{ left: `${percent(time)}%` }} />)}

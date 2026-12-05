@@ -104,11 +104,6 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
   // Later slots fade in independently, even if the last request stalls.
   const loading = pending && !hasPicture;
   useLayoutEffect(() => onLoading?.(loading), [onLoading, loading]);
-  const settle = (src: string, loaded: boolean) => setSettled(done => {
-    if (done.get(src) === loaded) return done;
-    const next = new Map([...done].filter(([url]) => wanted.has(url)));
-    return next.set(src, loaded);
-  });
   const waiting = loading || !!hold;
   const arriving = useArrival(waiting);
   const carry = useContext(HeldStillsContext);
@@ -199,14 +194,15 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
     const timer = window.setTimeout(() => setHeld(undefined), HELD_FADE_MS);
     return () => clearTimeout(timer);
   }, [held, reveal]);
-  // The glow starts at the shared wave's current point, so it moves with the sound lane's ripple.
-  const phase = useMemo(() => waiting ? wavePhase() : undefined, [waiting]);
-  return <div ref={strip} className={`timeline-filmstrip${waiting ? " is-loading" : ""}${arriving ? " is-arriving" : ""}${backed ? " is-backed" : ""}${moving ? " is-moving" : ""}`} aria-hidden="true"
-    style={{ "--frames": Math.max(1, count), "--wave-phase": phase } as CSSProperties}>
-    <canvas ref={backdrop} />
-    {drawn && wanted.size > 0 && !held && !opened && <div className="filmstrip-wait"><i /></div>}
-    {held && <div ref={overlay} className="filmstrip-held" data-leaving={reveal || undefined} />}
-    {stills.map((still, i) => {
+  // While panning or zooming only the canvas moves. Keep the same image cells until their
+  // sources, geometry or loading state change, including any stills that arrive mid-gesture.
+  const cells = useMemo(() => {
+    const settle = (src: string, loaded: boolean) => setSettled(done => {
+      if (done.get(src) === loaded) return done;
+      const next = new Map([...done].filter(([url]) => wanted.has(url)));
+      return next.set(src, loaded);
+    });
+    return stills.map((still, i) => {
       // After a wait the stills fade in from left to right.
       const order = { "--at": (stills.length > 1 ? i / (stills.length - 1) : 0).toFixed(3) } as CSSProperties;
       const src = still.src;
@@ -215,7 +211,16 @@ const Filmstrip = memo(function Filmstrip({ start, duration, visibleStart, visib
       return <div key={still.key}>{src && <QueuedImg key={src} src={src} alt="" draggable={false} decoding="async"
         data-loaded={settled.get(src) || undefined} style={order} onLoad={() => settle(src, true)}
         onError={e => { e.currentTarget.hidden = true; settle(src, false); }} />}</div>;
-    })}
+    });
+  }, [stills, cached, pictureAspect, settled, wanted]);
+  // The glow starts at the shared wave's current point, so it moves with the sound lane's ripple.
+  const phase = useMemo(() => waiting ? wavePhase() : undefined, [waiting]);
+  return <div ref={strip} className={`timeline-filmstrip${waiting ? " is-loading" : ""}${arriving ? " is-arriving" : ""}${backed ? " is-backed" : ""}${moving ? " is-moving" : ""}`} aria-hidden="true"
+    style={{ "--frames": Math.max(1, count), "--wave-phase": phase } as CSSProperties}>
+    <canvas ref={backdrop} />
+    {drawn && wanted.size > 0 && !held && !opened && <div className="filmstrip-wait"><i /></div>}
+    {held && <div ref={overlay} className="filmstrip-held" data-leaving={reveal || undefined} />}
+    {cells}
   </div>;
 });
 

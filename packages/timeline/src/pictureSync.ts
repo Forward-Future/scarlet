@@ -1,5 +1,6 @@
 import { detachedAudioClip, makeTrack } from "./builders.js";
 import { stableStringify } from "./ids.js";
+import { intervalCandidates } from "./intervals.js";
 import { trimHead, trimTail, type TimelineOp } from "./ops.js";
 import type { TimeRange } from "./schemaBase.js";
 import type { MediaAsset } from "./mediaSchema.js";
@@ -48,9 +49,14 @@ function soundTracks(timeline: Timeline) {
 }
 
 /** The recording's own sound that plays beside a picture clip: at the same speed, across the clip's middle. */
-function soundBeside(sounds: readonly Placed[], clip: MediaClip): MediaClip | undefined {
-  const middle = (clip.timelineIn + clipEnd(clip)) / 2;
-  return sounds.find(s => s.clip.mediaId === clip.mediaId && s.clip.speed === clip.speed && s.clip.timelineIn <= middle + EPS && clipEnd(s.clip) >= middle - EPS)?.clip;
+function indexSounds(sounds: readonly Placed[]) {
+  // Only silent pictures need the lookup. Overlaps keep the original track and clip order.
+  let candidates: ReturnType<typeof intervalCandidates<Placed>> | undefined;
+  return (clip: MediaClip) => {
+    candidates ??= intervalCandidates(sounds, s => s.clip.timelineIn, s => clipEnd(s.clip));
+    const middle = (clip.timelineIn + clipEnd(clip)) / 2;
+    return candidates(middle - EPS, middle + EPS).find(s => s.clip.mediaId === clip.mediaId && s.clip.speed === clip.speed)?.clip;
+  };
 }
 
 /** Seconds a picture clip plays later in its recording than the sound beside it. */
@@ -79,10 +85,10 @@ export interface PictureOffset {
  * than a picture is ever moved, isn't listed.
  */
 export function pictureOffsets(timeline: Timeline): PictureOffset[] {
-  const sounds = mediaOn(timeline, "audio").filter(p => plays(p.track, p.clip));
+  const soundBeside = indexSounds(mediaOn(timeline, "audio").filter(p => plays(p.track, p.clip)));
   return mediaOn(timeline, "video").flatMap(({ clip, track }) => {
     if (!clip.enabled) return [];
-    const beside = plays(track, clip) ? undefined : soundBeside(sounds, clip);
+    const beside = plays(track, clip) ? undefined : soundBeside(clip);
     if (!beside && !plays(track, clip)) return [];
     const soundLeads = beside ? leadOf(clip, beside) : 0;
     return Math.abs(soundLeads) > MAX_PICTURE_OFFSET + EPS ? []
@@ -115,9 +121,10 @@ export function bySound(timeline: Timeline): Timeline {
     ? { ...track, clips: [...track.clips, ...handed.get(track.id)!].sort((a, b) => a.timelineIn - b.timelineIn) } : track);
   const sounds = apart.flatMap(track => track.kind !== "audio" ? []
     : track.clips.flatMap(clip => clip.kind === "media" && plays(track, clip) ? [{ clip, track }] : []));
+  const soundBeside = indexSounds(sounds);
   return { ...timeline, tracks: apart.map(track => track.kind !== "video" ? track : { ...track, clips: track.clips.map(clip => {
     if (clip.kind !== "media" || !clip.enabled || plays(track, clip)) return clip;
-    const beside = soundBeside(sounds, clip);
+    const beside = soundBeside(clip);
     const lead = beside ? leadOf(clip, beside) : 0;
     return Math.abs(lead) < EPS || Math.abs(lead) > MAX_PICTURE_OFFSET + EPS ? clip
       : { ...clip, sourceIn: clip.sourceIn - lead, sourceOut: clip.sourceOut - lead };
@@ -234,7 +241,7 @@ export function pictureSyncOps(timeline: Timeline, media: readonly MediaAsset[],
   const pictures = all.filter(p => p.track.kind === "video" && p.clip.enabled);
   if (!pictures.length) throw new Error(`No clip of ${mediaId} shows its picture in this version.`);
   /** The recording's own sound playing from a clip other than a picture clip that will hand its sound on. */
-  const sounds = all.filter(p => p.track.kind === "audio" && plays(p.track, p.clip));
+  const soundBeside = indexSounds(all.filter(p => p.track.kind === "audio" && plays(p.track, p.clip)));
 
   const report: PictureSyncReport = { moved: [], soundMoved: [], pictureOnly: [], unchanged: 0, shortened: [] };
   const ops: TimelineOp[] = [];
@@ -258,7 +265,7 @@ export function pictureSyncOps(timeline: Timeline, media: readonly MediaAsset[],
       report.soundMoved.push(clip.id);
       current = 0;
     } else {
-      const beside = soundBeside(sounds, clip);
+      const beside = soundBeside(clip);
       if (beside) current = leadOf(clip, beside);
       else report.pictureOnly.push(clip.id);
     }
