@@ -80,6 +80,25 @@ it.each(["preview", "proxy"] as const)("rebuilds an older %s request that has no
   expect(draw).toHaveBeenCalledTimes(2);
 });
 
+it("finds a scrub frame by indexed preview bounds, still preferring the shortest current file", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, file) => { writeFileSync(file, "full"); });
+  const full = ctx.renders.request({ ...section(), kind: "full", quality: "preview", range: null });
+  await settle();
+  const part = ctx.renders.request({ ...section(), kind: "playback", quality: "preview" });
+  await settle();
+  const inputs = ctx.repos.projects.get(project.id)!;
+  const find = (start: number) => ctx.renders.coveringPreview(inputs, version, { start, end: start + 0.1 }, 1);
+  const prepare = vi.spyOn(ctx.db, "prepare");
+  expect((await find(1))?.id).toBe(part.id);
+  expect((await find(3))?.id).toBe(full.id);
+  const query = prepare.mock.calls.find(([sql]) => sql.includes("FROM renders") && sql.includes("$.range.start"))![0];
+  expect(ctx.db.prepare("EXPLAIN QUERY PLAN " + query).all()).toContainEqual(
+    expect.objectContaining({ detail: expect.stringContaining("renders_covering_preview") }));
+  ctx.repos.renders.put({ ...ctx.repos.renders.get(part.id)!, state: "cancelled" });
+  expect((await find(1))?.id).toBe(full.id);
+});
+
 it("keeps HDR playback separate from the SDR file, its cached pictures and exports", async () => {
   const { ctx, app } = workspace;
   const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, out) => { writeFileSync(out, "movie"); });
