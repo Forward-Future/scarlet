@@ -268,7 +268,9 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
     allowProxy: o.allowProxy || undefined,
     settings: o.pictureOnly ? { width: project.settings.width, height: project.settings.height, fps: project.settings.fps } : project.settings,
     background: timeline.background,
-    captionStyle: timeline.captionStyle ?? null,
+    // Restyling captions leaves sections without a caption unchanged. Keep the original
+    // style in the combined picture and sound keys used to verify interrupted jobs.
+    captionStyle: o.pictureOnly && !hasVisibleCaption ? null : timeline.captionStyle ?? null,
     ...(masterAudioEffects.length ? { audioEffects: masterAudioEffects, mixClock: o.previousMix && o.previousMix !== 5 ? undefined : delayedMixClock(timeline, range, media) } : {}),
     // A limiter on the whole mix opened every section with a gap as long as its attack (`hasRevisedSound`).
     ...(hasRevisedSound(masterAudioEffects) ? { revisedSound: true } : {}),
