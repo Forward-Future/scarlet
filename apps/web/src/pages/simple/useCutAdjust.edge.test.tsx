@@ -342,7 +342,7 @@ describe("an applied cut's edges", () => {
     await render(applied({ onEngineLeave }));
     await commit({ start: 51, end: 51 });
     expect(onEngineLeave.mock.calls).toEqual([[true], [false]]);
-    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "The project moved on." });
+    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "The project moved on.", at: expect.any(Number) });
     await commit({ start: 50.5, end: 52 });
     expect(onEngineLeave).toHaveBeenCalledTimes(2);
   });
@@ -459,7 +459,7 @@ describe("a timed edit's edges", () => {
     expect(adjustEdit).toHaveBeenCalledTimes(1);
     await act(async () => { answer.resolve(Promise.reject(new Error("No such clip.")) as never); });
     expect(onEngineLeave.mock.calls).toEqual([[true], [false]]);
-    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "No such clip." });
+    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "No such clip.", at: expect.any(Number) });
 
     adjustEdit.mockClear();
     await render(editing({ head: null }));
@@ -552,7 +552,7 @@ describe("a waiting call's edges", () => {
     await commit({ start: 104.5, end: 107 });
     expect(reviseStagedCut).toHaveBeenCalledTimes(1);
     await act(async () => { answer.resolve(Promise.reject(new Error("The pass was applied.")) as never); });
-    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "The pass was applied." });
+    expect(useUndoStore.getState().error).toEqual({ projectId: "prj_test", failedDrag: true, text: "The pass was applied.", at: expect.any(Number) });
     expect(steps()).toEqual([]);
   });
 

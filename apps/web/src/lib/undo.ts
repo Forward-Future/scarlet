@@ -104,8 +104,8 @@ interface UndoState {
   steps: UndoStep[];
   /** The step being taken back now. */
   undoing?: number;
-  /** Why the last Undo or edge drag failed. */
-  error?: { projectId: string; branch?: string; text: string; failedDrag?: true };
+  /** Why the last Undo or edge drag failed, and when (`at`): it goes `UNDO_ERROR_MS` later (`liveUndoError`). */
+  error?: { projectId: string; branch?: string; text: string; failedDrag?: true; at: number };
   notice?: UndoNotice;
 }
 
@@ -114,6 +114,8 @@ interface PendingStep { word: "Reject" | "Add" | "Adjust"; name?: string; done: 
 
 /** Enough to walk back a long review, and no more than a session's worth. */
 const LIMIT = 100;
+/** How long why a ⌘Z or a drag failed stays: once it has gone, the next ⌘Z goes on as if it had never been. */
+export const UNDO_ERROR_MS = 10_000;
 /** How long a notice whose card never opens waits before it says the step was taken back anyway. */
 const NOTICE_HOLD_MS = 1500;
 let ids = 0;
@@ -218,14 +220,23 @@ export function beginEdgeUndo(projectId: string, branch: string, branchId?: stri
     failed(error: unknown) {
       // Undo during the save already consumed this drag. A later action also takes priority.
       if (entry.claimed || newestPending(key) !== entry || lastStep(useUndoStore.getState().steps, projectId, branch) !== previous) return;
-      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(error), failedDrag: true } });
+      useUndoStore.setState({ error: { projectId, ...(branch !== "main" && { branch }), text: errorMessage(error), failedDrag: true, at: Date.now() } });
     },
   };
 }
 
+/**
+ * Why a ⌘Z or a drag failed, while it still stands. It goes by its time, not by what shows it: the timeline's bottom row
+ * isn't on screen in full screen, and a reason kept there would hold the next ⌘Z minutes later with nothing to see.
+ */
+export function liveUndoError(error: UndoState["error"], now = Date.now()) {
+  return error && now - error.at < UNDO_ERROR_MS ? error : undefined;
+}
+
 /** While the failed drag's alert is up, one Undo dismisses it without reaching an older edit. */
 function failedDrag(state: UndoState, projectId: string, branch: string) {
-  return state.error?.failedDrag && sameMix(state.error, projectId, branch);
+  const error = liveUndoError(state.error);
+  return error?.failedDrag && sameMix(error, projectId, branch);
 }
 
 export function hasPendingUndo(projectId: string) {
@@ -375,7 +386,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     // It goes from the list all the same: pressed again, ⌘Z goes on to the step before it rather than failing again.
     useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id),
       notice: s.notice?.id === noticeId ? undefined : s.notice,
-      error: { projectId, ...(branch !== "main" && { branch }), text: failedText(stepWord(step), error) } }));
+      error: { projectId, ...(branch !== "main" && { branch }), text: failedText(stepWord(step), error), at: Date.now() } }));
   } finally {
     useUndoStore.setState(s => s.undoing === step.id ? { undoing: undefined } : s);
   }
