@@ -1,6 +1,19 @@
 import type { EditRef, EditReviewRequest, ThreadEdit } from "@scarlet/shared";
 import type { AgentContext } from "../stores/ui";
 import { api } from "./client";
+import { rejectedCallIndex } from "./passCalls";
+
+/** An edit's card and its conversation address the same footage, including grouped edits. */
+export function editReplyTarget(edit: ThreadEdit, head: string | null, group?: readonly ThreadEdit[], reviewRef?: EditRef): AgentContext {
+  const cutIndex = rejectedCallIndex(edit);
+  return {
+    changeId: edit.changeId, version: head ?? undefined, time: edit.range.start, end: edit.range.end, clipIds: [], label: edit.label,
+    // A rejected call has no applied edit. Name the cut of the pass instead.
+    ...(cutIndex !== undefined ? { cutIndex } : { editIndex: edit.spot, reviewRef }),
+    ...group && { time: Math.min(...group.map(e => e.range.start)), end: Math.max(...group.map(e => e.range.end)),
+      momentEdits: group.filter(e => e !== edit).map(e => ({ changeId: e.changeId, spot: e.spot, label: e.label })) },
+  };
+}
 
 /** One identity across revisions and places on the same row, even if their timeline order changes. */
 export function originalReviewRef(row: readonly ThreadEdit[]): EditRef {

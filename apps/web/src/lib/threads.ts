@@ -135,7 +135,8 @@ export function stagedCuts(pass: Pick<Change, "cutReasons">): TimeRange[] {
  * With the thread's `tasks`, the pass is also followed through a revision sent from one of its cuts' cards: that one
  * leaves the pass it revised marked as revising, with nothing on it that names the pass it made.
  */
-export function requestTarget(task: Task, made: Change | undefined, changes: readonly Change[], edits: readonly ListedEdit[], tasks: readonly Task[] = []):
+export function requestTarget(task: { context: Pick<Task["context"], "changeId" | "editIndex" | "cutIndex"> },
+  made: Change | undefined, changes: readonly Change[], edits: readonly ListedEdit[], tasks: readonly Task[] = []):
   { note?: string; edit?: ListedEdit; changeId?: string; call?: number } | undefined {
   const { changeId, cutIndex, editIndex } = task.context;
   if (!changeId) return undefined;

@@ -6,11 +6,11 @@ import { markedRangeOf, useUiStore, withMarkedRange, type AgentContext } from ".
 import { useProjectStore } from "../../stores/project";
 import { takeUpLatest, useShownCut } from "../../stores/shownCut";
 import { editGroups } from "./threadEditState";
-import { originalReviewRef } from "../../lib/editReviews";
+import { editReplyTarget, originalReviewRef } from "../../lib/editReviews";
 import { editMoments } from "./EditReferences";
 import { appliedPassCuts, type FirstCutDelivery } from "../../lib/threads";
 import { listMoments, type Moment } from "../../lib/editMoments";
-import { rejectedCallEdits, rejectedCallIndex } from "../../lib/passCalls";
+import { rejectedCallEdits } from "../../lib/passCalls";
 
 const empty: ThreadEdit[] = [];
 /** Only project/thread/version-matched markers can start playback. Ignore replies from a previous view. */
@@ -107,16 +107,8 @@ export function useThreadTimeline(projectId: string, head: string | null, thread
     }
     return refs;
   }, [rows]);
-  const replyTarget = (edit: ThreadEdit, moment?: Moment<ThreadEdit>): AgentContext => rejectedCallIndex(edit) !== undefined ? {
-    // A rejected call is no edit of the engine's: a message about it names its cut of the pass, as a note on a call does.
-    changeId: edit.changeId, cutIndex: rejectedCallIndex(edit), version: head ?? undefined, time: edit.range.start, end: edit.range.end, clipIds: [], label: edit.label,
-  } : ({
-    changeId: edit.changeId, editIndex: edit.spot, reviewRef: reviewRefs.get(edit),
-    version: head ?? undefined, time: edit.range.start, end: edit.range.end, clipIds: [], label: edit.label,
-    // A moment is about all of its edits: its stretch is theirs, and Scarlet is told the others.
-    ...moment && { time: Math.min(...moment.edits.map(e => e.range.start)), end: Math.max(...moment.edits.map(e => e.range.end)),
-      momentEdits: moment.edits.filter(e => e !== edit).map(e => ({ changeId: e.changeId, spot: e.spot, label: e.label })) },
-  });
+  const replyTarget = (edit: ThreadEdit, moment?: Moment<ThreadEdit>): AgentContext =>
+    editReplyTarget(edit, head, moment?.edits, reviewRefs.get(edit));
   return { edits, rejected, keptCalls, rows, selected, chosen, leaving: !!leaving, originalChange: cutChange || (selected && originalChangeFor(selected)), cutReview, framingFor, framing: selected && framingFor(selected), selectedTarget: selected && replyTarget(selected, selectedMoment),
     /** The open edit by itself, also when it is open as the edit its moment is named for. */
     selectedAlone: selected && replyTarget(selected),

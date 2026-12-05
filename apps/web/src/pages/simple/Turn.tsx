@@ -30,7 +30,7 @@ import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
-import { useReviewRailReporter } from "./railStore";
+import { useReviewRailReporter, type UnifiedRailRow } from "./railStore";
 import { callRowKey, isWorking, letGo, noop, PAUSED_HINT, tagOf, type ChatActions, type Nest, type PassList, type ReportReviewMarkers } from "./types";
 import { ReportLink } from "../../components/shell/ReportLink";
 
@@ -118,7 +118,7 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
  * with its edit rows reported to the edits column beside the chat. On narrow windows, the request Scarlet is on now or
  * the pass waiting on calls is `pinned` into `pinHost` above the message box.
  */
-export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, askingRowKey, cardActionsInRail = false, showStages }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
+export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, askingRowKey, cardActionsInRail = false, showStages, conversationFocus }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
   reportReviewMarkers?: ReportReviewMarkers;
   /** Which of this request's lists is open. */
   list: PassList;
@@ -127,7 +127,8 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   /** Card-triggered Add / Reject actions live purely in the Edits column's Working section instead of chat bubbles. */
   cardActionsInRail?: boolean;
   /** Only the open conversation has room for stage history. */
-  showStages?: boolean }) {
+  showStages?: boolean;
+  conversationFocus?: { row: UnifiedRailRow; taskIds: ReadonlySet<string> } }) {
   const rail = useReviewRailReporter();
   const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
@@ -505,6 +506,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       (!reviewed(edit) && !revising(edit) ? edit.reviewRange?.start : undefined) ?? ((edit as ThreadEdit).at ?? edit.range.start);
     const editPill: ReactNode = inside || runIsActive(task) ? null : (() => {
       if (run !== owner && final?.state !== "approved") return null;
+      if (conversationFocus && (run === owner || !aboutOne(run))) {
+        const { row } = conversationFocus;
+        return row.open && <ReplyJumpPill count={1} time={row.displayAt} active={row.on} onClick={row.open} />;
+      }
       const groups = replyEdits.groups.get(run) ?? [];
       const calls = run === owner && pass ? pass.calls.filter(c => c.state === "open" || c.state === "revising") : [];
       const refs = groups.length || calls.length ? groups.map(g => g.members[0]!.edit) : replyEdits.rejected.get(run) ?? [];
@@ -604,6 +609,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       version: nestVersion(about),
     }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
+    // The first request reports every edit in this thread, even when the selected one was made by a later request.
+    if (run === owner && conversationFocus && !conversationFocus.taskIds.has(task.id)) {
+      return <div key={run.root} hidden>{rows?.(undefined)}</div>;
+    }
     // With no reply to end, Open Export still follows what Scarlet said.
     if (exportPill && !pillOnReply) said.push(<div key="open-export" className="said-trail">{exportPill}</div>);
     // On narrow windows, the block holds the place above the message box while Scarlet is on it, or on a request drawn inside it.
@@ -786,13 +795,15 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     return isPinned && pinHost ? createPortal(node, pinHost, run.root) : node;
   };
   const placed = new Set<string>();
+  // Keep the full thread for reporting the rail and its markers. Only narrow the messages in the panel.
+  const visible = (run: Run) => !conversationFocus || run === owner || conversationFocus.taskIds.has(run.task.id);
   const nodes = entries.flatMap((item, i) => {
     if (item.kind === "change" && folded.has(item.change.id)) return [];
     const run = item.taskId ? runOf.get(item.taskId) : undefined;
     if (run) {
       if (placed.has(run.root)) return [];
       placed.add(run.root);
-      if (settled(run) || (!unified && nested.has(run.root)) || handledInRail(run)) return [];
+      if (!visible(run) || settled(run) || (!unified && nested.has(run.root)) || handledInRail(run)) return [];
       return [unit(run)];
     }
     // A closing reply is drawn with the request it answers.
@@ -803,7 +814,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     return item.taskId ? [] : [loose(item, i)];
   });
   // A run that has said nothing yet still shows.
-  for (const run of runs) if (!placed.has(run.root) && !settled(run) && (unified || !nested.has(run.root)) && !handledInRail(run)) nodes.push(unit(run));
+  for (const run of runs) if (!placed.has(run.root) && visible(run) && !settled(run) && (unified || !nested.has(run.root)) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>

@@ -12,6 +12,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Clicking the playback speed button under the video now toggles straight between 1× and 2× in one click, while the arrow beside it opens the menu for other speeds.
 - Scarlet keeps the motion in your saved designs and catches screenshots cropped too tightly to stay sharp.
 - Undo after dragging an edge no longer takes back an earlier edit if the drag is still saving or couldn’t be saved.
+- Hover over an edit to see its conversation button. If Scarlet needs your answer, the button stays visible with a yellow dot.
 - When a revision stops, an amber dot on its conversation button takes you to what stayed applied and what you can do next, without making the edit row taller.
 
 ## December 4, 2026

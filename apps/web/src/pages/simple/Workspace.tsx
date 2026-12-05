@@ -10,7 +10,7 @@ import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuratio
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
-import { recordEditReview, recordEditReviews } from "../../lib/editReviews";
+import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
 import { forgetCalls, recordUndo, undoLast, type CallStep } from "../../lib/undo";
 import { editKey, keepEdits, notYetKept } from "../../lib/keptEdits";
 import { resumeRunChoice, useAgentAvailability } from "../../components/agent/AgentChip";
@@ -337,8 +337,8 @@ export function Workspace() {
   const railView = rail.view();
   const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
   const threadsByRun = useMemo(() => unified ? indexThreadsByRun(threads, rootOf) : undefined, [unified, threads, rootOf]);
-  const conversations = useConversations(unified, JSON.stringify([current.id, activeBranch, current.project.branchId]),
-    conversationThreads, railView.display.sections, threadsByRun);
+  const conversations = useConversations(unified, [current.id, activeBranch, current.project.branchId],
+    conversationThreads, railView.display.sections, threadsByRun, questions);
   const railWorkingCount = railView.display.working + conversations.workingCount;
   const railDoneCount = railView.display.done + conversations.doneCount + (unified ? railView.display.sections.low.length : 0);
   const railLowCount = railView.optional + railView.display.sections.low.length;
@@ -688,7 +688,7 @@ export function Workspace() {
   const replyThread = threads.find(t => t.id === replyTo);
   const conversation = notesMode ? undefined : conversations.active;
   const pendingQuestion = conversation?.question;
-  const followUpDraft = conversation && "conversation/" + conversation.id;
+  const followUpDraft = conversation && (conversations.focus?.draft ?? "conversation/" + conversation.id);
   // Do not let a new question claim a follow-up already being typed or dictated.
   const writingFollowUp = useUiStore(s => !!followUpDraft && s.draftOwner === JSON.stringify([current.id, followUpDraft])
     && (!!s.agentDraft.trim() || s.speaking));
@@ -716,11 +716,11 @@ export function Workspace() {
     openDraft(current.id, replyTo);
     conversations.select(undefined);
   }
-  function openConversation(id: string) {
+  function openConversation(id: string, row?: UnifiedRailRow) {
     if (useUiStore.getState().speaking) return;
     if (conversation?.id === id) return closeConversation();
     setRewording(undefined);
-    conversations.select(id);
+    conversations.select(id, row);
   }
   const replyGone = !!replyTo && !replyThread;
   // Words chosen in the transcript that just took the box off a call to start a new edit: they are the message's, even
@@ -798,6 +798,17 @@ export function Workspace() {
       label: `Cut at ${clockLabel(cut.start)}` };
     return { target, label: `the cut at ${clockLabel((override ? cut : placeCut(cut) ?? cut).start)}` };
   };
+  const conversationTarget = useMemo(() => {
+    const focus = conversations.focus;
+    if (!focus || conversationQuestion) return;
+    const { edit, edits, row } = focus;
+    if (edit) return editReplyTarget(edit, head, edits.length > 1 ? edits : undefined);
+    const cut = row.conversationCut;
+    const change = cut && focus.thread.changes.find(c => c.id === cut.changeId);
+    if (!cut || !change) return;
+    const range = stagedCuts(change)[cut.index];
+    if (range) return cutTarget(change, cut.index, range).target;
+  }, [conversations.focus, conversationQuestion, head]);
   /** Revise is about what's in the player: the suggestion on its card, else the call that's open. */
   function reviseReview() {
     if (suggestion) {
@@ -3648,7 +3659,7 @@ export function Workspace() {
       setTargetLabel(was.label);
       setQuestionSpot(was.questionSpot);
       // A conversation keeps its own saved draft. Its answer's target doesn't belong to the edit underneath.
-      if (conversation) conversations.select(conversation.id);
+      if (conversation) conversations.select(conversation.id, conversations.focus?.row);
       else useUiStore.getState().setAgentContext(was.context);
       useUiStore.getState().focusComposer();
     } };
@@ -3936,6 +3947,7 @@ export function Workspace() {
           ? <Turn key={item.thread.id} projectId={current.id} thread={item.thread} threadOrder={item.index} actions={chatActions}
             pinned={compact ? pinned : undefined} pinHost={compact ? pinHost : null} list={listOf(item.thread.id)}
             askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail} showStages={conversation?.id === item.thread.id}
+            conversationFocus={conversation?.id === item.thread.id ? conversations.focus : undefined}
             reportReviewMarkers={showOtherFlags && item.thread.id !== focusThread?.id && item.thread.id !== passThread?.id
               ? reportReviewMarkers : undefined} />
           : <div key={`rev:${item.runId}`} className="simple-revision-slot" ref={chatSlots.ref(item.runId)} />;
@@ -3968,7 +3980,7 @@ export function Workspace() {
   </div>;
   const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || !!conversation}
     conversations={unified ? {
-      rows: conversations.rows, selected: conversation?.id, open: openConversation, close: closeConversation,
+      rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
       thumbnail: time => scrubFrameUrl(undefined, timeline ?? null, media, time),
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
@@ -4017,7 +4029,7 @@ export function Workspace() {
                   onClick={() => { openDraft(current.id, answerDraft); useUiStore.getState().focusComposer(); }}>
                   Answer “{pendingQuestion.question}”
                 </button>}
-              {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
+              {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}
                 askedTask={conversationQuestion ?? null} rewording={composerProps.rewording} />}
