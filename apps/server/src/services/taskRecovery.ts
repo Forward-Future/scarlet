@@ -396,10 +396,10 @@ function resumeTranscriptions(ctx: Ctx, projectId?: string, mediaId?: string): v
  * Retry or resume a run. The editor's Retry and Resume send the model picked now, which runs the next attempt, so a
  * run on a model that stopped working can go again on another. Scarlet's own resumes keep the run's model.
  */
-export function retryTask(ctx: Ctx, id: string, choice: RunChoice = {}): Task {
+export function retryTask(ctx: Ctx, id: string, choice: RunChoice = {}, projectId?: string): Task {
   return ctx.db.transaction(() => {
     const task = ctx.repos.tasks.get(id);
-    if (!task) throw notFound("task");
+    if (!task || (projectId !== undefined && task.projectId !== projectId)) throw notFound("task");
     return resumeTask(ctx, task, { choice, byEditor: true });
   }, "immediate")();
 }
@@ -470,9 +470,9 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
  * The editor asked to finish a run that ended without its transcripts once they're ready, or stopped waiting.
  * Transcripts that aren't being made yet start now. A run whose transcripts are already ready resumes at once.
  */
-export function continueWhenReady(ctx: Ctx, id: string, on: boolean): { task: Task; resumed?: Task } {
+export function continueWhenReady(ctx: Ctx, id: string, on: boolean, projectId?: string): { task: Task; resumed?: Task } {
   const before = ctx.repos.tasks.get(id);
-  if (!before) throw notFound("task");
+  if (!before || (projectId !== undefined && before.projectId !== projectId)) throw notFound("task");
   if (on && taskNeedsTranscripts(before)) {
     // Starting a transcription takes its own write lock.
     for (const mediaId of before.needsTranscripts!) {
@@ -484,7 +484,8 @@ export function continueWhenReady(ctx: Ctx, id: string, on: boolean): { task: Ta
     }
   }
   const task = ctx.db.transaction(() => {
-    const task = ctx.repos.tasks.get(id)!;
+    const task = ctx.repos.tasks.get(id);
+    if (!task || task.projectId !== before.projectId) throw notFound("task");
     if (task.retryTaskId) return task;
     if (!taskNeedsTranscripts(task)) throw conflict("not_waiting", "This edit isn’t waiting for a transcript.");
     // The editor's own ask starts the tries afresh.

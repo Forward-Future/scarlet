@@ -320,6 +320,14 @@ it("lets non-conflicting highlighted spot edits run in parallel while still wait
   expect(queueWait(cut, [firstCut, cut], [])).toEqual({ kind: "run", task: firstCut });
   const broadCut: Task = { ...task("broad", "running", 0), instruction: "Cut out all repeats and awkward silences" };
   expect(queueWait(cut, [broadCut, cut], [])).toEqual({ kind: "run", task: broadCut });
+  // A layer check can identify footage changes even when the words don't name a familiar cut command.
+  const reorder = { ...task("reorder", "running", 0, { layers: ["footage"] }), instruction: "Reorder the scenes" };
+  expect(queueWait(cut, [reorder, cut], [])).toEqual({ kind: "run", task: reorder });
+  const queuedReorder = { ...reorder, state: "queued" as const };
+  const activeSpot = { ...cut, state: "running" as const };
+  expect(queueWait(queuedReorder, [activeSpot, queuedReorder], [])).toEqual({ kind: "run", task: activeSpot });
+  const titles = task("titles", "running", 0, { layers: ["graphics"] });
+  expect(queueWait(cut, [titles, cut], [])).toBeUndefined();
 
   // Waits if a running whole-video pass has already saved a change overlapping (or within 5 s of) this spot.
   const overlappingChange = { id: "chg_gfx", timelineEdits: [{ label: "Diagram", range: { start: 114.5, end: 118 } }] } as Change;

@@ -53,6 +53,22 @@ it("refuses to change another project's notes and allows the current project's n
   }));
 });
 
+it("keeps queued requests and their reworded notes in the same project", async () => {
+  const instruction = "Hold this shot";
+  const local = (await api.createNote(first, { time: 1, text: instruction })).note;
+  const foreign = (await api.createNote(second, { time: 1, text: instruction, voiceTranscript: instruction })).note;
+  const request = { kind: "note", agent: "claude", instruction } as const;
+  const noteIds = [local.id, foreign.id];
+  await expect(api.createTask(first, { ...request, context: { noteIds } })).rejects.toMatchObject({ status: 404 });
+
+  const { task } = await api.createTask(first, { ...request, context: { noteIds: [local.id] } });
+  // Earlier builds could save a request with a note from another project.
+  workspace.ctx.repos.tasks.put({ ...task, context: { ...task.context, noteIds } });
+  await api.rewordTask(task.id, "Keep the whole shot");
+  expect((await api.notes(first)).notes).toContainEqual(expect.objectContaining({ id: local.id, text: "Keep the whole shot" }));
+  expect((await api.notes(second)).notes).toContainEqual(foreign);
+});
+
 it("checks source ownership before reading existing transcripts", async () => {
   const { ctx } = workspace;
   for (const projectId of [first, second]) {
@@ -90,6 +106,31 @@ it("refuses to post to a foreign task even when the embedded caller omits its ta
     await session.callTool({ name: "task_log", arguments: { text: "Wrong project" } });
     expect((await api.task(task.id)).events).toEqual([]);
   } finally { await session.close(); }
+});
+
+it("restricts every queue action to the selected project, including retry and transcript waits", async () => {
+  const request = { kind: "edit", agent: "claude", instruction: "Trim the intro" } as const;
+  const { task: local } = await api.createTask(first, request);
+  const { task: foreign } = await api.createTask(second, request);
+  const manage = async (action: string, options: Record<string, unknown> = {}) => {
+    const before = (await api.task(foreign.id)).task;
+    expect((await call("task_manage", { action, taskId: foreign.id, ...options })).isError).toBe(true);
+    expect((await api.task(foreign.id)).task).toEqual(before);
+    expect((await call("task_manage", { action, taskId: local.id, ...options })).isError).toBeFalsy();
+    return (await api.task(local.id)).task;
+  };
+  expect((await manage("reword", { text: "Shorten the intro" })).instruction).toBe("Shorten the intro");
+  expect((await manage("start_now")).startsBeforeCalls).toBe(true);
+  expect((await manage("cancel", { queuedOnly: true })).state).toBe("cancelled");
+  // Both requests are eligible to retry. The unscoped desktop client can still cancel by ID.
+  await api.cancelTask(foreign.id);
+  const retried = await manage("retry");
+  expect(retried.retryTaskId).toBeTruthy();
+  expect((await api.task(retried.retryTaskId!)).task.projectId).toBe(first);
+  for (const task of [local, foreign]) {
+    workspace.ctx.repos.tasks.put({ ...task, state: "done", needsTranscripts: ["waiting"], continueWhenReady: true });
+  }
+  expect((await manage("continue_when_ready", { on: false })).continueWhenReady).toBeUndefined();
 });
 
 it("only uses a legacy resource endpoint after checking the owning project's list", async () => {

@@ -10,7 +10,7 @@ import type { Ctx } from "../context.js";
 import { claimTask } from "./taskQueue.js";
 import { interruptTask } from "./taskRecovery.js";
 import { taskPrompt } from "./taskPrompts.js";
-import { cancelTask, completeTask, createTask, rewordTask } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, rewordTask } from "./tasks.js";
 
 let dataDir: string;
 let workspace: ScarletApp;
@@ -120,6 +120,45 @@ it("reads a reworded request again and drops the check of one that is over", () 
   expect(checkOf(music).state).toBe("cancelled");
   completeTask(ctx, ctx.repos.tasks.get(captions.id)!, { state: "done" });
   expect(checkOf(captions).state).toBe("cancelled");
+});
+
+it("does not resume an answered request beside a whole-video edit based only on its original words", () => {
+  const [captions, music] = pair("Add captions", "Mix the music");
+  answer(captions, "captions");
+  answer(music, "sound");
+  const mixing = next()!;
+  expect(mixing.id).toBe(music.id);
+  const waiting = appendTaskEvent(ctx, ctx.repos.tasks.get(captions.id)!, { type: "question", text: "Add sound effects too?" }).task;
+  appendTaskEvent(ctx, waiting, { type: "answer", text: "Yes" });
+  expect(next()).toBeNull();
+  expect(checks()).toHaveLength(2);
+  // An unrelated local edit is still free to run.
+  const spot = ask("Zoom here", { time: 55 });
+  expect(next()?.id).toBe(spot.id);
+  completeTask(ctx, mixing, { state: "done" });
+  expect(next()?.id).toBe(captions.id);
+});
+
+it("cancels an unfinished check when the editor answers and does not repeat it on the original words", () => {
+  const [first, other] = pair("Add captions", "Add music");
+  const checking = claimTask(ctx, host, checkOf(first).id)!;
+  const waiting = appendTaskEvent(ctx, ctx.repos.tasks.get(first.id)!, { type: "question", text: "Use the theme music too?" }).task;
+  appendTaskEvent(ctx, waiting, { type: "answer", text: "Yes" });
+  expect(ctx.repos.tasks.get(checking.id)?.state).toBe("cancelled");
+  expect(layersOf(first)).toEqual([]);
+  answer(other, "sound");
+  expect(next()?.id).toBe(first.id);
+  expect(next()).toBeNull();
+  expect(checks()).toHaveLength(2);
+});
+
+it("keeps a known footage change exclusive after an answer", () => {
+  const first = ask("Reorder the scenes", { layers: ["footage"] });
+  const waiting = appendTaskEvent(ctx, next()!, { type: "question", text: "Start outside?" }).task;
+  appendTaskEvent(ctx, waiting, { type: "answer", text: "Yes" });
+  expect(next()?.id).toBe(first.id);
+  ask("Zoom here", { time: 55 });
+  expect(next()).toBeNull();
 });
 
 it("holds the checks with the requests while editing is paused", () => {

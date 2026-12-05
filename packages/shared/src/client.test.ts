@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScarletClient } from "./client.js";
+import { KeepEditsRequest, UnkeepEditsRequest } from "./changes.js";
 import { apiPathId, ScarletApiError } from "./clientTransport.js";
 
 interface Call { method: string; url: string; path: string; headers: Record<string, string>; body: unknown }
@@ -21,6 +22,36 @@ function engine(reply: (call: Call) => Response = () => json({}), token: string 
 const failure = async (request: Promise<unknown>) => request.then(() => { throw new Error("expected the request to fail"); }, (e: unknown) => e as ScarletApiError);
 
 afterEach(() => vi.restoreAllMocks());
+
+describe.each(["keepEdits", "unkeepEdits"] as const)("%s", method => {
+  const keep = method === "keepEdits";
+  const schema = keep ? KeepEditsRequest : UnkeepEditsRequest;
+  const path = "/projects/a%20b/kept-edits" + (keep ? "" : "/undo");
+  const metadata = { threadId: "thread", ...(keep && { version: "v1" }) };
+  const edits = (count: number) => Array.from({ length: count }, (_, spot) => ({
+    changeId: "change", spot, recheck: "review-" + spot,
+    ...(keep && { label: "Cut " + spot, check: "Review this cut", range: { start: spot, end: spot + 1 } }),
+  }));
+
+  it.each([500, 501, 1001])("sends %i decisions in order with their original details", async count => {
+    const { client, calls } = engine(() => new Response(null, { status: 204 }));
+    const all = edits(count);
+    await client[method]("a b", { ...metadata, edits: all });
+    expect(calls).toHaveLength(Math.ceil(count / 500));
+    calls.forEach((call, index) => {
+      expect([call.method, call.path]).toEqual(["POST", path]);
+      expect(schema.parse(call.body)).toEqual({ ...metadata, edits: all.slice(index * 500, index * 500 + 500) });
+    });
+  });
+
+  it("reports a failed batch and leaves later batches unsent", async () => {
+    let sent = 0;
+    const { client, calls } = engine(() => ++sent === 2
+      ? engineError(409, "changed", "The edit changed.") : new Response(null, { status: 204 }));
+    await expect(client[method]("a b", { ...metadata, edits: edits(1001) })).rejects.toMatchObject({ status: 409, code: "changed" });
+    expect(calls).toHaveLength(2);
+  });
+});
 
 describe("workspace edit lists", () => {
   it("batches independent reads per project and revalidates a later request", async () => {
@@ -194,6 +225,22 @@ describe("a project's own resources", () => {
     await scoped.client.forProject("p 1").replyNote("n1", "Done.", { type: "agent", name: "Scarlet" });
     expect(scoped.calls.map(c => [c.method, c.path, c.headers.Authorization])).toEqual([["POST", "/projects/p%201/notes/n1/reply", "Bearer secret"]]);
     expect(scoped.calls[0]!.body).toEqual({ text: "Done.", author: { type: "agent", name: "Scarlet" } });
+  });
+
+  it("checks task ownership before sending a queue action to an older engine", async () => {
+    const { client, calls } = engine(call => {
+      if (call.path.startsWith("/projects/p1/tasks/")) return missingRoute(call);
+      if (call.path === "/projects/p1/tasks") return json({ tasks: [{ id: "local" }] });
+      return json({ task: { id: "local" } });
+    });
+    const scoped = client.forProject("p1");
+    await expect(scoped.rewordTask("../other/cancel#", "New words")).rejects.toThrow("Invalid resource ID");
+    await expect(scoped.cancelTask("foreign")).rejects.toMatchObject({ code: "project_resource_missing" });
+    await scoped.cancelTask("local", true, true);
+    expect(calls.map(c => c.path)).toEqual([
+      "/projects/p1/tasks/foreign/cancel", "/projects/p1/tasks",
+      "/projects/p1/tasks/local/cancel?queuedOnly=1&withdrawn=1", "/projects/p1/tasks", "/tasks/local/cancel?queuedOnly=1&withdrawn=1",
+    ]);
   });
 
   it("fall back to an older engine's route only after the project lists the resource", async () => {

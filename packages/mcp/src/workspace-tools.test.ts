@@ -556,14 +556,14 @@ describe("tasks_list & task_manage", () => {
         });
       }
       if (req.method === "GET" && req.path === "/skills") return reply(res, { skills: mock.state.skills });
-      if (req.method === "POST" && req.path === "/tasks/tsk_q/cancel") return reply(res, { task: makeTask({ id: "tsk_q", state: "cancelled" }) });
-      if (req.method === "POST" && req.path === "/tasks/tsk_q/retry") return reply(res, { task: makeTask({ id: "tsk_retry", state: "queued", agent: "gemini", model: "gemini-3-pro" }) });
-      if (req.method === "POST" && req.path === "/tasks/tsk_q/reword") {
+      if (req.method === "POST" && req.path === "/projects/prj_test/tasks/tsk_q/cancel") return reply(res, { task: makeTask({ id: "tsk_q", state: "cancelled" }) });
+      if (req.method === "POST" && req.path === "/projects/prj_test/tasks/tsk_q/retry") return reply(res, { task: makeTask({ id: "tsk_retry", state: "queued", agent: "gemini", model: "gemini-3-pro" }) });
+      if (req.method === "POST" && req.path === "/projects/prj_test/tasks/tsk_q/reword") {
         const b = req.body as { text: string };
         return reply(res, { task: makeTask({ id: "tsk_q", state: "queued", instruction: b.text }) });
       }
-      if (req.method === "POST" && req.path === "/tasks/tsk_q/start-now") return reply(res, { task: makeTask({ id: "tsk_q", startsBeforeCalls: true }) });
-      if (req.method === "POST" && req.path === "/tasks/tsk_q/continue-when-ready") return reply(res, { task: makeTask({ id: "tsk_q", continueWhenReady: true }) });
+      if (req.method === "POST" && req.path === "/projects/prj_test/tasks/tsk_q/start-now") return reply(res, { task: makeTask({ id: "tsk_q", startsBeforeCalls: true }) });
+      if (req.method === "POST" && req.path === "/projects/prj_test/tasks/tsk_q/continue-when-ready") return reply(res, { task: makeTask({ id: "tsk_q", continueWhenReady: true }) });
       if (req.method === "POST" && req.path === "/projects/prj_test/stop-editing") {
         return reply(res, { project: { ...mock.state.project, editingPaused: true }, tasks: [makeTask({ id: "tsk_q", state: "cancelled" })] });
       }
@@ -594,12 +594,12 @@ describe("tasks_list & task_manage", () => {
 
       // Cancel other task
       await ok(c, "task_manage", { action: "cancel", taskId: "tsk_q", queuedOnly: true });
-      expect(mock.requests.find(r => r.path === "/tasks/tsk_q/cancel")?.query.get("queuedOnly")).toBe("1");
+      expect(mock.requests.find(r => r.path === "/projects/prj_test/tasks/tsk_q/cancel")?.query.get("queuedOnly")).toBe("1");
 
       // Retry, reword, start_now, continue_when_ready
       await ok(c, "task_manage", { action: "retry", taskId: "tsk_q", agent: "gemini", model: "gemini-3-pro" });
       await ok(c, "task_manage", { action: "reword", taskId: "tsk_q", text: "Add clean captions", skills: ["captions"] });
-      expect(mock.requests.find(r => r.method === "POST" && r.path === "/tasks/tsk_q/reword")?.body)
+      expect(mock.requests.find(r => r.method === "POST" && r.path === "/projects/prj_test/tasks/tsk_q/reword")?.body)
         .toEqual({ text: "Add clean captions", skillIds: ["sk_cap"] });
       await ok(c, "task_manage", { action: "start_now", taskId: "tsk_q" });
       await ok(c, "task_manage", { action: "continue_when_ready", taskId: "tsk_q", on: true });
