@@ -28,11 +28,13 @@ afterAll(async () => {
 });
 
 it("logs each request that changes something, and not a quick read", async () => {
+  // Keep both requests quick even when creating the project takes seconds on Windows.
+  vi.useFakeTimers({ toFake: ["Date"] });
   const { project } = await api.createProject({ name: "Logged" });
   await api.project(project.id);
   const http = lines.filter(line => line.startsWith("[http]"));
   expect(http).toHaveLength(1);
-  expect(withoutCorrelation(http[0]!)).toMatch(/^\[http\] POST \/api\/projects → 20\d in \d+ms$/);
+  expect(withoutCorrelation(http[0]!)).toMatch(/^\[http\] POST \/api\/projects → 20\d in 0ms$/);
 });
 
 it("logs a request that failed with the engine's reason, and repeats of it once", async () => {
