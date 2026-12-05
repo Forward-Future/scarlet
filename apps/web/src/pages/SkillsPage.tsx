@@ -31,7 +31,7 @@ export function SkillsPage() {
   const waiting = filtered.filter(s => s.conflicts?.length);
   const favorites = filtered.filter(s => s.favorite && !waiting.includes(s));
   const groups = new Map<string, Skill[]>([
-    ["Changed on two computers", waiting],
+    [waiting.some(s => s.conflicts?.some(c => c.learnSessionId)) ? "Changed in two places" : "Changed on two computers", waiting],
     ["Favorites", favorites],
     ...categories.map((category): [string, Skill[]] => [category, []]),
   ]);

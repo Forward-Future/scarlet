@@ -51,6 +51,34 @@ it("shows the name as it was saved once a renamed skill is saved", async () => {
   }
 });
 
+it("says Learn's wording waits beside the editor's when an Update changed the same lines", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const db = buildDb(), createdAt = "2026-12-04T10:00:00.000Z";
+  const content = (music: string) => `---\nname: my-brand\ndescription: Mine\n---\n\nPacing.\n\n${music}\n`;
+  const skill = { ...db.skills[0]!, name: "my-brand", description: "Mine", version: 2, content: content("Music: none under jokes."),
+    conflicts: [{ computer: "Learn", learnSessionId: "lrn_1", content: content("Music: duck under speech."), createdAt }] as Skill["conflicts"] };
+  const versions = [{ version: 1, content: content("Music: duck.") }, { version: 2, content: skill.content, createdAt }];
+  vi.spyOn(api, "skill").mockImplementation(async () => ({ skill, versions }));
+  const el = document.createElement("div");
+  document.body.append(el);
+  const root = createRoot(el);
+  const router = createMemoryRouter([{ path: "/settings/skills/:skillId", element: <SkillEditorPage /> }], { initialEntries: [`/settings/skills/${skill.id}`] });
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    expect(el.textContent).toContain("Also changed in Learn, in the same place.");
+    await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Compare")!.click());
+    expect(el.textContent).toContain("How Learn has it");
+    expect([...el.querySelectorAll("ins")].map(i => i.textContent)).toEqual(["Music: duck under speech."]);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    router.dispose();
+    useSkillsStore.setState(useSkillsStore.getInitialState());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows lines two computers changed at once, and settles on either wording", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const db = buildDb(), createdAt = "2026-12-04T10:00:00.000Z";

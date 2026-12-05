@@ -16,8 +16,15 @@ export const SkillConflict = z.object({
   createdAt: z.string().datetime(),
   /** When the version it was last set beside was saved, once some of it is settled. */
   beside: z.string().datetime().optional(),
+  /** The Learn study whose Update this wording came from, where it isn't another computer's (`computer` is then "Learn"). */
+  learnSessionId: Id.optional(),
 });
 export type SkillConflict = z.infer<typeof SkillConflict>;
+
+/** Where the other wording came from, as the editor reads it: "on MacBook Pro", or "in Learn" for a study's Update. */
+export function conflictPlace(conflict: Pick<SkillConflict, "computer" | "learnSessionId">): string {
+  return conflict.learnSessionId ? "in Learn" : `on ${conflict.computer}`;
+}
 
 /** The skill as it would read with the other wording, keeping what was edited since the question came up. */
 export function withOtherWording(skill: Pick<Skill, "content">, versions: SkillVersion[], conflict: SkillConflict): string {

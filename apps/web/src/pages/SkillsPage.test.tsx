@@ -120,6 +120,12 @@ it("lists a skill with lines changed on two computers first", async () => {
   expect(sections()).toEqual([["Changed on two computers", ["my-style"]], ["Other skills", ["pacing"]]]);
 });
 
+it("lists a skill whose lines Learn changed where the editor did first", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [skill("pacing"), skill("my-brand", { conflicts: [{ computer: "Learn", learnSessionId: "lrn_1", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] })] });
+  await show();
+  expect(sections()).toEqual([["Changed in two places", ["my-brand"]], ["Other skills", ["pacing"]]]);
+});
+
 it("shows the Learn from videos action only when the alpha switch is on", async () => {
   useSkillsStore.setState({ status: "ready", skills: [skill("pacing")] });
   await show();

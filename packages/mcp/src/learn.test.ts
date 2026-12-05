@@ -105,6 +105,12 @@ describe("Learn mode MCP tools and prompt", () => {
       });
       expect(saveRes.isError).toBeFalsy();
       expect(savedBodies).toEqual([expect.objectContaining({ learnSessionId: "lrn_1", hostId: "hst_1", name: "studio-look" })]);
+      expect(JSON.stringify(saveRes.content)).not.toContain("nameKept");
+
+      // A study that already has a name keeps it, and the result says so.
+      const renameRes = await mcp.callTool({ name: "learn_save_draft", arguments: { name: "punchy-tech" } });
+      expect(renameRes.isError).toBeFalsy();
+      expect(JSON.stringify(renameRes.content)).toContain("already named");
     } finally {
       await mcp.close();
       await server.close();
