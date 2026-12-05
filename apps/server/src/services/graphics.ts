@@ -412,11 +412,21 @@ function captureFields(fields: NonNullable<GraphicRenderRequest["fields"]>, appl
   return pictures;
 }
 
+/**
+ * A picture's path as one spelling, whether a page names it ("./Screenshot 1.png", a linked copy's
+ * "Caf%C3%A9.png") or Chrome reports the address it loaded ("/…/Screenshot%201.png"): each part decoded, without "." parts.
+ */
+function picturePath(path: string): string {
+  return path.split("/").filter(part => part && part !== ".")
+    .map(part => { try { return decodeURIComponent(part); } catch { return part; } }).join("/").normalize("NFC");
+}
+
 /** Check the capture at its placed size. A high-DPI render can draw the design larger still, but a
  * crop must supply at least one pixel per layout pixel (or output pixel for a smaller project). */
 function checkSourcePictures(paths: string[], outputScale: number, samples: GraphicImageSample[]) {
   const minimum = Math.min(1, outputScale);
-  const short = samples.filter(s => paths.some(path => s.path.endsWith("/" + path)) &&
+  const wanted = paths.map(picturePath);
+  const short = samples.map(s => ({ ...s, path: picturePath(s.path) })).filter(s => wanted.some(path => s.path.endsWith("/" + path)) &&
     (Math.round(s.width * minimum) > Math.round(s.sourceWidth) || Math.round(s.height * minimum) > Math.round(s.sourceHeight)));
   if (!short.length) return;
   const sizes = short.slice(0, 6).map(s =>
@@ -572,8 +582,13 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const html = await adoptLinkedFiles(resolvedHtml, folder, [ctx.paths.project(project.id), ctx.paths.styleGuidesLibrary], copies);
       const sources = new Set(previous?.sourcePictures);
       for (const value of captures) {
-        const path = copies.get(value) ?? value;
-        if (copies.has(value) || input.assets.has(path)) sources.add(path);
+        const copy = copies.get(value);
+        if (copy) { sources.add(copy); continue; }
+        // A file sent with the page is kept by its path inside the folder, which the page may spell with "./".
+        try {
+          const sent = assetPath(value);
+          if (input.assets.has(sent)) sources.add(sent);
+        } catch { /* not a path inside the folder */ }
       }
       const sourcePictures = [...sources].sort();
       const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, outputScale, sourcePictures }) : undefined;

@@ -10,6 +10,10 @@ import { resolveFfmpeg } from "./exec.js";
 
 let dir: string;
 
+/** Twelve colours far apart, one for each 1,000-pixel band of a long page. */
+const BANDS: Array<[number, number, number]> = [[255, 0, 0], [0, 160, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255],
+  [128, 0, 0], [0, 64, 0], [0, 0, 128], [128, 128, 0], [0, 128, 128], [128, 0, 128]];
+
 beforeAll(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), "scarlet-graphic-edge-")); });
 afterAll(async () => { await fs.rm(dir, { recursive: true, force: true }); });
 
@@ -17,6 +21,12 @@ afterAll(async () => { await fs.rm(dir, { recursive: true, force: true }); });
 async function pixel(file: string, x: number, y: number): Promise<[number, number, number]> {
   const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vf", `crop=2:2:${x}:${y}`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
   return [stdout[0]!, stdout[1]!, stdout[2]!];
+}
+
+/** RGB of every pixel down one column of a picture ffmpeg can read, top to bottom. */
+async function column(file: string, x: number, height: number): Promise<Array<[number, number, number]>> {
+  const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-i", file, "-vf", `crop=1:${height}:${x}:0`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+  return Array.from({ length: height }, (_, y) => [stdout[y * 3]!, stdout[y * 3 + 1]!, stdout[y * 3 + 2]!]);
 }
 
 /** A one-second ProRes 4444 movie with alpha, as a graphic is written, of a colour at an opacity. */
@@ -120,6 +130,11 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
       if (req.url === "/moved") { res.writeHead(302, { location: "/article" }); res.end(); return; }
       res.writeHead(200, { "content-type": "text/html" });
       if (req.url === "/long") { res.end(`<!doctype html><html><body style="margin:0"><div style="height:9000px;background:#eee"></div></body></html>`); return; }
+      if (req.url === "/bands") {
+        res.end(`<!doctype html><html><body style="margin:0">${BANDS.map(([r, g, b], i) =>
+          `<h2 style="margin:0;height:1000px;background:rgb(${r},${g},${b})">Band ${i}</h2>`).join("")}</body></html>`);
+        return;
+      }
       if (req.url === "/quote") {
         res.end(`<!doctype html><meta charset="utf-8"><body style="margin:0;font:20px/30px monospace">
           <div style="display:none">Only these words</div>
@@ -199,6 +214,33 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     const cut = await capturePage({ url: `${base}/long`, width: 1920, height: 1080, scale: 4, fullPage: true });
     expect([cut.scale, cut.width, cut.height]).toEqual([4, 7680, 5208 * 4]);
   }, process.platform === "win32" ? 180_000 : 60_000);
+
+  it("draws every part of a whole page taller than Chrome draws in one go, each where it is on the page", async () => {
+    // 12,000 CSS pixels at 1920 wide fit one picture at 2.5×: 30,000 pixels tall, past the 16,384 Chrome draws at once.
+    const capture = await capturePage({ url: `${base}/bands`, width: 1920, height: 1080, scale: 4, fitScale: true, fullPage: true });
+    expect([capture.scale, capture.width, capture.height]).toEqual([2.5, 4800, 30000]);
+    expect([capture.png.readUInt32BE(16), capture.png.readUInt32BE(20)]).toEqual([4800, 30000]);
+    // Which band each sampled row shows: the middle of each band, and just inside both its edges, away from its words.
+    const bandAt = async (png: Buffer, x: number, height: number, rows: number[]) => {
+      const file = path.join(dir, "bands.png");
+      await fs.writeFile(file, png);
+      const pixels = await column(file, x, height);
+      return rows.map(y => {
+        const [r, g, b] = pixels[y]!;
+        const near = BANDS.map(([R, G, B]) => (R - r) ** 2 + (G - g) ** 2 + (B - b) ** 2);
+        return near.indexOf(Math.min(...near));
+      });
+    };
+    const rows = BANDS.flatMap((_, i) => [i * 2500 + 4, i * 2500 + 1250, i * 2500 + 2494]);
+    expect(await bandAt(capture.png, 4700, 30000, rows)).toEqual(BANDS.flatMap((_, i) => [i, i, i]));
+    // Each heading's box is where its band is in the picture.
+    expect(capture.headings.map(h => h.text)).toEqual(BANDS.map((_, i) => `Band ${i}`));
+    for (const [i, h] of capture.headings.entries()) expect(h.box.top).toBeCloseTo(i / 12, 4);
+    // A tall window is taken in pieces too: 3,000 CSS pixels at 4× is 12,000 pixels.
+    const window = await capturePage({ url: `${base}/bands`, width: 400, height: 3000, scale: 4 });
+    expect([window.width, window.height]).toEqual([1600, 12000]);
+    expect(await bandAt(window.png, 1500, 12000, [4, 3995, 4004, 7995, 8004, 8192, 11995])).toEqual([0, 0, 1, 1, 2, 2, 2]);
+  }, process.platform === "win32" ? 300_000 : 120_000);
 
   it("says the page, not the graphic, couldn't be opened", async () => {
     const closed = http.createServer();
