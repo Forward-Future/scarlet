@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import baseCss from "../../index.css?inline";
+import { ComputerIcon, computerChoice } from "./ComputerIcon";
 import { PreferenceSelect } from "./PreferenceSelect";
 
 let el: HTMLDivElement;
@@ -98,3 +102,78 @@ it("opens the list on the match for a letter typed on the closed field, and chan
   await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   expect(onChange).toHaveBeenCalledWith("openai");
 });
+
+it("keeps a connected computer’s dot, icon, label and check vertically aligned in options, triggers and inline labels", async () => {
+  const here = { name: "MacBook Pro", kind: "laptop" as const };
+  const studio = { name: "Matthew’s Mac Studio", kind: "mac-studio" as const };
+  const choices = [
+    computerChoice("here", here, { label: "This device" }),
+    computerChoice("studio", studio, { connected: true }),
+  ];
+  const detailedChoices = [
+    computerChoice("here", here, { label: "This device" }),
+    { ...computerChoice("detail", studio, { connected: true }), detail: "Movies or Videos / Scarlet Exports" },
+  ];
+  await act(async () => root.render(<>
+    <PreferenceSelect label="Work from" options={choices} value="studio" onChange={() => undefined} />
+    <div id="inline-move"><span>Move to <ComputerIcon device={studio} connected />{studio.name}…</span></div>
+  </>));
+  const field = el.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  await act(async () => field.click());
+  const list = document.querySelector<HTMLUListElement>('[role="listbox"]')!;
+  expect(field.querySelector(".preference-select-value .computer-connected")).not.toBeNull();
+  expect(list.querySelector('[aria-selected="true"] .preference-option-label .computer-connected')).not.toBeNull();
+  const simpleMarkup = `${el.innerHTML}${list.outerHTML}`;
+
+  await act(async () => root.render(<PreferenceSelect key="detailed" label="Save on" options={detailedChoices} value="detail" onChange={() => undefined} />));
+  await act(async () => el.querySelector<HTMLButtonElement>('[role="combobox"]')!.click());
+  const detailedList = document.querySelector<HTMLUListElement>('[role="listbox"]')!;
+  const detailedMarkup = detailedList.outerHTML;
+
+  if (process.platform !== "darwin") return;
+
+  const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <style>${baseCss}
+      body { margin: 20px; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); font-size: 14px; }
+      .preference-select { width: 320px; }
+      .preference-options { position: static; width: 320px; }
+      #inline-move { font-size: 13px; line-height: 1.5; }
+    </style>${simpleMarkup}<div id="detailed-wrap">${detailedMarkup}</div>`;
+  const measure = `(() => {
+    const mid = r => (r.top + r.bottom) / 2;
+    const textMid = node => {
+      const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      let t;
+      while ((t = w.nextNode())) {
+        if (t.textContent.trim().length > 3) {
+          const range = document.createRange();
+          range.selectNodeContents(t);
+          return mid(range.getBoundingClientRect());
+        }
+      }
+      throw new Error("missing text node");
+    };
+    const row = (el, endSel) => ({
+      text: textMid(el),
+      dot: mid(el.querySelector(".computer-connected").getBoundingClientRect()),
+      icon: mid(el.querySelector(".computer-icon svg").getBoundingClientRect()),
+      end: endSel ? mid(el.querySelector(endSel).getBoundingClientRect()) : null,
+    });
+    return {
+      trigger: row(document.querySelector(".preference-select"), ":scope > span:last-child > svg"),
+      connected: row(document.querySelector('.preference-options [aria-selected="true"]'), ":scope > svg"),
+      detailed: row(document.querySelector('#detailed-wrap [aria-selected="true"]'), ":scope > svg"),
+      inline: row(document.getElementById("inline-move"), null),
+    };
+  })()`;
+  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
+  });
+  const measured: Record<string, { text: number; dot: number; icon: number; end: number | null }> = JSON.parse(output);
+  for (const [name, m] of Object.entries(measured)) {
+    expect(Math.abs(m.dot - m.icon), `${name}: dot vs icon`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(m.dot - m.text), `${name}: dot vs text`).toBeLessThanOrEqual(1);
+    expect(Math.abs(m.icon - m.text), `${name}: icon vs text`).toBeLessThanOrEqual(1);
+    if (m.end !== null) expect(Math.abs(m.icon - m.end), `${name}: icon vs trailing glyph`).toBeLessThanOrEqual(1);
+  }
+}, 120_000);
