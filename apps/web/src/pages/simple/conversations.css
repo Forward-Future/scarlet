@@ -145,6 +145,10 @@
 [data-conversations] #conversation-panel .conversation-turn:not([hidden]) { display: contents; }
 [data-conversations] #conversation-panel .simple-chat { padding-top: 22px; }
 [data-conversations] #conversation-panel .composer-dock { margin: 0; padding: 12px; }
+[data-conversations] .conversation-pending {
+  flex: none; align-self: flex-start; margin: 6px 18px; color: var(--color-warn);
+  max-width: calc(100% - 36px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 [data-conversations] #conversation-panel .simple-chat::before { content: none; }
 [data-conversations] .simple-thread > .review-rail:not([hidden]) { display: flex; }
 @media (max-width: 767px) {

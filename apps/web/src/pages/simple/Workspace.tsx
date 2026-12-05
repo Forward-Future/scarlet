@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useSearchParams } from "react-router-dom";
-import { ConversationHistory, ConversationPanel, indexThreadsByRun, useConversations } from "./Conversations";
+import { ConversationHistory, ConversationPanel, indexThreadsByRun, useAnswerVisibility, useConversations } from "./Conversations";
 import { scrubFrameUrl } from "../../components/review/thumbs";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
@@ -226,24 +226,32 @@ export function Workspace() {
   }, [changes, requestTasks, notes]);
   const ordered = useMemo(() => [...threads].sort((a, b) => parseTimestamp(a.createdAt) - parseTimestamp(b.createdAt)), [threads]);
   const unified = useUiStore(s => !!s.alphaFeatures.unifiedReview);
-  const conversations = useConversations(unified, JSON.stringify([current.id, activeBranch, current.project.branchId]), ordered);
   const { justLanded, landedAt } = useLandingTracker(changes, current.reviewStatus);
 
   // Waiting questions stay in strict arrival (FIFO) order: newly arriving questions join the end
   // of the queue instead of displacing the question the editor is currently answering.
   const questionQueueRef = useRef<QuestionQueueState | undefined>(undefined);
-  const { state: nextQuestionsState, questions } = nextQuestionQueue(
+  const { state: nextQuestionsState, questions: waitingQuestions } = nextQuestionQueue(
     questionQueueRef.current,
     `${current.id}\0${activeBranch}`,
     tasks,
     useProjectStore.getState().current?.taskEvents,
   );
   questionQueueRef.current = nextQuestionsState;
+  const questions = useSameItems(waitingQuestions);
   // The request Scarlet is asking about: the question at the front of the line. With no cut or edit open, the next
   // message answers it.
   const asking = questions[0];
   const askThread = asking && threads.find(t => t.tasks.some(x => x.id === asking.id));
-  const firstQuestionIn = (thread: Thread) => questions.find(q => thread.tasks.some(t => t.id === q.id)) ?? thread.question;
+  const firstQuestionIn = useCallback((thread: Thread) =>
+    questions.find(q => thread.tasks.some(t => t.id === q.id)) ?? thread.question, [questions]);
+  // The heading and the input must agree even when an older request asks later.
+  const conversationThreads = useMemo(() => unified && questions.length ? ordered.map(thread => {
+    if (!thread.question) return thread;
+    const question = firstQuestionIn(thread);
+    return question === thread.question ? thread : { ...thread, question };
+  }) : ordered, [unified, ordered, questions, firstQuestionIn]);
+  const conversations = useConversations(unified, JSON.stringify([current.id, activeBranch, current.project.branchId]), conversationThreads);
   // Opening an edit clears what the message box was aimed at, also when it is the edit already open. This asks for the
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
@@ -676,15 +684,32 @@ export function Workspace() {
   const replyThread = threads.find(t => t.id === replyTo);
   const conversation = notesMode ? undefined : conversations.active;
   const browsingHistory = unified && !notesMode && conversations.history;
-  const conversationQuestion = conversation && firstQuestionIn(conversation);
+  const pendingQuestion = conversation?.question;
+  const followUpDraft = conversation && "conversation/" + conversation.id;
+  // Do not let a new question claim a follow-up already being typed or dictated.
+  const writingFollowUp = useUiStore(s => !!followUpDraft && s.draftOwner === JSON.stringify([current.id, followUpDraft])
+    && (!!s.agentDraft.trim() || s.speaking));
+  const conversationQuestion = writingFollowUp ? undefined : pendingQuestion;
   useLayoutEffect(() => {
     if (notesMode) conversations.select(undefined);
   }, [notesMode, conversations.select]);
   // A thread follow-up and a revision of an edit in that thread are separate drafts.
   // Use the normal draft store so switching, closing, and reopening all restore the right words.
-  const draftThread = conversation ? "conversation/" + conversation.id : replyTo;
+  // A request can ask several questions. Only restore an answer to that exact question.
+  // The server can fill in the time after the question first appears. Keep the
+  // same draft then, but distinguish a later repeat of the very same wording.
+  const lastAnswer = useRef<{ task: Task; key: string } | undefined>(undefined);
+  const previous = lastAnswer.current;
+  const answerDraft = pendingQuestion && (previous && sameWaitingQuestion(previous.task, pendingQuestion)
+    ? previous.key : JSON.stringify(["answer", pendingQuestion.id, pendingQuestion.questionAt, pendingQuestion.question]));
+  useLayoutEffect(() => {
+    if (pendingQuestion && answerDraft) lastAnswer.current = { task: pendingQuestion, key: answerDraft };
+    else if (conversation) lastAnswer.current = undefined;
+  }, [pendingQuestion, answerDraft, conversation]);
+  const draftThread = conversationQuestion ? answerDraft : followUpDraft ?? replyTo;
   function closeConversation() {
     if (!conversation || useUiStore.getState().speaking) return;
+    setRewording(undefined);
     openDraft(current.id, replyTo);
     conversations.select(undefined);
   }
@@ -696,6 +721,7 @@ export function Workspace() {
   function openConversation(id: string) {
     if (useUiStore.getState().speaking) return;
     if (conversation?.id === id) return closeConversation();
+    setRewording(undefined);
     conversations.select(id);
   }
   const replyGone = !!replyTo && !replyThread;
@@ -2301,11 +2327,11 @@ export function Workspace() {
     useUiStore.getState().focusComposer();
   }, [conversation?.id]);
 
-  // Single-edit revisions stay visible in the chat in chronological order rather than being hidden
-  // under older threads or rail rows. Interleave threads and revision slots by creation time so each revision lands
-  // right where the editor sent it.
-  const chatFeed = useMemo(() => {
+  useAnswerVisibility(chat, conversation && conversations.unread, conversations.markRead);
 
+  // Classic chat interleaves requests from every thread. Both revisions and plain
+  // follow-ups need their own place, or a later follow-up jumps above a revision.
+  const chatFeed = useMemo(() => {
     type FeedItem = { kind: "thread"; thread: Thread; index: number; at: number }
       | { kind: "revision"; thread: Thread; runId: string; at: number };
     const items: FeedItem[] = [];
@@ -2314,23 +2340,21 @@ export function Workspace() {
       // A conversation shows just one thread. Turn already orders its requests by time.
       // Moving revisions outside it would put every later follow-up above them.
       if (unified) return;
-      const runs = threadRuns(thread);
-      if (!runs.length) return;
-      const firstCuts = firstCutDeliveries(thread);
-      const waitingPass = openPass(thread, tasks);
-      const owner = runs.find(r => r.attempts.some(t => firstCuts.has(t.id)))
-        ?? (waitingPass ? runs.find(r => !aboutOne(r) && r.attempts.some(t => t.id === waitingPass.taskId)) ?? runs.find(r => !aboutOne(r)) : undefined)
-        ?? runs.find(r => !aboutOne(r));
-      for (const run of runs) {
+      const next = ordered[index + 1];
+      const nextAt = next ? parseTimestamp(next.createdAt) : Infinity;
+      let interleaved = false;
+      for (const run of threadRuns(thread)) {
         const aim = aimOf(run);
-        if (cardActionsInRail && (isAddRequest(aim) || isRejectRequest(aim))) continue;
-        if (run !== owner && aboutOne(run) && !isRecheck(run.task)) {
-          items.push({ kind: "revision", thread, runId: run.root, at: parseTimestamp(run.attempts[0]?.createdAt ?? run.task.createdAt) });
-        }
+        if (isRecheck(run.task) || (cardActionsInRail && (isAddRequest(aim) || isRejectRequest(aim)))) continue;
+        const at = parseTimestamp(run.attempts[0]?.createdAt ?? run.task.createdAt);
+        // Consecutive replies can stay in Turn until the first revision or another thread intervenes.
+        if (!interleaved && !aboutOne(run) && at <= nextAt) continue;
+        interleaved = true;
+        items.push({ kind: "revision", thread, runId: run.root, at });
       }
     });
     return items.sort((a, b) => a.at - b.at);
-  }, [cardActionsInRail, ordered, tasks, unified]);
+  }, [cardActionsInRail, ordered, unified]);
 
   // The open edit's card sits right on top of the timeline, above the passage it cut, so watching the join and deciding
   // happen in one place. It is one row: how many still wait, Scarlet's note as a small caption, then the controls. Its
@@ -2696,7 +2720,7 @@ export function Workspace() {
     wasAsked.current = undefined;
     // Another window can answer the question while this one still holds its draft. A local Send first clears
     // the words it actually submitted; any words still here have lost their recipient.
-    if (replyTo === was.threadId && !aimForItem.current && useUiStore.getState().agentDraft.trim()) settleAim.current("new");
+    if (!conversation && replyTo === was.threadId && !aimForItem.current && useUiStore.getState().agentDraft.trim()) settleAim.current("new");
   }, [asked?.taskId, sendingAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
   const speaking = useUiStore(s => s.speaking);
   useLayoutEffect(() => {
@@ -3285,7 +3309,7 @@ export function Workspace() {
   }
   // The question the message box is on now. It sits on top of the box, so its band needs no Answer; aimed elsewhere, it
   // has one.
-  const answering = conversation ? conversationQuestion?.id
+  const answering = conversation ? pendingQuestion?.id
     : activeAskedTask && (!agentContext || agentContext === "whole") ? activeAskedTask.id : undefined;
   const firstQuestionId = (thread: Thread) => firstQuestionIn(thread)?.id;
   const chatActionsNow: ChatActions = { ...actions, answering, firstQuestionId, waitsOn, queuedWord, ...(nextQueuedId && { nextQueuedId }),
@@ -3307,8 +3331,10 @@ export function Workspace() {
   // They are kept as they are typed, as an unsent message is: after a quit the request is in the box again with the
   // words as they stood, and held again, instead of starting a minute later with the words it was first given.
   const [rewording, setRewording] = useState<{ id: string; text: string } | undefined>(() => savedRewording(current.id));
+  const restoringReword = useRef(rewording?.id);
   useEffect(() => saveRewording(current.id, rewording), [current.id, rewording]);
-  const rewordingItem = rewording && queuedItems.find(item => item.id === rewording.id);
+  const rewordingHere = !unified || conversation?.tasks.some(t => t.id === rewording?.id);
+  const rewordingItem = rewording && rewordingHere ? queuedItems.find(item => item.id === rewording.id) : undefined;
   // While those words are in the box it stays aimed as it was. Once they are done with, it follows what opened meanwhile.
   const rewordingOn = !!rewordingItem;
   heldForWords.current = rewordingOn;
@@ -3553,8 +3579,16 @@ export function Workspace() {
   // It left the queue meanwhile, taken out or begun: the box goes back to the message being written. Not while the
   // project's requests are still loading: the queue then reads empty, and the words restored from before would be lost.
   useEffect(() => {
-    if (!current.reviewStatus && rewording && !queued.some(t => t.id === rewording.id)) setRewording(undefined);
-  }, [queued, rewording, current.reviewStatus]);
+    if (current.reviewStatus || !rewording) return;
+    const restoring = restoringReword.current === rewording.id;
+    restoringReword.current = undefined;
+    if (!queued.some(t => t.id === rewording.id)) return setRewording(undefined);
+    if (rewordingHere) return;
+    // Reopen a saved pencil draft only in the conversation that owns its request.
+    const owner = restoring && !conversation && !notesMode && threads.find(t => t.tasks.some(task => task.id === rewording.id));
+    if (owner) conversations.select(owner.id);
+    else setRewording(undefined);
+  }, [queued, rewording, current.reviewStatus, rewordingHere, conversation, notesMode, threads, conversations.select]);
   useRewordingHold(rewording?.id, (id, on) => on ? queueAction(holdForRewording(id, true))
     // Letting go of a hold says nothing when it fails: the hold lapses by itself.
     : holdForRewording(id, false), () => setRewording(undefined));
@@ -3945,8 +3979,14 @@ export function Workspace() {
             {browsingHistory && <ConversationHistory threads={ordered}
               selected={conversation?.id} open={openConversation} back={backToEdits} />}
             {unified ? <ConversationPanel thread={conversation} history={browsingHistory}
-              close={conversation ? closeConversation : backToEdits} finish={conversations.finish}>
+              close={conversation ? closeConversation : backToEdits} finish={conversations.finish}
+              cancelReword={composerProps.rewording?.onCancel}>
               {chatContent}
+              {conversation && pendingQuestion && writingFollowUp && !rewordingItem &&
+                <button type="button" className="conversation-pending simple-link" disabled={speaking} title={pendingQuestion.question ?? undefined}
+                  onClick={() => { openDraft(current.id, answerDraft); useUiStore.getState().focusComposer(); }}>
+                  Answer “{pendingQuestion.question}”
+                </button>}
               {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer}
                 targetTag={conversationQuestion ? "Answer" : undefined} onClearTarget={clearTarget}

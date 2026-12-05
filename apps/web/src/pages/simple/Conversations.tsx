@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { isAddRequest, isProjectEditTask, isRejectRequest, requestText, type Task, type Thread } from "@scarlet/shared";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { isAddRequest, isProjectEditTask, isRejectRequest, requestTargetKey, requestText, type Task, type Thread } from "@scarlet/shared";
 import { useWorkingProgress } from "../../components/review/RunBundle";
 import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -16,14 +16,15 @@ export type ConversationRow = {
   status?: string;
   answer?: string;
   answerTime?: string;
+  answerRun?: string;
 };
 
 const typedRequest = (t: Task) => t.createdBy.type === "human" && !isAddRequest(t) && !isRejectRequest(t);
 
 // A question about an edit shares the original request's thread. Keep the topic
 // through follow-ups without renaming the original in History or changing its ID.
-export function editConversation(thread: Thread): Thread {
-  const topic = thread.question ?? thread.tasks.findLast(t => t.state !== "cancelled" && typedRequest(t) &&
+export function editConversation(thread: Thread, request?: Task): Thread {
+  const topic = thread.question ?? request ?? thread.tasks.findLast(t => t.state !== "cancelled" && typedRequest(t) &&
     (t.context.editIndex !== undefined || t.context.cutIndex !== undefined));
   const title = topic && typedRequest(topic) ? requestText(topic).trim() : undefined;
   return title && title !== thread.title ? { ...thread, title } : thread;
@@ -33,25 +34,38 @@ export function editConversation(thread: Thread): Thread {
 // that prompted edits and an edit request that prompted an explanation both land correctly.
 // Working already has one row per live request, including queued work.
 export function conversationRow(thread: Thread, receipt?: Receipt): ConversationRow | undefined {
-  if (thread.question) return { thread, section: "you", status: "Needs your answer" };
-  if (thread.active) return;
+  if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
+  if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
   if (thread.needs === "interrupted" || thread.needs === "task_failed") {
     return { thread, section: "you", status: thread.needs === "interrupted" ? "Interrupted" : "Couldn’t finish" };
   }
   if (thread.needs === "decision" || thread.needs === "failed") {
     return { thread, section: "you", status: "Review request" };
   }
-  const run = threadRuns(thread).findLast(r => r.task.state !== "cancelled");
-  if (!run) return;
-  const request = aimOf(run);
-  if (!typedRequest(request)) return;
-  const task = run.task;
-  if (!isProjectEditTask(task) || task.retryTaskId || task.state !== "done" || !(task.reply?.trim() || task.summary?.trim())) return;
-  if (run.attempts.some(t => t.changeIds.length || thread.changes.some(c => c.taskId === t.id))) return;
-  const answer = JSON.stringify([task.id, task.finishedAt]);
-  const seen = receipt?.answer === answer;
-  const answerTime = aboutOne(run) && request.context.time !== undefined ? clock(request.context.time) : undefined;
-  return { thread, answer, answerTime, section: seen && receipt.done ? "done" : "you", status: seen ? undefined : "New answer" };
+  // Work on another cut can run in parallel and finish first or last. It
+  // supersedes requests for that cut only. A plain follow-up continues the chat.
+  const targets = new Set<string>();
+  const runs = threadRuns(thread);
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!;
+    const task = run.task;
+    if (task.state === "cancelled") continue;
+    const request = aimOf(run);
+    const target = requestTargetKey(request, thread.changes);
+    if (target && targets.has(target)) continue;
+    if (target) targets.add(target);
+    if (!typedRequest(request) || !isProjectEditTask(task) || task.retryTaskId || task.state !== "done" ||
+        !(task.reply?.trim() || task.summary?.trim()) ||
+        run.attempts.some(t => t.changeIds.length || thread.changes.some(c => c.taskId === t.id))) {
+      if (!target) break;
+      continue;
+    }
+    const answer = JSON.stringify([task.id, task.finishedAt]);
+    const seen = receipt?.answer === answer;
+    const answerTime = aboutOne(run) && request.context.time !== undefined ? clock(request.context.time) : undefined;
+    return { thread: editConversation(thread, target ? request : undefined), answer, answerRun: run.root,
+      answerTime, section: seen && receipt.done ? "done" : "you", status: seen ? undefined : "New answer" };
+  }
 }
 
 function loadReceipts(key: string): Receipts {
@@ -72,12 +86,15 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
     if (enabled) save({ key, receipts: loadReceipts(key) });
   }, [enabled, key]);
   const selectedThread = enabled && saved.key === key ? threads.find(t => t.id === selected) : undefined;
-  const active = useMemo(() => selectedThread && !history ? editConversation(selectedThread) : selectedThread, [selectedThread, history]);
   const rows = useMemo(() => enabled ? threads.flatMap(thread => {
     const row = conversationRow(thread, saved.receipts[thread.id]);
-    return row ? [{ ...row, thread: editConversation(thread) }] : [];
+    return row ? [row] : [];
   }).sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt)) : [], [enabled, threads, saved]);
-  const current = rows.find(row => row.thread.id === active?.id);
+  const current = rows.find(row => row.thread.id === selectedThread?.id);
+  const active = useMemo(() => {
+    if (!selectedThread || (history && !selectedThread.question)) return selectedThread;
+    return current?.thread ?? editConversation(selectedThread);
+  }, [selectedThread, history, current]);
   const doneCount = rows.filter(row => row.section === "done").length;
   function record(id: string, answer: string, finished: boolean) {
     save(prev => prev.key !== key ? prev : { key, receipts: { ...prev.receipts, [id]: { answer, done: finished } } });
@@ -87,14 +104,42 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
       try { localStorage.setItem(key, JSON.stringify(saved.receipts)); } catch { /* Keep the session usable. */ }
     }
   }, [enabled, key, saved]);
-  useEffect(() => {
-    if (current?.answer && current.status && saved.key === key) record(current.thread.id, current.answer, false);
-  }, [current, key, saved.key]);
   const answer = current?.answer;
+  const unread = current?.status && answer ? current.answerRun : undefined;
+  const markRead = useCallback(() => {
+    if (current && answer && unread) record(current.thread.id, answer, false);
+  }, [current, answer, unread, key]);
   return {
-    active, history, showHistory, select, rows, doneCount,
+    active, history, showHistory, select, rows, doneCount, unread, markRead,
     finish: answer && current?.section === "you" ? () => record(current.thread.id, answer, true) : undefined,
   };
+}
+
+/** Opening a long conversation doesn't mean the latest answer is on screen. */
+export function useAnswerVisibility(chat: RefObject<HTMLElement | null>, run: string | undefined, markRead: () => void) {
+  useEffect(() => {
+    const pane = chat.current;
+    if (!pane || !run) return;
+    const unit = [...pane.querySelectorAll<HTMLElement>(".unit[data-run]")].find(el => el.dataset.run === run);
+    if (!unit || unit.closest("[hidden]")) return;
+    const reply = unit.querySelector(".req-said .req-say:last-child") ?? unit;
+    const check = () => {
+      const box = pane.getBoundingClientRect(), bounds = reply.getBoundingClientRect();
+      if (bounds.height ? bounds.bottom > box.top && bounds.top < box.bottom
+        : pane.scrollHeight - pane.clientHeight - pane.scrollTop < 1) markRead();
+    };
+    check();
+    pane.addEventListener("scroll", check, { passive: true });
+    const observer = typeof IntersectionObserver === "undefined" ? undefined :
+      new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) markRead();
+      }, { root: pane });
+    observer?.observe(reply);
+    return () => {
+      pane.removeEventListener("scroll", check);
+      observer?.disconnect();
+    };
+  }, [chat, run, markRead]);
 }
 
 /** Working and the timeline both open the first thread that contains an attempt of this run. */
@@ -185,8 +230,8 @@ export function ConversationHistory({ threads, selected, open, back }: {
 
 // Keep the real turns mounted even when the panel is closed. They supply the edit
 // list, pending decisions, timeline markers and the same message history as classic chat.
-export function ConversationPanel({ thread, history, close, finish, children }: {
-  thread?: Thread; history: boolean; close(): void; finish?: () => void; children: ReactNode;
+export function ConversationPanel({ thread, history, close, finish, cancelReword, children }: {
+  thread?: Thread; history: boolean; close(): void; finish?: () => void; cancelReword?: () => void; children: ReactNode;
 }) {
   useEffect(() => {
     if (!thread && !history) return;
@@ -195,11 +240,11 @@ export function ConversationPanel({ thread, history, close, finish, children }: 
         document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-escape-owner]:not(#conversation-panel), [data-shortcut-overlay], .composer-skill-pick, .composer-input [aria-expanded="true"]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      close();
+      if (cancelReword) cancelReword(); else close();
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, [thread, history, close]);
+  }, [thread, history, close, cancelReword]);
   return <section id="conversation-panel" aria-label="Conversation" hidden={!thread}
     data-escape-owner={thread || history ? "" : undefined}>
     {thread && <header className="conversation-heading" data-tauri-drag-region="deep">
