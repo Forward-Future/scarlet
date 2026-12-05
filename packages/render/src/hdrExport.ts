@@ -7,8 +7,9 @@ import type { VideoEncoder } from "./encoder.js";
 import type { RenderOptions } from "./render.js";
 import { isMovingAsset, probeMedia } from "./probe.js";
 
-// Earlier HDR pictures could pass masks and rounded corners through an 8-bit alpha merge.
-const HDR_PICTURE_REVISION = "-v2";
+// Earlier HDR pictures could pass masks and rounded corners through an 8-bit alpha merge (v2), and drew an HDR clip's
+// grade or look on its HDR values rather than on the SDR picture it was made on (v3).
+const HDR_PICTURE_REVISION = "-v3";
 
 /** Decide once for the entire video, including any SDR-only sections. Unused files and audio-only clips don't count. */
 export async function hdrEncoder(project: Project, timeline: Timeline, opts: RenderOptions, range?: TimeRange): Promise<VideoEncoder | undefined> {

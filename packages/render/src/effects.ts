@@ -79,6 +79,18 @@ export function hasPixelSizedEffect(effects: readonly Effect[] | undefined): boo
 }
 
 /**
+ * Picture effects that set colour and tone by the values they are given: the grades and a look's LUT. They are made
+ * for, and seen on, BT.709 SDR pictures, which is what every preview and standard export gives them. A blur, grain,
+ * sharpening, a vignette or a flip works the same on an HDR picture.
+ */
+const SDR_GRADES = new Set(["brightness", "contrast", "saturation", "exposure", "whiteBalance", "shadowsHighlights", "colorBalance", "color", "lut"]);
+
+/** Whether any enabled effect is a grade or a look made for SDR pictures (`SDR_GRADES`). */
+export function hasSdrGrade(effects: readonly Effect[] | undefined): boolean {
+  return (effects ?? []).some(e => e.enabled !== false && SDR_GRADES.has(e.type));
+}
+
+/**
  * Whether any enabled video effect can change a layer's alpha over time.
  * Audio and disabled effects never enter the video graph, and every registered video effect
  * preserves opacity when the source carries no alpha channel (running before any alpha plane is

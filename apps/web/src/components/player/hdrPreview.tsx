@@ -11,6 +11,9 @@ const preference = "scarlet.sdrPreview";
 const useSdr = create<boolean>(() => {
   try { return localStorage.getItem(preference) === "true"; } catch { return false; }
 });
+// Why the HDR preview gave way to SDR, kept for the session: each new version of the edit would only fail or stutter
+// again. Kept per project, file, render settings and transfer, so other footage and changed settings try HDR afresh.
+const useFallbacks = create<Partial<Record<string, Fallback>>>(() => ({}));
 
 export function timelineHdr(media: MediaAsset[], timeline?: Timeline | null): Transfer | undefined {
   if (!timeline) return;
@@ -74,10 +77,9 @@ export function useMonitorCache(project: Project, media: MediaAsset[], timeline:
   const width = source?.width || 2 * Math.round(settings.width * height / settings.height / 2);
   const supported = useHdrSupport(transfer, width, height, source?.fps || settings.fps);
   const sdr = useSdr();
-  const key = JSON.stringify([project.id, source?.id, version, settingsRevision, transfer]);
-  const [failed, setFailed] = useState<{ key: string; reason: Fallback }>();
-  const fallback = failed?.key === key ? failed.reason : undefined;
-  const fail = useCallback((reason: Fallback) => setFailed({ key, reason }), [key]);
+  const key = JSON.stringify([project.id, source?.id, settingsRevision, transfer]);
+  const fallback = useFallbacks(s => s[key]);
+  const fail = useCallback((reason: Fallback) => useFallbacks.setState({ [key]: reason }), [key]);
   const available = supported && !(source && playsChosenTrack(source));
   const enabled = !!available && !sdr && !fallback;
   const original = enabled && source ? api.mediaFileUrl(source.id) : undefined;
@@ -90,7 +92,7 @@ export function useMonitorCache(project: Project, media: MediaAsset[], timeline:
     if (enabled && cache?.state === "failed") fail("error");
   }, [enabled, cache?.state, fail]);
   const toggle = () => {
-    setFailed(undefined);
+    useFallbacks.setState({ [key]: undefined });
     useSdr.setState(enabled, true);
     try { localStorage.setItem(preference, String(enabled)); } catch { /* Session only. */ }
   };
