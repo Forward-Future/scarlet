@@ -44,12 +44,15 @@ import {
   ADDED_SOUND_NEXT,
   BACKGROUND_NEXT,
   BENEATH_NEXT,
+  EDGE_STRIPS_NEXT,
   INSET_LOOK_NEXT,
   INSET_LOOK_WIDTH,
   OUT_OF_STEP_NEXT,
   UNFRAMED_NEXT,
   addedSounds,
   backgroundShows,
+  edgeMoments,
+  edgeStripsShown,
   pictureBeneathShows,
   insetsToLook,
   outOfStep,
@@ -442,7 +445,15 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         { type: "image" as const, mimeType: "image/jpeg", data: picture.jpeg },
       ]);
     }
-    const [{ bare, beneath, returns }, briefNow, framedNow, insetNow, eyesNow, snapNow] = await together(
+    /** Strips along the edges of the frames this edit put a new look on screen in, read from those frames as drawn. */
+    async function edgesOn(version: string, tl: Timeline) {
+      const { project } = await readProject();
+      const moments = edgeMoments(before, tl, project.media);
+      if (!moments.length) return [];
+      const { frames } = await client.timelineEdges(projectId, { version, times: moments.map(m => m.at) }, AbortSignal.timeout(30_000));
+      return edgeStripsShown(moments, frames.map(f => f.sides));
+    }
+    const [{ bare, beneath, returns }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow] = await together(
       async () => checked ? await readProject().then(({ project }) => ({
         bare: backgroundShows(before, checked, project.media, project.settings),
         beneath: pictureBeneathShows(before, checked, project.media, project.settings),
@@ -455,6 +466,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       // The speaker's pictures follow from the framing, as soon as it is known.
       async () => { const framed = await framing; return caps.images && framed ? await eyeLooks(framed.framed) : []; },
       async () => caps.images && checked && (metCut.length || metRecordingCut.length) ? await snapLooks(change.toVersion, checked) : [],
+      async () => checked ? await edgesOn(change.toVersion, checked).catch(error => { noteUnmeasured("the edges of the pictures this edit put on screen", error); return []; }) : [],
       () => postEvent({
         type: "change",
         text: `${action} change ${change.id}: ${change.description}`,
@@ -462,6 +474,9 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       }),
     );
     const brief = briefNow?.brief ?? [];
+    // A strip the boxes already name, the frame confirms: it is said once.
+    const named = new Set([...bare, ...beneath].filter(row => row.sides && Object.keys(row.sides).length).map(row => row.clipId));
+    const edges = edgesNow.filter(row => !named.has(row.clipId));
     const graphicEnds = briefNow?.graphicEnds ?? [];
     const result = {
       changeId: change.id,
@@ -480,6 +495,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(loud.length && { soundOverSound: loud, soundOverSoundNext: ADDED_SOUND_NEXT }),
       ...(bare.length && { backgroundShows: bare, backgroundNext: BACKGROUND_NEXT }),
       ...(beneath.length && { pictureBeneath: beneath, pictureBeneathNext: BENEATH_NEXT }),
+      ...(edges.length && { edgeStrips: edges.slice(0, 20), edgeStripsNext: EDGE_STRIPS_NEXT }),
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(returns.length && { returnFraming: returns.slice(0, 20), returnFramingNext: RETURN_FRAMING_NEXT }),
       ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),

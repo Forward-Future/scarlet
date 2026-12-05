@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { audition, soundPicture, contactSheet, renderTimelineFrame, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
-import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow } from "@scarlet/shared";
+import { audition, soundPicture, contactSheet, edgeStrips, renderTimelineFrame, renderTimelineGray, fileInDirectoryAsync, hasLoudnessEffects, heardAudio, heardAudioKey, LOG_CONVERSION_REVISION, logConversionOf, mediaFilePath, pictureActivity, PREVIEW_COPY_ACTIVITY_THRESHOLD, resolveLoudness, resolveMediaFileAsync, reviewWindow, snapRange, watchClip, type HeardAudio, type PictureActivity } from "@scarlet/render";
+import { AcousticWordsRequest, EditAudioRequest, InspectionReviewRequest, PictureActivityRequest, SheetRequest, TimelinePicturesRequest, TimelineEdgesRequest, SourceAudioRequest, WatchClipRequest, SoundPictureRequest, DialogueRangeRequest, DialogueScanRequest, DialogueWindowRequest, SCENE_SHEET_SECONDS, type CutEvent, type EditAudioResult, type WatchClipResult, type InspectionResult, type InspectionWindow, type PictureActivityWindow, type TimelineEdgesResult } from "@scarlet/shared";
 import { applyOps, clipEnd, diffTimelines, timelineDuration, TimelineOp, type MediaAsset, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import { ffmpeg } from "../render/ffmpeg.js";
@@ -251,6 +251,32 @@ export function inspectionRoutes(ctx: Ctx) {
       return { time: asked, jpeg: jpeg.toString("base64") };
     }));
     return c.json({ pictures });
+  });
+
+  // Moments of a saved version drawn at the video's own size, read for flat strips along their edges: a line a pixel
+  // or two thin that a picture leaves, which a smaller picture would blur away.
+  r.post("/projects/:id/timeline-edges", async c => {
+    const body = await jsonBody(c, TimelineEdgesRequest);
+    const id = c.req.param("id");
+    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, requestAttempt(c.req.raw)));
+    const timeline = resolveTimeline(ctx, project, body.version);
+    const { fps } = project.settings, duration = timelineDuration(timeline);
+    const root = ctx.paths.media(project.id);
+    const fontDirs = [ctx.paths.styleGuidesLibrary, ctx.paths.attachments(project.id)];
+    const chromePath = ctx.options.env?.SCARLET_CHROME || undefined;
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.projectSignal(project.id)]);
+    const lane = pictureLane(ctx);
+    const frames = await Promise.all(body.times.map(async asked => {
+      const frame = Math.min(Math.max(0, Math.ceil(duration * fps - 1e-6) - 1), Math.floor(asked * fps + 1e-6));
+      const range = { start: frame / fps, end: (frame + 1) / fps };
+      const lutRoots = ctx.paths.lutRoots;
+      const drawn = await ctx.track(lane.run(() =>
+        renderTimelineGray(project, timeline, range, root, signal, { pictureSource: previewPictures(root, { signal }), lutRoots, fontDirs, chromePath })
+          .catch(error => { signal.throwIfAborted(); ctx.log(`[inspection] reading the edges at ${range.start.toFixed(2)} s from the originals: ${(error as Error).message}`);
+            return renderTimelineGray(project, timeline, range, root, signal, { lutRoots, fontDirs, chromePath }); }), { signal }), project.id);
+      return { time: asked, sides: edgeStrips(drawn.gray, drawn.width, drawn.height) };
+    }));
+    return c.json({ frames } satisfies TimelineEdgesResult);
   });
 
   r.post("/projects/:id/picture-activity", async c => {
