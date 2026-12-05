@@ -505,10 +505,10 @@ describe("the model that listens or watches for one that can't", () => {
   const watch = (over: Record<string, unknown>) => buildSystemPrompt({ project: "", skills: [], capabilities: caps,
     watchCheck: { from: 12, to: 20, question: "What happens here?", ...over } as never });
 
-  it("hears a recording or the edit word for word, for the rough edits a transcript misses", () => {
+  it("hears a recording or the edit word for word, for the rough edits and delivery context a transcript misses", () => {
     for (const [prompt, reads] of [[listen({ mediaId: "m2" }), "the recording"], [listen({ version: "v3" }), "the edit"]] as const) {
-      expect(prompt).toContain(`Another model is editing this video and can't hear. It reads ${reads} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, a cut that jumps, a hum, a breath, a click.`);
-      expect(prompt).toContain("First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound, and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question.");
+      expect(prompt).toContain(`Another model is editing this video and can't hear. It reads ${reads} as a transcript and measurements, which miss what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, an off-camera aside, crew chatter, muttered editor note or trailing-off abandoned line that reads like narration on paper, a cut that jumps, a hum, a breath, a click.`);
+      expect(prompt).toContain("First write down what you hear, word for word, with hesitations, false starts, repeated and cut-off words as they sound. Note vocal delivery and room context wherever it shifts (full-voice direct address to the viewer versus quiet/muttered notes to the editor, off-camera asides, crew chatter, brainstorming, or a thought that trails off and is abandoned) and any point that sounds like a rough edit (a leftover piece of a word, a clipped sound, a doubled word, a jump, a click). Then answer the question.");
       expect(prompt).toContain("If you hear something wrong that the question didn't ask about, say so too: the editing model can't hear it any other way.");
       expect(prompt).toContain("source_audio");
       expect(prompt).not.toMatch(/delivery pace|reference video|learn_video_audio/);
@@ -523,13 +523,25 @@ describe("the model that listens or watches for one that can't", () => {
       expect(prompt).toMatch(/Each picture shows its time in its top-left corner, in (the recording's own seconds|seconds on the edit's timeline)\./);
       expect(prompt).toContain("what happens on screen and what is said, quoting speech and on-screen text word for word where it matters.");
       expect(prompt).toContain("read from the picture's corner. You take in one picture a second, so say so where something could have happened between them.");
-      expect(prompt).toContain("If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a jump, a sound that doesn't belong), say so too.");
+      expect(prompt).toContain("If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a stray mouse cursor frozen on a card or screenshot, choppy or awkwardly sped-up graphic motion, long stretches of repeated full-screen slides hiding the speaker or stagnant stretches with no visual change, a jump, a sound that doesn't belong), say so too.");
       expect(prompt).toContain("watch_video");
       expect(prompt).not.toMatch(/motion graphics animations|reference video|learn_video_clip/);
     }
     const slowed = watch({ mediaId: "m2", slow: 4 });
     expect(slowed).toContain("First write down what you watched: what happens on screen");
     expect(slowed).toContain("You take in 4 pictures of each second, so say so where something could have happened between them.");
+  });
+
+  it("tells non-hearing dialogue passes to check ambiguous delivery with a hearing model, and omits that line when the model hears directly", () => {
+    const project = createProject("Interview", { fps: 30 });
+    const base = { project: { project, timeline: emptyTimeline(project.id) }, skills: [],
+      task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "codex", context: { dialogueOperation: "first-cut" as const } } };
+    const deaf = buildSystemPrompt({ ...base, capabilities: { images: true, audio: false, files: true, plan: false } });
+    const hearing = buildSystemPrompt({ ...base, capabilities: { images: true, audio: true, files: true, plan: false } });
+    expect(deaf).toContain("have a model that can hear check the recording's delivery before deciding what stays");
+    expect(hearing).not.toContain("have a model that can hear check the recording's delivery");
+    expect(deaf).toContain("never time-stretch a graphic or lower its frame rate");
+    expect(deaf).toContain("parked mouse cursor over text");
   });
 
   it("studies a reference video for its style, from a clip with no time on its pictures", () => {

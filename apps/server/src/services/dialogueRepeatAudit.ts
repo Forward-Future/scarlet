@@ -220,7 +220,7 @@ const LONGEST_WORD = 1.5;
  * on one pass it reported a single repeat while twenty restarts played (2026-11-16). `first` is the whole first
  * attempt, up to where the phrase starts again, since that is what a restart leaves to remove.
  */
-function restarts(spoken: Heard[]) {
+export function restarts(spoken: Heard[]) {
   const found = [];
   for (const r of findRestarts(spoken.map(w => w.text), spoken.map(w => w.start), spoken.map(w => w.end), { cutOffWords: true, said: spoken.map(w => w.said) })) {
     const again = r.again ?? r.length;
@@ -237,19 +237,22 @@ function restarts(spoken: Heard[]) {
       precedingEnd: before.length ? round3(before.at(-1)!.end) : undefined, followingStart: after.length ? round3(after[0]!.start) : undefined,
       atJoin: attempt.at(-1)!.clip !== b[0]!.clip, restart: true as const, ...(between && { between }) });
   }
-  // Across a cut join inside a sentence, stem/prefix collisions ("flying cars, || car flying") are splice mistakes.
+  // Across a cut join, identical doubled words ("is || is", "so || so", "now || now", "Yeah. || Yeah") and
+  // mid-sentence stem/prefix collisions ("flying cars, || car flying") are splice mistakes even when the acoustic
+  // reader drops or blurs a short function word across the crossfade.
   for (let i = 0; i + 1 < spoken.length; i++) {
     const a = spoken[i]!, b = spoken[i + 1]!;
     if (a.clip === b.clip || b.start < a.end - .001 || b.start - a.end > 3) continue;
-    if (closesSentence(a.said) || !isJoinWordOverlap(a.text, b.text)) continue;
+    const exactDoubled = !!a.text && a.text === b.text;
+    if (!exactDoubled && (closesSentence(a.said) || !isJoinWordOverlap(a.text, b.text))) continue;
     if (found.some(f => Math.abs(f.first.start - a.start) < .3 && Math.abs(f.second.start - b.start) < .3)) continue;
     const before = spoken.slice(Math.max(0, i - 5), i), after = spoken.slice(i + 2, i + 9);
     const anchor = [a, b].map(w => [w.track, w.mediaId, round3(w.source), w.text]);
-    const id = createHash("sha256").update(JSON.stringify(["join-overlap", anchor])).digest("hex").slice(0, 20);
+    const id = createHash("sha256").update(JSON.stringify([exactDoubled ? "join-double" : "join-overlap", anchor])).digest("hex").slice(0, 20);
     found.push({
       id,
       phrase: a.said,
-      secondPhrase: b.said,
+      ...(!exactDoubled && { secondPhrase: b.said }),
       first: span([a]),
       second: span([b]),
       occurrences: { first: occurrence([a], spoken[i - 1], b), second: occurrence([b], a, spoken[i + 2]) },

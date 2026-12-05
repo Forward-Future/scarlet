@@ -544,9 +544,14 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
   if (design && input.html !== undefined) {
     throw badRequest("saved_graphic_design", "This graphic uses a saved design. Revise its fields or text. Supply a new custom page separately without basedOn.");
   }
-  const fps = design ? project.settings.fps : o.fps ?? project.settings.fps;
+  const minCustomFps = Math.min(24, project.settings.fps);
+  const lowCustomFps = !design && o.fps !== undefined && o.fps < minCustomFps - 1e-6;
+  const fps = design || lowCustomFps ? project.settings.fps : o.fps ?? project.settings.fps;
   const notices = design && o.fps !== undefined && o.fps !== fps
-    ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`] : [];
+    ? [`Kept the saved design's motion at the project's ${fps} fps instead of ${o.fps} fps.`]
+    : lowCustomFps
+      ? [`Kept the graphic's motion at the project's ${fps} fps instead of ${o.fps} fps so animations stay smooth.`]
+      : [];
   // A revision or style template is laid out at its own page size unless asked otherwise: the page was written for it.
   const basedPage = based && (based.media.graphic?.page ?? (based.media.width && based.media.height ? { width: based.media.width, height: based.media.height } : undefined));
   const templatePage = fromStyle?.graphic.width && fromStyle?.graphic.height

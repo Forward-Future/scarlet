@@ -7,8 +7,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, resolveMediaFile, type CropBox, type LipSyncReading } from "@scarlet/render";
-import type { MediaAsset } from "@scarlet/timeline";
+import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, MIN_SPEECH_DYNAMIC_RANGE, resolveMediaFile, type CropBox, type LipSyncReading } from "@scarlet/render";
+import type { MediaAsset, TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, rememberLast } from "../util.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -17,7 +17,7 @@ import { r3, readingIdentity, type VideoMedia } from "./pictureReading.js";
 import { pictureDecoder, pictureLane } from "./pictureWork.js";
 
 /** Bump when the measurement changes. Kept stretches are measured again. */
-const LIP_SYNC_VERSION = 3;
+const LIP_SYNC_VERSION = 4;
 /** Seconds either way a stretch looks for the sound's shift. */
 const MAX_SHIFT = 1.5;
 /** Stretches measured by default, and their length: six of 30 s found the same 0.65 s on a 35-minute recording, each 0.6-0.7 s. */
@@ -63,6 +63,54 @@ export function lipSyncStretches(from: number, to: number, count = LIP_SYNC_STRE
   return Array.from({ length: count }, (_, i) => {
     const middle = from + (i + 0.5) * length / count;
     return { from: r3(middle - seconds / 2), to: r3(middle + seconds / 2) };
+  });
+}
+
+/**
+ * Shift each band's stretch onto active speech when transcript words exist, so raw recordings with long silent reads
+ * or resets between takes don't waste lip-sync stretches on dead air. Falls back to `lipSyncStretches` where no
+ * speech is available or the range isn't longer than `count * seconds`.
+ */
+export function talkingStretches(
+  from: number,
+  to: number,
+  words: readonly Pick<TranscriptWord, "start" | "end">[] | undefined,
+  count = LIP_SYNC_STRETCHES,
+  seconds = LIP_SYNC_SECONDS,
+): Array<{ from: number; to: number }> {
+  const fallback = lipSyncStretches(from, to, count, seconds);
+  if (!words?.length || to - from <= seconds * count) return fallback;
+  const spoken = words.filter(w => w.end > from && w.start < to && w.end > w.start);
+  if (!spoken.length) return fallback;
+  const bandLen = (to - from) / count;
+  const spokenDuration = (lo: number, hi: number) => {
+    let total = 0;
+    for (const w of spoken) {
+      if (w.end <= lo) continue;
+      if (w.start >= hi) break;
+      total += Math.min(hi, w.end) - Math.max(lo, w.start);
+    }
+    return total;
+  };
+  return Array.from({ length: count }, (_, i) => {
+    const bandStart = from + i * bandLen;
+    const bandEnd = from + (i + 1) * bandLen;
+    const midStart = bandStart + (bandLen - seconds) / 2;
+    let bestStart = midStart;
+    let bestSpeech = spokenDuration(midStart, midStart + seconds);
+    // Keep the band midpoint when it already has generous speech (>= 40% spoken); otherwise pick the busiest window.
+    if (bestSpeech < seconds * 0.4) {
+      const maxStart = bandEnd - seconds;
+      for (let s = bandStart; s <= maxStart + 1e-6; s += 2) {
+        const clamped = Math.min(s, maxStart);
+        const dur = spokenDuration(clamped, clamped + seconds);
+        if (dur > bestSpeech + 0.5) {
+          bestSpeech = dur;
+          bestStart = clamped;
+        }
+      }
+    }
+    return { from: r3(bestStart), to: r3(bestStart + seconds) };
   });
 }
 
@@ -123,7 +171,9 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
   if (!file) throw new Error("The recording's file is missing.");
   const fps = media.fps, width = media.width, height = media.height;
   const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
-  const stretches = lipSyncStretches(from, to, range.count, range.seconds);
+  const transcript = media.transcriptId ? ctx.repos?.transcripts?.get(media.transcriptId) : undefined;
+  const words = transcript?.segments.flatMap(s => s.words);
+  const stretches = talkingStretches(from, to, words, range.count, range.seconds);
 
   const path = join(ctx.paths.waveforms(media.projectId), `${media.id}.lip-sync.json`);
   const fileKey = `${path}\0${identity(media)}`;
@@ -168,10 +218,12 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
           const decoder = await pictureDecoder(ctx.settings().render.hwaccel);
           const reading = await pictureLane(ctx).run(() => lipSyncStretch(file, { start: stretch.from, end: stretch.to },
             { box: face.mouth satisfies CropBox, width, height, fps, maxShift: MAX_SHIFT, decoder, signal, audio: heardAudio(media) }), { signal });
-          const { curve, ...measured } = reading;
-          result = { ...stretch, face, reading: measured, curve };
+          const { curve, speechRange, ...measured } = reading;
+          result = speechRange < MIN_SPEECH_DYNAMIC_RANGE
+            ? { ...stretch, face, unmeasured: "Little or no speech in this stretch." }
+            : { ...stretch, face, reading: measured, curve };
         }
-        ctx.log(`[media] lip-sync ${what} ${result.reading ? `measured on ${result.reading.frames} frames` : "unmeasured: no face held in frame"} in ${humanDuration(performance.now() - began)}`);
+        ctx.log(`[media] lip-sync ${what} ${result.reading ? `measured on ${result.reading.frames} frames` : `unmeasured: ${result.unmeasured ?? "no face held in frame"}`} in ${humanDuration(performance.now() - began)}`);
         kept.stretches[key] = result;
         await save();
         return result;
@@ -196,10 +248,13 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
   });
   // A moment for answers that settled with the last of them.
   await Promise.resolve();
-  const curves = answers.flatMap(a => a?.curve && a.reading ? [{ curve: a.curve, frames: a.reading.frames }] : []);
+  const curves = answers.flatMap(a => a?.curve && a.reading ? [{ curve: a.curve, frames: a.reading.frames, yaw: Math.abs(a.face?.yaw ?? 0) }] : []);
   const lags = curves[0]?.curve.length ?? 0;
-  const together = curves.length > 1 && curves.every(c => c.curve.length === lags)
-    ? { ...curvePeak(Array.from({ length: lags }, (_, i) => curves.reduce((n, c) => n + c.curve[i]!, 0) / curves.length), fps,
+  const hasFrontal = curves.some(c => c.yaw < 20);
+  const weighted = curves.map(c => ({ ...c, weight: c.frames * (hasFrontal && c.yaw >= 20 ? 0.25 : 1) }));
+  const totalWeight = weighted.reduce((n, c) => n + c.weight, 0);
+  const together = curves.length > 1 && totalWeight > 0 && curves.every(c => c.curve.length === lags)
+    ? { ...curvePeak(Array.from({ length: lags }, (_, i) => weighted.reduce((n, c) => n + c.curve[i]! * c.weight, 0) / totalWeight), fps,
         curves.reduce((n, c) => n + c.frames, 0)), stretches: curves.length }
     : undefined;
   return {
