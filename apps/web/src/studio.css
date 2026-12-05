@@ -393,9 +393,9 @@
 .skill-star:disabled { opacity: .4; cursor: default; }
 @media (hover: none) { .skill-star { opacity: .55; } }
 .skill-date { flex: none; width: 62px; text-align: right; font-size: 11.5px; color: var(--color-dim); }
-/* Media visual grid (the editor's design of 2026-11-30): a compact Your edit switcher strip at the top, followed by
-   a 2-column thumbnail-first Raw files grid (single full-width card when there is one clip) and a compact Images tile
-   grid below. Active processing shows aligned micro-meters inside each card with Pause/Resume right on the Raw files
+/* Media visual grid (the editor's design of 2026-11-30; Your edit strip removed on 2026-12-04): a 2-column
+   thumbnail-first Raw files grid (single full-width card when there is one clip) and a compact Images tile grid
+   below. Active processing shows aligned micro-meters inside each card with Pause/Resume right on the Raw files
    header; finished healthy Cached/Transcribed words stay tucked away at rest with the Re-transcribe icon fading in on
    card hover or keyboard focus. */
 .media-header-add { padding: 4px 10px; font-size: 12px; }
@@ -403,7 +403,6 @@
 .media-sections { display: flex; flex-direction: column; gap: 12px; }
 .media-section { padding-top: 12px; border-top: 1px solid var(--color-seam); }
 .media-section:first-child { padding-top: 0; border-top: 0; }
-.media-edit-row + .media-section { padding-top: 0; border-top: 0; }
 .media-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px 1px;
   font-size: 11.5px; font-weight: 500; color: var(--color-dim); letter-spacing: .01em; }
 .media-section-title { display: inline-flex; align-items: center; gap: 6px; }
@@ -418,18 +417,6 @@
 .media-proc-toggle:hover { background: rgba(255, 255, 255, .08); color: var(--color-fg); }
 .media-proc-toggle.is-resume { background: rgba(255, 255, 255, .07); color: var(--color-fg); }
 .media-proc-toggle.is-resume:hover { background: rgba(255, 255, 255, .12); }
-
-/* Compact Your edit top switcher strip */
-.media-edit-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px;
-  border: 1px solid var(--color-seam); border-radius: 9px; background: rgba(255, 255, 255, .03);
-  color: var(--color-fg); text-align: left; transition: background .12s, border-color .12s; }
-.media-edit-row.is-clickable { cursor: pointer; }
-.media-edit-row.is-clickable:hover { background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .12); }
-.media-edit-row.is-active-edit { cursor: default; }
-.media-edit-glyph { width: 26px; height: 26px; border-radius: 6px; background: var(--color-raised); color: var(--color-muted);
-  display: grid; place-items: center; flex: none; }
-.media-edit-text { flex: 1 1 0; min-width: 0; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.media-edit-text .media-name { font-size: 13px; }
 
 /* 2-column Raw files visual grid (full-width when there is only 1 clip) */
 .media-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -533,18 +520,12 @@
 .media-transcription-tip strong { font-weight: 500; color: var(--color-fg); }
 .media-row .simple-link { font-size: 11px; }
 
-/* Action pills & switcher chips */
-.media-row-end { flex: none; display: flex; align-items: center; gap: 8px; }
+/* Action pills */
 .media-open { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 6px;
   background: rgba(16, 16, 16, .78); backdrop-filter: blur(8px); color: #ececec; font: 500 11px/1.25 var(--font-sans); white-space: nowrap; cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
 .media-card.is-clickable:hover .media-open, .media-open:is(:hover, :focus-visible) { background: rgba(28, 28, 28, .92); border-color: rgba(255, 255, 255, .24); color: #fff; }
 .media-pill-watching { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid rgba(196, 167, 236, .38); border-radius: 6px;
   background: rgba(116, 69, 184, .92); color: #fff; font: 600 11px/1.25 var(--font-sans); white-space: nowrap; }
-.media-watching-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
-  background: rgba(255, 255, 255, .08); color: var(--color-fg); font: 500 11px/1.2 var(--font-sans); white-space: nowrap; }
-.media-watching-dot { width: 5px; height: 5px; border-radius: 50%; background: #e8e8e8; }
-.media-return-action { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--color-muted); white-space: nowrap; transition: color .12s; }
-.media-edit-row:hover .media-return-action { color: var(--color-fg); }
 .media-quiet-hint { padding: 3px 8px; border-radius: 6px; background: rgba(16, 16, 16, .72); font-size: 11px; color: var(--color-muted); opacity: 0; transition: opacity .12s; }
 .media-row:hover .media-quiet-hint { opacity: 1; }
 

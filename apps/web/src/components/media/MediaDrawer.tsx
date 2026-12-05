@@ -6,14 +6,11 @@ import { Dropzone, type useUploader } from "./UploadDropzone";
 
 const MediaPage = lazy(async () => ({ default: (await import("../../pages/MediaPage")).MediaPage }));
 
-export function MediaDrawer({ uploads, notice, openId, hasCut, cutDuration, onBackToEdit, onPlay, onClose }: {
+export function MediaDrawer({ uploads, notice, openId, onPlay, onClose }: {
   uploads: ReturnType<typeof useUploader>;
   notice?: string;
   /** The file open in Notes mode now. */
   openId?: string;
-  hasCut?: boolean;
-  cutDuration?: number;
-  onBackToEdit?(): void;
   onPlay(id: string): void;
   onClose(): void;
 }) {
@@ -29,8 +26,7 @@ export function MediaDrawer({ uploads, notice, openId, hasCut, cutDuration, onBa
         </Dropzone>
       )}>
       <Suspense fallback={<Loading label="Opening media…" />}>
-        <MediaPage uploads={uploads} openId={openId} hasCut={hasCut} cutDuration={cutDuration}
-          onBackToEdit={onBackToEdit} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
+        <MediaPage uploads={uploads} openId={openId} headerSlot={headerSlot} inDrawer onPlay={onPlay} />
       </Suspense>
     </Drawer>
     <MediaDragGhost />
