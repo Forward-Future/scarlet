@@ -2,6 +2,12 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## Reusing stills after caption edits
+
+On the bundled sample, revisiting six positions outside a restyled caption took **563 ms before and 2.4 ms after**. A second run took **902 ms before and 6.6 ms after**. Each figure is the median of five alternating comparisons against `303fe9b84`. The engine returned the same bytes for all six thumbnails and six monitor pictures. These timings exclude display and continuous playback. Transitions still use the complete version.
+
+After building both servers, run `node apps/server/scripts/bench-restyled-stills.mjs <baseline server dist directory> 5` from the repository root.
+
 ## December 5, 2026 cache and timeline measurements
 
 On one busy Mac, compared with `1f7aad8c4`. These timings measure individual operations.
