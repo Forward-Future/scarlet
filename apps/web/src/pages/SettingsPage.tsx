@@ -376,7 +376,8 @@ export function SettingsPage() {
   // Where this computer can't be linked to others, Connections would be an empty page, so it isn't listed.
   const { view: devices } = useDeviceList();
   const canLink = devicesAvailable && devices?.state !== "unavailable";
-  const listed = (t: SettingsTab) => t.id !== "connections" || canLink;
+  const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);
+  const listed = (t: SettingsTab) => (t.id !== "connections" || canLink) && (t.id !== "learn" || learnEnabled);
   // Esc leaves Settings like the back link, unless a menu, dialog or text field is using it.
   // Leaving would drop a form's unsaved changes, so until they're saved Esc moves focus to its Save instead.
   useEscapeToLeave(() => {

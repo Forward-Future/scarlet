@@ -8,6 +8,7 @@ import { desktop, isDesktop } from "../lib/desktop";
 import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
+import { useUiStore } from "../stores/ui";
 import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, SectionTitle, Spinner } from "../components/ui/primitives";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
@@ -61,6 +62,7 @@ export function StyleGuidesPage() {
   const error = useStyleGuidesStore(s => s.error);
   const load = useStyleGuidesStore(s => s.load);
   const create = useStyleGuidesStore(s => s.create);
+  const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);
   const [q, setQ] = useState("");
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -163,9 +165,11 @@ export function StyleGuidesPage() {
       <div {...dropProps} className="relative">
         <SectionTitle right={
           <div className="flex items-center gap-2">
-            <Link className="btn-ghost" to="/settings/learn/new">
-              <Icon name="film" size={12} /> Learn from videos
-            </Link>
+            {learnEnabled && (
+              <Link className="btn-ghost" to="/settings/learn/new">
+                <Icon name="film" size={12} /> Learn from videos
+              </Link>
+            )}
             <button type="button" className="btn-ghost" disabled={importing} onClick={() => void pickFile()}>
               <Icon name="upload" size={12} /> {importing ? "Importing…" : "Import file"}
             </button>

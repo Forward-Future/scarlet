@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   extractUrlsFromMessage,
   hasLearnDraftContent,
@@ -28,6 +28,7 @@ import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
 import { useLearnStore } from "../stores/learn";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
+import { useUiStore } from "../stores/ui";
 import { chatFailure } from "./skills/chatFailure";
 import "../simple.css";
 
@@ -56,6 +57,26 @@ function levelDb(db: number): string {
 }
 
 export function LearnEditorPage() {
+  const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);
+  const alphaLoaded = useUiStore(s => s.alphaFeaturesLoaded);
+
+  useEffect(() => {
+    if (learnEnabled || alphaLoaded) return;
+    let active = true;
+    void computerApi().settings()
+      .then(({ settings }) => { if (active) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures ?? {}); })
+      .catch(() => { if (active) useUiStore.setState({ alphaFeaturesLoaded: true }); });
+    return () => { active = false; };
+  }, [learnEnabled, alphaLoaded]);
+
+  if (!learnEnabled) {
+    if (!alphaLoaded) return <Loading label="Loading…" />;
+    return <Navigate to="/settings" replace />;
+  }
+  return <LearnEditorView />;
+}
+
+function LearnEditorView() {
   const { learnId } = useParams();
   const isNew = !learnId;
   const navigate = useNavigate();

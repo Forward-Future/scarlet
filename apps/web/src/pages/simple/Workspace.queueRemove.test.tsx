@@ -28,7 +28,7 @@ describe("the × on a queued request", () => {
     stubMedia();
     localStorage.clear();
     // These tests exercise queued bubbles in the separate chat column.
-    useUiStore.setState({ ...oldUi, alphaFeatures: { unifiedReview: false } }, true);
+    useUiStore.setState({ ...oldUi, alphaFeatures: { ...oldUi.alphaFeatures, unifiedReview: false } }, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);

@@ -5,6 +5,7 @@ import { splitFrontmatter } from "../lib/frontmatter";
 import type { Skill } from "@scarlet/shared";
 import { relTime } from "../lib/format";
 import { useSkillsStore } from "../stores/skills";
+import { useUiStore } from "../stores/ui";
 import { Chip, EmptyState, ErrorState, Icon, Loading, SectionTitle, Toggle, InlineError } from "../components/ui/primitives";
 
 const categories = ["Getting started", "Story and pacing", "Sound", "Picture and graphics", "Delivery", "Examples"];
@@ -15,6 +16,7 @@ export function SkillsPage() {
   const error = useSkillsStore((s) => s.error);
   const load = useSkillsStore((s) => s.load);
   const update = useSkillsStore((s) => s.update);
+  const learnEnabled = useUiStore((s) => !!s.alphaFeatures.learnFromVideos);
   const [updateError, setUpdateError] = useState("");
   const [q, setQ] = useState("");
 
@@ -48,9 +50,11 @@ export function SkillsPage() {
     <section aria-label="Skills">
       <SectionTitle right={
         <div className="flex items-center gap-2">
-          <Link className="btn-ghost" to="/settings/learn/new">
-            <Icon name="film" size={12} /> Learn from videos
-          </Link>
+          {learnEnabled && (
+            <Link className="btn-ghost" to="/settings/learn/new">
+              <Icon name="film" size={12} /> Learn from videos
+            </Link>
+          )}
           <Link className="btn-primary" to="/settings/skills/new">
             <Icon name="plus" size={12} /> New skill
           </Link>

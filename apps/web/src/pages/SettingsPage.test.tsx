@@ -647,20 +647,41 @@ it("omits the removed dictation review and workspace layout settings", async () 
   expect(el.textContent).not.toContain("Classic workspace layout");
 });
 
-it("defaults to Edits and conversations and allows switching back in Advanced", async () => {
+it("defaults to Edits and conversations on and Learn from videos off in Alpha features", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
   useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
 
   await open("/settings#advanced");
+  const navLabels = () => [...el.querySelectorAll('nav[aria-label="Settings sections"] a')].map(a => a.textContent);
   const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Edits and conversations"]')!;
+  const alphaCard = el.querySelector("#alpha")!;
+  const learnToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learn from videos"]')!;
+  expect(alphaCard.getAttribute("aria-label")).toBe("Alpha features");
+  expect(alphaCard.textContent).toContain("Alpha");
   expect(toggle.getAttribute("aria-checked")).toBe("true");
-  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
+  expect(learnToggle.getAttribute("aria-checked")).toBe("false");
+  expect(navLabels()).not.toContain("Learn");
+
+  const save = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
+    settings: { ...settings, ...patch, alphaFeatures: { ...settings.alphaFeatures, ...(patch.alphaFeatures ?? {}) } },
+  }));
   await act(async () => { toggle.click(); });
-  expect(save).toHaveBeenCalledWith({ alphaFeatures: { unifiedReview: false } });
+  expect(save).toHaveBeenCalledWith({ alphaFeatures: { unifiedReview: false, learnFromVideos: false } });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   await act(async () => { toggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true, learnFromVideos: false } });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+  await act(async () => { learnToggle.click(); });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true, learnFromVideos: true } });
+  expect(learnToggle.getAttribute("aria-checked")).toBe("true");
+  expect(navLabels()).toContain("Learn");
+
+  await act(async () => { learnToggle.click(); });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { unifiedReview: true, learnFromVideos: false } });
+  expect(learnToggle.getAttribute("aria-checked")).toBe("false");
+  expect(navLabels()).not.toContain("Learn");
+
   expect(el.querySelector('[role="switch"][aria-label="Expanded transitions & packs"]')).toBeNull();
   expect(el.querySelector('[role="switch"][aria-label="Video versions"]')).toBeNull();
 });
@@ -695,7 +716,7 @@ it("lists the sections down the left in groups, with the open one named over its
   await open("/settings");
   const nav = el.querySelector('aside nav[aria-label="Settings sections"]')!;
   expect([...nav.querySelectorAll(".settings-nav-group")].map(group => [...group.querySelectorAll("a")].map(a => a.textContent)))
-    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Learn", "Shortcuts"], ["Usage", "Advanced", "About"]]);
+    .toEqual([["General", "Accounts", "Models", "Media"], ["Skills", "Styles", "Shortcuts"], ["Usage", "Advanced", "About"]]);
   expect(heading()).toBe("Settings");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
   // General is how Scarlet works with the editor; what it signs in to and the footage have sections of their own.
@@ -704,6 +725,20 @@ it("lists the sections down the left in groups, with the open one named over its
   await press("Accounts");
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Accounts");
   expect(nav.querySelector('a[aria-current="page"]')?.textContent).toBe("Accounts");
+});
+
+it("hides the Learn section until Learn from videos is turned on in Alpha features", async () => {
+  await act(async () => root.render(<RouterProvider router={createMemoryRouter(createRoutesFromElements(
+    <Route path="/settings" element={<SettingsPage />}>
+      <Route path="learn" element={<p>Learn gallery</p>} />
+    </Route>,
+  ), { initialEntries: ["/settings/learn"] })} />));
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("General");
+  expect(el.textContent).not.toContain("Learn gallery");
+
+  await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));
+  expect(el.querySelector(".settings-section-title")?.textContent).toBe("Learn");
+  expect(el.textContent).toContain("Learn gallery");
 });
 
 it("gives the editor's other computers a section of their own, Connections, listed only where computers can be linked", async () => {

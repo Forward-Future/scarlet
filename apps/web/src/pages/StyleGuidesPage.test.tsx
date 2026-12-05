@@ -79,13 +79,18 @@ it("renders the style guides gallery with default badge, preview image, and empt
     await act(async () => {});
     expect(el.textContent).not.toContain("No styles yet");
     expect(el.querySelectorAll('a[href="/settings/styles/new"]')).toHaveLength(1);
+    expect(el.querySelector('a[href="/settings/learn/new"]')).toBeNull();
     expect(el.textContent).toContain("Import file");
     expect(el.textContent).toContain("Built-in styles");
+
+    await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));
+    expect(el.querySelector('a[href="/settings/learn/new"]')?.textContent).toContain("Learn from videos");
   } finally {
     await act(async () => root.unmount());
     el.remove();
     router.dispose();
     useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
+    useUiStore.setState(useUiStore.getInitialState());
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

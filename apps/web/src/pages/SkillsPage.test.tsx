@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Skill } from "@scarlet/shared";
 import { buildDb } from "../lib/mock/fixtures";
 import { useSkillsStore } from "../stores/skills";
+import { useUiStore } from "../stores/ui";
 import { SkillsPage } from "./SkillsPage";
 
 const fixture = buildDb().skills[0]!;
@@ -27,6 +28,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   useSkillsStore.setState(initial, true);
+  useUiStore.setState(useUiStore.getInitialState());
   vi.unstubAllGlobals();
 });
 
@@ -116,4 +118,12 @@ it("lists a skill with lines changed on two computers first", async () => {
   useSkillsStore.setState({ status: "ready", skills: [skill("pacing"), skill("my-style", { favorite: true, conflicts: [{ computer: "MacBook Pro", content: "", createdAt: "2026-12-04T10:00:00.000Z" }] })] });
   await show();
   expect(sections()).toEqual([["Changed on two computers", ["my-style"]], ["Other skills", ["pacing"]]]);
+});
+
+it("shows the Learn from videos action only when the alpha switch is on", async () => {
+  useSkillsStore.setState({ status: "ready", skills: [skill("pacing")] });
+  await show();
+  expect(container.querySelector('a[href="/settings/learn/new"]')).toBeNull();
+  await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));
+  expect(container.querySelector('a[href="/settings/learn/new"]')?.textContent).toContain("Learn from videos");
 });
