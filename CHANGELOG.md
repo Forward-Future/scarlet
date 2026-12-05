@@ -6,6 +6,33 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- When Claude Code or Codex edits your video, the model that listens or watches for it checks word for word again, so leftover half-words, false starts and other rough edits at a cut get reported.
+- HDR footage with a color look or grade now keeps the colors you approved when you export at Original quality or watch the HDR preview.
+- If the HDR preview fails or plays choppily, Scarlet now stays in SDR for the rest of the session instead of trying HDR again after every edit.
+- When the model refuses a request outright, for example because it's too long or a picture is too large, Scarlet now says it couldn't finish straight away instead of saying the connection was lost and trying again.
+- A Gemini edit that stops because Google's servers are busy now tries again by itself, the same as one whose connection dropped.
+- An edit that reconnected and then asked you a question no longer says it is reconnecting after you answer.
+- After you press Retry on an edit whose connection dropped, Scarlet will again try by itself if the connection drops again.
+- Exporting a kit that's too large now says so right away, instead of failing partway through saving the file.
+- Pressing Open Export on another reply while Export is already open now switches to that reply's range, and a range that runs past the end of the video is trimmed to fit.
+- Installing or uninstalling Scarlet on Windows no longer closes other programs that share its install folder.
+- Rejecting one edit from an older sweep (like removing several sound effects at once) now leaves the rest of that sweep alone, including any you kept.
+- A request waiting behind one of Scarlet's questions now says “Answer Scarlet first” in Working too, instead of saying Scarlet is working on the request ahead.
+- Pressing ⌘Z while a Reject is still saving now always undoes that Reject, even if you start dragging a cut's edge meanwhile.
+- After a cut-edge drag fails, ⌘Z works normally again after 10 seconds, even in full screen.
+- Scarlet no longer keeps retrying a sound-level pass that fails the same way every time; it tries again later, or right away if a file changes.
+- Learn keeps the name you gave a study, so a later refinement no longer renames your saved style and skill.
+- Updating from Learn keeps the changes you made to the saved style and skill since. Where you and Learn changed the same lines of the skill, your words stay and Learn's wait in Skills for you to compare.
+- Learn's graphic thumbnails now update whenever a graphic changes, even a small color change.
+- Updating another of your computers no longer keeps showing an old “Update issue” once that computer has moved on to another version.
+- A restart you ask for on another computer now goes ahead even if a newer update starts downloading there first.
+- Asking another computer to restart again no longer shows its last failure while it restarts.
+- A file that changes while it's being sent to another computer now stops and says so, instead of failing with an unclear message or starting over again and again.
+- While a new project's footage is being sent, Retry and Dismiss now act only on the files that failed, leaving the rest sending or paused.
+- The Trash on Projects now updates as soon as you move a project on another computer to it.
+- Starring a skill or creating one from the / list now works in a project on another computer.
+- Full-page pictures of long web pages now show the whole page instead of repeating its top part partway down.
+- Scarlet now warns about a blurry picture in a graphic even when the file's name has spaces or accents.
 - An edit you already kept now says “Kept” on its card instead of offering Keep again.
 - Esc now closes a suggestion, a marked range or a question's highlighted spot that you opened from a conversation before it closes the conversation.
 - A question from Scarlet inside a conversation now shows the time it's about, which you can press to see that spot.
