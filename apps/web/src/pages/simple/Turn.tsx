@@ -709,6 +709,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const editActions = stops ?
       <div className="unit-actions">
         <TipButton className="unit-stop-edit" tip="Stop this edit" aria-label={request ? `Stop this edit: ${request.text}` : "Stop this edit"}
+          data-log-label="Stop this edit"
           aria-description="What it already changed stays, and the next request can start." onClick={stop}><Icon name="stop" size={13} /></TipButton></div>
       : undefined;
     // Every request at work keeps its Stop on the "Working on your edit" line under it, beside what it stops, with each

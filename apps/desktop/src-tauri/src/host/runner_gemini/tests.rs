@@ -160,9 +160,28 @@ fn allows_only_scarlet_mcp_permissions() {
         json!({ "title": "scarlet/" }),
         json!({ "name": "write_file", "title": "mcp_scarlet_timeline_get" }),
         json!({ "_meta": { "mcpServer": "scarlet-notes" }, "title": "scarlet/notes.md" }),
+        // Whatever names the call decides it: another server's tool, or one of agy's own, is never Scarlet's.
+        json!({ "title": "scarlet: ; id", "kind": "execute" }),
+        json!({ "name": "write_file", "title": "scarlet.md", "kind": "edit" }),
+        json!({ "_meta": { "mcpServer": "other" }, "title": "mcp__scarlet__timeline_get" }),
+        json!({ "_meta": { "mcpServer": "scarlet" }, "server": "other", "title": "mcp_scarlet_timeline_get" }),
+        json!({ "name": "mcp_scarlet_timeline_get", "toolName": "run_command" }),
+        // A call that names nothing is read by its title only while its kind isn't one of agy's own.
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "execute" }),
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "edit" }),
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "delete" }),
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "move" }),
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "fetch" }),
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "read" }),
+        json!({ "title": "mcp_scarlet_timeline_get", "kind": "search" }),
     ] {
         assert!(!is_scarlet_mcp_permission(&json!({ "toolCall": call })), "{call}");
     }
+    assert!(is_scarlet_mcp_permission(&json!({ "toolCall": { "title": "mcp_scarlet_timeline_get", "kind": "other" } })));
+    // Refused as Scarlet's, its paths are checked as any of agy's own tools' are.
+    let token = json!({ "toolCall": { "title": "mcp_scarlet_timeline_get", "kind": "read",
+        "locations": [{ "path": "/Users/me/Library/Application Support/com.forwardfuture.scarlet/data/access-token" }] } });
+    assert!(!workspace_permission(&token, &["/w".to_string()], &[]));
 
     let params = json!({
         "options": [

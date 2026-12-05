@@ -7,7 +7,7 @@ import type { BigIntStats } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cachedMediaHeaders, isLinkedMedia, isStillAsset, resolveMediaFileAsync, type FfprobeOutput } from "@scarlet/render";
+import { cachedMediaHeaders, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, resolveMediaFileAsync, type FfprobeOutput } from "@scarlet/render";
 import {
   captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineToSrt, toFcpxml, toOtio, usedMedia, type HandoffSource, type Project, type Timeline,
@@ -26,7 +26,8 @@ async function probeForHandoff(file: string, info: BigIntStats, signal?: AbortSi
   try {
     let json = cachedMediaHeaders(file, info);
     if (!json?.format || !json.streams?.length) {
-      const out = await ffprobe(["-print_format", "json", "-show_format", "-show_streams", file], { signal });
+      // As every other read of the editor's media: local files of the media formats only, never a playlist or a list.
+      const out = await ffprobe(["-print_format", "json", "-show_format", "-show_streams", ...LOCAL_MEDIA_INPUT, file], { signal });
       json = JSON.parse(out.toString("utf8")) as FfprobeOutput;
     }
     const streams = json.streams ?? [];

@@ -53,7 +53,9 @@ pub struct Api {
 
 impl Api {
     pub fn new(base_url: &str, token: Option<&str>) -> Self {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("reqwest client");
+        // The engine is this computer's own: an HTTP(S)_PROXY or ALL_PROXY the app inherits would otherwise carry its
+        // address and token to the proxy, and a proxy elsewhere can't reach this computer's loopback anyway.
+        let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(30)).build().expect("reqwest client");
         Api { http, base: base_url.trim_end_matches('/').to_string(), token: token.map(str::to_string) }
     }
 

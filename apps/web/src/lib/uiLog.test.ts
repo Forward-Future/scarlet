@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QueueInChat } from "../components/chat/QueueInChat";
+import { TipButton } from "../components/ui/TipButton";
 import { appLog, startAppLog, stopAppLog } from "./appLog";
 import { loggedFetch, readLoggedBody } from "./client";
 import { startUiLog, stopUiLog } from "./uiLog";
@@ -246,6 +247,49 @@ it("sends what the console was told to the log as an error", () => {
   expect(quiet).toHaveBeenCalledOnce();
   expect(lines).toEqual([expect.stringMatching(/^\[error\] .* console\.error message="Minified React error #310 Error: boom/)]);
   expect(levels).toEqual(["error"]);
+});
+
+it("keeps an address out of what the console was told, since one can carry the engine's token", () => {
+  const quiet = vi.fn();
+  stopUiLog();
+  console.warn = quiet;
+  startUiLog();
+  fresh();
+  console.warn("Couldn't load", "http://127.0.0.1:4321/api/media/med_1/file?token=sct_secret");
+  expect(quiet).toHaveBeenCalledOnce();
+  expect(lines).toEqual([expect.stringMatching(/^\[error\] .* console\.warn message="Couldn't load …"/)]);
+  expect(lines.join("\n")).not.toContain("sct_secret");
+});
+
+it("names Stop by its own words, never the request it stops", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  // As the request block renders it: its accessible name says which request it stops.
+  await act(async () => root.render(createElement(TipButton, { className: "unit-stop-edit", tip: "Stop this edit",
+    "aria-label": "Stop this edit: trim the bit about my salary", "data-log-label": "Stop this edit" } as never, "■")));
+  fresh();
+  await act(async () => host.querySelector<HTMLElement>(".unit-stop-edit")!.click());
+  const log = written().join("\n");
+  expect(log).toMatch(/\[action\] .* click on="Stop this edit" control=button/);
+  expect(log).not.toContain("salary");
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+it("names a control by its own short name, not the file it acts on", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(createElement("button", { type: "button", className: "media-remove",
+    "aria-label": "Remove salary-talk.mov", title: "Remove" }, "×")));
+  fresh();
+  await act(async () => host.querySelector<HTMLElement>(".media-remove")!.click());
+  const log = written().join("\n");
+  expect(log).toMatch(/\[action\] .* click on=Remove control=button/);
+  expect(log).not.toContain("salary");
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
 });
 
 it("correlates mutations, failures and slow reads with the engine request ID", async () => {

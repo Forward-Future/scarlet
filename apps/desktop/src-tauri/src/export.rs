@@ -336,7 +336,8 @@ const EXPORT_STOPPED_ARRIVING: &str = "The export stopped arriving from the engi
 /// resumes, so each read has an idle limit and the copy has no total limit.
 async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl tokio::io::AsyncWrite + Unpin), transfer: &mut ExportTransfer) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
-    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+    // Only ever this computer's engine (`engine_file`), whose address carries the token: never through a proxy.
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .connect_timeout(ENGINE_DOWNLOAD_CONNECT_TIMEOUT).read_timeout(idle).build().map_err(|e| e.to_string())?;
     let mut res = client.get(source).header("x-scarlet-download", "1").header("x-scarlet-request-id", transfer.request.to_string())
         .send().await.map_err(|e| e.without_url().to_string())?;
