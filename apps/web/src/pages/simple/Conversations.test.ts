@@ -42,6 +42,12 @@ describe("conversation rows", () => {
     });
   });
 
+  it("tells a written answer from an edit saved without words, so a read row can say which it was", () => {
+    expect(conversationRow(thread(task))?.replied).toBe(true);
+    const silent = { ...task, summary: null, changeIds: ["saved"], context: { changeId: "cut", editIndex: 0, message: "Shorter" } };
+    expect(conversationRow(thread(silent))).toMatchObject({ status: "Edit updated", replied: false });
+  });
+
   it.each([ADD_MESSAGE, REJECT_MESSAGE])("doesn't treat a card's %s action as a new message", message => {
     const action = { ...task, context: { changeId: "cut", editIndex: 0, message }, changeIds: ["saved"] };
     expect(conversationRow(thread(action))).toBeUndefined();
@@ -69,5 +75,20 @@ describe("conversation rows", () => {
     expect(conversationRow({ ...thread(active), active })).toBeUndefined();
     const question = { ...task, state: "waiting_for_user" as const, question: "Keep the opening?" };
     expect(conversationRow({ ...thread(question), question })).toMatchObject({ section: "you", status: "Needs your answer" });
+  });
+
+  it("says an edit whose version couldn't be prepared couldn't finish, rather than asking for a review", () => {
+    expect(conversationRow({ ...thread(task), needs: "failed" })).toMatchObject({ section: "you", status: "Couldn’t finish" });
+    expect(conversationRow({ ...thread(task), needs: "decision" })).toMatchObject({ section: "you", status: "Review request" });
+  });
+
+  it("lets a request that couldn't finish move to Done until something new happens in it", () => {
+    const failed = { ...thread({ ...task, state: "failed" as const }), needs: "task_failed" as const, updatedAt: "2026-12-04T10:02:00.000Z" };
+    const row = conversationRow(failed)!;
+    expect(row).toMatchObject({ section: "you", status: "Couldn’t finish" });
+    const receipt = { answer: row.setback!, done: true };
+    expect(conversationRow(failed, receipt)?.section).toBe("done");
+    expect(conversationRow(failed, receipt)?.status).toBeUndefined();
+    expect(conversationRow({ ...failed, updatedAt: "2026-12-04T10:05:00.000Z" }, receipt)).toMatchObject({ section: "you" });
   });
 });
