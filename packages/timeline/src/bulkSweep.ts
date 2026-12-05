@@ -134,12 +134,14 @@ export function bulkSweepOnly(before: Timeline, after: Timeline): BulkSweep | un
 
   // Track-level changes on surviving tracks.
   const changedTrackKeys = new Set<string>();
+  let primaryTrackChanged = false;
   for (const [trackId, afterTrack] of afterTracks) {
     const beforeTrack = beforeTracks.get(trackId)!;
     const { clips: _bc, ...bMeta } = beforeTrack;
     const { clips: _ac, ...aMeta } = afterTrack;
     for (const key of diffKeys(bMeta as Record<string, unknown>, aMeta as Record<string, unknown>)) {
       changedTrackKeys.add(key);
+      if (trackId === primaryVideoTrackId || trackId === primaryOnlyAudioTrackId) primaryTrackChanged = true;
     }
   }
 
@@ -168,8 +170,14 @@ export function bulkSweepOnly(before: Timeline, after: Timeline): BulkSweep | un
     return { kind: "remove", count: removed.length, ...span };
   }
 
-  // Case 2: Pure uniform non-framing, non-timing property sweep across 3+ clips.
+  // Case 2: Pure uniform non-framing, non-timing property sweep across 3+ clips. Uniform means one change made to every
+  // clip: the same properties, each set to one value or moved by one amount. Separate fixes that happen to touch the
+  // same kind of property (a level here, a fade there) are separate edits.
   if (removed.length === 0 && updated.length >= MIN_SWEEP_CLIPS) {
+    if (!uniformUpdates(updated)) return undefined;
+    // Switching the main footage off or on takes it out of or puts it back in the video: never a sweep.
+    const primary = (u: { track: Track }) => u.track.id === primaryVideoTrackId || u.track.id === primaryOnlyAudioTrackId;
+    if (updated.some(u => primary(u) && u.keys.includes("enabled")) || (primaryTrackChanged && changedTrackKeys.has("enabled"))) return undefined;
     const allChangedKeys = new Set<string>();
     for (const item of updated) {
       for (const k of item.keys) allChangedKeys.add(k);
@@ -188,6 +196,26 @@ export function bulkSweepOnly(before: Timeline, after: Timeline): BulkSweep | un
   return undefined;
 }
 
+const SAME = 1e-6;
+
+/** Every clip had the same properties changed, each to one value or by one amount (added, or scaled for a level). */
+function uniformUpdates(updated: ReadonlyArray<{ before: Clip; after: Clip; keys: string[] }>): boolean {
+  const keys = [...updated[0]!.keys].sort();
+  if (updated.some(u => u.keys.length !== keys.length || [...u.keys].sort().some((k, i) => k !== keys[i]))) return false;
+  return keys.every(key => {
+    const values = updated.map(u => ({ from: (u.before as unknown as Record<string, unknown>)[key], to: (u.after as unknown as Record<string, unknown>)[key] }));
+    const first = stableStringify(values[0]!.to);
+    if (values.every(v => stableStringify(v.to) === first)) return true;
+    if (!values.every(v => typeof v.from === "number" && typeof v.to === "number")) return false;
+    const nums = values as Array<{ from: number; to: number }>;
+    const by = nums[0]!.to - nums[0]!.from;
+    if (nums.every(v => Math.abs(v.to - v.from - by) <= SAME)) return true;
+    if (nums.some(v => v.from <= 0)) return false;
+    const scale = nums[0]!.to / nums[0]!.from;
+    return nums.every(v => Math.abs(v.to / v.from - scale) <= SAME * Math.max(1, scale));
+  });
+}
+
 /**
  * Fallback sweep detector using only stored `ops` and `ranges` when before/after timelines aren't loaded yet
  * (for example, client-side initial thread edit listing before `threadEdits` resolves from the engine).
@@ -200,23 +228,19 @@ export function bulkSweepFromOps(
   const span = spanOf(ranges);
   if (!span) return undefined;
 
-  if (ops.every(op => op.op === "removeClip" && typeof op.clipId === "string")) {
-    const ids = new Set(ops.map(op => op.clipId as string));
-    if (ids.size >= MIN_SWEEP_CLIPS) return { kind: "remove", count: ids.size, ...span };
-    return undefined;
-  }
-
+  // It never reads a sweep the timelines wouldn't: a removal's ops don't say which track each clip was on (the main
+  // footage never sweeps), so removals wait for the timelines, as does switching clips off or on.
   if (ops.every(op => op.op === "updateClip" && typeof op.clipId === "string" && op.patch && typeof op.patch === "object")) {
-    const ids = new Set<string>();
-    const allKeys = new Set<string>();
-    for (const op of ops) {
-      ids.add(op.clipId as string);
-      for (const k of Object.keys(op.patch as Record<string, unknown>)) allKeys.add(k);
-    }
-    if (ids.size < MIN_SWEEP_CLIPS || allKeys.size === 0) return undefined;
+    const ids = new Set(ops.map(op => op.clipId as string));
+    if (ids.size !== ops.length || ids.size < MIN_SWEEP_CLIPS) return undefined;
+    // One patch for every clip: the same properties set to the same values.
+    const patches = ops.map(op => stableStringify(op.patch));
+    if (patches.some(p => p !== patches[0])) return undefined;
+    const keys = Object.keys(ops[0]!.patch as Record<string, unknown>);
+    if (!keys.length || keys.includes("enabled")) return undefined;
     for (const family of SWEEP_FAMILIES) {
       if (family.excludePrimaryVideo || family.captionsOnly) continue;
-      if ([...allKeys].every(k => family.keys.has(k))) return { kind: family.kind, count: ids.size, ...span };
+      if (keys.every(k => family.keys.has(k))) return { kind: family.kind, count: ids.size, ...span };
     }
   }
 
