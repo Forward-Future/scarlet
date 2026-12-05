@@ -3,7 +3,7 @@ import { ScarletApiError, type LinkedDevicesView, type TrashedProject } from "@s
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
 import { activeDevice, api, errorMessage } from "../../lib/client";
 import { deviceName, projectDevice, rememberDevice } from "../../lib/deviceScope";
-import { deviceCall, devicesAvailable, reconnectDevice } from "../../lib/linkedDevices";
+import { cachedComputer, deviceCall, devicesAvailable, reconnectDevice, useFileSends } from "../../lib/linkedDevices";
 import { loadRemoteSnapshot } from "../../lib/remoteSnapshot";
 import { useHotkeys } from "../../lib/hotkeys";
 import { matchesShortcut, matchesShortcutRelease } from "../../stores/shortcuts";
@@ -23,6 +23,7 @@ import { ProviderSettings } from "./ProviderSettings";
 import { ProjectSettingsDrawer } from "./ProjectSettingsDrawer";
 import { openExternal } from "./ReconnectButton";
 import { RemoteReconnectView, type RemoteReconnectStatus } from "./RemoteReconnectView";
+import { SendingProjectView } from "./SendingProjectView";
 
 const SkillCreator = lazy(async () => ({ default: (await import("../../pages/SkillEditorPage")).SkillEditorPage }));
 
@@ -306,6 +307,12 @@ export function ProjectLayout() {
     errorStatus,
     reload: () => load(id),
   });
+  // Footage this computer is still sending to the project on the other one. A project with no requests or edits yet has
+  // nothing to work on until it arrives, so the window shows the sending instead.
+  const sends = useFileSends(!!remoteDevice).filter(s => s.projectId === id && s.destination === remoteDevice);
+  const fresh = useProjectStore(s => s.current?.id === id && !s.current.tasks.length && !s.current.changes.length);
+  const projectName = useProjectStore(s => s.current?.id === id ? s.current.project.name : "");
+  const media = useProjectStore(s => s.current?.id === id ? s.current.media : undefined);
   const query = new URLSearchParams(location.search);
   const creatingSkill = query.has("createSkill");
   const backToEdit = () => {
@@ -424,6 +431,10 @@ export function ProjectLayout() {
   };
   if (!opened) return withDragStrip(<div><Link to="/" className="btn-quiet m-4">← Projects</Link><ErrorState title="Couldn’t open the project" body={error ?? undefined}
     onRetry={reopen} retryLabel={remoteDevice ? "Reconnect" : "Retry"} /></div>);
+  if (sends.length && fresh) {
+    return <SendingProjectView projectName={projectName} computer={remoteReconnect.hostName || cachedComputer(remoteDevice).name}
+      sends={sends} media={media ?? []} />;
+  }
   if (needsHistory && reviewStatus) return withDragStrip(<ErrorState title="Couldn’t load edit history" body={reviewError} onRetry={() => void load(id)} />);
 
   return (
