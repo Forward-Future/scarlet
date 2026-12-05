@@ -83,6 +83,7 @@ export * from "./cutScope.js";
 export {
   changeEdits,
   changeRemovals,
+  collapsedSweep,
   editFlagGroup,
   editRevisionCount,
   editVersion,

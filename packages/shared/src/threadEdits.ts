@@ -2,7 +2,7 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, type Change, type Clip, type CutAssessment, type MediaAsset, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
@@ -268,28 +268,41 @@ function namedEdits(change: Change, readCuts: () => ReturnType<typeof dialogueEd
 }
 
 /**
- * Collapse an already-saved multi-spot whole-video sweep (for example, a pre-existing change that logged 30 individual
- * sound-effect removals in `timelineEdits`) into one single edit row at spot 0, provided no individual spot was
- * flagged, partially reviewed, or individually replaced.
+ * The one sweep an already-saved multi-spot whole-video change (for example, a pre-existing change that logged 30
+ * individual sound-effect removals in `timelineEdits`) collapses to, as one edit row at spot 0. Undefined while its spots
+ * stay rows of their own: one was flagged, the editor kept a spot other than the first, or a later edit replaced a spot
+ * after the first. The edit list and rejecting its row both read this, so a row shown whole is rejected whole and a
+ * spot shown on its own is rejected alone. `sides` are the versions either side of the change when they can be read;
+ * without them the change's steps are read.
  */
+export function collapsedSweep(
+  change: Change,
+  named: Change["timelineEdits"],
+  sides: { before: Timeline; after: Timeline } | undefined,
+  allChanges: readonly Change[],
+): BulkSweep | undefined {
+  if (!named || named.length < 3) return;
+  if (change.flags?.length || change.leftOut?.joins.length) return;
+  if (named.some(e => !!e.check || !!e.replaces)) return;
+  const keptSpots = new Set((change.kept ?? []).map(k => k.spot));
+  if (keptSpots.size > 0 && !(keptSpots.size === 1 && keptSpots.has(0)) && keptSpots.size < named.length) return;
+  const hasLaterSpotReplace = allChanges.some(other => other.id !== change.id && other.state === "approved"
+    && !!other.timelineEdits?.some(e => e.replaces?.changeId === change.id && e.replaces.spot > 0));
+  if (hasLaterSpotReplace) return;
+  return sides
+    ? bulkSweepOnly(sides.before, sides.after)
+    : bulkSweepFromOps(change.ops, named.map(e => e.range));
+}
+
+/** The named edits as the list shows them: a collapsed sweep (`collapsedSweep`) is one row at spot 0. */
 function collapsedSweepNamed(
   change: Change,
   named: Change["timelineEdits"],
   sides: { before: Timeline; after: Timeline } | undefined,
   allChanges: readonly Change[],
 ): Change["timelineEdits"] {
-  if (!named || named.length < 3) return named;
-  if (change.flags?.length || change.leftOut?.joins.length) return named;
-  if (named.some(e => !!e.check || !!e.replaces)) return named;
-  const keptSpots = new Set((change.kept ?? []).map(k => k.spot));
-  if (keptSpots.size > 0 && !(keptSpots.size === 1 && keptSpots.has(0)) && keptSpots.size < named.length) return named;
-  const hasLaterSpotReplace = allChanges.some(other => other.id !== change.id && other.state === "approved"
-    && !!other.timelineEdits?.some(e => e.replaces?.changeId === change.id && e.replaces.spot > 0));
-  if (hasLaterSpotReplace) return named;
-  const sweep = sides
-    ? bulkSweepOnly(sides.before, sides.after)
-    : bulkSweepFromOps(change.ops, named.map(e => e.range));
-  if (!sweep) return named;
+  const sweep = collapsedSweep(change, named, sides, allChanges);
+  if (!sweep || !named) return named;
   const title = change.description.trim().replace(/\s+/g, " ").slice(0, 180) || named[0]!.label;
   const reason = change.reason ?? named.find(e => e.reason)?.reason;
   return [{
