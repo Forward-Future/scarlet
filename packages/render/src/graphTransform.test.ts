@@ -199,8 +199,17 @@ describe("smooth animated transforms", () => {
     });
     expect(needsPerspectiveStage(staticMask)).toBe(false);
     const staticStages = smoothTransformStages(staticMask, 960, 540, { fps: 30, startTime: 0 });
-    expect(staticStages.prepare.some((f) => f.startsWith("geq="))).toBe(true);
+    expect(staticStages.prepare.at(-1)).toContain("trim=end_frame=1,alphaextract,geq=");
+    expect(staticStages.prepare.at(-1)).toContain("blend=all_mode=multiply");
     expect(staticStages.animate).toEqual([]);
+
+    const constStages = smoothTransformStages(staticMask, 960, 540, { fps: 30, startTime: 0, constantAlpha: true });
+    expect(constStages.prepare.at(-1)).toContain("trim=end_frame=1,alphaextract,geq=");
+    expect(constStages.prepare.at(-1)).toContain("alphamerge");
+    expect(constStages.animate).toEqual([]);
+
+    const singleStages = smoothTransformStages(staticMask, 960, 540, { fps: 30, startTime: 0, singleFrame: true });
+    expect(singleStages.prepare.at(-1)).toBe(maskFilter(staticMask.mask!));
 
     const animMask = resolveTransform({
       id: "iris",
@@ -214,26 +223,109 @@ describe("smooth animated transforms", () => {
     expect(animMask.mask?.animated).toBe(true);
     const animStages = smoothTransformStages(animMask, 960, 540, { fps: 30, startTime: 0 });
     expect(animStages.animate).toHaveLength(1);
+    expect(animStages.animate[0]).toBe(maskFilter(animMask.mask!));
     expect(animStages.animate[0]).toContain("hypot(");
   });
 
-  it("keeps the original mask for soft, unaligned, off-canvas or moving rectangles", () => {
+  it("caches stationary masks once while reserving crop+pad for hard even rects and per-frame geq for animated masks", () => {
     const mask = { shape: "rect" as const, width: 0.5, height: 1, feather: 0, invert: false };
-    const original = (tf: ReturnType<typeof resolveTransform>) => {
-      const { prepare, animate } = smoothTransformStages(tf, 1920, 1080, { fps: 30, startTime: 0 });
-      expect([...prepare, ...animate].at(-1)).toBe(maskFilter(tf.mask!));
-    };
     for (const change of [
       { feather: 0.01 }, { cornerRadius: 0.1 }, { invert: true }, { x: 0.8 }, { width: 0 },
       { x: 0.501 }, { width: 0.515625 }, // fractional edge, then odd chroma boundary
       { width: 1 / 3 }, // looks aligned until written to FFmpeg at six decimals
-    ]) original(resolveTransform({ id: "rect", mask: { ...mask, ...change } }));
-    for (const end of [{ transform: { scale: 1.1 } }, { transform: {}, mask: { x: 0.75 } }]) {
-      original(resolveTransform({ id: "rect", mask, keyframes: [
-        { time: 0, transform: { scale: 1 }, mask: { x: 0.5 }, ease: "linear" },
-        { time: 1, ...end, ease: "linear" },
-      ] }));
+    ]) {
+      const tf = resolveTransform({ id: "rect", mask: { ...mask, ...change } });
+      const varying = smoothTransformStages(tf, 1920, 1080, { fps: 30, startTime: 0 });
+      const lastVarying = [...varying.prepare, ...varying.animate].at(-1)!;
+      expect(lastVarying).toContain("trim=end_frame=1,alphaextract,geq=");
+      expect(lastVarying).toContain("blend=all_mode=multiply");
+      expect(lastVarying).not.toContain("crop=");
+
+      const fixed = smoothTransformStages(tf, 1920, 1080, { fps: 30, startTime: 0, constantAlpha: true });
+      const lastFixed = [...fixed.prepare, ...fixed.animate].at(-1)!;
+      expect(lastFixed).toContain("trim=end_frame=1,alphaextract,geq=");
+      expect(lastFixed).toContain("alphamerge");
     }
+
+    // Hard even-aligned stationary rectangle still skips geq even when the layer itself zooms.
+    const movingLayer = resolveTransform({
+      id: "rect",
+      mask,
+      keyframes: [
+        { time: 0, transform: { scale: 1 }, mask: { x: 0.5 }, ease: "linear" },
+        { time: 1, transform: { scale: 1.1 }, ease: "linear" },
+      ],
+    });
+    const movingStages = smoothTransformStages(movingLayer, 1920, 1080, { fps: 30, startTime: 0 });
+    const movingMask = movingStages.animate.at(-1)!;
+    expect(movingMask).toContain("crop=960:1080:480:0");
+    expect(movingMask).toContain("alphamerge");
+    expect(movingMask).not.toContain("geq=");
+
+    // Truly animated mask still evaluates per frame.
+    const animatedMask = resolveTransform({
+      id: "rect",
+      mask,
+      keyframes: [
+        { time: 0, transform: { scale: 1 }, mask: { x: 0.5 }, ease: "linear" },
+        { time: 1, transform: {}, mask: { x: 0.75 }, ease: "linear" },
+      ],
+    });
+    const animStages = smoothTransformStages(animatedMask, 1920, 1080, { fps: 30, startTime: 0 });
+    expect([...animStages.prepare, ...animStages.animate].at(-1)).toBe(maskFilter(animatedMask.mask!));
+  });
+
+  it("caches stationary masks across transformed, zooming, cropped, shadowed, and 10-bit layers", () => {
+    const circle = { shape: "circle" as const, centerX: 0.5, centerY: 0.5, radius: 0.4, feather: 0.02, invert: false };
+
+    // Static transformed clip with constant alpha reuses frame 0's exact masked alpha.
+    const pip = resolveTransform({ id: "pip", transform: { x: 0.25, y: 0.1, scale: 0.4, rotation: 5, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 }, mask: circle });
+    const pip8 = smoothTransformStages(pip, 1920, 1080, { fps: 30, startTime: 0, constantAlpha: true });
+    expect(pip8.animate.at(-1)).toContain("trim=end_frame=1,alphaextract,geq=");
+    expect(pip8.animate.at(-1)).toContain("alphamerge");
+    const pip10 = smoothTransformStages(pip, 1920, 1080, { fps: 30, startTime: 0, constantAlpha: true, tenBit: true });
+    expect(pip10.animate.at(-1)).toContain("trim=end_frame=1,extractplanes=a,geq=");
+    expect(pip10.animate.at(-1)).toContain("mergeplanes=0x00102030:yuva420p10le");
+
+    // Full-canvas opaque zoom still has constant alpha at the mask step.
+    const zoom = resolveTransform({
+      id: "zoom",
+      mask: circle,
+      keyframes: [
+        { time: 0, transform: { scale: 1 }, ease: "linear" },
+        { time: 2, transform: { scale: 1.1 }, ease: "linear" },
+      ],
+    });
+    const zoomStages = smoothTransformStages(zoom, 1920, 1080, {
+      fps: 30,
+      startTime: 0,
+      constantAlpha: true,
+      source: { width: 1920, height: 1080, hasAlpha: false },
+    });
+    expect(zoomStages.animate.at(-1)).toContain("trim=end_frame=1,alphaextract,geq=");
+    expect(zoomStages.animate.at(-1)).toContain("alphamerge");
+
+    // Animated crop under a stationary mask multiplies the 1-frame mask into each frame's changing alpha.
+    const cropAnim = resolveTransform({
+      id: "crop",
+      mask: circle,
+      keyframes: [
+        { time: 0, transform: { cropLeft: 0 }, ease: "linear" },
+        { time: 1, transform: { cropLeft: 0.2 }, ease: "linear" },
+      ],
+    });
+    const cropStages = smoothTransformStages(cropAnim, 1920, 1080, { fps: 30, startTime: 0, constantAlpha: true });
+    expect(cropStages.animate.at(-1)).toContain("trim=end_frame=1,alphaextract,geq=lum='255*");
+    expect(cropStages.animate.at(-1)).toContain("blend=all_mode=multiply");
+
+    // When shadow converts an identity 10-bit layer to 8-bit before the mask, the multiply scale matches 8-bit (255).
+    const shadowed10 = resolveTransform({
+      id: "sh",
+      transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, shadow: true },
+      mask: circle,
+    });
+    const shStages = smoothTransformStages(shadowed10, 1920, 1080, { fps: 30, startTime: 0, tenBit: true });
+    expect(shStages.prepare.at(-1)).toContain("lum='255*");
   });
 
   it("compiles expo, cubic, and custom cubic-bezier easing expressions without registers", () => {

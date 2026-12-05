@@ -608,14 +608,17 @@ function colorToRgba(input: string, fallback: [number, number, number] = [255, 2
   return { r: rgb[0], g: rgb[1], b: rgb[2], alpha: parsed.alpha };
 }
 
-function roundedCornersFilter(cornerRadius: number): string {
+function roundedCornersCoverageExpr(cornerRadius: number): string {
   // Only pixels in the four corner squares need the distance to the arc.
   // Fade the source alpha across one displayed pixel at its boundary.
   const radius = `min(W,H)*${fnum(cornerRadius)}`;
   const edgeX = "min(X+0.5,W-X-0.5)", edgeY = "min(Y+0.5,H-Y-0.5)";
   const arc = `clip(${radius}+0.5-hypot(${radius}-${edgeX},${radius}-${edgeY}),0,1)`;
-  const coverage = `if(lt(max(${edgeX},${edgeY}),${radius}),${arc},1)`;
-  return `geq=lum='p(X,Y)':a='alpha(X,Y)*${coverage}':i=nearest`;
+  return `if(lt(max(${edgeX},${edgeY}),${radius}),${arc},1)`;
+}
+
+function roundedCornersFilter(cornerRadius: number): string {
+  return `geq=lum='p(X,Y)':a='alpha(X,Y)*${roundedCornersCoverageExpr(cornerRadius)}':i=nearest`;
 }
 
 /**
@@ -644,10 +647,10 @@ export function animatedCropFilter(tf: AnimatedTransform, tVar = "T"): string {
 }
 
 /**
- * Canvas-space alpha mask filter (`W x H` frame) for linear/diagonal split-screen wipes,
- * circular iris reveals/spotlights, and rounded rectangular window masks.
+ * Coverage expression (`0..1`) for a canvas-space alpha mask (`W x H` frame): linear/diagonal
+ * split-screen wipes, circular iris reveals/spotlights, and rounded rectangular window masks.
  */
-export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
+function maskCoverageExpr(mask: AnimatedMask, tVar = "T"): string {
   const numOrExpr = (v: string | number, clamp?: [number, number]): string => {
     if (typeof v === "number") return fnum(clamp ? Math.min(clamp[1], Math.max(clamp[0], v)) : v);
     const expr = v.replaceAll(T, tVar);
@@ -676,7 +679,7 @@ export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
       proj = `((X+0.5-0.5*W)*ld(3)+(Y+0.5-0.5*H)*ld(4))`;
     }
     const cov = wrapInvert(`clip((ld(2)-${proj})/ld(1)+0.5,0,1)`);
-    return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
+    return `(${setup};${cov})`;
   }
 
   if (mask.shape === "circle") {
@@ -689,7 +692,7 @@ export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
       `st(3,ld(2)*(ld(0)+ld(1))-0.5*ld(1))`;
     const dist = `hypot(X+0.5-W*(${cx}),Y+0.5-H*(${cy}))`;
     const cov = wrapInvert(`if(lte(ld(2),0),0,clip((ld(3)-${dist})/ld(1)+0.5,0,1))`);
-    return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
+    return `(${setup};${cov})`;
   }
 
   // shape === "rect"
@@ -704,13 +707,27 @@ export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
     `st(3,abs(X+0.5-W*(${rx}))-(ld(0)-ld(2)));st(4,abs(Y+0.5-H*(${ry}))-(ld(1)-ld(2)));` +
     `st(5,hypot(max(ld(3),0),max(ld(4),0))+min(max(ld(3),ld(4)),0)-ld(2));st(6,max(1,(${feather})*min(W,H)))`;
   const cov = wrapInvert(`if(lte(min(ld(0),ld(1)),0),0,clip(-ld(5)/ld(6)+0.5,0,1))`);
-  return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${setup};${cov})':i=nearest`;
+  return `(${setup};${cov})`;
 }
 
-function staticCanvasMask(mask: AnimatedMask, W: number, H: number, nextName: () => string): string {
+/**
+ * Canvas-space alpha mask filter (`W x H` frame) for linear/diagonal split-screen wipes,
+ * circular iris reveals/spotlights, and rounded rectangular window masks.
+ */
+export function maskFilter(mask: AnimatedMask, tVar = "T"): string {
+  return `geq=lum='p(X,Y)':a='alpha(X,Y)*${maskCoverageExpr(mask, tVar)}':i=nearest`;
+}
+
+function hardEvenRectMask(
+  mask: AnimatedMask,
+  W: number,
+  H: number,
+  constantAlpha: boolean,
+  nextName: () => string,
+): string | undefined {
   if (mask.shape !== "rect" || mask.invert || mask.cornerRadius !== 0 || mask.feather !== 0 ||
       typeof mask.x !== "number" || typeof mask.y !== "number" ||
-      typeof mask.width !== "number" || typeof mask.height !== "number") return maskFilter(mask);
+      typeof mask.width !== "number" || typeof mask.height !== "number") return undefined;
 
   // Match the numbers sent to geq. At whole-pixel edges its coverage is exactly zero or one.
   // Crop and pad on even boundaries so FFmpeg never shifts an edge to align 4:2:0 chroma.
@@ -718,17 +735,79 @@ function staticCanvasMask(mask: AnimatedMask, W: number, H: number, nextName: ()
   const w = W * Number(fnum(mask.width)), h = H * Number(fnum(mask.height));
   const x = cx - w / 2, y = cy - h / 2;
   if (!Number.isInteger(cx) || !Number.isInteger(cy) || [W, H, w, h, x, y].some(v => v % 2 !== 0) ||
-      w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > W || y + h > H) return maskFilter(mask);
+      w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > W || y + h > H) return undefined;
 
-  // Keep every colour sample and the current frame's alpha inside the rectangle. Pad before
-  // extracting alpha so transparent means zero even when black in the colour planes is limited-range.
+  // Keep every colour sample and the incoming alpha inside the rectangle. Pad before extracting
+  // alpha so transparent means zero even when black in the colour planes is limited-range. When
+  // incoming alpha stays fixed, extract frame 0 alone so subsequent frames only merge alpha.
   const n = nextName();
-  return `split[${n}c][${n}a];[${n}a]crop=${w}:${h}:${x}:${y},pad=${W}:${H}:${x}:${y}:color=black@0,alphaextract[${n}m];[${n}c][${n}m]alphamerge`;
+  const once = constantAlpha ? "trim=end_frame=1," : "";
+  return `split[${n}c][${n}a];[${n}a]${once}crop=${w}:${h}:${x}:${y},pad=${W}:${H}:${x}:${y}:color=black@0,alphaextract[${n}m];[${n}c][${n}m]alphamerge`;
 }
 
-/** The mask and incoming alpha stay fixed. Draw them on the first frame and keep each new frame's colour. */
-export function repeatAlpha(filter: string, name: string): string {
+/** The mask and incoming alpha stay fixed. Draw them on the first frame and keep each new frame's colour and timebase. */
+export function repeatAlpha(filter: string, name: string, tenBit = false): string {
+  if (tenBit) {
+    return `split[${name}a][${name}b];[${name}a]extractplanes=y+u+v+a[${name}y][${name}u][${name}v][${name}aa];[${name}b]trim=end_frame=1,${filter},extractplanes=a[${name}m];[${name}aa][${name}m]blend=all_mode=normal:all_opacity=0:eof_action=repeat[${name}am];[${name}y][${name}u][${name}v][${name}am]mergeplanes=0x00102030:yuva420p10le`;
+  }
   return `split[${name}a][${name}b];[${name}b]trim=end_frame=1,${filter},alphaextract[${name}m];[${name}a][${name}m]alphamerge`;
+}
+
+/**
+ * Draw a stationary coverage expression (`0..1`) against a fixed incoming alpha once on frame 0.
+ * Evaluates `geq` on the extracted alpha plane alone, preserving each frame's luma, chroma, and
+ * original timebase (`alphamerge` in 8-bit, `mergeplanes` in 10-bit).
+ */
+function repeatCoverageAlpha(covExpr: string, name: string, tenBit = false): string {
+  if (tenBit) {
+    return `split[${name}a][${name}b];[${name}a]extractplanes=y+u+v+a[${name}y][${name}u][${name}v][${name}aa];[${name}b]trim=end_frame=1,extractplanes=a,geq=lum='p(X,Y)*${covExpr}':i=nearest[${name}m];[${name}aa][${name}m]blend=all_mode=normal:all_opacity=0:eof_action=repeat[${name}am];[${name}y][${name}u][${name}v][${name}am]mergeplanes=0x00102030:yuva420p10le`;
+  }
+  return `split[${name}a][${name}b];[${name}b]trim=end_frame=1,alphaextract,geq=lum='p(X,Y)*${covExpr}':i=nearest[${name}m];[${name}a][${name}m]alphamerge`;
+}
+
+/**
+ * Draw a stationary coverage expression (`0..1`) once on frame 0 and multiply it into each frame's
+ * changing alpha plane via `blend=all_mode=multiply`. Keeps `alphamerge` (8-bit) or `mergeplanes`
+ * (10-bit) on the main stream so the original timebase, PTS, and colour planes stay untouched.
+ */
+function multiplyCoverageAlpha(covExpr: string, name: string, tenBit = false): string {
+  if (tenBit) {
+    return `split[${name}a][${name}b];[${name}a]extractplanes=y+u+v+a[${name}y][${name}u][${name}v][${name}aa];[${name}b]trim=end_frame=1,extractplanes=a,geq=lum='1023*${covExpr}':i=nearest[${name}m];[${name}aa][${name}m]blend=all_mode=multiply:eof_action=repeat[${name}am];[${name}y][${name}u][${name}v][${name}am]mergeplanes=0x00102030:yuva420p10le`;
+  }
+  return `split=3[${name}a][${name}b][${name}c];[${name}b]alphaextract[${name}aa];[${name}c]trim=end_frame=1,alphaextract,geq=lum='255*${covExpr}':i=nearest[${name}m];[${name}aa][${name}m]blend=all_mode=multiply:eof_action=repeat[${name}am];[${name}a][${name}am]alphamerge=ts_sync_mode=nearest`;
+}
+
+export interface CanvasMaskOptions {
+  /** Incoming alpha is identical on every frame. */
+  constantAlpha?: boolean;
+  /** Incoming stream is 10-bit (`yuva420p10le`). */
+  tenBit?: boolean;
+  /** Single-frame render: no subsequent frames to reuse the mask across. */
+  singleFrame?: boolean;
+  nextName: () => string;
+}
+
+/**
+ * Apply a canvas-space alpha mask (`W x H`). Animated masks and single-frame samples evaluate per frame.
+ * Stationary masks calculate coverage at most once:
+ * - Hard even-pixel-aligned 8-bit rectangles skip `geq` via crop+pad+alphamerge.
+ * - Constant incoming alpha computes exact masked alpha once on frame 0 and reuses it on every frame.
+ * - Changing incoming alpha computes the mask once on frame 0 and multiplies it into each frame's alpha.
+ */
+export function applyCanvasMask(
+  mask: AnimatedMask,
+  W: number,
+  H: number,
+  opts: CanvasMaskOptions,
+): string {
+  if (mask.animated || opts.singleFrame) return maskFilter(mask);
+  if (!opts.tenBit) {
+    const rect = hardEvenRectMask(mask, W, H, Boolean(opts.constantAlpha), opts.nextName);
+    if (rect) return rect;
+  }
+  const cov = maskCoverageExpr(mask);
+  if (opts.constantAlpha) return repeatCoverageAlpha(cov, opts.nextName(), opts.tenBit);
+  return multiplyCoverageAlpha(cov, opts.nextName(), opts.tenBit);
 }
 
 /**
@@ -739,21 +818,19 @@ export function repeatAlpha(filter: string, name: string): string {
 function cornerAndBorderFilters(
   base: Transform,
   H: number,
-  opts: { opaque?: boolean; dynamicSize?: boolean; tenBit?: boolean; nextName: () => string },
+  opts: { opaque?: boolean; dynamicSize?: boolean; tenBit?: boolean; singleFrame?: boolean; nextName: () => string },
 ): string[] {
   const bw = base.borderWidth && base.borderWidth > 0 ? Math.max(1, Math.round((base.borderWidth * H) / 1080)) : 0;
   const cr = base.cornerRadius && base.cornerRadius > 0 ? base.cornerRadius : 0;
   if (!bw && !cr) return [];
 
   if (!bw && cr) {
-    const corners = roundedCornersFilter(cr);
-    if (opts.opaque && !opts.dynamicSize && !opts.tenBit) {
-      // Every frame of an opaque layer of one size gets the same alpha, so it is drawn on the first frame alone and
-      // laid on each (alphamerge repeats its last mask). geq on every frame took a tenth of a 4K picture-in-picture
-      // section's render; the pixels are the same.
-      return [repeatAlpha(corners, opts.nextName())];
+    if (opts.opaque && !opts.dynamicSize && !opts.singleFrame) {
+      // Every frame of a constant-alpha layer of one size gets the same alpha, so draw it on frame 0 alone
+      // and lay it onto each frame (alphamerge in 8-bit, blend in 10-bit).
+      return [repeatCoverageAlpha(roundedCornersCoverageExpr(cr), opts.nextName(), opts.tenBit)];
     }
-    return [corners];
+    return [roundedCornersFilter(cr)];
   }
 
   const borderHex = base.borderColor ?? "#FFFFFF";
@@ -915,6 +992,8 @@ export interface SmoothTransformContext {
   fps: number;
   /** Video whose alpha is known to stay fixed after the clip and track effects. */
   constantAlpha?: boolean;
+  /** Single-frame render (or pre-loop static frame): no subsequent frames to reuse a mask across. */
+  singleFrame?: boolean;
   /** Clip-local time in seconds at `perspective`'s first frame (`on = 1`). */
   startTime: number;
   /** Stored size, alpha and sample aspect ratio (`sampleAspectRatio`; 1 when absent). */
@@ -976,10 +1055,18 @@ export function smoothTransformStages(
         animatedCropFilter(tf),
         `pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`,
       );
-      if (tf.mask) animate.push(maskFilter(tf.mask));
+      if (tf.mask) {
+        animate.push(applyCanvasMask(tf.mask, W, H, {
+          constantAlpha: false,
+          tenBit: ctx.tenBit,
+          singleFrame: ctx.singleFrame,
+          nextName,
+        }));
+      }
     } else {
+      const cornerOpaque = ctx.constantAlpha ?? ctx.source?.hasAlpha === false;
       if (base.cornerRadius || base.borderWidth) {
-        prepare.push(...cornerAndBorderFilters(base, H, { opaque: ctx.source?.hasAlpha === false, tenBit: ctx.tenBit, nextName }));
+        prepare.push(...cornerAndBorderFilters(base, H, { opaque: cornerOpaque, tenBit: ctx.tenBit, singleFrame: ctx.singleFrame, nextName }));
       }
       const sh = shadowFilter(base.shadow, H, nextName);
       if (sh) prepare.push(sh);
@@ -992,11 +1079,16 @@ export function smoothTransformStages(
         prepare.push(`pad=w=${W}:h=${H}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0`);
       }
       if (tf.mask) {
+        const maskTenBit = Boolean(ctx.tenBit) && !base.shadow && !(base.borderWidth && base.cornerRadius);
         if (tf.mask.animated) animate.push(maskFilter(tf.mask));
-        // Both mask shortcuts use alphamerge, which converts the layer to 8-bit.
-        else if (ctx.tenBit) prepare.push(maskFilter(tf.mask));
-        else if (ctx.constantAlpha && !base.shadow && !base.borderWidth) prepare.push(repeatAlpha(maskFilter(tf.mask), nextName()));
-        else prepare.push(staticCanvasMask(tf.mask, W, H, nextName));
+        else {
+          prepare.push(applyCanvasMask(tf.mask, W, H, {
+            constantAlpha: ctx.constantAlpha,
+            tenBit: maskTenBit,
+            singleFrame: ctx.singleFrame,
+            nextName,
+          }));
+        }
       }
     }
     return { prepare, animate };
@@ -1074,8 +1166,9 @@ export function smoothTransformStages(
       "premultiply=inplace=1",
     );
   } else {
+    const cornerOpaque = ctx.constantAlpha ?? ctx.source?.hasAlpha === false;
     if (base.cornerRadius || base.borderWidth) {
-      prepare.push(layerFormat, ...cornerAndBorderFilters(base, Hp, { opaque: ctx.source?.hasAlpha === false, tenBit: ctx.tenBit, nextName }));
+      prepare.push(layerFormat, ...cornerAndBorderFilters(base, Hp, { opaque: cornerOpaque, tenBit: ctx.tenBit, singleFrame: ctx.singleFrame, nextName }));
     }
     const sh = shadowFilter(base.shadow, Hp, nextName);
     if (sh) prepare.push(sh);
@@ -1141,7 +1234,15 @@ export function smoothTransformStages(
   if (B > 0) animate.push(`crop=${Wp}:${Hp}:${B}:${B}`);
   if (Wp !== W || Hp !== H) animate.push(`scale=${W}:${H}:flags=bicubic`);
   if (!opaqueFullCanvas) animate.push("unpremultiply=inplace=1", layerFormat);
-  if (tf.mask) animate.push(ctx.tenBit || isAnimatedTransform(tf) ? maskFilter(tf.mask) : staticCanvasMask(tf.mask, W, H, nextName));
+  if (tf.mask) {
+    const maskConstantAlpha = Boolean(ctx.constantAlpha) && (!isAnimatedTransform(tf) || opaqueFullCanvas);
+    animate.push(applyCanvasMask(tf.mask, W, H, {
+      constantAlpha: maskConstantAlpha,
+      tenBit: ctx.tenBit,
+      singleFrame: ctx.singleFrame,
+      nextName,
+    }));
+  }
   return { prepare, animate };
 }
 
@@ -1153,7 +1254,7 @@ export function transformChain(
   tf: AnimatedTransform,
   W: number,
   H: number,
-  round?: { opaque: boolean; tenBit?: boolean; name: () => string },
+  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; name: () => string },
   frameAspect?: FrameAspect,
 ): string[] {
   const { base } = tf;
@@ -1178,7 +1279,13 @@ export function transformChain(
   if (animCrop) {
     chain.push(animatedCropFilter(tf));
   } else if (base.cornerRadius || base.borderWidth) {
-    chain.push(...cornerAndBorderFilters(base, H, { opaque: round?.opaque, tenBit: round?.tenBit, dynamicSize: Boolean(tf.scale), nextName }));
+    chain.push(...cornerAndBorderFilters(base, H, {
+      opaque: round?.opaque,
+      tenBit: round?.tenBit,
+      singleFrame: round?.singleFrame,
+      dynamicSize: Boolean(tf.scale),
+      nextName,
+    }));
   }
   if (tf.rotation) {
     const a = `((${tf.rotation.replaceAll(T, "t")})*PI/180)`;
@@ -1190,7 +1297,15 @@ export function transformChain(
   const sh = shadowFilter(base.shadow, H, nextName);
   if (sh) chain.push(sh);
   if (tf.mask) {
-    chain.push(maskFilter(tf.mask));
+    if (tf.mask.animated || round?.singleFrame || tf.scale || tf.rotation) {
+      chain.push(maskFilter(tf.mask));
+    } else {
+      const maskTenBit = Boolean(round?.tenBit) && !base.shadow && !(base.borderWidth && base.cornerRadius);
+      const cov = maskCoverageExpr(tf.mask);
+      chain.push(round?.opaque && !animCrop
+        ? repeatCoverageAlpha(cov, nextName(), maskTenBit)
+        : multiplyCoverageAlpha(cov, nextName(), maskTenBit));
+    }
   }
   return chain;
 }

@@ -39,7 +39,7 @@ import { planAudioSeek } from "./audioSeek.js";
 import { audioMixStreamsFilter, resolveAudioTrack, type ResolvedAudioTrack } from "./audioTrack.js";
 import { AbortError, INDEXED_MP4_INPUT, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffmpegMajor, fnum, logReason, logRender, requireDrawtext, threadedAvcPreview } from "./exec.js";
 import { seekInput } from "./matroskaSeek.js";
-import { audioEffectDelay, effectFilters, effectKind, logConversionFilters } from "./effects.js";
+import { audioEffectDelay, effectFilters, effectKind, hasAlphaVaryingEffect, logConversionFilters } from "./effects.js";
 import { convertTransfer, transferTag } from "./hdrConversion.js";
 import { canZscale, toneMapChain, type HdrTransfer } from "./hdr.js";
 import { clipSoundContext, masterSoundEffects, samplePlacement, sectionMixSpan, sourceSampleOverride } from "./masterSound.js";
@@ -51,6 +51,7 @@ import { adjacentPictureReads, checkCoverEdges, collectCanvasCovers, directExpor
 import {
   FRAME_CLOCKED,
   FRAME_SLACK,
+  applyCanvasMask,
   atempoFactors,
   canPerspective,
   clipPlacement,
@@ -60,11 +61,9 @@ import {
   holdsSample,
   isAnimatedTransform,
   keyframeExpr,
-  maskFilter,
   needsPerspectiveStage,
   overlayPosition,
   proxyHeightForClip,
-  repeatAlpha,
   resolveTransform,
   roundedCanvasAspect,
   signed,
@@ -474,23 +473,44 @@ async function writeFilterGraph(
     let overlayFilled = filled;
 
     if (smooth && (still || freeze)) {
-      // Static image or freeze frame with animated zoom/pan: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad),
-      // then loop that single prepared frame and apply subpixel `perspective` per project frame.
-      const stages = smoothTransformStages(tf, W, H, { tenBit, fps, startTime: smoothStart, source, frameAspect, nextName: () => `tf${labelN++}` });
+      // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
+      // When neither transform nor mask animates, finish the static transform and mask on frame 0
+      // before looping so perspective and mask run once instead of on every output frame.
+      const staticStill = !isAnimatedTransform(tf);
+      const stages = smoothTransformStages(tf, W, H, {
+        tenBit,
+        fps,
+        startTime: smoothStart,
+        source,
+        frameAspect,
+        constantAlpha: opaque,
+        singleFrame: opts.singleFrame || staticStill,
+        nextName: () => `tf${labelN++}`,
+      });
       chain.push("trim=end_frame=1");
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...stages.prepare);
+      if (staticStill) chain.push(...stages.animate);
       chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
       chain.push(`trim=duration=${fnum(p.vis)}`);
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
-      chain.push(...stages.animate);
+      if (!staticStill) chain.push(...stages.animate);
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
       // smoothly by `1/fps` per frame even for VFR, non-project-fps, or slow-motion sources.
-      const stages = smoothTransformStages(tf, W, H, { tenBit, fps, startTime: smoothStart, source, frameAspect, constantAlpha: opaque, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, {
+        tenBit,
+        fps,
+        startTime: smoothStart,
+        source,
+        frameAspect,
+        constantAlpha: opaque,
+        singleFrame: opts.singleFrame,
+        nextName: () => `tf${labelN++}`,
+      });
       if (cudaScale) chain.push(`scale_cuda=w=${W}:h=${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:format=yuv420p:interp_algo=bicubic`, "hwdownload", "format=yuv420p");
       if (opts.singleFrame && (reversed || ramped)) {
         chain.push("trim=end_frame=1", "setpts=PTS-STARTPTS");
@@ -518,8 +538,8 @@ async function writeFilterGraph(
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
-      const fit = transformChain(tf, W, H, { tenBit, opaque, name: () => `round${labelN++}` }, frameAspect);
       const fittedOnce = opaque && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
+      const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
         chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`, `trim=duration=${fnum(p.vis)}`);
@@ -576,7 +596,7 @@ async function writeFilterGraph(
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
-      chain.push(...transformChain(tf, W, H, { tenBit, opaque, name: () => `round${labelN++}` }, frameAspect));
+      chain.push(...transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect));
       if (fittedOnce) chain.push(...repeat, ...clipTime);
     }
 
@@ -630,19 +650,30 @@ async function writeFilterGraph(
     const identity = !tf.base.x && !tf.base.y && tf.base.scale === 1 && !tf.base.rotation &&
       !tf.base.cropLeft && !tf.base.cropRight && !tf.base.cropTop && !tf.base.cropBottom &&
       !tf.base.cornerRadius && !tf.base.flipX && !tf.base.flipY && !tf.base.borderWidth && !tf.base.shadow;
+    const constantAlpha = !opts.singleFrame && !hasAlphaVaryingEffect(trackEffects, true);
     let body: string[];
     let canvasAligned = false;
     if (tf.mask && identity) {
-      const mask = maskFilter(tf.mask);
-      const fixed = !opts.singleFrame && !tf.mask.animated && !trackEffects?.length;
-      body = [fixed ? repeatAlpha(mask, `mask${labelN++}`) : mask];
+      body = [applyCanvasMask(tf.mask, W, H, {
+        constantAlpha,
+        tenBit: false,
+        singleFrame: opts.singleFrame,
+        nextName: () => `mask${labelN++}`,
+      })];
       canvasAligned = true;
     } else if (tf.mask) {
-      const stages = smoothTransformStages(tf, W, H, { fps, startTime: 0, source: { width: W, height: H, hasAlpha: true }, nextName: () => `tf${labelN++}` });
+      const stages = smoothTransformStages(tf, W, H, {
+        fps,
+        startTime: 0,
+        source: { width: W, height: H, hasAlpha: true },
+        constantAlpha,
+        singleFrame: opts.singleFrame,
+        nextName: () => `tf${labelN++}`,
+      });
       body = [...stages.prepare, ...stages.animate];
       canvasAligned = true;
     } else {
-      body = transformChain(tf, W, H, { opaque: false, name: () => `round${labelN++}` });
+      body = transformChain(tf, W, H, { opaque: constantAlpha, singleFrame: opts.singleFrame, name: () => `round${labelN++}` });
     }
     const chain = [
       `color=c=${ffColor(clip.color, clip.opacity)}:s=${W}x${H}:r=${fnum(fps)}:d=${fnum(p.vis)}`,
@@ -958,8 +989,8 @@ async function writeFilterGraph(
           tf,
           smooth,
           source: { width: asset.width, height: asset.height, hasAlpha: asset.hasAlpha, sar: smooth && !still ? sampleAspectRatio(await verifiedProbe(asset)) : 1 },
-          // A single frame has no frames to share a mask with.
-          opaque: !opts.singleFrame && asset.hasAlpha === false && !clipEffects.length,
+          // A single frame has no frames to share a mask with. Audio, disabled, and opaque-preserving video effects keep alpha fixed.
+          opaque: !opts.singleFrame && asset.hasAlpha === false && !hasAlphaVaryingEffect(pictureEffects, false),
           effects: pictureEffects,
           sourceWindow: visWin,
           rampSlices,
