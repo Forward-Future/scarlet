@@ -221,13 +221,15 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
           : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`}
               aria-describedby={`project-meta-${p.id}${p.activity?.length ? ` project-activity-${p.id}` : ""} project-review-${p.id}`} onClick={onRowClick}>{contents}</Link>}
+        {!!sends?.length && <div className="project-sends">
+          {sends.map(send => <SendProgress key={send.id} send={send} />)}
+        </div>}
         {!selecting && !unavailable && !moving && <ProjectActions project={p} homes={homes} here={here} refresh={refresh} onMove={onMove} />}
       </div>
       {drop && <small role="status">{drop}</small>}
       {moving && move && <div className="project-move" role="status">Moving to {homes?.find(d=>d.id===move.destination)?.name ?? "device"} · {move.state==="finishing"?"Finishing…":move.total?Math.floor(100*move.copied/move.total)+"%":"Preparing…"}
         {move.state==="copying" && <button className="btn-quiet" onClick={()=>void deviceCall("/moves/"+move.source+"/"+move.id,"DELETE").then(()=>onMove?.()).catch(e=>setDrop(errorMessage(e)))}>Cancel</button>}</div>}
       {move?.state==="failed" && <InlineError>{move.error}</InlineError>}
-      {sends?.map(send => <SendProgress key={send.id} send={send} />)}
       {pending > 0 && <small role="status">Adding {plural(pending, "file")}…</small>}
       <UploadList items={items} onDismiss={dismiss} />
     </Dropzone>
