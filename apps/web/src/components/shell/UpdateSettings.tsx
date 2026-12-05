@@ -22,6 +22,9 @@ export function UpdateSettings() {
     {!others.visible && check.published && <button type="button" className="btn-ghost" onClick={check.download}>
       Get Scarlet {check.published.version}
     </button>}
-    {!others.visible && <span role="status">{check.message}</span>}
+    {!others.visible && <span role="status">
+      {typeof check.status === "string" ? check.status
+        : check.status.readyVersion ? `Version ${check.status.readyVersion} is ready.` : "Update ready"}
+    </span>}
   </div>;
 }

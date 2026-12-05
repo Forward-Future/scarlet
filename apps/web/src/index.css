@@ -246,16 +246,15 @@ input[type="range"] {
   .computer-updates { @apply w-full text-left text-[13px] leading-snug text-fg; overflow-wrap: anywhere; }
   .computer-updates-header { @apply flex items-center justify-between gap-3 border-b border-line py-2; }
   .computer-updates-header h2 { @apply text-[14px] font-semibold; }
-  .computer-update-row { @apply flex items-center gap-3 py-3.5 text-[12px] text-muted; }
+  .computer-update-row { @apply flex items-center gap-3 py-3 text-[12px] text-muted; }
   .computer-update-row + .computer-update-row { @apply border-t border-line; }
   .computer-update-row > .computer-icon { margin: 0; }
   .computer-update-details { @apply min-w-0 flex-1; }
-  .computer-update-name, .computer-update-info { @apply flex flex-wrap items-baseline gap-x-2 gap-y-1; }
-  .computer-update-name strong { @apply text-[13px] font-medium text-fg; }
-  .computer-update-name span { @apply rounded bg-raised px-1.5 py-px text-[10.5px] font-medium whitespace-nowrap; }
-  .computer-update-info { @apply mt-1; font-variant-numeric: tabular-nums; }
-  .computer-update-info > span:first-child { @apply text-fg; }
-  .computer-update-info > span + span::before { content: "·"; margin-right: 8px; color: var(--color-dim); }
+  .computer-update-name { @apply block text-[13px] font-medium text-fg; }
+  /* Keep the separator in the gap, so a wrapped line never starts with a dot. */
+  .computer-update-info { @apply mt-0.5 flex flex-wrap items-baseline gap-x-3.5 overflow-clip; font-variant-numeric: tabular-nums; }
+  .computer-update-info > span:not(.sr-only) { position: relative; }
+  .computer-update-info > span + span:not(.sr-only)::before { content: "·"; position: absolute; left: -9px; color: var(--color-dim); }
   .computer-update-actions { @apply flex items-center gap-2; }
   .computer-update-actions button, .computer-update-row button { @apply min-h-7 min-w-16 shrink-0 rounded-md px-2.5 text-[12px]; }
   .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }

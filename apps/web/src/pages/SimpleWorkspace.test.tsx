@@ -4821,7 +4821,7 @@ it("shows update progress in ⋯ without an attention dot while Scarlet download
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await openMenu();
   await click(menuItem("Updates"));
-  expect(container.querySelector("dialog[open]")?.textContent).toContain("Preparing update · 42%");
+  expect(container.querySelector("dialog[open]")?.textContent).toContain("Preparing 42%");
   expect(container.querySelector<HTMLButtonElement>('button[aria-label="Update this computer"]')?.disabled).toBe(true);
 });
 

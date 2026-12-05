@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { ComputerUpdate } from "@scarlet/shared";
 import type { useAppUpdate } from "../../lib/appUpdate";
 import { cachedComputer } from "../../lib/linkedDevices";
-import type { useLocalUpdateCheck } from "../../lib/localUpdateCheck";
+import type { UpdateStatusText, useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { canUpdate, waitingForUpdate, type useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
 import { ComputerIcon } from "../ui/ComputerIcon";
 
@@ -17,19 +17,18 @@ export function readyCount({ local, others }: UpdateTargets) {
 
 function ComputerRow({ device, here, installed, status, working, children }: {
   device: Pick<ComputerUpdate, "name" | "kind">; here?: boolean; installed: string;
-  status: string; working?: boolean; children?: ReactNode;
+  status: UpdateStatusText; working?: boolean; children?: ReactNode;
 }) {
   const unnamed = here && device.name === "This device";
+  const ready = typeof status !== "string";
   return <div className="computer-update-row">
     <ComputerIcon device={device} size={21} />
     <div className="computer-update-details">
-      <div className="computer-update-name">
-        <strong>{unnamed ? "This computer" : device.name}</strong>
-        {here && !unnamed && <span>This computer</span>}
-      </div>
+      <strong className="computer-update-name">{unnamed ? "This computer" : device.name}</strong>
       <div className="computer-update-info">
-        <span>{installed}</span>
-        {status && <span aria-live="polite">{status}</span>}
+        {here && !unnamed && <span>This computer</span>}
+        <span>{installed}{ready && status.readyVersion && ` → v${status.readyVersion}`}</span>
+        <span aria-live="polite" className={ready || !status ? "sr-only" : undefined}>{ready ? "Update ready" : status}</span>
       </div>
     </div>
     {working ? <span aria-hidden="true" className="computer-update-spinner" /> : children}
@@ -37,10 +36,10 @@ function ComputerRow({ device, here, installed, status, working, children }: {
 }
 
 const WAITING = "Update found. Not ready yet.";
-const preparing = (percent: number) => `Preparing update · ${percent}%`;
+const preparing = (percent: number) => `Preparing ${percent}%`;
 
 function peerStatus(computer: ComputerUpdate, pending: boolean) {
-  const { restarting, blocked, error, ready, release, unavailable } = computer;
+  const { restarting, blocked, error, ready, unavailable } = computer;
   if (restarting) return "Restarting Scarlet…";
   if (pending) return "Requesting update…";
   if (blocked) return blocked;
@@ -50,7 +49,7 @@ function peerStatus(computer: ComputerUpdate, pending: boolean) {
   if (unavailable) return computer.version ? "No response" : "";
   if (!ready && computer.preparingPercent != null) return preparing(computer.preparingPercent);
   if (computer.check === "checking") return "Checking for updates…";
-  if (ready) return release ? `v${ready} ready` : "Update ready";
+  if (ready) return { readyVersion: computer.release ? ready : null };
   switch (computer.check) {
     case "current": return "Scarlet is up to date.";
     case "available": return WAITING;
@@ -65,7 +64,7 @@ type UpdateControls = UpdateTargets & { check: ReturnType<typeof useLocalUpdateC
 export function UpdateActions({ local, others, check }: UpdateControls) {
   const busy = local.restarting || others.asking || others.checking;
   return <div className="computer-update-actions">
-    <button type="button" className="btn-ghost"
+    <button type="button" className="btn-quiet"
       aria-label={others.visible ? "Check all computers for updates" : "Check this computer for updates"}
       disabled={check.checking || busy || (!!local.updating && !others.visible)}
       onClick={() => { void check.check(); void others.check(); }}>
@@ -81,7 +80,7 @@ export function ComputerUpdates({ local, others, check, showHeading = true }: Up
   const busy = local.restarting || others.asking || others.checking;
   const hereStatus = local.restarting ? "Restarting Scarlet…"
     : local.updating ? preparing(local.percent)
-    : check.waiting ? WAITING : check.message || "No update ready";
+    : check.waiting ? WAITING : check.status || "No update ready";
 
   function update(label: string, run?: () => void) {
     return <button type="button" className={run && count === 1 ? "btn-primary" : "btn-ghost"}

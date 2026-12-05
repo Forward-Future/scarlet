@@ -106,8 +106,8 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   expect(requests).toEqual([]);
   expect(desktop.restartForUpdate).not.toHaveBeenCalled();
   const info = () => [...container.querySelectorAll(".computer-update-info")].map(row => [...row.children].map(el => el.textContent));
-  expect(container.querySelector(".computer-update-name span")?.textContent).toBe("This computer");
-  expect(info()).toEqual([[`v${__SCARLET_VERSION__}`, "No update ready"], ["v1.4.0", "v1.5.0 ready"]]);
+  expect(info()).toEqual([["This computer", `v${__SCARLET_VERSION__}`, "No update ready"], ["v1.4.0 → v1.5.0", "Update ready"]]);
+  expect(container.querySelector(".computer-update-info .sr-only")?.textContent).toBe("Update ready");
   expect(named("Update this computer")).toBeNull();
   expect(group()).toBeNull();
   await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
@@ -128,6 +128,19 @@ it("opens without installing, distinguishes this Mac, and updates only the Studi
   listed = [];
   await refresh();
   expect(container.childElementCount).toBe(0);
+});
+
+it("keeps ready rows to the version and action, but shows a restart refusal", async () => {
+  enableUpdateStatus("local");
+  status.mockResolvedValue({ ready: "abcdef12345", building: null, source: "local" });
+  listed = [{ ...studio, release: false, appVersion: "1.4.0", version: "1234567", ready: "abcdef12345" }];
+  await open();
+  const info = [...container.querySelectorAll(".computer-update-info")];
+  expect(info.map(row => row.querySelector(".sr-only[aria-live]")?.textContent)).toEqual(["Update ready", "Update ready"]);
+  expect(container.textContent).not.toMatch(/abcdef1|1234567/);
+  expect(group().textContent).toBe("Update all");
+  await press(named("Update this computer"));
+  expect(info[0]!.querySelector("[aria-live]:not(.sr-only)")?.textContent).toBe("Restart cancelled.");
 });
 
 it("shows idle, offline and unknown versions and only offers live updates", async () => {
@@ -199,17 +212,17 @@ it("shows Update as soon as a check finds a version and enables it only after ve
 it("follows live preparation on a linked computer even without a manual check", async () => {
   listed = [{ ...studio, ready: undefined, preparingPercent: 0 }];
   await open();
-  expect(container.textContent).toContain("Preparing update · 0%");
+  expect(container.textContent).toContain("Preparing 0%");
   expect(named("Update Mac Studio").disabled).toBe(true);
   for (const preparingPercent of [42, 99]) {
     listed = [{ ...studio, ready: undefined, preparingPercent, check: "available" }];
     await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-    expect(container.textContent).toContain(`Preparing update · ${preparingPercent}%`);
+    expect(container.textContent).toContain(`Preparing ${preparingPercent}%`);
     expect(named("Update Mac Studio").disabled).toBe(true);
   }
   listed = [studio];
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(container.textContent).not.toContain("Preparing update");
+  expect(container.textContent).not.toContain("Preparing");
   expect(named("Update Mac Studio").disabled).toBe(false);
   expect(checked).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
@@ -233,7 +246,7 @@ it("keeps a newer local download visible and updates all ready linked computers 
   listed = [studio, mini];
   status.mockResolvedValue({ ready: "1.4.0", building: { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 } });
   await open();
-  expect(container.textContent).toContain("Preparing update · 42%");
+  expect(container.textContent).toContain("Preparing 42%");
   expect(named("Check all computers for updates").disabled).toBe(false);
   expect(named("Update this computer").disabled).toBe(true);
   expect(group().textContent).toBe("Update all");

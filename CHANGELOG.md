@@ -6,6 +6,8 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- Scarlet updates shows each computer’s version and update button without repeating “Update ready.”
+
 - See how far along each connected computer is as it prepares an update.
 
 - The Update button appears as soon as Scarlet finds an update and turns on when it’s ready to install.

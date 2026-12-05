@@ -231,6 +231,7 @@
 .studio-drawer .drawer-head h2 { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
 .studio-dialog > div { padding-left: 20px; padding-right: 20px; }
 .studio-dialog > div:first-child { min-height: 57px; }
+.studio-dialog > div:has(> .computer-updates) { padding-block: 4px; }
 .page-wrap { max-width: 1100px; margin: auto; padding: clamp(22px, 3.4vw, 48px) clamp(16px, 4.2vw, 58px) 40px; }
 .page-heading {
   display: flex;
