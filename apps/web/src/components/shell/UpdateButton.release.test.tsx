@@ -19,19 +19,22 @@ it("shows a release downloading by how much of it is here, then restarts into it
   enableUpdateStatus("release");
   try {
     await act(async () => { root.render(<UpdateButton />); });
-    const button = container.querySelector("button")!;
-    expect(button.title).toBe("Scarlet updates");
+    expect(container.querySelector("button")).toBeNull();
     status.mockResolvedValue({ ready: null, building: download, source: "release" });
     await poll();
-    expect(button.title).toBe("Updating Scarlet · 42%");
-    expect(button.getAttribute("aria-description")).toBe(button.title);
+    const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
+    expect(button().textContent).toBe("Updating 42%");
+    expect(button().title).toBe("Downloading Scarlet v0.2.0 · 42%");
+    expect(button().getAttribute("aria-description")).toBe(button().title);
     // The figure is the download's own: it doesn't move between reports.
     await act(async () => vi.advanceTimersByTimeAsync(4000).then(() => undefined));
-    expect(button.title).toBe("Updating Scarlet · 42%");
+    expect(button().title).toBe("Downloading Scarlet v0.2.0 · 42%");
     status.mockResolvedValue({ ready: "0.2.0", building: null, source: "release" });
     await poll();
-    expect(button.title).toBe("Scarlet update available");
-    await act(async () => button.click());
+    expect(button().textContent).toBe("Update Scarlet");
+    expect(button().classList.contains("is-ready")).toBe(true);
+    expect(button().title).toBe("Scarlet v0.2.0 is ready to install");
+    await act(async () => button().click());
     expect(restart).not.toHaveBeenCalled();
     expect(container.querySelector("dialog")!.textContent).toContain("0.2.0");
     await act(async () => container.querySelector<HTMLButtonElement>('dialog button[aria-label="Update this computer"]')!.click());

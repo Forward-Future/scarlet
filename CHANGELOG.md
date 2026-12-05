@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 4, 2026
 
+- Scarlet updates now show as a clear Update Scarlet pill in every header when an update is downloading, ready, or needs attention, with a dedicated update icon, no idle refresh icon, and matching status in More and Settings › About.
 - Trash now shows projects deleted from all your linked computers, says which computer each is on, and restores or empties them there.
 - Captions, B-roll and to-dos saved together with cuts no longer land a little early.
 - Opening a gap at a crossfaded cut no longer leaves blips of sound on either side.

@@ -62,9 +62,10 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
   const skillConflict = useSkillConflict();
 
   const updates = useUpdateMenu();
-  const warnings = [menuSays, exportWarning, skillConflict, updates.warning].filter(Boolean) as string[];
+  // Updates marks its own visible pill beside ⋯ whenever ready, active, or errored, so ⋯ only flags items tucked inside it.
+  const warnings = [menuSays, exportWarning, skillConflict].filter(Boolean) as string[];
   const needsYou = warnings.length > 0;
-  const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined, updates.activity].filter(Boolean) as string[];
+  const activity = [exportStatus.running ? exportStatus.description ?? exportStatus.status : undefined].filter(Boolean) as string[];
   const summary = [...warnings, ...activity].join(". ") || undefined;
   const showLine = exportStatus.running;
   const computer = activeDevice && cachedComputer(activeDevice);
@@ -99,15 +100,17 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       <MenuItem onClick={() => { close(); useUiStore.getState().setProjectSettingsOpen(true); }}><Icon name="monitor" />Project settings</MenuItem>
       <MenuItem to={skillConflict ? "/settings/skills" : "/settings"} onClick={close} title={skillConflict}>
         <Icon name="settings" />App settings{skillConflict && <span className="menu-dot" role="img" aria-label={skillConflict} />}</MenuItem>
-      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.title}>
-        <Icon name="refresh" />Updates{updates.count > 0 && ` (${updates.count})`}
-        {updates.warning && <span className="menu-dot" role="img" aria-label={updates.warning} />}
+      <MenuItem onClick={() => { close(); openUpdates(); }} title={updates.title} description={updates.title}>
+        <Icon name="update" />Updates
+        {updates.menuValue && <span className={`menu-value${updates.tone === "ok" ? " is-ok" : updates.tone === "warn" ? " is-warn" : ""}`}>{updates.menuValue}</span>}
+        {updates.tone === "ok" && <span className="menu-dot is-ok" role="img" aria-label={updates.title} />}
+        {updates.tone === "warn" && <span className="menu-dot" role="img" aria-label={updates.title} />}
       </MenuItem>
     </>}
   </Dropdown>;
 
   return <>
-    {updates.available && <UpdateShortcut updates={updates} onClick={openUpdates} />}
+    {updates.visible && <UpdateShortcut updates={updates} onClick={openUpdates} />}
     {menu}
   </>;
 }

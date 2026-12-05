@@ -43,6 +43,10 @@ async function install(ready: string | null, updatePeers?: () => Promise<boolean
   }
 }
 
+function clearRefusal() {
+  if (restart.error) setRestart({ error: "" });
+}
+
 /**
  * The update as the editor sees it, the same at the top right of the window and in Settings › About. A newer build
  * takes over from the one that's ready while it is under way.
@@ -70,6 +74,6 @@ export function useAppUpdate() {
     updating, percent: updating ? buildPercent(updating, now) : 0,
     install: (updatePeers?: () => Promise<boolean>) => install(ready, updatePeers),
     /** Leaving the control puts away why the restart was refused. */
-    clearRefusal: () => { if (error) setRestart({ error: "" }); },
+    clearRefusal,
   };
 }

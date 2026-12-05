@@ -14,6 +14,7 @@ import { StorageSettings } from "../components/shell/StorageSettings";
 import { AllMediaSettings } from "../components/shell/AllMediaSettings";
 import { UsageSettings } from "../components/shell/UsageSettings";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
+import { useUpdateMenu } from "../components/shell/UpdateButton";
 import { useEffect, useRef, useState } from "react";
 import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 import { errorMessage } from "../lib/client";
@@ -360,8 +361,16 @@ export function SettingsPage() {
     reveal();
     return stop;
   }, [hash]);
-  // A section with something for the editor to do carries the amber dot, as the menus do.
-  const attention: Record<string, string | undefined> = { media: useFfmpegMissing() ? "FFmpeg isn’t installed" : undefined, tools: useSkillConflict() };
+  // A section with something for the editor to do carries a dot, as the menus do.
+  const ffmpegMissing = useFfmpegMissing();
+  const skillConflict = useSkillConflict();
+  const updates = useUpdateMenu();
+  const attention: Record<string, { label: string; ok?: boolean } | undefined> = {
+    media: ffmpegMissing ? { label: "FFmpeg isn’t installed" } : undefined,
+    tools: skillConflict ? { label: skillConflict } : undefined,
+    about: updates.tone === "ok" ? { label: updates.title, ok: true }
+      : updates.tone === "warn" ? { label: updates.title } : undefined,
+  };
   const skillsUnread = useSkillsStore(s => s.status === "idle");
   useEffect(() => { if (skillsUnread) void useSkillsStore.getState().load(); }, [skillsUnread]);
   // Where this computer can't be linked to others, Connections would be an empty page, so it isn't listed.
@@ -396,9 +405,9 @@ export function SettingsPage() {
             {tabGroups.map((group, i) => (
               <div key={i} className="settings-nav-group">
                 {group.filter(listed).map(t => (
-                  <Link key={t.id} to={t.to} aria-current={tab === t.id ? "page" : undefined} aria-description={attention[t.id]} title={attention[t.id]}>
+                  <Link key={t.id} to={t.to} aria-current={tab === t.id ? "page" : undefined} aria-description={attention[t.id]?.label} title={attention[t.id]?.label}>
                     {t.label}
-                    {attention[t.id] && <span className="settings-nav-dot" aria-hidden />}
+                    {attention[t.id] && <span className={`settings-nav-dot${attention[t.id]!.ok ? " is-ok" : ""}`} aria-hidden />}
                   </Link>
                 ))}
               </div>
@@ -413,7 +422,7 @@ export function SettingsPage() {
           <div className="page-wrap settings-page space-y-5">
             <header className="page-heading" data-tauri-drag-region="deep">
               <h2 className="settings-section-title">{current.label}</h2>
-              <WindowActions inSettings />
+              <WindowActions inSettings hideUpdates={tab === "about"} />
             </header>
             {tab === "general" && (
               <>

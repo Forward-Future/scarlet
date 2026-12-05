@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
+import * as updateStatus from "../../lib/updateStatus";
+import { desktop } from "../../lib/desktop";
 import { Dropdown, MenuItem, WindowActions } from "./WorkspaceNavigation";
 
 it("omits a notification button", async () => {
@@ -21,24 +23,31 @@ it("omits a notification button", async () => {
   }
 });
 
-it.each([false, true])("uses the same instant Updates hint and dialog in window actions (inSettings=%s)", async inSettings => {
+it.each([false, true])("keeps window actions clean at rest and shows the instant Update pill and dialog when ready (inSettings=%s)", async inSettings => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
+  const status = vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building: null });
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   try {
     await act(async () => root.render(<MemoryRouter><WindowActions inSettings={inSettings} /></MemoryRouter>));
-    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Scarlet updates"]')!;
+    expect(container.querySelector(".update-trigger")).toBeNull();
+    status.mockReturnValue({ ready: "1.5.0", building: null, source: "release" });
+    await act(async () => root.render(<MemoryRouter><WindowActions inSettings={inSettings} /></MemoryRouter>));
+    const button = container.querySelector<HTMLButtonElement>("button.update-trigger.is-ready")!;
+    expect(button.textContent).toBe("Update Scarlet");
     await act(async () => { button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    expect(document.querySelector(".button-tip")?.textContent).toBe("Scarlet updates");
+    expect(document.querySelector(".button-tip")?.textContent).toBe("Scarlet v1.5.0 is ready to install");
     expect(button.title).toBe("");
     await act(async () => { button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true })); });
     expect(document.querySelector(".button-tip")).toBeNull();
-    expect(button.title).toBe("Scarlet updates");
+    expect(button.title).toBe("Scarlet v1.5.0 is ready to install");
     await act(async () => button.click());
     expect(container.querySelector("dialog[open] h2")?.textContent).toBe("Scarlet updates");
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
 });

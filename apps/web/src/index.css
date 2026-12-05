@@ -204,11 +204,54 @@ input[type="range"] {
   .kbd {
     @apply inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded border border-current/30 text-[10.5px] font-mono leading-none opacity-80;
   }
+  .update-trigger {
+    @apply inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium leading-none whitespace-nowrap transition-colors select-none cursor-pointer;
+    font-variant-numeric: tabular-nums;
+  }
+  .update-trigger.is-ready {
+    border-color: color-mix(in srgb, var(--color-ok) 38%, transparent);
+    background: color-mix(in srgb, var(--color-ok) 15%, transparent);
+    color: var(--color-ok);
+  }
+  .update-trigger.is-ready:hover {
+    border-color: color-mix(in srgb, var(--color-ok) 58%, transparent);
+    background: color-mix(in srgb, var(--color-ok) 24%, transparent);
+  }
+  .update-trigger.is-warn {
+    border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
+    background: color-mix(in srgb, var(--color-warn) 14%, transparent);
+    color: var(--color-warn);
+  }
+  .update-trigger.is-warn:hover {
+    border-color: color-mix(in srgb, var(--color-warn) 58%, transparent);
+    background: color-mix(in srgb, var(--color-warn) 22%, transparent);
+  }
+  .update-trigger.is-busy {
+    border-color: var(--color-line);
+    background: color-mix(in srgb, var(--color-raised) 65%, transparent);
+    color: var(--color-muted);
+  }
+  .update-trigger.is-busy:hover {
+    border-color: var(--color-dim);
+    background: var(--color-raised);
+    color: var(--color-fg);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .update-trigger {
+      animation: update-trigger-in 160ms ease-out;
+    }
+    @keyframes update-trigger-in {
+      from { opacity: 0; transform: scale(0.96); }
+      to { opacity: 1; transform: scale(1); }
+    }
+  }
+  .update-trigger-spinner { @apply size-3 shrink-0 rounded-full border-[1.5px] border-current/25 border-t-current motion-safe:animate-spin; }
   .update-button-ring { @apply size-3.5 shrink-0; transform: rotate(-90deg); }
-  .update-button-ring circle { fill: none; stroke: var(--color-line); stroke-width: 1.5; }
-  .update-button-ring circle + circle { stroke: var(--color-muted); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
-  .update-hint-news { @apply mt-1 flex flex-col gap-0.5 border-t border-line pt-1.5; }
-  .update-hint-news ul { @apply flex list-disc flex-col gap-0.5 pl-4; }
+  .update-button-ring circle { fill: none; stroke: rgb(255 255 255 / 16%); stroke-width: 1.6; }
+  .update-button-ring circle + circle { stroke: var(--color-fg); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
+  .update-hint-news { @apply mt-1 mb-2.5 flex flex-col gap-1.5 border-t border-line pt-3 text-[12.5px] leading-relaxed text-muted; }
+  .update-hint-news-title { @apply text-[12px] font-medium text-fg; }
+  .update-hint-news ul { @apply flex list-disc flex-col gap-1 pl-4; }
   .computer-updates { @apply w-full text-left text-[13px] leading-snug text-fg; overflow-wrap: anywhere; }
   .computer-updates-header { @apply flex items-center justify-between gap-3 border-b border-line py-2; }
   .computer-updates-header h2 { @apply text-[14px] font-semibold; }
@@ -217,6 +260,8 @@ input[type="range"] {
   .computer-update-row > .computer-icon { margin: 0; }
   .computer-update-details { @apply min-w-0 flex-1; }
   .computer-update-name { @apply block text-[13px] font-medium text-fg; }
+  .computer-update-next { @apply font-medium text-ok; }
+  .computer-update-status.is-warn { @apply text-warn; }
   /* Keep the separator in the gap, so a wrapped line never starts with a dot. */
   .computer-update-info { @apply mt-0.5 flex flex-wrap items-baseline gap-x-3.5 overflow-clip; font-variant-numeric: tabular-nums; }
   .computer-update-info > span:not(.sr-only) { position: relative; }
@@ -224,7 +269,8 @@ input[type="range"] {
   .computer-update-actions { @apply flex items-center gap-2; }
   .computer-update-actions button, .computer-update-row button { @apply min-h-7 min-w-16 shrink-0 rounded-md px-2.5 text-[12px]; }
   .computer-update-spinner { @apply mx-1 size-3.5 shrink-0 rounded-full border-2 border-line border-t-fg motion-safe:animate-spin; }
-  .computer-updates [role="alert"] { @apply mb-2 text-[12px]; }
+  .computer-updates-error { @apply mt-2 flex items-center justify-between gap-2 rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-[12px] text-bad; }
+  .computer-updates-error button { @apply shrink-0 px-2 py-1 text-[12px]; }
   /* Export-finished strip at the bottom of the window: tinted in Scarlet's completion green (--color-ok) so a
      finished export stands out clearly from the neutral dark workspace. */
   .export-notice {

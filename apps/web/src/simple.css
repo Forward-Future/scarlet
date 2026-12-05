@@ -13,7 +13,8 @@
 .simple-header h1 { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .simple-tools { display: flex; align-self: stretch; align-items: center; gap: 2px; margin-left: auto; min-width: 0; }
 .simple-tools > div { min-width: 0; }
-.simple-tools > .simple-media, .simple-tools > div:last-child { flex: none; }
+.simple-tools > .simple-media, .simple-tools > .update-trigger, .simple-tools > div:last-child { flex: none; }
+.simple-tools > .update-trigger { margin-inline: 2px; }
 .simple-tools .btn-quiet { font-size: 12px; padding-inline: 8px; }
 
 .simple-thread { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
@@ -418,7 +419,10 @@
 }
 @keyframes progress-line-slide { from { transform: translateX(0); } to { transform: translateX(186%); } }
 .menu-value { margin-left: auto; min-width: 0; padding-left: 10px; color: var(--color-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.menu-value.is-ok { color: var(--color-ok); }
+.menu-value.is-warn { color: var(--color-warn); }
 .menu-dot { flex: none; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); }
+.menu-dot.is-ok { background: var(--color-ok); }
 .menu-value + .menu-dot { margin-left: 8px; }
 /* Learnings: the rules that wait for the editor, in a wider floating card under the header. One rule to a block:
    the rule (clicked directly to reword), then one quiet footer row with the skill picker, a folded details toggle

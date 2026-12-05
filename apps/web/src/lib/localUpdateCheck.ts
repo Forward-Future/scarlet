@@ -11,7 +11,7 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
   const published = usePublishedUpdate();
   const [checking, setChecking] = useState(false);
   // What a check answered, and the build it found, if any.
-  const [answer, setAnswer] = useState<{ text: string; found?: string | null } | null>(null);
+  const [answer, setAnswer] = useState<{ text: string; found?: string | null; failed?: boolean } | null>(null);
   // Once the updater moves on, what it is doing now says more than what a check found before.
   useEffect(() => setAnswer(null), [ready, updating?.revision, published]);
 
@@ -31,12 +31,12 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
         return;
       }
       const latest = await desktop.latestUpdateRevision();
-      if (!__SCARLET_REVISION__) setAnswer({ text: "Couldn’t identify the installed version." });
+      if (!__SCARLET_REVISION__) setAnswer({ text: "Couldn’t identify the installed version.", failed: true });
       else if (latest === __SCARLET_REVISION__) setAnswer({ text: "Scarlet is up to date." });
       else setAnswer({ found: latest, text: "An update is available." });
       refreshUpdateStatus();
     } catch (error) {
-      setAnswer({ text: error instanceof Error ? error.message : String(error) });
+      setAnswer({ text: error instanceof Error ? error.message : String(error), failed: true });
     } finally {
       setChecking(false);
     }
@@ -49,13 +49,14 @@ export function useLocalUpdateCheck({ ready, restarting, error, release, updatin
     if (checking) return "Checking for updates…";
     if (answer && !(ready && answer.found === ready)) return answer.text;
     if (ready) return { readyVersion: release ? ready : null };
-    return published ? `Scarlet ${published.version} is available.` : "";
+    return published ? "Available to download" : "";
   }
 
   function download() {
-    if (published) void desktop.openUrl(published.url).catch(() => setAnswer({ text: "Couldn’t open the download page. Try again." }));
+    if (published) void desktop.openUrl(published.url).catch(() => setAnswer({ text: "Couldn’t open the download page. Try again.", failed: true }));
   }
 
   const waiting = !!answer?.found && !ready && !!updateSource();
-  return { checking, check, waiting, status: status(), published, download };
+  const failed = !!answer?.failed && !(ready && answer.found === ready);
+  return { checking, check, waiting, failed, status: status(), published, download };
 }
