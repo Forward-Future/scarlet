@@ -1318,7 +1318,9 @@ it("keeps the box on Answer when a revision sent before it lands", async () => {
   expect(target()).toContain("Revising “captions” at 0:00");
   // The revision is on its way when the editor turns to Scarlet's question in the same request.
   const landed = composer.props!.onSent!;
-  await click(buttonIn(turnFor("chg_approved_2"), "Answer")!);
+  // A later follow-up has its own chronological position after intervening requests.
+  const asking = units().find(unit => unit.dataset.run === "task_asking")!;
+  await click(buttonIn(asking, "Answer")!);
   expect(target()).toContain("Answering");
   // The answer goes to the question: the box no longer carries the edit, which would make it a revision of that edit.
   expect(useUiStore.getState().agentContext).toBeNull();

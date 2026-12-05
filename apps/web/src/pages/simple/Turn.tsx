@@ -772,7 +772,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const replies = closingEntries.map(({ e, i }, idx) => loose(e, i, idx === closingEntries.length - 1 ? jumpPill : undefined));
     // Always the same shape, so the block isn't mounted anew when its replies change.
     const node = <Fragment key={run.root}>{block}{replies}</Fragment>;
-    const slot = isRevision && !isPinned ? chatSlots?.host(run.root) : null;
+    const slot = !isPinned ? chatSlots?.host(run.root) : null;
     if (slot) return createPortal(node, slot, run.root);
     return isPinned && pinHost ? createPortal(node, pinHost, run.root) : node;
   };

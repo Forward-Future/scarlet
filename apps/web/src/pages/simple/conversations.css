@@ -99,7 +99,7 @@
   display: block; color: var(--color-muted); font-weight: 400; font-size: 12px; line-height: 18px;
   font-family: var(--font-time); font-variant-numeric: tabular-nums;
 }
-[data-conversations] .conversation-label small { color: var(--color-warn); }
+[data-conversations] .conversation-label small.is-need { color: var(--color-warn); }
 [data-conversations] .review-poster-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-conversations] .review-poster-time { font-family: var(--font-time); font-variant-numeric: tabular-nums; }
 [data-conversations] .is-on .review-poster-time.is-need { color: var(--color-warn); }
@@ -145,6 +145,10 @@
 [data-conversations] #conversation-panel .conversation-turn:not([hidden]) { display: contents; }
 [data-conversations] #conversation-panel .simple-chat { padding-top: 22px; }
 [data-conversations] #conversation-panel .composer-dock { margin: 0; padding: 12px; }
+[data-conversations] .conversation-pending {
+  flex: none; align-self: flex-start; margin: 6px 18px; color: var(--color-warn);
+  max-width: calc(100% - 36px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 [data-conversations] #conversation-panel .simple-chat::before { content: none; }
 [data-conversations] .simple-thread > .review-rail:not([hidden]) { display: flex; }
 @media (max-width: 767px) {

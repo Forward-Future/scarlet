@@ -229,6 +229,207 @@ describe("the workspace and its column of edits", () => {
     expect(shown().querySelectorAll("li")).toHaveLength(2);
   });
 
+  it("keeps an edit question, its answer and a later conversation follow-up in order", async () => {
+    const { data } = setupReview();
+    const first = Task.parse({ id: "original", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Tighten the introduction", createdBy: { type: "human", name: "Editor" },
+      state: "done", summary: "Tightened the introduction.", createdAt: "2026-11-24T10:00:00.000Z" });
+    const question = Task.parse({ ...first, id: "about-cut", instruction: "Revision with history",
+      context: { threadId: first.id, changeId: "cut", editIndex: 0, time: 450, message: "Any other demos?" },
+      summary: "There are four more demos.", createdAt: "2026-11-24T10:02:00.000Z" });
+    const follow = Task.parse({ ...first, id: "follow", instruction: "Add three more.", context: { threadId: first.id },
+      state: "running", summary: null, createdAt: "2026-11-24T10:03:00.000Z" });
+    const update = (...tasks: Task[]) => useProjectStore.setState({ current: { ...data, tasks, changes: [], notes: [] } });
+    update(first, question);
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    expect(row.title).toBe(question.context.message);
+    expect(row.textContent).toContain("7:30 · New answer");
+    await act(async () => row.click());
+    expect(row.textContent).toContain("7:30 · Answered");
+    expect(panel.querySelector(".composer-ask-text")).toBeNull();
+    expect(panel.querySelector(".composer-destination")?.textContent).toContain(question.context.message);
+    const order = () => [...panel.querySelectorAll(".unit[data-run]")].map(el => el.getAttribute("data-run"));
+    await act(async () => update(first, question, follow));
+    expect(order()).toEqual([first.id, question.id, follow.id]);
+    expect(panel.querySelector(".unit:last-of-type .req-now-text")).toBeTruthy();
+    await act(async () => update(first, question, { ...follow, state: "done", summary: "Added three demos." }));
+    expect(order()).toEqual([first.id, question.id, follow.id]);
+    expect(panel.textContent).toContain(question.summary);
+    expect(panel.textContent!.indexOf(question.summary!)).toBeLessThan(panel.textContent!.indexOf(follow.instruction));
+    expect(panel.textContent).toContain("Added three demos.");
+    expect(panel.querySelector("h2")?.textContent).toBe(question.context.message);
+
+    const asking = { ...question, id: "which", state: "waiting_for_user" as const, question: "Which demos?" };
+    await act(async () => update(first, asking));
+    expect(panel.querySelector(".composer-ask-text")?.textContent).toBe(asking.question);
+  });
+
+  describe("conversation continuity", () => {
+    const first = Task.parse({ id: "rough-cut", projectId: PRJ, kind: "edit", agent: "claude",
+      createdBy: { type: "human", name: "Editor" }, instruction: "Make a rough cut", state: "done",
+      changeIds: ["cut"], createdAt: "2026-11-24T10:00:00.000Z" });
+    const task = (id: string, minute: number, instruction: string, extra: Partial<Task> = {}) =>
+      Task.parse({ ...first, id, instruction, context: { threadId: first.id }, changeIds: [],
+        createdAt: new Date(Date.parse(first.createdAt!) + minute * 60000).toISOString(), ...extra });
+    const target = (editIndex: number) => ({ threadId: first.id, changeId: "cut", editIndex, time: editIndex * 10 });
+    const answer = task("demos", 1, "Any more demos?", { context: target(0), summary: "There are three more." });
+    const trim = task("trim", 2, "Trim the opening", { state: "waiting_for_user", context: target(1),
+      question: "How many seconds?", questionAt: "2026-11-24T10:05:00.000Z" });
+    const music = task("music", 3, "Change the music", { state: "waiting_for_user", context: target(2),
+      question: "Which song?", questionAt: "2026-11-24T10:04:00.000Z" });
+    const follow = task("follow", 4, "Add them", { summary: "Added all three." });
+    const row = ".review-rail-list .conversation-row";
+    const panel = "#conversation-panel";
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    const type = (text: string) => act(async () => useUiStore.getState().setAgentDraft(text));
+    const oldHosts = useHostsStore.getState();
+    afterEach(() => { useHostsStore.setState(oldHosts, true); });
+
+    async function start(tasks: Task[], unifiedReview = true) {
+      const { db, data } = setupReview();
+      useHostsStore.setState({ hosts: db.hosts });
+      const createTask = vi.fn().mockResolvedValue(follow);
+      const answerTask = vi.fn().mockResolvedValue(undefined);
+      useProjectStore.setState({ createTask, answerTask });
+      const update = (items: Task[]) => act(async () => useProjectStore.setState({
+        current: { ...data, tasks: [first, ...items], changes: [], notes: [] },
+      }));
+      await update(tasks);
+      useUiStore.getState().setAlphaFeatures({ unifiedReview });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      return { update, createTask, answerTask };
+    }
+
+    it.each(["send", "answer first"])("preserves a follow-up when Scarlet asks mid-draft (%s)", async action => {
+      const { update, createTask, answerTask } = await start([answer]);
+      await click(row);
+      const words = "Also lower the music";
+      await type(words);
+      await update([answer, trim]);
+      expect(container.querySelector(panel + " textarea")?.getAttribute("placeholder")).toBe("Ask a follow-up…");
+      expect(container.querySelector(".conversation-pending")?.textContent).toContain(trim.question);
+      expect(container.querySelector(panel + " .unit-answer")).toBeNull();
+      if (action === "answer first") {
+        await click(".conversation-pending");
+        expect(useUiStore.getState().agentDraft).toBe("");
+        expect(container.querySelector(".composer-ask-text")?.textContent).toBe(trim.question);
+        await type("Five seconds");
+        await click(panel + " .composer-send");
+        expect(answerTask.mock.calls[0]?.slice(0, 2)).toEqual([trim.id, "Five seconds"]);
+        await update([answer]);
+        expect(useUiStore.getState().agentDraft).toBe(words);
+      } else {
+        await click(panel + " .composer-send");
+        expect(answerTask).not.toHaveBeenCalled();
+        expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+          instruction: words, context: expect.objectContaining({ threadId: first.id }),
+        }));
+        expect(container.querySelector(".composer-ask-text")?.textContent).toBe(trim.question);
+      }
+    });
+
+    it("keeps the heading on the question shown and never reuses an old answer for a replacement", async () => {
+      const { update } = await start([answer, trim]);
+      await click(row);
+      await type("Five seconds");
+      await update([answer, trim, music]);
+      expect(container.querySelector(panel + " h2")?.textContent).toBe(trim.instruction);
+      expect(container.querySelector(".composer-ask-text")?.textContent).toBe(trim.question);
+      expect(useUiStore.getState().agentDraft).toBe("Five seconds");
+      await update([answer, { ...trim, question: "Which take?", questionAt: "2026-11-24T10:07:00.000Z" }]);
+      expect(useUiStore.getState().agentDraft).toBe("");
+      await click(".conversation-back");
+      await click(row);
+      expect(container.querySelector(".composer-ask-text")?.textContent).toBe("Which take?");
+      expect(useUiStore.getState().agentDraft).toBe("");
+    });
+
+    it("keeps an answer when its time arrives, but separates a repeat of the question", async () => {
+      const { update } = await start([{ ...trim, questionAt: undefined }]);
+      await click(row);
+      await type("Two seconds");
+      await update([trim]);
+      expect(useUiStore.getState().agentDraft).toBe("Two seconds");
+      await update([{ ...trim, questionAt: "2026-11-24T10:08:00.000Z" }]);
+      expect(useUiStore.getState().agentDraft).toBe("");
+    });
+
+    it("restores an unfinished queued draft in its own conversation after reopening the project", async () => {
+      const queued = { ...follow, state: "queued" as const, summary: null };
+      useProjectStore.setState({ holdForRewording: vi.fn().mockResolvedValue(undefined) });
+      localStorage.setItem("scarlet.rewording.v1:" + PRJ, JSON.stringify({ projectId: PRJ, id: queued.id, text: "Add just two" }));
+      await start([answer, queued]);
+      expect(container.querySelector<HTMLElement>(panel)!.hidden).toBe(false);
+      expect(container.querySelector<HTMLTextAreaElement>(panel + " textarea")!.value).toBe("Add just two");
+      await click(panel + " .conversation-back");
+    });
+
+    it("leaves queued wording in its own conversation and gives Escape to the pencil first", async () => {
+      const queued = { ...follow, state: "queued" as const, summary: null };
+      const other = task("other", 5, "Music suggestions?", { context: {}, summary: "Try jazz." });
+      const hold = vi.fn().mockResolvedValue(undefined), rewordTask = vi.fn().mockResolvedValue(undefined);
+      useProjectStore.setState({ holdForRewording: hold, rewordTask });
+      const { createTask } = await start([answer, queued, other]);
+      await click(".review-rail .conversation-heading button");
+      await click(".conversation-history .conversation-row:last-child");
+      await click(".queue-reword");
+      await act(async () => {
+        container.querySelector(panel + " textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true }));
+      });
+      expect(container.querySelector<HTMLElement>(panel)!.hidden).toBe(false);
+      expect(hold).toHaveBeenLastCalledWith(queued.id, false);
+      await click(".queue-reword");
+      await click(panel + " .conversation-back");
+      await click(".conversation-history .conversation-row");
+      expect(container.querySelector<HTMLTextAreaElement>(panel + " textarea")!.value).toBe("");
+      await type("Use jazz");
+      await click(panel + " .composer-send");
+      expect(rewordTask).not.toHaveBeenCalled();
+      expect(createTask.mock.calls[0]?.[1].context.threadId).toBe(other.id);
+    });
+
+    it("keeps an answer in review while a different edit runs and after it saves", async () => {
+      const { update } = await start([answer, { ...music, state: "running", question: null }]);
+      expect(container.querySelector(row)?.textContent).toContain(answer.instruction);
+      await update([answer, { ...music, state: "done", question: null, changeIds: ["updated"] }]);
+      expect(container.querySelector(row)?.textContent).toContain(answer.instruction);
+      await click(row);
+      expect(container.querySelector(panel + " h2")?.textContent).toBe(answer.instruction);
+    });
+
+    it("marks a new answer read only when it comes into view", async () => {
+      const { update } = await start([answer]);
+      await click(row);
+      const chat = container.querySelector<HTMLElement>(".simple-chat")!;
+      Object.defineProperties(chat, { scrollHeight: { value: 1500 }, clientHeight: { value: 300 } });
+      const scroll = (top: number) => act(async () => {
+        chat.scrollTop = top;
+        chat.dispatchEvent(new Event("scroll"));
+      });
+      await scroll(30);
+      await update([answer, follow]);
+      expect(container.querySelector(row)?.textContent).toContain("New answer");
+      await scroll(1200);
+      expect(container.querySelector(row)?.textContent).not.toContain("New answer");
+    });
+
+    it("places a late follow-up after an intervening conversation in classic chat", async () => {
+      const other = task("other", 2, "Check the music", { context: {}, summary: "It sounds fine." });
+      await start([other, follow], false);
+      expect([...container.querySelectorAll<HTMLElement>(".simple-chat .unit[data-run]")].map(el => el.dataset.run))
+        .toEqual([first.id, other.id, follow.id]);
+    });
+
+    it("keeps plain follow-ups after edit-specific replies in classic chat", async () => {
+      await start([answer, follow], false);
+      expect([...container.querySelectorAll<HTMLElement>(".simple-chat .unit[data-run]")].map(el => el.dataset.run))
+        .toEqual([first.id, answer.id, follow.id]);
+    });
+  });
+
   it("keeps one conversation in review until Done, restores drafts, and reopens it for a new answer", async () => {
     const { db, data } = setupReview();
     const oldHosts = useHostsStore.getState();

@@ -1,4 +1,4 @@
-import { ConversationButton, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
+import { ConversationButton, editConversation, WorkingStep, useConversationListRef, type ConversationList } from "./Conversations";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadEdit } from "@scarlet/shared";
 import { AimRow, AimWords } from "../../components/review/AimRow";
@@ -123,7 +123,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
   const working = display.working;
   const questions = (section: "you" | "done") => conversations?.rows
     .filter(r => r.section === section && (r.answer || !sections.you.some(edit => edit.threadId === r.thread.id && edit.asks)))
-    .map(r => <ConversationButton key={r.thread.id} thread={r.thread} status={r.status}
+    .map(r => <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answerTime={r.answerTime}
       selected={conversations.selected} open={conversations.open} />) ?? [];
   const reviewQuestions = questions("you"), doneQuestions = questions("done");
   // WebKit does not anchor scroll position when a new answer arrives above
@@ -438,7 +438,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
               {!poster && (row.rejected || row.skipped) && <RejectedMark />}
               {!poster && kept && <span className="simple-pass-tick" aria-label="Decided"><Icon name="check" size={10} /></span>}
               {spinning && key !== "working" && <WorkSpin className="simple-pass-spin" />}
-              <span className="simple-pass-words simple-edit-words">{request?.title ?? row.label}
+              <span className="simple-pass-words simple-edit-words">{request ? editConversation(request).title : row.label}
                 {inlineWork ? <small className="review-work-line">
                   {!request && <span className="review-poster-time">{rowTime}</span>}
                   {row.busy && <WorkSpin className="review-work-spin" />}
