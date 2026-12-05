@@ -221,6 +221,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
       request: requestText(requestOf(ctx, task)) } }
       : { taskModels: handOffTypes(ctx, task) }),
+    hasListener: !aside && Boolean(listenerFor(ctx, task)),
   });
   // Whether the host launches the CLI with its own to-do tool on, with its shell, file and web tools (every request:
   // the editor's decision of 2026-11-21 that no rule in Scarlet's code picks which run gets them, so what to use them

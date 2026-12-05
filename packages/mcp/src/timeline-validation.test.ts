@@ -37,7 +37,7 @@ it("finds compressors, gates and limiters whose release is so short it distorts 
   expect(fastReleases([{ op: "updateTrack", trackId: "a1", patch: { effects: [milliseconds] } }])).toEqual([]);
 });
 
-it("refuses newly time-stretched, ramped, or reversed rendered graphics while allowing normal video speed changes and freeze frames", () => {
+it("refuses newly time-stretched or speed-ramped rendered graphics while allowing 1x reverse, splits of pre-existing stretched graphics, normal video speed changes, and freeze frames", () => {
   const media = [
     { id: "cam", kind: "video", name: "Camera.mp4" },
     { id: "gfx1", kind: "graphic", name: "Card.mov" },
@@ -51,24 +51,26 @@ it("refuses newly time-stretched, ramped, or reversed rendered graphics while al
     { id: "old_stretched", kind: "media", mediaId: "gfx1", timelineIn: 0, sourceIn: 0, sourceOut: 5, speed: 0.75, volume: 1, opacity: 1, enabled: true, effects: [] },
   ]);
   const next = makeTl([
-    // Already stretched in `before`: ignored so unrelated edits aren't blocked.
-    { id: "old_stretched", kind: "media", mediaId: "gfx1", timelineIn: 0, sourceIn: 0, sourceOut: 5, speed: 0.75, volume: 1, opacity: 1, enabled: true, effects: [] },
+    // Pre-existing stretched graphic split into two new clip IDs by an unrelated cut: allowed.
+    { id: "old_stretched_left", kind: "media", mediaId: "gfx1", timelineIn: 0, sourceIn: 0, sourceOut: 2, speed: 0.75, volume: 1, opacity: 1, enabled: true, effects: [] },
+    { id: "old_stretched_right", kind: "media", mediaId: "gfx1", timelineIn: 2, sourceIn: 2.5, sourceOut: 5, speed: 0.75, volume: 1, opacity: 1, enabled: true, effects: [] },
     // Video speed change: allowed.
     { id: "v_fast", kind: "media", mediaId: "cam", timelineIn: 5, sourceIn: 0, sourceOut: 10, speed: 2, volume: 1, opacity: 1, enabled: true, effects: [] },
-    // Normal graphic at speed 1: allowed.
+    // Normal graphic at speed 1, and reversed graphic at speed 1: allowed.
     { id: "g_ok", kind: "media", mediaId: "gfx1", timelineIn: 10, sourceIn: 0, sourceOut: 5, speed: 1, volume: 1, opacity: 1, enabled: true, effects: [] },
+    { id: "g_rev", kind: "media", mediaId: "gfx1", timelineIn: 12, sourceIn: 0, sourceOut: 2, speed: 1, reverse: true, volume: 1, opacity: 1, enabled: true, effects: [] },
     // Freeze-frame graphic: allowed.
     { id: "g_freeze", kind: "media", mediaId: "gfx1", timelineIn: 15, sourceIn: 2, sourceOut: 6, speed: 0.5, freezeFrame: true, volume: 1, opacity: 1, enabled: true, effects: [] },
     // Newly stretched graphic: refused.
     { id: "g_slow", kind: "media", mediaId: "gfx1", timelineIn: 20, sourceIn: 0, sourceOut: 5, speed: 0.65, volume: 1, opacity: 1, enabled: true, effects: [] },
-    // Speed-ramped + reversed graphic: refused.
-    { id: "g_ramp", kind: "media", mediaId: "gfx2", timelineIn: 30, sourceIn: 0, sourceOut: 5, speed: 1, speedKeyframes: [{ time: 0, speed: 1 }, { time: 5, speed: 1.5 }], reverse: true, volume: 1, opacity: 1, enabled: true, effects: [] },
+    // Speed-ramped graphic: refused.
+    { id: "g_ramp", kind: "media", mediaId: "gfx2", timelineIn: 30, sourceIn: 0, sourceOut: 5, speed: 1, speedKeyframes: [{ time: 0, speed: 1 }, { time: 5, speed: 1.5 }], volume: 1, opacity: 1, enabled: true, effects: [] },
   ]);
   const found = introducedStretchedGraphics(base, next, media);
   expect(found).toEqual([
     { clipId: "g_slow", mediaId: "gfx1", name: "Card.mov", speed: 0.65 },
-    { clipId: "g_ramp", mediaId: "gfx2", name: "Chart.mov", hasSpeedKeyframes: true, reversed: true },
+    { clipId: "g_ramp", mediaId: "gfx2", name: "Chart.mov", hasSpeedKeyframes: true },
   ]);
   expect(stretchedGraphicText(found[0]!)).toBe("clip g_slow (Card.mov) sets speed 0.65× on a rendered graphic");
-  expect(stretchedGraphicText(found[1]!)).toBe("clip g_ramp (Chart.mov) sets speedKeyframes and reverse on a rendered graphic");
+  expect(stretchedGraphicText(found[1]!)).toBe("clip g_ramp (Chart.mov) sets speedKeyframes on a rendered graphic");
 });

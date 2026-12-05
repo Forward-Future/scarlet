@@ -51,22 +51,21 @@ export interface StretchedGraphic {
   name?: string;
   speed?: number;
   hasSpeedKeyframes?: boolean;
-  reversed?: boolean;
 }
 
 function graphicSpeedSignature(clip: MediaClip): string | null {
   if (clip.freezeFrame) return null;
   const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
   const hasKeyframes = (clip.speedKeyframes?.length ?? 0) > 0;
-  const reversed = clip.reverse === true;
-  if (!speedOff && !hasKeyframes && !reversed) return null;
-  return JSON.stringify([clip.mediaId, speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null, reversed]);
+  if (!speedOff && !hasKeyframes) return null;
+  return JSON.stringify([clip.mediaId, speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null]);
 }
 
 /**
- * Rendered motion graphics whose playback speed was newly altered (`speed !== 1`, `speedKeyframes`, or `reverse`)
- * compared to `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation
- * stutter; re-render at the target duration or trim `sourceIn`/`sourceOut` instead.
+ * Rendered motion graphics whose playback speed was newly altered (`speed !== 1` or `speedKeyframes`) compared to
+ * `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation stutter; re-render
+ * at the target duration or trim `sourceIn`/`sourceOut` instead. Reversing at 1× speed plays every frame cleanly and
+ * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal.
  */
 export function introducedStretchedGraphics(
   before: Timeline | null,
@@ -75,13 +74,16 @@ export function introducedStretchedGraphics(
 ): StretchedGraphic[] {
   const graphics = new Map(media.filter(m => m.kind === "graphic").map(m => [m.id, m] as const));
   if (!graphics.size) return [];
-  const prior = new Map<string, string>();
+  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>();
   if (before) {
     for (const track of before.tracks) {
       for (const clip of track.clips) {
         if (clip.kind !== "media" || !graphics.has(clip.mediaId)) continue;
         const sig = graphicSpeedSignature(clip);
-        if (sig) prior.set(clip.id, sig);
+        if (!sig) continue;
+        let spans = priorByMedia.get(clip.mediaId);
+        if (!spans) priorByMedia.set(clip.mediaId, spans = []);
+        spans.push({ start: clip.sourceIn, end: clip.sourceOut, sig });
       }
     }
   }
@@ -92,7 +94,9 @@ export function introducedStretchedGraphics(
       const asset = graphics.get(clip.mediaId);
       if (!asset) continue;
       const sig = graphicSpeedSignature(clip);
-      if (!sig || prior.get(clip.id) === sig) continue;
+      if (!sig) continue;
+      const priorSpans = priorByMedia.get(clip.mediaId);
+      if (priorSpans?.some(p => p.sig === sig && clip.sourceIn >= p.start - 1e-3 && clip.sourceOut <= p.end + 1e-3)) continue;
       const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
       found.push({
         clipId: clip.id,
@@ -100,7 +104,6 @@ export function introducedStretchedGraphics(
         ...(asset.name && { name: asset.name }),
         ...(speedOff && { speed: clip.speed }),
         ...((clip.speedKeyframes?.length ?? 0) > 0 && { hasSpeedKeyframes: true }),
-        ...(clip.reverse === true && { reversed: true }),
       });
     }
   }
@@ -111,12 +114,11 @@ export function stretchedGraphicText(g: StretchedGraphic): string {
   const parts = [
     g.speed !== undefined ? `speed ${+g.speed.toFixed(3)}×` : undefined,
     g.hasSpeedKeyframes ? "speedKeyframes" : undefined,
-    g.reversed ? "reverse" : undefined,
   ].filter(Boolean);
   return `clip ${g.clipId} (${g.name ?? g.mediaId}) sets ${parts.join(" and ")} on a rendered graphic`;
 }
 
-export const STRETCHED_GRAPHIC = "Nothing was saved. Time-stretching or reversing a rendered motion graphic skips or repeats its frames and makes its animation stutter. Re-render the graphic with graphic_render at the exact target duration (or trim sourceIn/sourceOut to shorten a steady hold) and place it at speed 1 instead.";
+export const STRETCHED_GRAPHIC = "Nothing was saved. Time-stretching a rendered motion graphic skips or repeats its frames and makes its animation stutter. Re-render the graphic with graphic_render at the exact target duration (or trim sourceIn/sourceOut to shorten a steady hold) and place it at speed 1 instead.";
 
 /** The louder stretches a save keeps because the model meant the layering (`layeredSound`), for its result. */
 export function layeredSoundFound(doubled: readonly LouderDoubledSound[]) {

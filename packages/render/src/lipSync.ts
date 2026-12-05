@@ -18,8 +18,10 @@ const MOUTH_W = 48, MOUTH_H = 32;
 const SOUND_RATE = 8000;
 /** Speech band (Hz) kept for lip-sync correlation so room rumble and hiss don't mask syllables. */
 const SPEECH_BAND_FILTERS = `${SOURCE_AUDIO_CLOCK},highpass=f=150,lowpass=f=3800`;
-/** Minimum speech log-RMS dynamic range (p90 - p10) for a stretch to hold usable speech modulation (~7 dB). */
-export const MIN_SPEECH_DYNAMIC_RANGE = 0.8;
+/** Minimum speech log-RMS modulation (p90 - p10, ~2.2 dB) so compressed speech or speech over music passes while flat hum/silence does not. */
+export const MIN_SPEECH_DYNAMIC_RANGE = 0.25;
+/** Minimum speech-band peak level (p90 log-RMS, ~-54 dBFS) so pure dead air with faint room rustles is treated as silent. */
+export const MIN_SPEECH_LEVEL = Math.log(1e-4 + 0.002);
 
 export interface LipSyncReading {
   /** Seconds the sound comes before the picture: positive is heard early, negative late. */
@@ -54,12 +56,22 @@ export function detrendSignal(values: ArrayLike<number>, windowFrames: number): 
   return out;
 }
 
-/** Log-RMS spread (p90 - p10) across frames; pure silence or constant hum falls below MIN_SPEECH_DYNAMIC_RANGE. */
+/** Log-RMS spread (p90 - p10) across frames. */
 export function speechDynamicRange(loudness: ArrayLike<number>): number {
   const n = loudness.length;
   if (n < 10) return 0;
   const sorted = Float32Array.from(loudness).sort();
   return sorted[Math.floor(n * 0.9)]! - sorted[Math.floor(n * 0.1)]!;
+}
+
+/** Whether a stretch's speech-band loudness carries real audible speech modulation rather than dead air or flat hum. */
+export function hasUsableSpeech(loudness: ArrayLike<number>): boolean {
+  const n = loudness.length;
+  if (n < 10) return false;
+  const sorted = Float32Array.from(loudness).sort();
+  const p10 = sorted[Math.floor(n * 0.1)]!;
+  const p90 = sorted[Math.floor(n * 0.9)]!;
+  return p90 >= MIN_SPEECH_LEVEL && p90 - p10 >= MIN_SPEECH_DYNAMIC_RANGE;
 }
 
 /**
@@ -135,11 +147,12 @@ export function bestShift(motion: ArrayLike<number>, loudness: ArrayLike<number>
   return curvePeak(shiftCurve(motion, loudness, maxLag), fps, Math.min(motion.length, loudness.length));
 }
 
-/** Decode greyscale mouth frames once and compute frame-to-frame motion and inner-mouth vertical aperture gradient. */
+/** Decode greyscale mouth frames once and compute frame-to-frame motion and (optionally) inner-mouth vertical aperture gradient. */
 async function mouthSignals(file: string, range: TimeRange, opts: {
   box: CropBox; width: number; height: number; fps: number; decoder?: "videotoolbox" | "cuda"; signal?: AbortSignal;
+  includeAperture?: boolean;
 }): Promise<{ motion: Float32Array; aperture: Float32Array }> {
-  const { box, width, height, fps } = opts;
+  const { box, width, height, fps, includeAperture = true } = opts;
   const even = (n: number) => Math.max(2, Math.floor(n / 2) * 2);
   const left = even(Math.max(0, box[0]) * width), top = even(Math.max(0, box[1]) * height);
   const w = even(Math.min(width - left, (Math.min(1, box[2]) - Math.max(0, box[0])) * width));
@@ -151,7 +164,7 @@ async function mouthSignals(file: string, range: TimeRange, opts: {
     "-f", "rawvideo", "-"], { signal: opts.signal, maxStderr: 64 * 1024 });
   const size = MOUTH_W * MOUTH_H, count = Math.floor(stdout.length / size);
   const motion = new Float32Array(count);
-  const aperture = new Float32Array(count);
+  const aperture = new Float32Array(includeAperture ? count : 0);
   const y0 = 4, y1 = MOUTH_H - 5, x0 = 6, x1 = MOUTH_W - 6;
   const innerArea = (y1 - y0) * (x1 - x0);
   for (let f = 0; f < count; f++) {
@@ -162,13 +175,15 @@ async function mouthSignals(file: string, range: TimeRange, opts: {
       for (let p = 0; p < size; p++) sum += Math.abs(stdout[base + p]! - stdout[prev + p]!);
       motion[f] = sum / size;
     }
-    let dySum = 0;
-    for (let y = y0; y < y1; y++) {
-      const row = base + y * MOUTH_W;
-      const nextRow = row + MOUTH_W;
-      for (let x = x0; x < x1; x++) dySum += Math.abs(stdout[nextRow + x]! - stdout[row + x]!);
+    if (includeAperture) {
+      let dySum = 0;
+      for (let y = y0; y < y1; y++) {
+        const row = base + y * MOUTH_W;
+        const nextRow = row + MOUTH_W;
+        for (let x = x0; x < x1; x++) dySum += Math.abs(stdout[nextRow + x]! - stdout[row + x]!);
+      }
+      aperture[f] = dySum / innerArea;
     }
-    aperture[f] = dySum / innerArea;
   }
   return { motion, aperture };
 }
@@ -177,7 +192,7 @@ async function mouthSignals(file: string, range: TimeRange, opts: {
 export async function mouthMotion(file: string, range: TimeRange, opts: {
   box: CropBox; width: number; height: number; fps: number; decoder?: "videotoolbox" | "cuda"; signal?: AbortSignal;
 }): Promise<Float32Array> {
-  return (await mouthSignals(file, range, opts)).motion;
+  return (await mouthSignals(file, range, { ...opts, includeAperture: false })).motion;
 }
 
 /** The sound's speech-band loudness over each frame of `range` at `fps`, as the log of its RMS level. */
@@ -201,7 +216,7 @@ export async function lipSyncStretch(file: string, range: TimeRange, opts: {
   box: CropBox; width: number; height: number; fps: number; maxShift: number; decoder?: "videotoolbox" | "cuda"; signal?: AbortSignal;
   /** The sound to measure against: the recording's chosen track, or every track mixed. */
   audio?: HeardAudio;
-}): Promise<LipSyncReading & { curve: number[]; speechRange: number }> {
+}): Promise<LipSyncReading & { curve: number[]; usableSpeech: boolean }> {
   let signals: { motion: Float32Array; aperture: Float32Array };
   try { signals = await mouthSignals(file, range, opts); }
   catch (error) {
@@ -212,6 +227,5 @@ export async function lipSyncStretch(file: string, range: TimeRange, opts: {
   }
   const loudness = await frameLoudness(file, range, { fps: opts.fps, frames: signals.motion.length, audio: opts.audio, signal: opts.signal });
   const curve = lipSyncCurve(signals.motion, signals.aperture, loudness, opts.fps, Math.max(1, Math.round(opts.maxShift * opts.fps)));
-  const speechRange = Math.round(speechDynamicRange(loudness) * 100) / 100;
-  return { ...curvePeak(curve, opts.fps, Math.min(signals.motion.length, loudness.length)), curve: curve.map(n => Math.round(n * 1e4) / 1e4), speechRange };
+  return { ...curvePeak(curve, opts.fps, Math.min(signals.motion.length, loudness.length)), curve: curve.map(n => Math.round(n * 1e4) / 1e4), usableSpeech: hasUsableSpeech(loudness) };
 }

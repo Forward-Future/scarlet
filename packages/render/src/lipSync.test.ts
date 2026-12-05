@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bestShift, correlationAt, curvePeak, detrendSignal, lipSyncCurve, lipSyncStretch, MIN_SPEECH_DYNAMIC_RANGE, resolveFfmpeg, runCapture, speechDynamicRange } from "./index.js";
+import { bestShift, correlationAt, curvePeak, detrendSignal, hasUsableSpeech, lipSyncCurve, lipSyncStretch, resolveFfmpeg, runCapture } from "./index.js";
 
 /** Syllables: on and off in runs of 3 to 12 frames, the same every time. */
 function talking(frames: number) {
@@ -57,8 +57,14 @@ describe("bestShift", () => {
     expect(reading.match).toBeGreaterThan(0.7);
     expect(reading.match - reading.matchInSync).toBeGreaterThan(0.5);
     expect(detrendSignal([5, 5, 5, 5, 5], 3)).toEqual(new Float32Array(5));
-    expect(speechDynamicRange(loudness)).toBeGreaterThan(MIN_SPEECH_DYNAMIC_RANGE);
-    expect(speechDynamicRange(new Float32Array(60).fill(-8))).toBeLessThan(MIN_SPEECH_DYNAMIC_RANGE);
+    expect(hasUsableSpeech(loudness)).toBe(true);
+    // Compressed speech or speech over a music bed (~4.5 dB spread, well above -54 dBFS) still counts as usable speech.
+    const overMusic = Float32Array.from({ length: 60 }, (_, i) => i % 2 ? -2.2 : -2.7);
+    expect(hasUsableSpeech(overMusic)).toBe(true);
+    // Pure dead air with tiny room rustles (below -54 dBFS) or flat hum does not.
+    const quietRustle = Float32Array.from({ length: 60 }, (_, i) => i % 2 ? -6.5 : -7.5);
+    expect(hasUsableSpeech(quietRustle)).toBe(false);
+    expect(hasUsableSpeech(new Float32Array(60).fill(-3))).toBe(false);
   });
 });
 

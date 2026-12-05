@@ -20,6 +20,8 @@ import { getWaveform } from "./waveforms.js";
 interface Word extends TimeRange { text: string }
 interface Placement { track: string; clip: MediaClip; source: TimeRange }
 export interface Heard extends Word { mediaId: string; source: number; sourceEnd: number; clip: string; track: string; clipStart: number; clipEnd: number;
+  /** Source bounds of the clip holding this word, used to distinguish a real cut from a continuous split (e.g. a punch-in). */
+  clipSourceIn?: number; clipSourceOut?: number;
   /** The word as written, for showing. `text` is its normalized token. */
   said: string }
 const span = (words: Heard[]) => ({ start: round3(words[0]!.start), end: round3(words.at(-1)!.end) });
@@ -237,14 +239,21 @@ export function restarts(spoken: Heard[]) {
       precedingEnd: before.length ? round3(before.at(-1)!.end) : undefined, followingStart: after.length ? round3(after[0]!.start) : undefined,
       atJoin: attempt.at(-1)!.clip !== b[0]!.clip, restart: true as const, ...(between && { between }) });
   }
-  // Across a cut join, identical doubled words ("is || is", "so || so", "now || now", "Yeah. || Yeah") and
-  // mid-sentence stem/prefix collisions ("flying cars, || car flying") are splice mistakes even when the acoustic
-  // reader drops or blurs a short function word across the crossfade.
+  // Across a real cut join inside a sentence, identical doubled words ("is || is", "so || so", "now || now") and
+  // stem/prefix collisions ("flying cars, || car flying") are splice mistakes even when the acoustic reader drops
+  // or blurs a short function word across the crossfade. Continuous splits with nothing cut (e.g. a punch-in) and
+  // sentence boundaries ("Thank you. || You know…") are left alone.
   for (let i = 0; i + 1 < spoken.length; i++) {
     const a = spoken[i]!, b = spoken[i + 1]!;
     if (a.clip === b.clip || b.start < a.end - .001 || b.start - a.end > 3) continue;
+    const continuousSplit = a.mediaId === b.mediaId && (
+      a.clipSourceOut !== undefined && b.clipSourceIn !== undefined
+        ? Math.abs(a.clipSourceOut - b.clipSourceIn) < 1e-3
+        : b.source >= a.sourceEnd - .01 && Math.abs((b.source - a.sourceEnd) - (b.start - a.end)) < .01
+    );
+    if (continuousSplit || closesSentence(a.said)) continue;
     const exactDoubled = !!a.text && a.text === b.text;
-    if (!exactDoubled && (closesSentence(a.said) || !isJoinWordOverlap(a.text, b.text))) continue;
+    if (!exactDoubled && !isJoinWordOverlap(a.text, b.text)) continue;
     if (found.some(f => Math.abs(f.first.start - a.start) < .3 && Math.abs(f.second.start - b.start) < .3)) continue;
     const before = spoken.slice(Math.max(0, i - 5), i), after = spoken.slice(i + 2, i + 9);
     const anchor = [a, b].map(w => [w.track, w.mediaId, round3(w.source), w.text]);
@@ -799,6 +808,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
         const at = (s: number) => sourceToTimeline(clip, s);
         const text = normalizeTranscriptToken(w.text);
         if (text) into.push({ text, said: w.text.trim(), source: Math.max(source.start, w.start), sourceEnd: Math.min(source.end, w.end), mediaId, track, clip: clip.id, clipStart: clip.timelineIn, clipEnd: clipEnd(clip),
+          clipSourceIn: clip.sourceIn, clipSourceOut: clip.sourceOut,
           start: at(Math.max(w.start, source.start)), end: at(Math.min(w.end, source.end)) });
       };
       const lang = language || ctx.settings().transcription.language;

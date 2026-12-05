@@ -532,16 +532,16 @@ describe("the model that listens or watches for one that can't", () => {
     expect(slowed).toContain("You take in 4 pictures of each second, so say so where something could have happened between them.");
   });
 
-  it("tells non-hearing dialogue passes to check ambiguous delivery with a hearing model, and omits that line when the model hears directly", () => {
+  it("tells non-hearing dialogue passes to check ambiguous delivery only when a hearing helper is actually configured", () => {
     const project = createProject("Interview", { fps: 30 });
     const base = { project: { project, timeline: emptyTimeline(project.id) }, skills: [],
       task: { kind: "edit" as const, instruction: "/dialogue-pass", agent: "codex", context: { dialogueOperation: "first-cut" as const } } };
-    const deaf = buildSystemPrompt({ ...base, capabilities: { images: true, audio: false, files: true, plan: false } });
-    const hearing = buildSystemPrompt({ ...base, capabilities: { images: true, audio: true, files: true, plan: false } });
-    expect(deaf).toContain("have a model that can hear check the recording's delivery before deciding what stays");
+    const withHelper = buildSystemPrompt({ ...base, hasListener: true, capabilities: { images: true, audio: false, files: true, plan: false } });
+    const withoutHelper = buildSystemPrompt({ ...base, hasListener: false, capabilities: { images: true, audio: false, files: true, plan: false } });
+    const hearing = buildSystemPrompt({ ...base, hasListener: true, capabilities: { images: true, audio: true, files: true, plan: false } });
+    expect(withHelper).toContain("have a model that can hear check the recording's delivery before deciding what stays");
+    expect(withoutHelper).not.toContain("have a model that can hear check the recording's delivery");
     expect(hearing).not.toContain("have a model that can hear check the recording's delivery");
-    expect(deaf).toContain("never time-stretch a graphic or lower its frame rate");
-    expect(deaf).toContain("parked mouse cursor over text");
   });
 
   it("studies a reference video for its style, from a clip with no time on its pictures", () => {

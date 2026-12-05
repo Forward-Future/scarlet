@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, MIN_SPEECH_DYNAMIC_RANGE, resolveMediaFile, type CropBox, type LipSyncReading } from "@scarlet/render";
+import { curvePeak, heardAudio, heardAudioKey, lipSyncStretch, resolveMediaFile, type CropBox, type LipSyncReading } from "@scarlet/render";
 import type { MediaAsset, TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { atomicWriteFile, rememberLast } from "../util.js";
@@ -68,8 +68,9 @@ export function lipSyncStretches(from: number, to: number, count = LIP_SYNC_STRE
 
 /**
  * Shift each band's stretch onto active speech when transcript words exist, so raw recordings with long silent reads
- * or resets between takes don't waste lip-sync stretches on dead air. Falls back to `lipSyncStretches` where no
- * speech is available or the range isn't longer than `count * seconds`.
+ * or resets between takes don't waste lip-sync stretches on dead air. Uses O(N) 1-second prefix sums so long
+ * recordings stay instant, and reuses any already-measured/in-flight stretch in a band (`reuseInBand`) so a
+ * transcript arriving mid-check never discards finished work.
  */
 export function talkingStretches(
   from: number,
@@ -77,27 +78,48 @@ export function talkingStretches(
   words: readonly Pick<TranscriptWord, "start" | "end">[] | undefined,
   count = LIP_SYNC_STRETCHES,
   seconds = LIP_SYNC_SECONDS,
+  reuseInBand?: (bandStart: number, bandEnd: number, mid: { from: number; to: number }) => { from: number; to: number } | undefined,
 ): Array<{ from: number; to: number }> {
   const fallback = lipSyncStretches(from, to, count, seconds);
-  if (!words?.length || to - from <= seconds * count) return fallback;
-  const spoken = words.filter(w => w.end > from && w.start < to && w.end > w.start);
-  if (!spoken.length) return fallback;
+  if (to - from <= seconds * count) return fallback;
   const bandLen = (to - from) / count;
-  const spokenDuration = (lo: number, hi: number) => {
-    let total = 0;
-    for (const w of spoken) {
-      if (w.end <= lo) continue;
-      if (w.start >= hi) break;
-      total += Math.min(hi, w.end) - Math.max(lo, w.start);
+  const totalBins = Math.max(1, Math.ceil(to - from));
+  let prefix: Float64Array | undefined;
+  if (words?.length) {
+    const bins = new Float64Array(totalBins);
+    let any = false;
+    for (const w of words) {
+      if (!(w.end > w.start)) continue;
+      const ws = Math.max(from, w.start), we = Math.min(to, w.end);
+      if (we <= ws) continue;
+      any = true;
+      const b0 = Math.max(0, Math.floor(ws - from));
+      const b1 = Math.min(totalBins - 1, Math.floor(we - from));
+      for (let b = b0; b <= b1; b++) {
+        const lo = from + b, hi = lo + 1;
+        bins[b] = Math.min(1, bins[b]! + Math.max(0, Math.min(we, hi) - Math.max(ws, lo)));
+      }
     }
-    return total;
+    if (any) {
+      prefix = new Float64Array(totalBins + 1);
+      for (let b = 0; b < totalBins; b++) prefix[b + 1] = prefix[b]! + bins[b]!;
+    }
+  }
+  const spokenDuration = (lo: number, hi: number) => {
+    if (!prefix) return 0;
+    const i0 = Math.max(0, Math.min(totalBins, Math.floor(lo - from)));
+    const i1 = Math.max(i0, Math.min(totalBins, Math.ceil(hi - from)));
+    return prefix[i1]! - prefix[i0]!;
   };
   return Array.from({ length: count }, (_, i) => {
     const bandStart = from + i * bandLen;
     const bandEnd = from + (i + 1) * bandLen;
-    const midStart = bandStart + (bandLen - seconds) / 2;
-    let bestStart = midStart;
-    let bestSpeech = spokenDuration(midStart, midStart + seconds);
+    const mid = fallback[i]!;
+    const reused = reuseInBand?.(bandStart, bandEnd, mid);
+    if (reused) return reused;
+    if (!prefix) return mid;
+    let bestStart = mid.from;
+    let bestSpeech = spokenDuration(mid.from, mid.from + seconds);
     // Keep the band midpoint when it already has generous speech (>= 40% spoken); otherwise pick the busiest window.
     if (bestSpeech < seconds * 0.4) {
       const maxStart = bandEnd - seconds;
@@ -171,10 +193,6 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
   if (!file) throw new Error("The recording's file is missing.");
   const fps = media.fps, width = media.width, height = media.height;
   const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
-  const transcript = media.transcriptId ? ctx.repos?.transcripts?.get(media.transcriptId) : undefined;
-  const words = transcript?.segments.flatMap(s => s.words);
-  const stretches = talkingStretches(from, to, words, range.count, range.seconds);
-
   const path = join(ctx.paths.waveforms(media.projectId), `${media.id}.lip-sync.json`);
   const fileKey = `${path}\0${identity(media)}`;
   const kept = await rememberLast(keptFiles, fileKey, keptFiles.get(fileKey) ?? (async (): Promise<Kept> => {
@@ -184,6 +202,21 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
     } catch { /* Not measured yet. */ }
     return { identity: identity(media), stretches: {} };
   })(), MAX_KEPT);
+  const transcript = media.transcriptId ? ctx.repos?.transcripts?.get(media.transcriptId) : undefined;
+  const words = transcript?.segments.flatMap(s => s.words);
+  const stretchLen = range.seconds ?? LIP_SYNC_SECONDS;
+  const reuseInBand = (bandStart: number, bandEnd: number, mid: { from: number; to: number }) => {
+    const midKey = `${mid.from}-${mid.to}`;
+    if (kept.stretches[midKey]?.reading || measuring.has(`${fileKey}\0${midKey}`)) return mid;
+    for (const existing of Object.values(kept.stretches)) {
+      if (!existing.reading) continue;
+      if (existing.from >= bandStart - 0.05 && existing.to <= bandEnd + 0.05 && Math.abs((existing.to - existing.from) - stretchLen) < 0.05) {
+        return { from: existing.from, to: existing.to };
+      }
+    }
+    return undefined;
+  };
+  const stretches = talkingStretches(from, to, words, range.count, range.seconds, reuseInBand);
   // Stretches finish together, so their saves go one after another, each with all that is kept by then: run side by
   // side, an earlier save that landed last would leave the file without stretches measured after it.
   const save = () => {
@@ -218,8 +251,8 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
           const decoder = await pictureDecoder(ctx.settings().render.hwaccel);
           const reading = await pictureLane(ctx).run(() => lipSyncStretch(file, { start: stretch.from, end: stretch.to },
             { box: face.mouth satisfies CropBox, width, height, fps, maxShift: MAX_SHIFT, decoder, signal, audio: heardAudio(media) }), { signal });
-          const { curve, speechRange, ...measured } = reading;
-          result = speechRange < MIN_SPEECH_DYNAMIC_RANGE
+          const { curve, usableSpeech, ...measured } = reading;
+          result = !usableSpeech
             ? { ...stretch, face, unmeasured: "Little or no speech in this stretch." }
             : { ...stretch, face, reading: measured, curve };
         }

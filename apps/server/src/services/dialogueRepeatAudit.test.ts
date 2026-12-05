@@ -43,16 +43,21 @@ describe("restarts across cut joins", () => {
     ]);
   });
 
-  it("catches identical words across a cut join even when Whisper put a period before the pause, but not inside one unbroken clip", () => {
+  it("ignores ordinary sentence breaks across a cut and continuous splits with nothing cut (e.g. a punch-in)", () => {
     const spoken = [
-      word("Yeah.", 1.0, 1.2, "c1"),
-      word("Yeah,", 1.28, 1.5, "c2", 9.0),
-      word("that", 3.0, 3.15, "c2", 10.7),
-      word("that", 3.2, 3.35, "c2", 10.9),
+      // Sentence break across a cut ("Thank you. || You know…"): must NOT flag.
+      word("Thank", 0.5, 0.9, "c1", 0.5),
+      word("you.", 1.0, 1.2, "c1", 1.0),
+      word("You", 1.28, 1.5, "c2", 9.0),
+      word("know", 1.55, 1.8, "c2", 9.27),
+      // Continuous clip split with nothing cut (clipSourceOut === next clipSourceIn): must NOT flag.
+      { ...word("that", 3.0, 3.15, "c2", 10.72), clipSourceIn: 9.0, clipSourceOut: 10.9 },
+      { ...word("that", 3.2, 3.35, "c3", 10.92), clipSourceIn: 10.9, clipSourceOut: 15.0 },
+      // Inside one unbroken clip: must NOT flag.
+      word("had", 5.0, 5.15, "c3", 12.72),
+      word("had", 5.2, 5.35, "c3", 12.92),
     ];
-    const found = restarts(spoken);
-    expect(found).toHaveLength(1);
-    expect(found[0]).toMatchObject({ phrase: "Yeah.", atJoin: true });
+    expect(restarts(spoken)).toEqual([]);
   });
 
   it("keeps stem/prefix join overlap detection for mid-sentence splices and ignores sentence-closing stem overlaps", () => {

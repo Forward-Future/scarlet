@@ -42,6 +42,12 @@ describe("lipSyncStretches", () => {
     expect(picked[1]).toEqual({ from: 285, to: 315 });
     expect(picked[2]!.from).toBeGreaterThanOrEqual(550);
     expect(picked[2]!.to).toBeLessThanOrEqual(600);
+
+    // If a band already has a valid measured stretch before the transcript arrived, reuse it instead of re-measuring.
+    const reused = talkingStretches(0, 600, words, 3, 30, (bandStart, bandEnd, mid) =>
+      bandStart === 0 && bandEnd === 200 ? mid : undefined,
+    );
+    expect(reused[0]).toEqual({ from: 85, to: 115 });
   });
 });
 

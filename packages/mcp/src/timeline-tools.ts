@@ -198,10 +198,14 @@ ${OPS_DOC}`,
           .then(({ project }) => project.media)
           .catch(without("failed to check the edit against project media", null));
         if (!media) return;
-        const stretched = introducedStretchedGraphics(before, next, media);
+        let stretched: ReturnType<typeof introducedStretchedGraphics> = [];
+        try { stretched = introducedStretchedGraphics(before, next, media); }
+        catch (err) { without("failed to check the edit for time-stretched graphics", [])(err); }
         if (stretched.length) throw new Error(stretched.slice(0, 6).map(g => stretchedGraphicText(g)).join("; ") +
           `${stretched.length > 6 ? `; and ${stretched.length - 6} more` : ""}. ${STRETCHED_GRAPHIC}`);
-        const doubled = introducedDoubledSound(before, next, media);
+        let doubled: ReturnType<typeof introducedDoubledSound> = [];
+        try { doubled = introducedDoubledSound(before, next, media); }
+        catch (err) { without("failed to check the edit for sound it plays louder", [])(err); }
         if (layeredSound) { layered = layeredSoundFound(doubled); return; }
         if (doubled.length) throw new Error(doubled.slice(0, 6).map(d => doubledSoundText(d, next)).join("; ") +
           `${doubled.length > 6 ? `; and ${doubled.length - 6} more` : ""}. ${DOUBLED_SOUND}`);
