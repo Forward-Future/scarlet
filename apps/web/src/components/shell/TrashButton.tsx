@@ -1,18 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import type { TrashedProject } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import type { DeviceIdentity, TrashedProject } from "@scarlet/shared";
+import { clientForDevice, errorMessage, localApi } from "../../lib/client";
 import { trashedLine } from "../../lib/format";
 import { useProjectStore } from "../../stores/project";
 import { desktop } from "../../lib/desktop";
 import { freedSpace, invalidateStorageScan } from "../../lib/storage";
 import { ConfirmDialog, Icon, Modal, Spinner, InlineError } from "../ui/primitives";
 
-/** Deleted projects stay here for 30 days and can be restored with everything in them. */
-export function TrashButton() {
+/** A project in the Trash, and the computer whose Trash it is in (none: this one). */
+type TrashItem = TrashedProject & { device?: DeviceIdentity };
+const trashKey = (p: TrashItem) => `${p.device?.id ?? ""}/${p.id}`;
+const clientFor = (p: TrashItem) => p.device ? clientForDevice(p.device.id) : localApi();
+
+/**
+ * Deleted projects stay here for 30 days and can be restored with everything in them. A project lives on one of the
+ * editor's computers and goes to that computer's Trash, wherever it was deleted from, so with linked computers the
+ * Trash is read from each: `others` are the ones online, `here` names this one beside them.
+ */
+export function TrashButton({ here, others = [], libraryCount = 0, onChange }: {
+  here?: DeviceIdentity; others?: DeviceIdentity[]; libraryCount?: number; onChange?: () => void;
+} = {}) {
   const projectCount = useProjectStore(s => s.list.length);
   const loadList = useProjectStore((s) => s.loadList);
   const [error, setError] = useState("");
-  const [items, setItems] = useState<TrashedProject[]>([]);
+  const [items, setItems] = useState<TrashItem[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [emptying, setEmptying] = useState(false);
@@ -20,23 +31,35 @@ export function TrashButton() {
 
   // Moving several projects to Trash reads it again after each one, and the answers can come back in any order. Only
   // the newest read may set the list: an older one, finished last, used to leave out the projects moved after it.
+  // A computer whose Trash couldn't be read this time keeps what it last said, so its projects don't blink out.
   const latest = useRef(0);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const othersKey = others.map(d => d.id).join();
   const refresh = () => {
     const read = ++latest.current;
-    return api
-      .trash()
-      .then((r) => { if (read === latest.current) setItems(r.projects); })
-      .catch(() => undefined);
+    const computers: Array<DeviceIdentity | undefined> = [undefined, ...others];
+    return Promise.all(computers.map(device =>
+      (device ? clientForDevice(device.id) : localApi()).trash()
+        .then(r => r.projects.map(p => ({ ...p, ...(device && { device }) })))
+        .catch(() => itemsRef.current.filter(p => p.device?.id === device?.id)),
+    )).then(lists => {
+      if (read !== latest.current) return;
+      setItems(lists.flat().sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)));
+    });
   };
+  // A project trashed on another computer leaves that computer's list, not this one's: the library's count of every
+  // computer's projects says when to read the Trash again.
   useEffect(() => {
     void refresh();
-  }, [projectCount]);
+  }, [projectCount, libraryCount, othersKey]);
 
-  // Measured while the Trash is open, so the confirmation can say what emptying it frees.
-  const trashed = items.map((p) => `${p.id} ${p.deletedAt}`).join();
+  // Measured while the Trash is open, so the confirmation can say what emptying it frees. Only this computer's
+  // folders can be measured here: with another computer's projects in the Trash, it doesn't guess.
+  const trashed = items.map((p) => `${trashKey(p)} ${p.deletedAt}`).join();
   useEffect(() => {
     setFreed("");
-    if (!open || !items.length) return;
+    if (!open || !items.length || items.some(p => p.device)) return;
     let stale = false;
     desktop
       .measureProjectStorage(items.map(({ id, deletedAt }) => ({ id, deletedAt, segments: [] })))
@@ -70,10 +93,12 @@ export function TrashButton() {
       >
         <ul className="divide-y divide-line">
           {items.map((p) => (
-            <li key={p.id} className="py-2.5 flex items-center gap-3">
+            <li key={trashKey(p)} className="py-2.5 flex items-center gap-3">
               <div className="min-w-0 flex-1">
                 <div className="truncate">{p.name}</div>
-                <div className="text-[11px] text-dim">{trashedLine(p.deletedAt, p.purgeAt)}</div>
+                <div className="text-[11px] text-dim">
+                  {trashedLine(p.deletedAt, p.purgeAt)}{here && ` · ${(p.device ?? here).name}`}
+                </div>
               </div>
               <button
                 className="btn-ghost"
@@ -81,9 +106,10 @@ export function TrashButton() {
                 disabled={busy !== null}
                 onClick={async () => {
                   setError("");
-                  setBusy(p.id);
+                  setBusy(trashKey(p));
                   try {
-                    await api.restoreProject(p.id);
+                    await clientFor(p).restoreProject(p.id);
+                    onChange?.();
                     await Promise.all([refresh(), loadList()]);
                     if (items.length <= 1) setOpen(false);
                   } catch (e) {
@@ -93,7 +119,7 @@ export function TrashButton() {
                   }
                 }}
               >
-                {busy === p.id && <Spinner className="size-3" />} Restore
+                {busy === trashKey(p) && <Spinner className="size-3" />} Restore
               </button>
             </li>
           ))}
@@ -110,7 +136,13 @@ export function TrashButton() {
         confirmLabel="Delete permanently"
         onConfirm={async () => {
           try {
-            await api.cleanStorage({ kind: "trash", projects: items.map(({ id, deletedAt }) => ({ id, deletedAt })) });
+            // Each computer empties its own Trash. One that fails says so; the others are emptied all the same.
+            const byComputer = new Map<string, TrashItem[]>();
+            for (const p of items) byComputer.set(p.device?.id ?? "", [...(byComputer.get(p.device?.id ?? "") ?? []), p]);
+            const results = await Promise.allSettled([...byComputer.values()].map(list =>
+              clientFor(list[0]!).cleanStorage({ kind: "trash", projects: list.map(({ id, deletedAt }) => ({ id, deletedAt })) })));
+            const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+            if (failed) throw failed.reason;
             setOpen(false);
           } finally {
             invalidateStorageScan();

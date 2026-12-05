@@ -4,7 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, Route, Routes, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api } from "../../lib/client";
+import { api, clientForDevice } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import * as realtime from "../../lib/realtime";
 import { invalidateStorageScan } from "../../lib/storage";
@@ -560,4 +560,44 @@ it("lists every project moved to Trash in a batch, whatever order the Trash read
   // The newest read answers first; the older ones, finished after it, must not take projects off the list.
   await act(async () => { for (const read of reads.reverse()) read(); });
   expect([...el.querySelectorAll("button")].some(b => b.textContent?.includes(`Trash (${names.length})`))).toBe(true);
+});
+
+it("lists the projects in every linked computer's Trash, and restores and empties each on its own computer", async () => {
+  const deletedAt = new Date(Date.now() - 60_000).toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const studio = { id: "dev_studio", name: "Mac Studio" };
+  const here = { id: "dev_here", name: "MacBook Pro" };
+  const remote = clientForDevice(studio.id);
+  let studioTrash = [{ id: "prj_s1", name: "Studio interview", deletedAt, purgeAt }, { id: "prj_s2", name: "Studio teaser", deletedAt, purgeAt }];
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [{ id: "prj_h1", name: "Laptop recap", deletedAt, purgeAt }] });
+  vi.spyOn(remote, "trash").mockImplementation(async () => ({ projects: studioTrash }));
+  const restore = vi.spyOn(remote, "restoreProject").mockImplementation(async (id) => {
+    studioTrash = studioTrash.filter(p => p.id !== id);
+    return { project: {} } as Awaited<ReturnType<typeof remote.restoreProject>>;
+  });
+  const localRestore = vi.spyOn(api, "restoreProject");
+  const remoteClean = vi.spyOn(remote, "cleanStorage").mockResolvedValue({ projects: 1 });
+  const localClean = vi.spyOn(api, "cleanStorage").mockResolvedValue({ projects: 1 });
+  vi.spyOn(api, "projects").mockResolvedValue({ projects: [] });
+  useProjectStore.setState({ list: [] });
+  await mount(<TrashButton here={here} others={[studio]} />);
+
+  const trashButton = () => [...el.querySelectorAll("button")].find(b => b.textContent?.includes("Trash ("));
+  expect(trashButton()?.textContent).toContain("Trash (3)");
+  await act(async () => trashButton()!.click());
+  const dialog = el.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Studio interview");
+  expect(dialog.textContent).toContain("Mac Studio");
+  expect(dialog.textContent).toContain("MacBook Pro");
+
+  const row = [...dialog.querySelectorAll("li")].find(li => li.textContent?.includes("Studio interview"))!;
+  await act(async () => [...row.querySelectorAll("button")].find(b => b.textContent?.includes("Restore"))!.click());
+  expect(restore).toHaveBeenCalledWith("prj_s1");
+  expect(localRestore).not.toHaveBeenCalled();
+  expect(trashButton()?.textContent).toContain("Trash (2)");
+
+  await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!.click());
+  await act(async () => [...el.querySelectorAll("button")].find(b => b.textContent?.includes("Delete permanently"))!.click());
+  expect(remoteClean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: "prj_s2", deletedAt }] });
+  expect(localClean).toHaveBeenCalledWith({ kind: "trash", projects: [{ id: "prj_h1", deletedAt }] });
 });

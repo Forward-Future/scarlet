@@ -80,6 +80,9 @@ function workspaceRoute(path: string, method: string) {
   // editor's own call, from whichever of their computers they are on; the skill it changes reaches the others by sync.
   if (/^\/api\/projects\/[^/]+\/tasks\/[^/]+\/(?:skill|skill-edit|style-guide-edit|style-guide-preview-backdrop)(?:\/|$)/.test(path)) return false;
   if (/^\/api\/(?:projects|media|tasks|changes|notes|renders|threads|speech|transcripts)(?:\/|$)/.test(path)) return true;
+  // A project moved to Trash from another computer is in this one's Trash: the Trash lists, restores and empties it
+  // from wherever the editor is, as the library lists and trashes it.
+  if (path === "/api/trash" && method === "GET" || path === "/api/storage/cleanup" && method === "POST") return true;
   return method === "GET" && /^\/api\/(?:auth\/me|hosts|settings|storage|skills|style-guides|transitions|luts|exports|activity|usage)(?:\/|$)/.test(path);
 }
 
