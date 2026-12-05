@@ -6,6 +6,13 @@ import { errorMessage, rememberLast } from "../util.js";
 import { editorFirst } from "./editorFirst.js";
 
 const mixKey = (id: string, version: string, settings: Project["settings"]) => stableStringify([id, version, settings]);
+/**
+ * After a background mix fails, how long before the same mix of the same files is tried again: a minute, doubled after
+ * each failure, up to half an hour. A source the decoder can't read fails the same way every time, and every new
+ * stream, playback file and cut window would otherwise queue another whole-program mix of it.
+ */
+const RETRY_MS = 60_000;
+const RETRY_MAX_MS = 30 * 60_000;
 
 /** Readiness spans the whole stream, but only recordings feeding a loudness measurement
  * need their file stamps checked. A silent picture on another drive can stay asleep. */
@@ -29,6 +36,8 @@ export class PlaybackLevels {
   private readonly streams = new Map<string, Promise<boolean>>();
   private readonly waiting = new Map<string, { ready: boolean; signal: AbortSignal; run(): Promise<void> }>();
   private active?: string;
+  /** Mixes that failed, by `mixKey`: the files they read (`inputs`), how often in a row, and when to try again. */
+  private readonly failed = new Map<string, { inputs: string; tries: number; until: number }>();
 
   constructor(private readonly ctx: Ctx) {}
 
@@ -52,8 +61,13 @@ export class PlaybackLevels {
     if (!current) return false;
     const mediaRoot = ctx.paths.media(header.id);
     const dir = ctx.paths.segments(header.id);
-    const project = await cacheInputs({ ...current, settings: header.settings }, mediaRoot, measuredSources(current, timeline));
+    const sources = measuredSources(current, timeline);
+    const project = await cacheInputs({ ...current, settings: header.settings }, mediaRoot, sources);
     if (await loudnessReady(project, timeline, dir)) return false;
+    // The files the mix reads, as their stamps stand now: one relinked or changed on disk is a new mix, tried at once.
+    const inputs = stableStringify(project.media.filter(asset => sources.has(asset.id)).map(asset => [asset.id, asset.path, asset.hash]));
+    const failure = this.failed.get(key);
+    if (failure?.inputs === inputs && Date.now() < failure.until) return true;
 
     // Only one background mix at a time. Keep recent review versions, independent of the
     // lifetime of a single seek, and stop on pause, trash or shutdown.
@@ -65,8 +79,14 @@ export class PlaybackLevels {
         try {
           await ctx.track(editorFirst.run(() => true, () =>
             resolveLoudness(project, timeline, dir, { mediaRoot, lutRoots: ctx.paths.lutRoots, signal })), header.id);
+          this.failed.delete(key);
         } catch (error) {
-          if (!signal.aborted) ctx.log(`[render] background loudness failed: ${errorMessage(error)}`);
+          if (signal.aborted) return;
+          const before = this.failed.get(key);
+          const tries = before?.inputs === inputs ? before.tries + 1 : 1;
+          const wait = Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** (tries - 1));
+          rememberLast(this.failed, key, { inputs, tries, until: Date.now() + wait }, 32);
+          ctx.log(`[render] background loudness failed (tries again in ${Math.round(wait / 60_000)} min): ${errorMessage(error)}`);
         }
       };
       rememberLast(this.waiting, key, { ready: false, signal, run }, 8);

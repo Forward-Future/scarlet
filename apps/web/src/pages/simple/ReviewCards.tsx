@@ -20,7 +20,7 @@ import { editKey } from "../../lib/keptEdits";
 import type { Call, CutChoice, Revision } from "../../lib/passCalls";
 import { isRecheck, type Thread } from "../../lib/threads";
 import { useClippedExpand } from "../../lib/uiHooks";
-import { dismissUndoNotice, finishUndoNotice, undoPhrases, useUndoStore } from "../../lib/undo";
+import { dismissUndoNotice, finishUndoNotice, liveUndoError, UNDO_ERROR_MS, undoPhrases, useUndoStore } from "../../lib/undo";
 import type { AgentContext } from "../../stores/ui";
 import { approves, checkSpan, inFullScreen, letGo, type Listening, type Side } from "./types";
 
@@ -119,13 +119,16 @@ function PassageWaiting({ length, error, retry }: { length: string; error?: stri
  */
 export function UndoError({ projectId }: { projectId: string }) {
   const branch = useProjectStore(s => s.current?.project.branch ?? "main");
-  const error = useUndoStore(s => s.error?.projectId === projectId && (s.error.branch ?? "main") === branch ? s.error : undefined);
-  // The reason goes after a while, as soon as anything else is done or taken back.
+  const stored = useUndoStore(s => s.error?.projectId === projectId && (s.error.branch ?? "main") === branch ? s.error : undefined);
+  // The reason goes after a while, as soon as anything else is done or taken back. Its time runs from when it failed, so
+  // one that failed while this row wasn't on screen (in full screen) has had its time already.
+  const error = liveUndoError(stored);
   useEffect(() => {
-    if (!error) return;
-    const timer = setTimeout(() => useUndoStore.setState(s => s.error === error ? { error: undefined } : s), 10_000);
+    if (!stored) return;
+    const timer = setTimeout(() => useUndoStore.setState(s => s.error === stored ? { error: undefined } : s),
+      Math.max(0, stored.at + UNDO_ERROR_MS - Date.now()));
     return () => clearTimeout(timer);
-  }, [error]);
+  }, [stored]);
   if (!error) return null;
   return <span className="timeline-undo">
     {/* Why the last one couldn't be taken back. It went from the list, so the next press goes on to the one before. */}

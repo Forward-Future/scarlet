@@ -8,7 +8,7 @@ import { api } from "../../lib/client";
 import { editRowWord } from "../../lib/editKind";
 import type { Call, CutChoice } from "../../lib/passCalls";
 import type { Thread } from "../../lib/threads";
-import { beginEdgeUndo } from "../../lib/undo";
+import { beginEdgeUndo, useUndoStore } from "../../lib/undo";
 import { appLog, errorName } from "../../lib/appLog";
 import { player } from "../../lib/player";
 import { useProjectStore } from "../../stores/project";
@@ -16,6 +16,8 @@ import type { AppliedCutSide } from "./useAppliedCut";
 import type { Listening } from "./types";
 
 const WORD_WINDOW_HANDLES = 8;
+/** ⌘Z is waiting for a step on its way or taking one back. */
+const undoBusy = () => useUndoStore.getState().undoing !== undefined;
 const MAX_READOUT_WORDS = 4;
 
 interface UseCutAdjustInputs {
@@ -162,7 +164,9 @@ export function useCutAdjust({
     if (was && ("pass" in was ? was.pass !== pass : was.edit !== reviewingEdit)) moved.current = undefined;
   }, [reviewingEdit, pass]);
   // A save that changed nothing reads the edit again as the same one: the hold ends by itself, so an edge is never stuck.
-  const saving = useCallback(() => busy.current || (!!moved.current && Date.now() - moved.current.at < MOVE_HOLD_MS), []);
+  // While ⌘Z waits for a Reject or Add on its way, or takes a step back, no edge moves either: a drag saved meanwhile
+  // would land on top of what ⌘Z takes back.
+  const saving = useCallback(() => busy.current || undoBusy() || (!!moved.current && Date.now() - moved.current.at < MOVE_HOLD_MS), []);
 
   const activeMode = appliedCut && beforeTimeline && timeline && reviewingEdit && focusThread && !leaving && !reviewingEdit.rejected && !reviewingEdit.marker && reviewingEdit.beforeCut
     ? "applied" as const
@@ -374,7 +378,7 @@ export function useCutAdjust({
   }, [activeMode, pass, openCall, heard, displayedTimeline, displayedBand, passRemovals, callView, fps]);
 
   const commitApplied = useCallback(async (next: TimeRange) => {
-    if (busy.current || !head || !focusThread || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut || !cutKey) return;
+    if (busy.current || undoBusy() || !head || !focusThread || !reviewingEdit?.beforeCut || reviewingEdit.at === undefined || !appliedCut || !cutKey) return;
     busy.current = true;
     const origin = selection.current;
     moved.current = { edit: reviewingEdit, at: Date.now() };
@@ -432,7 +436,7 @@ export function useCutAdjust({
   }, [head, focusThread, reviewingEdit, appliedCut, cutKey, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected, setCutSide]);
 
   const commitEdit = useCallback(async (next: TimeRange) => {
-    if (busy.current || !head || !focusThread || !reviewingEdit) return;
+    if (busy.current || undoBusy() || !head || !focusThread || !reviewingEdit) return;
     busy.current = true;
     const origin = selection.current;
     const wasPlaying = player.isPlaying();
@@ -489,7 +493,7 @@ export function useCutAdjust({
   }, [head, focusThread, reviewingEdit, fps, projectId, branch, branchId, singleEdit, cutName, onEngineLeave, onAppliedRejected]);
 
   const commitCall = useCallback(async (next: TimeRange) => {
-    if (busy.current || !pass || !openCall || !listening || !heard) return;
+    if (busy.current || undoBusy() || !pass || !openCall || !listening || !heard) return;
     if (next.end - next.start <= 0.5 / fps) {
       onDecideCall("keep");
       return;

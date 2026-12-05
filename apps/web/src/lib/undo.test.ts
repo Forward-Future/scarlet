@@ -4,7 +4,7 @@ import type { Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
-import { beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, undoPhrases, useUndoStore } from "./undo";
+import { beginEdgeUndo, beginPendingUndo, finishUndoNotice, forgetCalls, hasPendingUndo, lastStep, recordUndo, undoLast, undoPhrases, useUndoStore } from "./undo";
 
 beforeEach(() => {
   vi.spyOn(api, "cancelTask").mockImplementation(async id => ({ task: { id } as Task }));
@@ -96,7 +96,7 @@ it("says why a revision can't be taken back once the pass it made went in, and m
   recordUndo({ kind: "revision", projectId: "prj", taskId: "task_call" });
   const changes = [change("pass", "rejected", { replacedBy: "pass_v2" }), change("pass_v2", "approved", { taskId: "task_call" })];
   expect(await undoLast("prj", { changes, tasks: [task("task_call", "done", { changeId: "pass", cutIndex: 3 })] }, noRevert)).toBeUndefined();
-  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t take back the revision: the version it made has been applied since." });
+  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t take back the revision: the version it made has been applied since.", at: expect.any(Number) });
   expect(api.rejectChange).not.toHaveBeenCalled();
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
   // The next press takes back the Keep, and the reason goes.
@@ -123,7 +123,7 @@ it("takes a call's Keep back through the page that holds its pass, not the Keep 
   recordUndo({ kind: "call", word: "Reject", projectId: "prj", changeId: "pass", index: 1, was: "cut" });
   uncall.mockImplementation(() => { throw new Error("Its pass has been applied since."); });
   expect(await undoLast("prj", { changes: [], tasks: [] }, noRevert, uncall)).toBeUndefined();
-  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t undo reject: its pass has been applied since." });
+  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t undo reject: its pass has been applied since.", at: expect.any(Number) });
   expect(api.unkeepEdits).not.toHaveBeenCalled();
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
   // Once no pass waits, the calls made on it go from the list together, in this project only.
@@ -144,7 +144,7 @@ it("takes back a direct cut-edge adjustment on a waiting call by rejecting the n
   // Once the adjusted pass has been applied, ⌘Z explains why and leaves the pass alone.
   recordUndo({ kind: "callAdjust", word: "Adjust", projectId: "prj", changeId: "pass_v3", replacedId: "pass_v2", index: 1 });
   expect(await undoLast("prj", { changes: [change("pass_v3", "approved")], tasks: [] }, noRevert)).toBeUndefined();
-  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t put the edge back: its pass has been applied since." });
+  expect(useUndoStore.getState().error).toEqual({ projectId: "prj", text: "Couldn’t put the edge back: its pass has been applied since.", at: expect.any(Number) });
   // forgetCalls drops pending callAdjust entries too.
   recordUndo({ kind: "callAdjust", word: "Adjust", projectId: "prj", changeId: "pass_v4", replacedId: "pass_v3", index: 0 });
   forgetCalls("prj");
@@ -213,6 +213,75 @@ it("takes back a Reject still on its way when ⌘Z is pressed before it is in, n
   expect(useUndoStore.getState().notice).toBeUndefined();
   expect(api.unkeepEdits).not.toHaveBeenCalled();
   expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ kind: "keep" });
+});
+
+it("still takes back the Reject ⌘Z waits for when an edge is dragged before the Reject is in", async () => {
+  recordUndo({ kind: "keep", word: "Keep", projectId: "prj", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }], edit: { changeId: "chg", spot: 0 } });
+  const revert = vi.fn(async () => {});
+  const settled = beginPendingUndo("prj", { word: "Reject" });
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  expect(useUndoStore.getState().notice).toMatchObject({ phase: "undoing", word: "reject" });
+  // An edge drag starts saving meanwhile, and its save lands after the rejection's.
+  const drag = beginEdgeUndo("prj", "main");
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_back", threadId: "thr", edit: { changeId: "chg", spot: 1 } });
+  settled();
+  expect(await running).toMatchObject({ kind: "revision", word: "Reject", version: "ver_back" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_back");
+  drag.record({ kind: "revision", word: "Adjust", projectId: "prj", branch: "main", version: "ver_drag" });
+  drag.settled();
+  // The drag is the next step ⌘Z takes back, and the Keep before it after that.
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ word: "Adjust", version: "ver_drag" });
+  expect(hasPendingUndo("prj")).toBe(false);
+});
+
+it("ties each Reject on its way to its own press, so ⌘Z takes back the newest", async () => {
+  const revert = vi.fn(async () => {});
+  const first = beginPendingUndo("prj", { word: "Reject" });
+  const second = beginPendingUndo("prj", { word: "Reject" });
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  // The second lands first, then the first.
+  second.recording(() => recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_second" }));
+  second();
+  first.recording(() => recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_first" }));
+  first();
+  expect(await running).toMatchObject({ version: "ver_second" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_second");
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ version: "ver_first" });
+});
+
+it("lets a failed drag's reason hold ⌘Z for 10 s only, whether or not it is on screen", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    recordUndo({ kind: "keep", word: "Keep", projectId: "prj", threadId: "thr", refs: [{ changeId: "chg", spot: 0 }], edit: { changeId: "chg", spot: 0 } });
+    const drag = beginEdgeUndo("prj", "main");
+    drag.failed(new Error("The video changed."));
+    drag.settled();
+    // Its reason shows, and the next ⌘Z only puts it away.
+    expect(hasPendingUndo("prj")).toBe(true);
+    // Nothing shows it (the editor went full screen): minutes later the next ⌘Z goes on to the Keep before it.
+    vi.setSystemTime(Date.now() + 10_001);
+    expect(hasPendingUndo("prj")).toBe(false);
+    expect(await undoLast("prj", { changes: [], tasks: [] }, noRevert)).toMatchObject({ kind: "keep" });
+    expect(api.unkeepEdits).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("takes back the drag ⌘Z waits for when a Reject is pressed while the drag saves", async () => {
+  const revert = vi.fn(async () => {});
+  const drag = beginEdgeUndo("prj", "main");
+  const running = undoLast("prj", { changes: [], tasks: [] }, revert);
+  const settled = beginPendingUndo("prj", { word: "Reject" });
+  drag.record({ kind: "revision", word: "Adjust", projectId: "prj", branch: "main", version: "ver_drag" });
+  drag.settled();
+  expect(await running).toMatchObject({ word: "Adjust", version: "ver_drag" });
+  expect(revert).toHaveBeenCalledExactlyOnceWith("ver_drag");
+  // The Reject is still on its way: ⌘Z waits for it next.
+  expect(hasPendingUndo("prj")).toBe(true);
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_back" });
+  settled();
+  expect(hasPendingUndo("prj")).toBe(false);
 });
 
 it("shows a request ⌘Z stopped as stopped at once, and takes out what it saved while it was being stopped", async () => {

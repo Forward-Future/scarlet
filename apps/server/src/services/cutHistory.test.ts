@@ -2,7 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { applyOps, createProject, emptyTimeline, makeMediaClip, splitJoinOps, timelineFromKeepRanges, type MediaClip, type Project } from "@scarlet/timeline";
+import { buildThreads, threadTimeline } from "@scarlet/shared";
+import { applyOps, createProject, emptyTimeline, makeMediaClip, splitJoinOps, timelineFromKeepRanges, type Change, type MediaClip, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
 import { adjustAppliedCut, adjustAppliedEdit, recordHistoryEdit, rejectEdits } from "./cutHistory.js";
@@ -564,6 +565,81 @@ it("collapses whole-video SFX removal sweeps into one edit on save and reverts l
     [{ changeId: "chg_legacy_sfx", spot: 0, label: "Removed 3 SFX", range: { start: 1, end: 20.24 } }], legacyRemoved.version, branch);
   const sfxAfter = ctx.repos.versions.get(project.id, restored.head!)!.timeline.tracks.find(t => t.id === "a_sfx")!.clips.map(c => c.id);
   expect(sfxAfter).toEqual(["sfx_1", "sfx_2", "sfx_3", "sfx_wipe"]);
+});
+
+it("rejects one row of an older sweep alone once the list shows its rows apart", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov", duration: 60 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "sfx_pf", name: "paper-flip.wav", kind: "audio", path: "pf.wav", duration: 0.24 }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "sfx_wipe", name: "wipe.wav", kind: "audio", path: "wipe.wav", duration: 0.4 }, "ready");
+  const sound = (id: string, mediaId: string, timelineIn: number, length: number) => ({ id, kind: "media" as const, mediaId, timelineIn, sourceIn: 0, sourceOut: length,
+    speed: 1, opacity: 1, volume: 0.5, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, effects: [], enabled: true });
+  const base = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]);
+  base.tracks.push({ id: "a_sfx", kind: "audio", name: "SFX", muted: false, hidden: false,
+    clips: [sound("sfx_1", "sfx_pf", 1, 0.24), sound("sfx_2", "sfx_pf", 8, 0.24), sound("sfx_3", "sfx_pf", 20, 0.24), sound("sfx_wipe", "sfx_wipe", 30, 0.4)] });
+  const first = storeVersion(ctx, project.id, base, { parent: null });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const at = new Date().toISOString();
+  // A change saved before sweeps were saved as one edit: it took three sound effects out and named each.
+  const legacy = (id: string, extra: Partial<Change> = {}) => {
+    const removed = storeVersion(ctx, project.id, {
+      ...base, tracks: base.tracks.map(t => t.id === "a_sfx" ? { ...t, clips: t.clips.filter(c => c.id === "sfx_wipe") } : t),
+    }, { parent: first.version, changeId: id });
+    const change: Change = {
+      id, projectId: project.id, description: "Removed 3 SFX", author: { type: "agent", id: "gemini", name: "Gemini" },
+      state: "approved", threadId: `thr_${id}`, fromVersion: first.version, toVersion: removed.version,
+      appliedOnto: first.version, appliedVersion: removed.version,
+      ops: [{ op: "removeClip", clipId: "sfx_1" }, { op: "removeClip", clipId: "sfx_2" }, { op: "removeClip", clipId: "sfx_3" }],
+      timelineEdits: [
+        { label: "Removed 1", range: { start: 1, end: 1.24 } },
+        { label: "Removed 2", range: { start: 8, end: 8.24 } },
+        { label: "Removed 3", range: { start: 20, end: 20.24 } },
+      ],
+      noteIds: [], renders: [], ranges: [], createdAt: at, updatedAt: at, ...extra,
+    };
+    ctx.repos.changes.put(change);
+    ctx.repos.projects.update(project.id, { head: removed.version });
+    return { change, head: removed.version };
+  };
+  const read = (version: string) => ctx.repos.versions.get(project.id, version)?.timeline;
+  const rows = (change: Change, head: string, others: Change[] = []) => threadTimeline(buildThreads({ changes: [change], notes: [], tasks: [] })[0]!,
+    read(head)!, ctx.repos.versions.links(project.id), read, 30, ctx.repos.projects.listMedia(project.id), [change, ...others]);
+  // The engine has no exact way to put back one removed sound, so the first row's × asks Scarlet: the sweep's other
+  // removals, the kept one included, stay out of the video.
+  const rejectFirst = (change: Change, head: string) => {
+    let refused: unknown;
+    try {
+      rejectEdits(ctx, user, project.id, change.threadId!, [{ changeId: change.id, spot: 0, label: "Removed 1", range: { start: 1, end: 1.24 } }], head, branch);
+    } catch (e) {
+      refused = e;
+    }
+    expect(refused).toMatchObject({ code: "needs_scarlet" });
+    const now = ctx.repos.projects.get(project.id)!.head!;
+    expect(now).toBe(head);
+    return read(now)!.tracks.find(t => t.id === "a_sfx")!.clips.map(c => c.id);
+  };
+
+  // The editor kept the third sound effect's removal: the list shows each removal as its own row, so rejecting the
+  // first is about the first only, never the whole sweep.
+  const kept = legacy("chg_kept_sfx", { kept: [{ spot: 2, threadId: "thr_chg_kept_sfx", at }] });
+  expect(rows(kept.change, kept.head).map(e => e.spot)).toEqual([0, 1, 2]);
+  expect(rejectFirst(kept.change, kept.head)).toEqual(["sfx_wipe"]);
+
+  // A later edit revised the second removal: the rows stay apart, and rejecting the first again leaves the rest out.
+  const revised = legacy("chg_revised_sfx");
+  const revision: Change = { ...revised.change, id: "chg_revision", description: "Kept the second one quieter", ops: [],
+    timelineEdits: [{ label: "Kept the second one quieter", range: { start: 8, end: 8.24 }, replaces: { changeId: revised.change.id, spot: 1 } }] };
+  ctx.repos.changes.put(revision);
+  expect(rows(revised.change, revised.head, [revision]).map(e => e.spot)).toEqual([0, 1, 2]);
+  expect(rejectFirst(revised.change, revised.head)).toEqual(["sfx_wipe"]);
+
+  // Kept as a whole, the sweep is still one row, and rejecting it still takes the whole sweep out.
+  const whole = legacy("chg_whole_sfx", { kept: [0, 1, 2].map(spot => ({ spot, threadId: "thr_chg_whole_sfx", at })) });
+  expect(rows(whole.change, whole.head).map(e => e.spot)).toEqual([0]);
+  const { project: back } = rejectEdits(ctx, user, project.id, whole.change.threadId!,
+    [{ changeId: whole.change.id, spot: 0, label: "Removed 3 SFX", range: { start: 1, end: 20.24 } }], whole.head, branch);
+  expect(read(back.head!)!.tracks.find(t => t.id === "a_sfx")!.clips.map(c => c.id)).toEqual(["sfx_1", "sfx_2", "sfx_3", "sfx_wipe"]);
 });
 
 it("saves a save's edits over the same moment as one edit, keeps flagged and separate ones apart, and rejects the joined one whole", async () => {

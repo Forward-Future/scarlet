@@ -3167,8 +3167,12 @@ export function Workspace() {
       const short = place.time ? `After ${place.time}` : hold.running ? "After the current edit" : "After an earlier edit";
       return { word: place.time && hold.why !== "same-thread" ? `After ${place.time}` : next, short, line };
     }
-    // Waiting on the editor, or held while its words are in the message box to change: said as before.
-    if (waitFor(task) || (task.rewordingUntil && Date.parse(task.rewordingUntil) > queueNow)) return undefined;
+    // Held while its words are in the message box to change: said as before.
+    if (task.rewordingUntil && Date.parse(task.rewordingUntil) > queueNow) return undefined;
+    // Held by Scarlet's question, it waits for the editor's answer, as its bubble says, and for no run of Scarlet's.
+    if (waitFor(task)?.kind === "question") return { word: "Answer Scarlet first", short: "Answer Scarlet first", line: "Starts once you’ve answered Scarlet" };
+    // Waiting on the editor's calls: said as before.
+    if (waitFor(task)) return undefined;
     // Its connection dropped, and Scarlet tries it again by itself after a moment.
     if (task.retryAfter) return { word: "Reconnecting…", short: "Reconnecting…", line: "Connection lost. Trying again…" };
     const files = filesAwaited(task);

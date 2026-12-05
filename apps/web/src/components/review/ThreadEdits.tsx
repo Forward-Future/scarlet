@@ -128,7 +128,7 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
         });
         if (engineOutcome) {
           if (!engineOutcome.alreadyDone) recordEditReview(projectId, target, "undo");
-          onSent({ version: engineOutcome.version });
+          settled.recording(() => onSent({ version: engineOutcome.version }));
           return;
         }
       }
@@ -137,7 +137,7 @@ export function RejectEdit({ projectId, thread, target, edits, editsOn, onEngine
       const task = await createTask(projectId, { kind: "edit", ...effective, instruction: rejectInstruction(target),
         context: { branch, branchId, version: latestHead, ...requestPosition(target), threadId: thread.id, message: REJECT_MESSAGE } });
       recordEditReview(projectId, target, "undo");
-      onSent({ task });
+      settled.recording(() => onSent({ task }));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -202,7 +202,7 @@ export function AddTodo({ projectId, thread, target, ask, onPress, onSent, onFai
     try {
       const task = await sending;
       recordEditReview(projectId, target, "revise");
-      onSent(task);
+      settled.recording(() => onSent(task));
     } catch (e) {
       const message = errorMessage(e);
       addFailures.set(failureKey, message);

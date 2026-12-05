@@ -1,5 +1,5 @@
-import type { User } from "@scarlet/shared";
-import { adjustCut, adjustEdit, bulkSweepOnly, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentClipIds, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { collapsedSweep, type User } from "@scarlet/shared";
+import { adjustCut, adjustEdit, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentClipIds, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
@@ -136,13 +136,16 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       // The footage a built video left out is the change's too, a cut of its own on each row after the named edits:
       // while those stand, the named edits aren't every edit, and taking the change out would put their footage back.
       let everyEdit = !!named?.length && named.length === spots.size && [...spots].every(spot => spot < named.length) && !change.leftOut?.joins.length;
-      // Legacy whole-video sweeps stored many timelineEdits but display as one collapsed edit at spot 0; rejecting
-      // spot 0 takes out the entire sweep cleanly via planRevert.
-      if (!everyEdit && !!named && named.length >= 3 && spots.size === 1 && spots.has(0) && !change.leftOut?.joins.length
-          && !change.flags?.length && !named.some(e => !!e.check || !!e.replaces)) {
+      // A whole-video sweep saved before sweeps were saved as one edit stored an edit for each clip, and the list shows
+      // it as one row at spot 0 while none of its spots stands apart (`collapsedSweep`): rejecting that row takes the
+      // whole sweep out. Once the list shows its spots as rows of their own, spot 0 is only its own clip.
+      if (!everyEdit && named && named.length >= 3 && spots.size === 1 && spots.has(0)) {
         const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
         const after = ctx.repos.versions.get(projectId, version)?.timeline;
-        if (before && after && bulkSweepOnly(before, after)) everyEdit = true;
+        // The edits that replace one of its spots since. `json_each` has a `json` column of its own, so the table's is named.
+        const replacing = ctx.repos.changes.select(`project_id = ? AND EXISTS (SELECT 1 FROM json_each(changes.json, '$.timelineEdits') AS e
+          WHERE json_extract(e.value, '$.replaces.changeId') = ?)`, [projectId, change.id]);
+        if (before && after && collapsedSweep(change, named, { before, after }, replacing)) everyEdit = true;
       }
       return { change, version, edits, everyEdit };
     });
