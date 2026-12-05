@@ -94,7 +94,7 @@ export function useConversations(enabled: boolean, scope: string, threads: reado
   const byId = useMemo(() => new Map(enabled ? threads.map(t => [t.id, t]) : []), [enabled, threads]);
   const threadForRow = useCallback((row: UnifiedRailRow) =>
     (row.section === "working" && row.workingRunId ? threadsByRun?.get(row.workingRunId) : undefined)
-      ?? byId.get(row.threadId), [byId, threadsByRun]);
+      ?? byId.get(row.nests.find(n => n.interruption)?.interruption?.threadId ?? row.threadId), [byId, threadsByRun]);
   // Only count the conversation that each row actually opens. When several requests
   // share one edit, the others still need a way back in, as do requests with no edits.
   const { linked, reviewCalls } = useMemo(() => {

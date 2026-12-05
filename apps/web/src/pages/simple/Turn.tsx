@@ -26,6 +26,7 @@ import { useSkillsStore } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
 import { useChatSlots } from "./chatSlots";
 import { OpenExportPill } from "./OpenExportPill";
+import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
@@ -152,6 +153,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // Finished transcriptions, for the one place a task of any kind counts: whether a request was asked again and done.
   const doneTranscriptions = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind === "transcribe" && t.state === "done")));
   // The tokens each run reported, while those show (Settings → Usage).
+  const unified = useUiStore(s => !!s.alphaFeatures.unifiedReview);
   const showTokens = useUiStore(s => s.showRunTokens);
   const usage = useProjectStore(s => showTokens ? s.current?.taskUsage : undefined);
   // The changes a request about one cut or edit can name, to tell which edit it is across its revisions (`requestTargetKey`).
@@ -336,9 +338,8 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // When the Edits column is visible beside chat, their progress lives in Working instead of posting chat bubbles.
   const isCardAction = (run: Run) => { const aim = aimOf(run); return isAddRequest(aim) || isRejectRequest(aim); };
   // Typed human single-edit revisions stay visible in the chat (in chronological order) with a clear target header
-  // instead of hiding under rail rows or vanishing once done. Automatic rechecks, stopped-early revisions (which
-  // surface a Resume/Retry button under their rail row in Needs review), and card button clicks when the Edits column
-  // is visible stay out of chat bubbles.
+  // instead of vanishing once done. Interrupted requests still belong to their row for review and navigation.
+  // In Edits and conversations their words and actions appear only in the conversation.
   const isUserRevision = (run: Run) => run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task)
     && !(cardActionsInRail && isCardAction(run));
 
@@ -421,7 +422,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // chat, or sits under its row inside another block, hands its rule to the block it belongs to.
   const learnedIn = (run: Run) => learned.filter(l => {
     const from = runOf.get(l.taskId)!;
-    return from === run || (run === owner && (settled(from) || nested.has(from.root)));
+    return from === run || (run === owner && (settled(from) || (!unified && nested.has(from.root))));
   });
 
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
@@ -439,7 +440,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const runFinal = finalOf(about);
     const runHeld = about.task.state === "queued" ? actions.waitsOn?.(about.task)?.words ?? "" : "";
     return [
-      about.root, about.task.id, about.task.state, about.task.question ?? "", about.task.summary ?? "",
+      unified, about.root, about.task.id, about.task.state, about.task.question ?? "", about.task.summary ?? "",
       about.attempts.map(t => `${t.id}:${t.state}`).join(","),
       runEvents.length, lastEv ? `${lastEv.id}:${lastEv.type}` : "",
       runFinal ? `${runFinal.id}:${runFinal.state}` : "",
@@ -476,7 +477,8 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const autoHeading = inside && isRecheck(task);
     const final = finalOf(run);
     // A request about one cut or edit says what it did there, and its row opens that cut or edit on the timeline.
-    const isRevision = isUserRevision(run);
+    const interrupted = unified && run !== owner && aboutOne(run) && !!runEnded(task);
+    const isRevision = isUserRevision(run) || (interrupted && !isRecheck(task) && !isCardAction(run));
     const aimTask = aimOf(run);
     const target = targets.get(run.root);
     const pass = actions.pass?.threadId === thread.id ? actions.pass : undefined;
@@ -595,8 +597,12 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     // The requests about one of this block's cuts or edits, each drawn under its row.
     // One that asks a question, or stopped early and offers its one action, itself waits on the editor.
     const below = !inside && run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
-    const nests: Nest[] = below.map(({ key, run: about }) => ({ key, node: unit(about, true), needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
-      version: nestVersion(about) }));
+    // In Edits and conversations, the row only points to its request. Keep the recovery controls in the conversation.
+    const nests: Nest[] = below.map(({ key, run: about }) => ({
+      key, node: unified ? null : unit(about, true), needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
+      interruption: unified && runEnded(about.task) ? { threadId: thread.id, root: about.root, taskId: about.task.id } : undefined,
+      version: nestVersion(about),
+    }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
     // With no reply to end, Open Export still follows what Scarlet said.
     if (exportPill && !pillOnReply) said.push(<div key="open-export" className="said-trail">{exportPill}</div>);
@@ -710,7 +716,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     // are at that heading's right, as a request's are, and not said again on a row under it.
     const headed = !!request || autoHeading;
     const hasClosingReply = entries.some(e => closingReply(e) && ids.has(e.replyTo!));
-    const bundle = <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
+    const stoppedEdits = interrupted && task.state === "cancelled" && final?.state === "approved"
+      ? listed.filter(e => run.attempts.some(t => t.changeIds.includes(e.changeId))) : [];
+    const bundle = stoppedEdits.length ? <RevisionRecovery projectId={projectId} thread={thread} task={task}
+      root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
         showStages={showStages && !inside && !isPinned && !!request}
         say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
         // Under its call's row, or on a revision bubble whose header already names and opens the edit, skip
@@ -759,7 +768,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
           {quietMetrics && metrics}
         </div>
         <div className="unit-meta">
-          <span className="unit-state">{standing}</span>
+          <span className="unit-state">{stoppedEdits.length ? null : standing}</span>
           {answerHere}
           {!quietMetrics && metrics}
           {requestControl}</div></div>}
@@ -783,7 +792,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     if (run) {
       if (placed.has(run.root)) return [];
       placed.add(run.root);
-      if (settled(run) || nested.has(run.root) || handledInRail(run)) return [];
+      if (settled(run) || (!unified && nested.has(run.root)) || handledInRail(run)) return [];
       return [unit(run)];
     }
     // A closing reply is drawn with the request it answers.
@@ -794,7 +803,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     return item.taskId ? [] : [loose(item, i)];
   });
   // A run that has said nothing yet still shows.
-  for (const run of runs) if (!placed.has(run.root) && !settled(run) && !nested.has(run.root) && !handledInRail(run)) nodes.push(unit(run));
+  for (const run of runs) if (!placed.has(run.root) && !settled(run) && (unified || !nested.has(run.root)) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>

@@ -1,12 +1,13 @@
 import { create } from "zustand";
 import { useProjectStore } from "../stores/project";
-import type { EditRef, Task } from "@scarlet/shared";
+import { ScarletApiError, type EditRef, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
 import { editKey, keepEdits, unkeepEdits, type KeptRef } from "./keptEdits";
 import { lastAttempt } from "./requestRuns";
 import { failureReason } from "./threads";
+import { recordRevisionReceipt } from "./revisionNotices";
 import { isActiveTask } from "./taskRun";
 
 /**
@@ -250,7 +251,7 @@ const stepName = (step: UndoStep) => step.kind === "keepAll"
 export interface UndoOptions {
   branch?: string;
   /** The project as it is now, read again after waiting for a Reject on its way or stopping a request. */
-  getProject?(): { changes: readonly Change[]; tasks: readonly Task[] } | undefined;
+  getProject?(): { changes: readonly Change[]; tasks: readonly Task[]; handOffs?: readonly Task[] } | undefined;
   /** A request stopped by ⌘Z, shown stopped at once rather than once the engine's event arrives. */
   onTaskUpdated?(task: Task): void;
   /** The page opens what this step puts back and calls `finishUndoNotice` once its card is up: until then it says Undoing…. */
@@ -339,7 +340,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       if (prior?.state === "rejected") await api.reopenChange(prior.id);
     }
     else if (step.version) await revert(step.version);
-    else if (step.taskId) await undoRevision(step.taskId, project, revert, options);
+    else if (step.taskId) await undoRevision(projectId, step.taskId, project, revert, options);
     appLog("action", "undo", { project: projectId, kind: step.kind, ...(step.kind === "keep" && { change: step.edit.changeId }),
       ...(step.kind === "unkeep" && { count: step.refs.length + (step.extraParts?.reduce((n, part) => n + part.refs.length, 0) ?? 0) }),
       ...(step.kind === "keepAll" && { count: step.parts.reduce((n, part) => n + part.refs.length, 0) }) });
@@ -359,7 +360,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
   }
 }
 
-async function undoRevision(taskId: string, project: { changes: readonly Change[]; tasks: readonly Task[] }, revert: (version: string) => Promise<void>,
+async function undoRevision(projectId: string, taskId: string, project: { changes: readonly Change[]; tasks: readonly Task[] }, revert: (version: string) => Promise<void>,
   options: UndoOptions) {
   const first = project.tasks.find(t => t.id === taskId);
   if (!first) throw new Error("that revision isn’t in this project any more.");
@@ -381,8 +382,12 @@ async function undoRevision(taskId: string, project: { changes: readonly Change[
   const named = first.context.changeId ? project.changes.find(c => c.id === first.context.changeId) : undefined;
   if (named && named.state !== "approved" && made.some(c => c.state === "approved")) throw new Error("the version it made has been applied since.");
   // Taken back, the request's words are withdrawn: the check reading them for a rule stops too, which Stop doesn't do.
+  let cancelled = false;
+  const listening = options.getProject?.()?.handOffs?.find(h => h.kind === "listen_check" && h.context.checksTaskId === latest.id
+    && h.context.listenCheck?.version && isActiveTask(h.state));
   if (isActiveTask(latest.state)) {
     const stopped = await api.cancelTask(latest.id, false, true);
+    cancelled = stopped?.task?.state === "cancelled";
     if (stopped?.task) options.onTaskUpdated?.({ ...latest, ...stopped.task });
     // What it saved while it was being stopped is taken out too.
     const now = options.getProject?.();
@@ -390,7 +395,23 @@ async function undoRevision(taskId: string, project: { changes: readonly Change[
   }
   // Newest first, so each revert lands on the version it was made on.
   for (const change of made) {
-    if (change.state === "approved") await revert(change.appliedVersion ?? change.toVersion);
+    if (change.state === "approved") {
+      try {
+        await revert(change.appliedVersion ?? change.toVersion);
+      } catch (error) {
+        // Only a confirmed conflict leaves this save intact. A lost response is ambiguous.
+        if (cancelled && error instanceof ScarletApiError && error.code === "revert_conflict") {
+          const check = listening?.context.listenCheck;
+          const after = options.getProject?.()?.handOffs?.find(h => h.id === listening?.id);
+          const audio = check && (!after || after.state === "cancelled" || isActiveTask(after.state))
+            ? { from: check.from, to: check.to } : undefined;
+          recordRevisionReceipt(projectId, latest.id, {
+            read: false, conflict: { changeId: change.id, timing: error.message.includes("depends on the timing"), audio },
+          });
+        }
+        throw error;
+      }
+    }
     else if (change.state === "ready" || change.state === "revising" || change.state === "failed") await api.rejectChange(change.id, "Taken back with Undo.");
   }
   // The version of a pass or suggestion that a landed revision replaced waits for the editor again. It may be a later
