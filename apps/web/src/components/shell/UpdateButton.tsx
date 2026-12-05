@@ -564,7 +564,8 @@ export function UpdateShortcut({ updates, onClick }: { updates: ReturnType<typeo
           : <Icon name="update" size={14} />}
         {busyPercent ? (
           <span className="update-trigger-text">
-            <span className="update-trigger-label">Updating </span>
+            <span className="update-trigger-label">Updating</span>
+            {" "}
             <span className="update-trigger-pct">{progress}%</span>
           </span>
         ) : <span className="update-trigger-text">{label}</span>}

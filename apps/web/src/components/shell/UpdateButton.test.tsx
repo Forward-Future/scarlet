@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -29,6 +30,8 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     const popover = () => document.querySelector<HTMLElement>('.update-popover[role="dialog"]');
     const hoverCard = () => document.querySelector<HTMLElement>('.update-hover-card[role="tooltip"]');
     expect(button().textContent).toBe("Updating 20%");
+    expect(button().querySelector(".update-trigger-label")?.textContent).toBe("Updating");
+    expect(button().querySelector(".update-trigger-pct")?.textContent).toBe("20%");
     expect(button().title).toBe("");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 20%");
     expect(button().querySelector(".update-button-ring")).not.toBeNull();
@@ -209,4 +212,10 @@ it("lists what a waiting build adds to this one's changelog on hover and when th
     container.remove();
     vi.restoreAllMocks();
   }
+});
+
+it("keeps explicit horizontal spacing between the Updating label and its percentage", () => {
+  const indexCss = readFileSync(`${import.meta.dirname}/../../index.css`, "utf8");
+  const rule = indexCss.match(/\.update-trigger-text\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(rule).toMatch(/\b(?:gap|column-gap)(?:-\S+|\s*:)/);
 });

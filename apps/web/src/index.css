@@ -242,7 +242,7 @@ input[type="range"] {
     font-variant-numeric: tabular-nums;
   }
   .update-trigger-text {
-    @apply inline-flex items-baseline;
+    @apply inline-flex items-baseline gap-1;
   }
   .update-trigger.is-busy {
     color: var(--color-muted);
