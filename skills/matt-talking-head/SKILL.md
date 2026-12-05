@@ -126,7 +126,9 @@ Punch in or out at every jump cut between sentences on full-screen camera footag
 
 Watch and listen to the finished video from start to end, over the final composition rather than the separate parts:
 
-- My voice matches my mouth, and no retry is left in.
+- My voice matches my mouth, and no retry is left in. Check the thought across each join, including asides left hanging when a later take replaced the explanation.
+- Match each opening promise to a story that survived the cut. Prefer a recorded opening that fits. Flag a missing story or sponsor insert that needs my help.
+- After revisions, check changed passages on the latest cut, including the words and pictures just outside them. Earlier review times can point to different material now.
 - Each visual is real, relevant and readable on a phone, and everything I read stays up while I read it, with the highlight on my words.
 - Each graphic explains its point, with names and facts checked and nothing that only decorates.
 - The camera moves smoothly and on purpose, with no jump, flash or black frame on the way in or out of a visual.

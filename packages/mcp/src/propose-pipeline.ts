@@ -60,6 +60,7 @@ import {
   type InsetToLook,
 } from "./clip-framing.js";
 import { BESIDE_MAX, FRAMING_REPORT_NEXT, besideReach as besideReachOf, framingReport, type FramedStretch } from "./framing-report.js";
+import { changedInserts, insertCues } from "./visual-cues.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { registerPerception } from "./perception-tools.js";
@@ -453,7 +454,32 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       const { frames } = await client.timelineEdges(projectId, { version, times: moments.map(m => m.at) }, AbortSignal.timeout(30_000));
       return edgeStripsShown(moments, frames.map(f => f.sides));
     }
-    const [{ bare, beneath, returns }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow] = await together(
+    async function savedCues(laid: Timeline) {
+      const { project } = await readProject();
+      if (!changedInserts(before, laid, project.media).length) return;
+      const saved = timeline ?? await session.peekTimeline(change.toVersion);
+      const cues = await insertCues(before, saved, project.media, session.transcriptWords);
+      if (!cues) return;
+      const pictures: ToolResult["content"] = [];
+      if (caps.images) {
+        // One batched read, spread over the save. Use the actual composition (including its
+        // crop and other layers), which can differ from the graphic's standalone preview.
+        const slots = cues.inserts.filter(c => c.during || c.before || c.after);
+        const sample = slots.length <= 6 ? slots : Array.from({ length: 6 }, (_, i) => slots[Math.round(i * (slots.length - 1) / 5)]!);
+        if (sample.length) {
+          const got = await client.timelinePictures(projectId, {
+            version: saved.version, times: sample.map(s => (s.from + s.to) / 2), width: 640,
+          }).catch(withoutOnce("the saved insert pictures", undefined));
+          for (const [i, p] of got?.pictures.entries() ?? []) {
+            const cue = sample[i]!;
+            pictures.push({ type: "text", text: `${cue.name} at ${p.time.toFixed(3)} s. During: ${cue.during ?? "—"} | After: ${cue.after ?? "—"}` },
+              { type: "image", mimeType: "image/jpeg", data: p.jpeg });
+          }
+        }
+      }
+      return { cues, pictures };
+    }
+    const [{ bare, beneath, returns }, briefNow, framedNow, insetNow, eyesNow, snapNow, edgesNow, inserts] = await together(
       async () => checked ? await readProject().then(({ project }) => ({
         bare: backgroundShows(before, checked, project.media, project.settings),
         beneath: pictureBeneathShows(before, checked, project.media, project.settings),
@@ -467,6 +493,8 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       async () => { const framed = await framing; return caps.images && framed ? await eyeLooks(framed.framed) : []; },
       async () => caps.images && checked && (metCut.length || metRecordingCut.length) ? await snapLooks(change.toVersion, checked) : [],
       async () => checked ? await edgesOn(change.toVersion, checked).catch(error => { noteUnmeasured("the edges of the pictures this edit put on screen", error); return []; }) : [],
+      async () => checked && author.type === "agent"
+        ? savedCues(checked).catch(withoutOnce("the words around the saved inserts", undefined)) : undefined,
       () => postEvent({
         type: "change",
         text: `${action} change ${change.id}: ${change.description}`,
@@ -500,6 +528,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(returns.length && { returnFraming: returns.slice(0, 20), returnFramingNext: RETURN_FRAMING_NEXT }),
       ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
+      ...(inserts && { visualCues: inserts.cues, visualCuesNext: "Transcript around each insert on the saved cut. Compare the crop with the words during and just after it. A hiddenRecording gives the underlying source time for media_frame. A later cut can change these times." }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
       ...(stepped.length && { outOfStep: stepped, outOfStepNext: OUT_OF_STEP_NEXT }),
       ...(oneEditNext && { oneEdit: { listed: body.timelineEdits!.length }, oneEditNext }),
@@ -513,7 +542,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
         crop: i.crop.map(pct1), at: i.at })), insetLookNext: INSET_LOOK_NEXT }),
     };
     const saved = json(result);
-    const pictures = [...insetNow?.content ?? [], ...eyesNow, ...snapNow];
+    const pictures = [...insetNow?.content ?? [], ...eyesNow, ...snapNow, ...inserts?.pictures ?? []];
     return pictures.length ? { ...saved, content: [...saved.content, ...pictures] } : saved;
   }
 

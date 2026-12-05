@@ -310,6 +310,16 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       how: "Open this WAV file with your own file viewer to hear the passage. Its start is the recording's second `from`." }) }];
   }
 
+  // The helper can finish minutes after the request. Its results still describe the pinned cut.
+  async function reviewVersion(version?: string) {
+    if (!version) return {};
+    const current = await getHeader().then(h => h.project.head).catch(() => undefined);
+    return current && current !== version ? {
+      currentVersion: current,
+      earlierVersion: "This review covers a different cut. Its times and findings belong to the version reviewed. Check changed passages on the current version before relying on them.",
+    } : {};
+  }
+
   const watches = watching(caps, !!writeArtifact);
   const canWatchTool = watches ? "watch_video"
     : watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task)) ? "watch" : undefined;
@@ -386,7 +396,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
       if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
       const where = mediaId ? `${mediaId} ${from}–${to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${from}–${to} s`;
-      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, heardBy: by, heard: heard.answer });
+      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), from, to, heardBy: by, heard: heard.answer });
       if (heard.state === "listening") return text(`${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.`);
       if (heard.state === "failed") return text(`${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.`);
       return text(`No model that can hear is available now: ${heard.reason}`);
@@ -463,7 +473,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
-      if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
+      if (seen.state === "seen") return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), from, to, ...(slow && slow > 1 && { slow }), seenBy: by, seen: seen.answer });
       if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);
       if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.`);
       return text(`No model that watches video is available now: ${seen.reason}`);
