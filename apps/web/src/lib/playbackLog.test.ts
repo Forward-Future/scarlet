@@ -155,14 +155,63 @@ it("logs frames the decoder dropped, a second at a time", () => {
   state.dropped = 12;
   state.total = 60;
   run(1000, 1900);
-  expect(events()).toEqual([`dropped el=${id} frames=12 of=60 t=1`]);
+  expect(events()).toEqual([`dropped el=${id} frames=12 of=60 t=1 ms=1000 maxGapMs=100 ready=0`]);
   // A second with no more dropped says nothing; the next count is only what was dropped since.
   lines.length = 0;
   run(2000, 2900);
   state.dropped = 15;
   state.total = 120;
   run(3000, 3100);
-  expect(events()).toEqual([`dropped el=${id} frames=3 of=120 t=3`]);
+  expect(events()).toEqual([`dropped el=${id} frames=3 of=60 t=3 ms=1000 maxGapMs=100 ready=0`]);
+});
+
+it("distinguishes seeks, buffering and hidden time from uninterrupted playback, even on a short play", () => {
+  const { video, state, draw, events } = playing({ frames: true });
+  video.dispatchEvent(new Event("seeking"));
+  video.dispatchEvent(new Event("waiting"));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  hidden.mockReturnValue(false);
+  draw(500, 4);
+  state.total = 14;
+  state.dropped = 3;
+  video.dispatchEvent(new Event("pause"));
+  video.dispatchEvent(new Event("ended"));
+  expect(events().filter(line => line.startsWith("dropped"))).toEqual([
+    expect.stringContaining("frames=3 of=14 t=4 ms=500 maxGapMs=500 ready=0 seek=true waited=true hidden=true"),
+  ]);
+});
+
+it("starts a new count when the video counters reset and clears earlier interruptions", () => {
+  const { video, state, draw, events } = playing({ frames: true });
+  video.dispatchEvent(new Event("seeking"));
+  state.total = 100;
+  draw(1000, 1);
+  state.total = 5;
+  state.dropped = 1;
+  draw(2000, 2);
+  state.total = 35;
+  state.dropped = 3;
+  draw(3000, 3);
+  expect(events().filter(line => line.startsWith("dropped"))).toEqual([
+    expect.stringMatching(/frames=2 of=30 t=3 ms=1000 maxGapMs=1000 ready=0$/),
+  ]);
+});
+
+it("excludes frames decoded before play and finishes the count if the clock sees a pause first", () => {
+  const { video, state, draw, events } = playing({ frames: true });
+  video.dispatchEvent(new Event("pause"));
+  state.total = 23;
+  video.dispatchEvent(new Event("playing"));
+  video.dispatchEvent(new Event("seeking"));
+  state.total = 35;
+  state.dropped = 3;
+  state.paused = true;
+  draw(80, 3.743);
+  video.dispatchEvent(new Event("pause"));
+  expect(events().filter(line => line.startsWith("dropped"))).toEqual([
+    expect.stringContaining("frames=3 of=12 t=3.743 ms=80 maxGapMs=80 ready=0 seek=true"),
+  ]);
 });
 
 it("logs the sound going quiet under a moving picture, and coming back", () => {
