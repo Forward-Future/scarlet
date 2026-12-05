@@ -227,6 +227,15 @@ export const TimelinePicturesRequest = z.object({
   times: z.array(z.number().finite().nonnegative()).min(1).max(12),
   width: z.number().int().min(320).max(1280).default(960),
 });
+/** Moments of a saved version whose frames are drawn at the video's size and read for flat strips along their edges. */
+export const TimelineEdgesRequest = z.object({
+  version: z.string().min(1),
+  times: z.array(z.number().finite().nonnegative()).min(1).max(12),
+});
+/** Each moment's strips: how many pixels of the video deep, for the sides that have one. */
+export interface TimelineEdgesResult {
+  frames: Array<{ time: number; sides: Partial<Record<"top" | "bottom" | "left" | "right", number>> }>;
+}
 /** Up to 24 source windows whose frame-to-frame change is measured without drawing a sheet. */
 export const PictureActivityRequest = z.object({
   windows: z.array(z.object({ mediaId: z.string().min(1), from: z.number().finite().nonnegative(), to: z.number().finite().positive() })

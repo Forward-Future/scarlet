@@ -668,10 +668,31 @@ describe("timeline_framing", () => {
       const crop = { x: 0, y: 0, scale: 1, cropLeft: 0.355, cropRight: 0.27, cropTop: 0.096, cropBottom: 0.1 };
       const result = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: crop } }, { op: "updateClip", clipId: "s1", patch: { transform: crop } }],
         description: "Framed the phone demo", reason: "The phone is what the narration is about." })).split("\n")[0]!);
-      expect(result.backgroundShows).toEqual([{ from: 0, to: 30, clipId: "s0", clips: 2, share: expect.any(Number) }]);
+      expect(result.backgroundShows).toEqual([{ from: 0, to: 30, clipId: "s0", clips: 2, share: expect.any(Number), sides: expect.objectContaining({ left: expect.any(Number) }) }]);
       expect(result.backgroundShows[0].share).toBeGreaterThan(0.4);
       expect(result.backgroundNext).toContain("timeline_framing");
     } finally { await c.close(); }
+  });
+
+  it("says where the frame drawn after a save has a strip along its edge that the boxes don't show", async () => {
+    // The render puts the crop's rounding at the bottom of the frame: two rows of black under the zoomed demo.
+    mock.state.edgeStrips = time => time < 10 ? { bottom: 2 } : {};
+    const c = await connect();
+    try {
+      await ok(c, "timeline_get");
+      const zoom = { x: 0, y: 0, scale: 1, cropLeft: 0.04775, cropRight: 0.04775, cropTop: 0.0955, cropBottom: 0 };
+      const result = JSON.parse(textOf(await ok(c, "timeline_propose", { ops: [{ op: "updateClip", clipId: "s0", patch: { transform: zoom } }, { op: "updateClip", clipId: "s1", patch: { transform: zoom } }],
+        description: "Zoomed in on the chart", reason: "The chart is what the narration is about." })).split("\n")[0]!);
+      // One look for both clips, so one frame is drawn: s0's first.
+      expect((sent("/projects/prj_test/timeline-edges").at(-1)!.body as { times: number[] }).times).toEqual([0.05]);
+      expect(result.backgroundShows).toBeUndefined();
+      expect(result.edgeStrips).toEqual([{ clipId: "s0", mediaId: "scr", at: [0.05], sides: { bottom: 2 } }]);
+      expect(result.edgeStripsNext).toContain("updateClip");
+      // A save that only cuts draws nothing.
+      const before = sent("/projects/prj_test/timeline-edges").length;
+      await ok(c, "timeline_propose", { ops: [{ op: "splitClip", clipId: "s1", at: 20, newClipId: "s1b" }], description: "Split the demo", reason: "Two parts." });
+      expect(sent("/projects/prj_test/timeline-edges")).toHaveLength(before);
+    } finally { mock.state.edgeStrips = undefined; await c.close(); }
   });
 
   it("shows all an inset shows of its recording, close up, when an edit crops it anew", async () => {

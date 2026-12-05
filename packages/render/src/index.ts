@@ -9,6 +9,7 @@ export * from "./lookLut.js";
 export { cameraColor, cameraXmlColor } from "./cameraMeta.js";
 export * from "./waveform.js";
 export * from "./frame.js";
+export * from "./edges.js";
 export * from "./proxy.js";
 export * from "./fonts.js";
 export * from "./effects.js";

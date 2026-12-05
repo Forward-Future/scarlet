@@ -791,3 +791,25 @@ it.skipIf(process.platform === "win32")("says plainly, with no path, which pictu
     expect(sheet!.timestamps).toHaveLength(5);
   } finally { vi.unstubAllEnvs(); }
 });
+
+it("reads the strip a crop a hair off the video's shape leaves along the edge of the drawn frame, and none once scaled to cover", async () => {
+  const { ctx } = workspace;
+  const { id } = ctx.repos.projects.insert(createProject("Edges", { width: 320, height: 180, fps: 25 }));
+  ctx.paths.ensureProject(id);
+  await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=white:s=640x360:r=25:d=2",
+    "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", join(ctx.paths.media(id), "page.mp4")]);
+  ctx.repos.projects.putMedia(id, { id: "page", kind: "video", name: "page", path: "page.mp4", hasAudio: false, duration: 2, fps: 25, width: 640, height: 360 }, "ready");
+  const version = (transform: Record<string, number>) => {
+    const tl = emptyTimeline(id);
+    tl.tracks[0]!.clips = [makeMediaClip("page", 0, 2, 0, { id: "p", transform: { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, ...transform } })];
+    return storeVersion(ctx, id, tl, { parent: null }).version;
+  };
+  // 1% off the top: under 1 px each side by the boxes, and the render puts it along one edge.
+  const { frames } = await client.timelineEdges(id, { version: version({ cropTop: 0.01 }), times: [0.5, 1.5] });
+  expect(frames.map(f => f.time)).toEqual([0.5, 1.5]);
+  for (const { sides } of frames) {
+    expect(Object.keys(sides).length).toBeGreaterThan(0);
+    expect(Math.max(...Object.values(sides))).toBeLessThanOrEqual(3);
+  }
+  expect((await client.timelineEdges(id, { version: version({ cropTop: 0.01, scale: 1.02 }), times: [0.5] })).frames).toEqual([{ time: 0.5, sides: {} }]);
+}, 20000);

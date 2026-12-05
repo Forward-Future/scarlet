@@ -152,7 +152,14 @@ export interface BackgroundShown {
   clipId: string; clips: number;
   /** The share of the video that no picture covers there. */
   share: number;
+  /** Strips along the video's edges that no picture covers, in pixels of the video. */
+  sides?: Sides;
+  /** Where its move leaves the most showing, in timeline seconds, when that isn't its first frame. */
+  at?: number;
 }
+
+type Side = "left" | "top" | "right" | "bottom";
+type Sides = Partial<Record<Side, number>>;
 
 /** The area a set of boxes covers together, inside the unit square. */
 function covered(boxes: readonly Box[]) {
@@ -166,11 +173,38 @@ function covered(boxes: readonly Box[]) {
   return total;
 }
 
+/** Gaps, as shares of the video, of half a pixel or more, in whole pixels (at least one). */
+function inPixels(gaps: Record<Side, number>, canvas: { width: number; height: number }): Sides {
+  const sides: Sides = {};
+  for (const side of ["left", "top", "right", "bottom"] as const) {
+    const px = gaps[side] * (side === "left" || side === "right" ? canvas.width : canvas.height);
+    if (px >= 0.5) sides[side] = Math.max(1, Math.round(px));
+  }
+  return sides;
+}
+
+/**
+ * The moments to read a clip's picture at, in timeline seconds: its first frame, and each pose its keyframes take it to.
+ * A move eases between its poses together, so how much it covers is least at one of them.
+ */
+function poses(clip: MediaClip): number[] {
+  const length = clipEnd(clip) - clip.timelineIn;
+  const first = Math.min(0.05, length / 2);
+  const keys = (clip.keyframes ?? []).filter(k => k.transform && Object.keys(k.transform).length).map(k => k.time)
+    .filter(t => t > first && t < length - 1e-3);
+  return [first, ...new Set(keys)].map(t => clip.timelineIn + t);
+}
+
+const sum = (sides: Sides) => Object.values(sides).reduce((a, b) => a + b, 0);
+
 /**
  * Where the pictures an edit framed leave part of the video uncovered, so the timeline's background shows there. A
  * crop to an area that isn't the canvas's shape does it: a pass framed its screen demos that way and filled 49–80% of
- * the frame's width, and nothing it read back said so (2026-11-16). Read from each clip the edit added or framed, at
- * its first frame, with every opaque picture playing there. Whether the background should show is the agent's call.
+ * the frame's width, and nothing it read back said so (2026-11-16). So does a crop a hair off the canvas's shape, as a
+ * strip a pixel or two thin along an edge, which an editor reviewing on a dark page doesn't see until it is published
+ * (2026-12-04): any strip of half a pixel or more is named by its sides. Read from each clip the edit added or framed,
+ * at its first frame and at each pose of its move, with every opaque picture playing there. Whether the background
+ * should show is the agent's call.
  */
 export function backgroundShows(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number }): BackgroundShown[] {
   const was = new Map(before?.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)) ?? []);
@@ -187,22 +221,39 @@ export function backgroundShows(before: Timeline | null, after: Timeline, media:
       (c.kind === "media" && c.opacity > 0 && !!assets.get(c.mediaId) && (assets.get(c.mediaId)!.kind === "graphic" || Boolean(assets.get(c.mediaId)!.hasAlpha)))
     )));
   const size = (clip: MediaClip) => ({ width: assets.get(clip.mediaId)!.width || canvas.width, height: assets.get(clip.mediaId)!.height || canvas.height });
+  /** What shows of the background at `at`, or nothing when it can't be read from boxes there. */
+  const shownAt = (at: number) => {
+    if (otherLayers.some(o => o.timelineIn <= at && at < clipEnd(o))) return;
+    const playing = layers.filter(l => l.timelineIn <= at && at < clipEnd(l));
+    if (playing.some(l => l.transform?.rotation || l.mask || l.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined))) return;
+    const boxes = playing.map(l => pictureBox(l, at - l.timelineIn, size(l), canvas))
+      .map(([l, t, r, b]): Box => [Math.max(0, l), Math.max(0, t), Math.min(1, r), Math.min(1, b)]).filter(b => b[2] > b[0] && b[3] > b[1]);
+    // A strip along an edge is bare where no picture reaches into it.
+    const gaps = boxes.length ? {
+      left: Math.min(...boxes.map(b => b[0])), top: Math.min(...boxes.map(b => b[1])),
+      right: 1 - Math.max(...boxes.map(b => b[2])), bottom: 1 - Math.max(...boxes.map(b => b[3])),
+    } : { left: 0, top: 0, right: 0, bottom: 0 };
+    return { share: round2(1 - covered(boxes)), sides: inPixels(gaps, canvas) };
+  };
   const found: BackgroundShown[] = [];
   for (const clips of tracks) {
     let last: BackgroundShown | undefined;
     for (const clip of clips) {
       const old = was.get(clip.id);
       if (!isClipFramed(clip) || (old?.kind === "media" && clipFramingKey(old) === clipFramingKey(clip))) continue;
-      const at = clip.timelineIn + Math.min(0.05, (clipEnd(clip) - clip.timelineIn) / 2);
-      if (otherLayers.some(o => o.timelineIn <= at && at < clipEnd(o))) continue;
-      const playing = layers.filter(l => l.timelineIn <= at && at < clipEnd(l));
-      if (playing.some(l => l.transform?.rotation || l.mask || l.keyframes?.some(k => k.mask || k.transform?.rotation || k.transform?.cropLeft !== undefined || k.transform?.cropRight !== undefined || k.transform?.cropTop !== undefined || k.transform?.cropBottom !== undefined))) continue;
-      const boxes = playing.map(l => pictureBox(l, at - l.timelineIn, size(l), canvas))
-        .map(([l, t, r, b]): Box => [Math.max(0, l), Math.max(0, t), Math.min(1, r), Math.min(1, b)]).filter(b => b[2] > b[0] && b[3] > b[1]);
-      const share = round2(1 - covered(boxes));
-      if (share < 0.02) continue;
-      if (last && last.share === share && Math.abs(last.to - clip.timelineIn) < 0.05) { last.to = round3(clipEnd(clip)); last.clips++; }
-      else found.push(last = { from: round3(clip.timelineIn), to: round3(clipEnd(clip)), clipId: clip.id, clips: 1, share });
+      const moments = poses(clip);
+      let worst: { at: number; share: number; sides: Sides } | undefined;
+      for (const at of moments) {
+        const shown = shownAt(at);
+        if (shown && (!worst || shown.share > worst.share || (shown.share === worst.share && sum(shown.sides) > sum(worst.sides)))) worst = { at, ...shown };
+      }
+      if (!worst || (worst.share < 0.02 && !Object.keys(worst.sides).length)) continue;
+      const { share, sides } = worst;
+      const at = worst.at === moments[0] ? undefined : round3(worst.at);
+      if (last && last.share === share && JSON.stringify(last.sides ?? {}) === JSON.stringify(sides) && at === undefined && last.at === undefined
+        && Math.abs(last.to - clip.timelineIn) < 0.05) { last.to = round3(clipEnd(clip)); last.clips++; }
+      else found.push(last = { from: round3(clip.timelineIn), to: round3(clipEnd(clip)), clipId: clip.id, clips: 1, share,
+        ...(Object.keys(sides).length && { sides }), ...(at !== undefined && { at }) });
     }
   }
   found.sort((a, b) => a.from - b.from);
@@ -216,19 +267,21 @@ export interface BeneathShown {
   clipId: string; clips: number;
   /** The recording that shows in the strips. */
   beneath: string;
-  /** How wide each strip is, in percent of the video's width or height. */
-  sides: Partial<Record<"left" | "top" | "right" | "bottom", number>>;
+  /** How wide each strip is, in pixels of the video. */
+  sides: Sides;
+  /** Where its move leaves the widest strip, in timeline seconds, when that isn't its first frame. */
+  at?: number;
 }
 
-/** Strips thinner than this are rounding; wider than this the picture is an inset, which is a choice. */
-const SLIVER_LEAST = 0.003, SLIVER_MOST = 0.2;
+/** Wider than this share of the video the picture is an inset, which is a choice. Down to half a pixel, a strip shows. */
+const SLIVER_MOST = 0.2;
 
 /**
  * Where a picture this edit framed nearly covers the video and leaves a thin strip of the picture beneath it showing at
  * an edge: a screen recording cropped to a shape a little off the video's, over the camera, showed a strip of the
  * camera along the bottom, and backgroundShows said nothing because the camera covered the background there; the
- * editor saw it (2026-11-30). Read at each clip's first frame, as backgroundShows is. Whether the strip is meant is the
- * agent's call.
+ * editor saw it (2026-11-30). Read at each clip's first frame and each pose of its move, as backgroundShows is. Whether
+ * the strip is meant is the agent's call.
  */
 export function pictureBeneathShows(before: Timeline | null, after: Timeline, media: readonly MediaAsset[], canvas: { width: number; height: number }): BeneathShown[] {
   const was = new Map(before?.tracks.flatMap(t => t.clips.map(c => [c.id, c] as const)) ?? []);
@@ -239,6 +292,7 @@ export function pictureBeneathShows(before: Timeline | null, after: Timeline, me
     .map(track => track.clips.filter((c): c is MediaClip => c.kind === "media" && opaque(c)).sort((a, b) => a.timelineIn - b.timelineIn));
   const size = (clip: MediaClip) => ({ width: assets.get(clip.mediaId)!.width || canvas.width, height: assets.get(clip.mediaId)!.height || canvas.height });
   const turned = (l: MediaClip) => l.transform?.rotation || l.mask || l.keyframes?.some(k => k.mask || k.transform?.rotation);
+  const halfPixel = (side: Side) => 0.5 / (side === "left" || side === "right" ? canvas.width : canvas.height);
   const found: BeneathShown[] = [];
   tracks.forEach((clips, level) => {
     let last: BeneathShown | undefined;
@@ -246,40 +300,104 @@ export function pictureBeneathShows(before: Timeline | null, after: Timeline, me
       const old = was.get(clip.id);
       if (old?.kind === "media" && clipFramingKey(old) === clipFramingKey(clip)) continue;
       if (turned(clip)) continue;
-      const at = clip.timelineIn + Math.min(0.05, (clipEnd(clip) - clip.timelineIn) / 2);
-      const [l, t, r, b] = pictureBox(clip, at - clip.timelineIn, size(clip), canvas);
-      const gaps = { left: l, top: t, right: 1 - r, bottom: 1 - b };
-      if (Object.values(gaps).some(g => g >= SLIVER_MOST)) continue;
-      const open = (Object.entries(gaps) as Array<[keyof BeneathShown["sides"], number]>).filter(([, g]) => g > SLIVER_LEAST);
-      if (!open.length) continue;
-      const strip = (side: keyof BeneathShown["sides"]): Box => side === "left" ? [0, 0, Math.max(0, l), 1] : side === "right" ? [Math.min(1, r), 0, 1, 1]
-        : side === "top" ? [0, 0, 1, Math.max(0, t)] : [0, Math.min(1, b), 1, 1];
-      const under = tracks.slice(0, level).flat().filter(u => u.timelineIn <= at && at < clipEnd(u) && !turned(u));
-      const sides: BeneathShown["sides"] = {};
-      let beneath: string | undefined;
-      for (const [side, gap] of open) {
-        const s0 = strip(side);
-        const shows = under.find(u => {
-          const [ul, ut, ur, ub] = pictureBox(u, at - u.timelineIn, size(u), canvas);
-          return Math.min(ur, s0[2]) - Math.max(ul, s0[0]) > SLIVER_LEAST && Math.min(ub, s0[3]) - Math.max(ut, s0[1]) > SLIVER_LEAST;
-        });
-        if (!shows) continue;
-        sides[side] = Math.round(gap * 1000) / 10;
-        beneath ??= shows.mediaId;
+      const moments = poses(clip);
+      let widest: { at: number; sides: Sides; beneath: string } | undefined;
+      for (const at of moments) {
+        const [l, t, r, b] = pictureBox(clip, at - clip.timelineIn, size(clip), canvas);
+        const gaps = { left: l, top: t, right: 1 - r, bottom: 1 - b };
+        if (Object.values(gaps).some(g => g >= SLIVER_MOST)) continue;
+        const open = (Object.entries(gaps) as Array<[Side, number]>).filter(([side, g]) => g >= halfPixel(side));
+        if (!open.length) continue;
+        const strip = (side: Side): Box => side === "left" ? [0, 0, Math.max(0, l), 1] : side === "right" ? [Math.min(1, r), 0, 1, 1]
+          : side === "top" ? [0, 0, 1, Math.max(0, t)] : [0, Math.min(1, b), 1, 1];
+        const under = tracks.slice(0, level).flat().filter(u => u.timelineIn <= at && at < clipEnd(u) && !turned(u));
+        const shownGaps: Record<Side, number> = { left: 0, top: 0, right: 0, bottom: 0 };
+        let beneath: string | undefined;
+        for (const [side, gap] of open) {
+          const s0 = strip(side);
+          const shows = under.find(u => {
+            const [ul, ut, ur, ub] = pictureBox(u, at - u.timelineIn, size(u), canvas);
+            return Math.min(ur, s0[2]) - Math.max(ul, s0[0]) >= halfPixel(side) && Math.min(ub, s0[3]) - Math.max(ut, s0[1]) >= halfPixel(side);
+          });
+          if (!shows) continue;
+          shownGaps[side] = gap;
+          beneath ??= shows.mediaId;
+        }
+        const sides = inPixels(shownGaps, canvas);
+        if (beneath && Object.keys(sides).length && (!widest || sum(sides) > sum(widest.sides))) widest = { at, sides, beneath };
       }
-      if (!beneath) continue;
+      if (!widest) continue;
+      const { sides, beneath } = widest;
+      const at = widest.at === moments[0] ? undefined : round3(widest.at);
       const key = JSON.stringify(sides);
-      if (last && last.beneath === beneath && JSON.stringify(last.sides) === key && Math.abs(last.to - clip.timelineIn) < 0.05) { last.to = round3(clipEnd(clip)); last.clips++; }
-      else found.push(last = { from: round3(clip.timelineIn), to: round3(clipEnd(clip)), clipId: clip.id, clips: 1, beneath, sides });
+      if (last && last.beneath === beneath && JSON.stringify(last.sides) === key && at === undefined && last.at === undefined
+        && Math.abs(last.to - clip.timelineIn) < 0.05) { last.to = round3(clipEnd(clip)); last.clips++; }
+      else found.push(last = { from: round3(clip.timelineIn), to: round3(clipEnd(clip)), clipId: clip.id, clips: 1, beneath, sides, ...(at !== undefined && { at }) });
     }
   });
   found.sort((a, b) => a.from - b.from);
   return found.slice(0, 20);
 }
 
-export const BENEATH_NEXT = "Each stretch in pictureBeneath has a picture this edit framed that nearly covers the video, with a thin strip of the recording beneath it (beneath) showing at the sides named, in percent of the video: a crop a little off the video's shape. If the picture should cover the video, frame it to fill it (timeline_framing on an area of the video's shape, or a little more scale), then look at the edit there (timeline_frame); if the strip is meant, leave it.";
+export const BENEATH_NEXT = "Each stretch in pictureBeneath has a picture this edit framed that nearly covers the video, with a thin strip of the recording beneath it (beneath) showing at the sides named, in pixels of the video (at: the moment of its move where the strip is widest): a crop a little off the video's shape. If the picture should cover the video, frame it to fill it (timeline_framing on an area of the video's shape, or a little more scale), then look at the edit there (timeline_frame); if the strip is meant, leave it.";
 
-export const BACKGROUND_NEXT = "Each stretch in backgroundShows plays with that share of the video uncovered by any picture, so the timeline's background shows there: a crop that isn't the video's shape leaves it at the sides. If the picture should fill the video, timeline_framing frames it on an area with none showing.";
+export const BACKGROUND_NEXT = "Each stretch in backgroundShows plays with that share of the video uncovered by any picture, so the timeline's background shows there, with any strip along an edge in pixels of the video (sides; at: the moment of its move where most shows): a crop that isn't the video's shape leaves it at the sides, and one a hair off it leaves a strip a pixel or two thin, which viewers see as a line along the edge. If the picture should fill the video, timeline_framing frames it on an area with none showing, or a little more scale covers a thin strip.";
+
+/** A moment of the edit whose edges are read from its drawn frame: a picture an edit put on screen with a look the video didn't have. */
+export interface EdgeMoment { at: number; clipId: string; mediaId: string }
+
+/** At most this many frames are drawn after a save to read their edges. */
+export const EDGE_MOMENTS = 8;
+
+/**
+ * The moments to draw after a save and read the edges of: for each picture an edit put on screen in a way the video
+ * didn't show it before (a recording newly framed, cropped or moved, or a picture added), its first frame and the
+ * poses of its move, a look at a time, in the order they play, the first moment of each look before any second. The
+ * framing checks read boxes; a frame shows what they can't, as the render's own rounding (a crop of 0.15% read as
+ * 1.6 px and played as 2 px of black along the bottom) or a dark edge in the recording that a crop keeps.
+ * Pieces of a look the video had already, as a cut's, aren't drawn again.
+ */
+export function edgeMoments(before: Timeline | null, after: Timeline, media: readonly MediaAsset[]): EdgeMoment[] {
+  const assets = new Map(media.map(m => [m.id, m]));
+  const pictures = (timeline: Timeline) => timeline.tracks.filter(t => t.kind === "video" && !t.hidden)
+    .flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media" && c.enabled !== false && c.opacity > 0
+      && (assets.get(c.mediaId)?.kind === "video" || assets.get(c.mediaId)?.kind === "image") && !assets.get(c.mediaId)?.hasAlpha));
+  const look = (clip: MediaClip) => `${clip.mediaId}|${clipFramingKey(clip)}`;
+  const had = new Set(before ? pictures(before).map(look) : []);
+  const looks = new Map<string, MediaClip>();
+  for (const clip of pictures(after).sort((a, b) => a.timelineIn - b.timelineIn)) if (!had.has(look(clip)) && !looks.has(look(clip))) looks.set(look(clip), clip);
+  const lists = [...looks.values()].map(clip => poses(clip).map(at => ({ at: round3(at), clipId: clip.id, mediaId: clip.mediaId })));
+  const picked: EdgeMoment[] = [];
+  for (let round = 0; picked.length < EDGE_MOMENTS && lists.some(l => l.length > round); round++) {
+    for (const list of lists) if (list[round] && picked.length < EDGE_MOMENTS) picked.push(list[round]!);
+  }
+  return picked.sort((a, b) => a.at - b.at);
+}
+
+/** A picture whose drawn frame has a flat strip along an edge, unlike the picture inside it. */
+export interface EdgeStripShown {
+  clipId: string; mediaId: string;
+  /** Timeline seconds of the frames that show it. */
+  at: number[];
+  /** How deep the strip is on each side, in pixels of the video: the deepest of those frames. */
+  sides: Sides;
+}
+
+/** The moments' readings, a row a picture. */
+export function edgeStripsShown(moments: readonly EdgeMoment[], readings: ReadonlyArray<Sides | undefined>): EdgeStripShown[] {
+  const rows = new Map<string, EdgeStripShown>();
+  moments.forEach((moment, i) => {
+    const sides = readings[i];
+    if (!sides || !Object.keys(sides).length) return;
+    const row = rows.get(moment.clipId) ?? { clipId: moment.clipId, mediaId: moment.mediaId, at: [], sides: {} };
+    row.at.push(moment.at);
+    for (const [side, px] of Object.entries(sides) as Array<[Side, number]>) row.sides[side] = Math.max(row.sides[side] ?? 0, px);
+    rows.set(moment.clipId, row);
+  });
+  return [...rows.values()];
+}
+
+export const EDGE_STRIPS_NEXT = "Each picture in edgeStrips was drawn as the viewer will see it, and its frame has a flat strip along the edges named, unlike the picture just inside, in pixels of the video at the seconds given: a line the timeline's background or the recording's own edge (a window's border, a toolbar, black bars) makes along the picture's edge. It is the frame as drawn, the render's rounding included, so a framing that leaves nothing on its boxes can still show one. If it isn't meant, a little more scale on that clip (updateClip) or a frame of the recording that leaves the edge out (timeline_framing) covers it; look at the edit there (timeline_frame).";
 
 /** An inset an edit set: a picture laid over part of another, cropped and sized a way the video didn't have before. */
 export interface InsetToLook {

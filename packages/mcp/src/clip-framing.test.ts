@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, emptyTimeline, type MediaAsset } from "@scarlet/timeline";
-import { addedSounds, backgroundShows, insetsToLook, outOfStep, pictureBeneathShows, unframedBeside } from "./clip-framing.js";
+import { addedSounds, backgroundShows, edgeMoments, edgeStripsShown, EDGE_MOMENTS, insetsToLook, outOfStep, pictureBeneathShows, unframedBeside } from "./clip-framing.js";
 
 const inset = { x: 0.35, y: 0.315, scale: 0.32, rotation: 0, cropLeft: 0.15, cropRight: 0.15, cropTop: 0.09, cropBottom: 0.09 };
 
@@ -94,10 +94,10 @@ describe("pictureBeneathShows", () => {
     // which the background check can't see: the camera covers the background there (2026-11-30).
     const { before, after } = withScreen({ cropTop: 0.025, cropBottom: 0.025 });
     expect(backgroundShows(before, after, media, canvas)).toEqual([]);
-    expect(pictureBeneathShows(before, after, media, canvas)).toEqual([{ from: 5, to: 15, clipId: "s", clips: 1, beneath: "camera", sides: { top: 2.5, bottom: 2.5 } }]);
+    expect(pictureBeneathShows(before, after, media, canvas)).toEqual([{ from: 5, to: 15, clipId: "s", clips: 1, beneath: "camera", sides: { top: 27, bottom: 27 } }]);
     // Pushed up, only the bottom strip is left.
     const up = withScreen({ cropTop: 0.025, cropBottom: 0.025, y: -0.025 });
-    expect(pictureBeneathShows(up.before, up.after, media, canvas)).toEqual([expect.objectContaining({ sides: { bottom: 5 } })]);
+    expect(pictureBeneathShows(up.before, up.after, media, canvas)).toEqual([expect.objectContaining({ sides: { bottom: 54 } })]);
   });
 
   it("says nothing for a picture that fills the video, an inset, or a strip with nothing beneath it", () => {
@@ -126,11 +126,84 @@ describe("backgroundShows", () => {
     const shifted = applyOps(before, [
       { op: "updateClip", clipId: "c", patch: { transform: { x: 0.3333, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } } },
     ]);
-    expect(backgroundShows(before, shifted, media, canvas)).toEqual([{ from: 0, to: 20, clipId: "c", clips: 1, share: 0.33 }]);
+    expect(backgroundShows(before, shifted, media, canvas)).toEqual([{ from: 0, to: 20, clipId: "c", clips: 1, share: 0.33, sides: { left: 640 } }]);
     const withGraphic = applyOps(shifted, [
       { op: "addClip", trackId: "gfx", clip: { id: "g", kind: "media", mediaId: "chart", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
     ]);
     expect(backgroundShows(before, withGraphic, media, canvas)).toEqual([]);
+  });
+});
+
+describe("thin strips and moves", () => {
+  const canvas = { width: 1920, height: 1080 };
+  const media = [
+    { id: "camera", kind: "video", name: "cam.mp4", path: "cam.mp4", duration: 60, width: 1920, height: 1080 },
+    { id: "screen", kind: "video", name: "screen.mp4", path: "screen.mp4", duration: 60, width: 3840, height: 2160 },
+    { id: "logo", kind: "graphic", name: "logo.mov", path: "logo.mov", duration: 60, width: 1920, height: 1080, hasAlpha: true },
+  ] as MediaAsset[];
+  const frame = { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+  const screenOnly = (clip: Record<string, unknown>) => {
+    const before = applyOps(emptyTimeline("p"), [{ op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } }]);
+    const after = applyOps(before, [{ op: "addClip", trackId: "scr", clip: { id: "s", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 10, timelineIn: 0, ...clip } as never }]);
+    return { before, after };
+  };
+
+  it("names a strip a pixel or two thin along an edge, which the share of the video left showing rounds away", () => {
+    // 0.15% off the top: 1.6 px of background, the line the editor saw after publishing (2026-12-04).
+    const { before, after } = screenOnly({ transform: { ...frame, cropTop: 0.0015 } });
+    expect(backgroundShows(before, after, media, canvas)).toEqual([{ from: 0, to: 10, clipId: "s", clips: 1, share: 0, sides: { top: 1, bottom: 1 } }]);
+    // A little more scale covers it.
+    const covered = screenOnly({ transform: { ...frame, cropTop: 0.0015, scale: 1.003 } });
+    expect(backgroundShows(covered.before, covered.after, media, canvas)).toEqual([]);
+  });
+
+  it("reads a move at each of its poses, where its first frame fills the video", () => {
+    // Fills the video at first, then eases out to 99% by 4 s: 5 px each side of the frame by then.
+    const { before, after } = screenOnly({ transform: frame, keyframes: [
+      { time: 0, transform: { scale: 1 }, ease: "easeInOut" }, { time: 4, transform: { scale: 0.99 } },
+    ] });
+    expect(backgroundShows(before, after, media, canvas)).toEqual([{ from: 0, to: 10, clipId: "s", clips: 1, share: 0.02, sides: { left: 10, top: 5, right: 10, bottom: 5 }, at: 4 }]);
+  });
+
+  it("names a thin strip of the picture beneath, in pixels, down to one", () => {
+    const before = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
+      { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } },
+      { op: "addClip", trackId: "cam", clip: { id: "c", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0 } },
+    ]);
+    const after = applyOps(before, [{ op: "addClip", trackId: "scr", clip: { id: "s", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 10, timelineIn: 0,
+      transform: { ...frame, cropTop: 0.0015, y: -0.0008 } } }]);
+    expect(pictureBeneathShows(before, after, media, canvas)).toEqual([{ from: 0, to: 10, clipId: "s", clips: 1, beneath: "camera", sides: { bottom: 2 } }]);
+  });
+
+  it("picks a frame of each new look of a picture, its first ones before any look's second, and none for a cut's pieces", () => {
+    const base = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "cam", kind: "video", name: "Camera", clips: [] } },
+      { op: "addTrack", track: { id: "scr", kind: "video", name: "Screen", clips: [] } },
+      { op: "addTrack", track: { id: "gfx", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "cam", clip: { id: "c", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 60, timelineIn: 0 } },
+    ]);
+    const framed = applyOps(base, [
+      { op: "addClip", trackId: "scr", clip: { id: "s1", kind: "media", mediaId: "screen", sourceIn: 0, sourceOut: 10, timelineIn: 0, transform: { ...frame, scale: 1.2 } } },
+      { op: "addClip", trackId: "scr", clip: { id: "s2", kind: "media", mediaId: "screen", sourceIn: 20, sourceOut: 30, timelineIn: 20, transform: { ...frame, scale: 1.2 } } },
+      { op: "addClip", trackId: "scr", clip: { id: "s3", kind: "media", mediaId: "screen", sourceIn: 40, sourceOut: 50, timelineIn: 40, transform: frame,
+        keyframes: [{ time: 0, transform: { scale: 1 } }, { time: 5, transform: { scale: 1.5 } }] } },
+      { op: "addClip", trackId: "gfx", clip: { id: "g", kind: "media", mediaId: "logo", sourceIn: 0, sourceOut: 10, timelineIn: 0 } },
+    ]);
+    // s2 has s1's look; the camera and the graphic aren't new looks.
+    expect(edgeMoments(base, framed, media)).toEqual([
+      { at: 0.05, clipId: "s1", mediaId: "screen" }, { at: 40.05, clipId: "s3", mediaId: "screen" }, { at: 45, clipId: "s3", mediaId: "screen" },
+    ]);
+    const cut = applyOps(framed, [{ op: "splitClip", clipId: "s1", at: 5, newClipId: "s1b" }]);
+    expect(edgeMoments(framed, cut, media)).toEqual([]);
+    const many = applyOps(base, Array.from({ length: 12 }, (_, i) => ({ op: "addClip" as const, trackId: "scr",
+      clip: { id: `m${i}`, kind: "media" as const, mediaId: "screen", sourceIn: 0, sourceOut: 2, timelineIn: i * 3, transform: { ...frame, scale: 1.1 + i / 100 } } })));
+    expect(edgeMoments(base, many, media)).toHaveLength(EDGE_MOMENTS);
+  });
+
+  it("puts a picture's frames on one row, the deepest strip a side", () => {
+    const moments = [{ at: 1, clipId: "a", mediaId: "screen" }, { at: 2, clipId: "b", mediaId: "screen" }, { at: 3, clipId: "a", mediaId: "screen" }];
+    expect(edgeStripsShown(moments, [{ bottom: 2 }, {}, { bottom: 1, left: 3 }])).toEqual([{ clipId: "a", mediaId: "screen", at: [1, 3], sides: { bottom: 2, left: 3 } }]);
   });
 });
 

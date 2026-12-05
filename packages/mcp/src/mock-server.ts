@@ -33,6 +33,8 @@ export interface MockState {
   frame: Buffer;
   /** Extra route handler for test-specific endpoints. Return true when handled. */
   extra?: (req: RecordedRequest, res: ServerResponse) => boolean | Promise<boolean>;
+  /** The strips along the edges of the edit's frame at a time, as the engine reads them from the drawn frame. None by default. */
+  edgeStrips?: (time: number) => Partial<Record<"top" | "bottom" | "left" | "right", number>>;
 }
 
 export interface MockServer {
@@ -138,6 +140,10 @@ export async function startMockServer(state: MockState = makeState()): Promise<M
       if (rec.method === "GET" && (mm = m(/^\/projects\/([^/]+)\/timeline$/))) {
         if (!state.timeline) return notFound(res, "no timeline");
         return send(res, 200, { timeline: state.timeline });
+      }
+      if (rec.method === "POST" && (mm = m(/^\/projects\/([^/]+)\/timeline-edges$/))) {
+        const { times } = rec.body as { times: number[] };
+        return send(res, 200, { frames: times.map(time => ({ time, sides: state.edgeStrips?.(time) ?? {} })) });
       }
       if (rec.method === "GET" && (mm = m(/^\/projects\/([^/]+)\/versions\/([^/]+)\/export\.otio$/))) {
         return send(res, 200, { OTIO_SCHEMA: "Timeline.1", name: "mock", version: mm[2] });
