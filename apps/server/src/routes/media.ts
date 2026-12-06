@@ -6,7 +6,7 @@ import { basename, extname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { fileInDirectoryAsync, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { embedMediaMeta, fileInDirectoryAsync, indexedFrameInput, heardAudio, heardAudioKey, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import { AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
@@ -845,7 +845,10 @@ export function mediaRoutes(ctx: Ctx) {
     // An agent's frame that goes to the GPU while the editor looks may run past the lane's slots then.
     const gpu = await frameGoesToGpu(ctx.settings().render.hwaccel, priority, cpuOnly);
     try {
-      const bytes = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
+      const raw = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal, frame, gpu);
+      const bytes = format === "png" && !grid
+        ? embedMediaMeta(Buffer.isBuffer(raw) ? raw : Buffer.from(raw), { mediaId: media.id, t, ...(area && { area }) })
+        : raw;
       return new Response(new Uint8Array(bytes), { headers: { "Content-Type": format === "png" ? "image/png" : "image/jpeg", "Cache-Control": "private, max-age=3600" } });
     } catch (error) {
       if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });

@@ -34,6 +34,7 @@ import {
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
+import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
 import { isImagePath } from "./probe.js";
 import { isAllowedPublicRequestUrl, startPublicWebProxy } from "./publicWebProxy.js";
@@ -539,6 +540,13 @@ export interface GraphicImageSample {
   sourceHeight: number;
   width: number;
   height: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  /** Visible crop region in 0..1 fractions of the source image. */
+  sourceLeft?: number;
+  sourceTop?: number;
+  sourceRight?: number;
+  sourceBottom?: number;
   opacity?: number;
 }
 
@@ -572,14 +580,36 @@ const IMAGE_SAMPLES = String.raw`(() => {
     if (style.objectFit === "cover") x = y = Math.max(x, y);
     if (style.objectFit === "none") x = y = 1;
     if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
-    const width = Math.min(right - left, img.naturalWidth * x);
-    const height = Math.min(bottom - top, img.naturalHeight * y);
-    samples.push({ path: new URL(url).pathname, width, height, sourceWidth: width / x, sourceHeight: height / y, opacity });
+    const drawW = img.naturalWidth * x, drawH = img.naturalHeight * y;
+    if (!(drawW > 0) || !(drawH > 0)) continue;
+    const offX = (box.width - drawW) / 2, offY = (box.height - drawH) / 2;
+    const visL = Math.max(left, box.left + offX), visT = Math.max(top, box.top + offY);
+    const visR = Math.min(right, box.left + offX + drawW), visB = Math.min(bottom, box.top + offY + drawH);
+    if (visR <= visL || visB <= visT) continue;
+    const width = visR - visL, height = visB - visT;
+    const sourceLeft = Math.max(0, Math.min(1, (visL - (box.left + offX)) / drawW));
+    const sourceTop = Math.max(0, Math.min(1, (visT - (box.top + offY)) / drawH));
+    const sourceRight = Math.max(0, Math.min(1, (visR - (box.left + offX)) / drawW));
+    const sourceBottom = Math.max(0, Math.min(1, (visB - (box.top + offY)) / drawH));
+    samples.push({
+      path: new URL(url).pathname,
+      width,
+      height,
+      sourceWidth: width / x,
+      sourceHeight: height / y,
+      naturalWidth: img.naturalWidth,
+      naturalHeight: img.naturalHeight,
+      sourceLeft,
+      sourceTop,
+      sourceRight,
+      sourceBottom,
+      opacity,
+    });
   }
   return samples;
 })()`;
 
-/** Legibility and visual-craft problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, invisible highlights, bare text-and-arrow cards, flat unseparated dark boxes, or plain text-only floating cards. */
+/** Legibility and visual-craft problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, small screenshot text, invisible highlights, bare text-and-arrow cards, flat unseparated dark boxes, or plain text-only floating cards. */
 export interface GraphicLegibilitySample {
   /** Visible text with no solid or frosted backing card, pill, or panel behind it. */
   unbackedText: Array<{ text: string }>;
@@ -587,6 +617,22 @@ export interface GraphicLegibilitySample {
   unbackedImageStrips: Array<{ path: string; count: number }>;
   /** Screenshot cropped into a thin horizontal headline-only strip that reads too small and loses article context. */
   skinnyImageCrops: Array<{ path: string; width: number; height: number; aspect: number; sourceHeightFraction: number }>;
+  /** Document/webpage screenshot whose rendered text lines measure too small to read comfortably at 1080p. */
+  smallTextImages?: Array<{
+    path: string;
+    width: number;
+    height: number;
+    /** Transition-weighted median text line ink height normalized to 1080p pixels. */
+    medianLinePx: number;
+    /** Tallest text line ink height normalized to 1080p pixels. */
+    maxLinePx: number;
+    lineCount: number;
+    /** Visible crop in 0..1 source coordinates so callers can cross-check against exact metadata. */
+    sourceLeft: number;
+    sourceTop: number;
+    sourceRight: number;
+    sourceBottom: number;
+  }>;
   /** Highlight bar or mark that blends into its underlying surface (multiply over dark, or near-invisible contrast). */
   invisibleHighlights: Array<{ reason: "multiply-on-dark" | "low-contrast"; surfaceLum: number; blendMode: string }>;
   /** Plain text card relying on raw Unicode trend arrows (↑/↓/▲/▼) with no real visual element (SVG, image, or canvas). */
@@ -601,6 +647,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   const unbackedText = [];
   const unbackedImageStrips = [];
   const skinnyImageCrops = [];
+  const smallTextImages = [];
   const invisibleHighlights = [];
   const bareArrowTextCards = [];
   const flatDarkCards = [];
@@ -925,6 +972,155 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
           height: Math.round(h),
           aspect: Math.round(aspect * 10) / 10,
           sourceHeightFraction: Math.round(sourceHeightFraction * 1000) / 1000,
+        });
+      }
+    }
+  }
+
+  // 2c. Document/webpage screenshots whose rendered text lines measure too small to read comfortably at 1080p
+  // (e.g. a wide 4K desktop press release or article cropped into a narrow side/floating card).
+  if (visibleImages.length) {
+    const scaleTo1080 = 1080 / Math.max(1, innerHeight);
+    let scanCache = window.__scarletTextScanCache;
+    if (!scanCache) { scanCache = new Map(); window.__scarletTextScanCache = scanCache; }
+    for (const im of visibleImages) {
+      if (smallTextImages.length >= 4) break;
+      if (!im.url || im.url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(im.url)) continue;
+      if (im.effOp < 0.85 || im.box.inView < 0.85 || !(im.sx > 0) || !(im.sy > 0)) continue;
+      const imgL = im.full.left + im.offX, imgT = im.full.top + im.offY;
+      const visL = Math.max(im.box.left, imgL), visT = Math.max(im.box.top, imgT);
+      const visR = Math.min(im.box.right, imgL + im.drawW), visB = Math.min(im.box.bottom, imgT + im.drawH);
+      const visW = visR - visL, visH = visB - visT;
+      if (visW < innerWidth * 0.18 || visH < innerHeight * 0.10) continue;
+      const sx = Math.max(0, Math.min(im.el.naturalWidth - 1, (visL - imgL) / im.sx));
+      const sy = Math.max(0, Math.min(im.el.naturalHeight - 1, (visT - imgT) / im.sy));
+      const sw = Math.max(1, Math.min(im.el.naturalWidth - sx, visW / im.sx));
+      const sh = Math.max(1, Math.min(im.el.naturalHeight - sy, visH / im.sy));
+      const cw = Math.max(40, Math.min(1920, Math.round(visW * scaleTo1080)));
+      const ch = Math.max(24, Math.min(1080, Math.round(visH * scaleTo1080)));
+      const cacheKey = im.url + "|" + Math.round(sx / 4) + "|" + Math.round(sy / 4) + "|" + Math.round(sw / 4) + "|" + Math.round(sh / 4) + "|" + Math.round(cw / 6) + "|" + Math.round(ch / 6);
+      let scan = scanCache.get(cacheKey);
+      if (scan === undefined) {
+        scan = null;
+        try {
+          let canvas = window.__scarletTextCanvas;
+          if (!canvas) { canvas = document.createElement("canvas"); window.__scarletTextCanvas = canvas; }
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          ctx.clearRect(0, 0, cw, ch);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(im.el, sx, sy, sw, sh, 0, 0, cw, ch);
+          const data = ctx.getImageData(0, 0, cw, ch).data;
+          const totalPx = cw * ch;
+          const bins = new Uint32Array(32);
+          const gray = new Uint8Array(totalPx);
+          const opaqueMask = new Uint8Array(totalPx);
+          let opaquePx = 0;
+          for (let i = 0, p = 0; p < totalPx; i += 4, p++) {
+            const a = data[i + 3];
+            if (a >= 200) {
+              const g = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) | 0;
+              gray[p] = g;
+              opaqueMask[p] = 1;
+              bins[g >> 3]++;
+              opaquePx++;
+            }
+          }
+          if (opaquePx / totalPx >= 0.80) {
+            let peakBin = 0;
+            for (let b = 1; b < 32; b++) if (bins[b] > bins[peakBin]) peakBin = b;
+            let bgCount = 0;
+            for (let b = Math.max(0, peakBin - 2); b <= Math.min(31, peakBin + 2); b++) bgCount += bins[b];
+            const bgShare = bgCount / opaquePx;
+            if (bgShare >= 0.65) {
+              const bgLum = peakBin * 8 + 4;
+              const mx = Math.max(4, Math.round(cw * 0.03));
+              const my = Math.max(3, Math.round(ch * 0.02));
+              const spanW = Math.max(1, cw - 2 * mx);
+              const rowText = new Uint8Array(ch);
+              const rowBg = new Uint8Array(ch);
+              const rowTr = new Uint16Array(ch);
+              for (let y = my; y < ch - my; y++) {
+                const off = y * cw;
+                let prev = 0, ink = 0, trans = 0;
+                for (let x = mx; x < cw - mx; x++) {
+                  const p = off + x;
+                  const cur = opaqueMask[p] && Math.abs(gray[p] - bgLum) > 26 ? 1 : 0;
+                  if (cur) ink++;
+                  if (cur !== prev) { trans++; prev = cur; }
+                }
+                rowTr[y] = trans;
+                if (ink <= spanW * 0.015) rowBg[y] = 1;
+                if (trans >= 10 && ink < spanW * 0.58) rowText[y] = 1;
+              }
+              const bands = [];
+              let y = my;
+              while (y < ch - my) {
+                if (!rowText[y]) { y++; continue; }
+                const y0 = y;
+                let maxTr = 0, sumTr = 0;
+                while (y < ch - my && rowText[y]) {
+                  if (rowTr[y] > maxTr) maxTr = rowTr[y];
+                  sumTr += rowTr[y];
+                  y++;
+                }
+                let cleanAbove = false;
+                for (let k = Math.max(my, y0 - 3); k < y0; k++) if (rowBg[k]) { cleanAbove = true; break; }
+                let cleanBelow = false;
+                for (let k = y; k < Math.min(ch - my, y + 3); k++) if (rowBg[k]) { cleanBelow = true; break; }
+                const hBand = y - y0;
+                if (hBand >= 4 && hBand <= 72 && maxTr >= 14 && cleanAbove && cleanBelow) {
+                  bands.push({ h: hBand, y0, y1: y, avgTr: sumTr / hBand, maxTr });
+                }
+              }
+              const merged = [];
+              for (const b of bands) {
+                const prev = merged.length ? merged[merged.length - 1] : null;
+                if (prev && b.y0 - prev.y1 <= 2 && (b.h <= 5 || prev.h <= 5)) {
+                  prev.y1 = b.y1;
+                  prev.h = prev.y1 - prev.y0;
+                  prev.avgTr = Math.max(prev.avgTr, b.avgTr);
+                  prev.maxTr = Math.max(prev.maxTr, b.maxTr);
+                } else {
+                  merged.push({ ...b });
+                }
+              }
+              const lines = merged.filter(b => b.h >= 6);
+              if (lines.length >= 3) {
+                const weighted = [];
+                let maxLinePx = 0;
+                for (const l of lines) {
+                  if (l.h > maxLinePx) maxLinePx = l.h;
+                  const wCount = Math.max(1, Math.floor(l.avgTr / 10));
+                  for (let k = 0; k < wCount; k++) weighted.push(l.h);
+                }
+                weighted.sort((a, b) => a - b);
+                const medianLinePx = weighted[weighted.length >> 1];
+                if ((medianLinePx <= 14 && maxLinePx <= 28) || (medianLinePx <= 12 && lines.length >= 4)) {
+                  scan = { medianLinePx, maxLinePx, lineCount: lines.length };
+                }
+              }
+            }
+          }
+        } catch {}
+        scanCache.set(cacheKey, scan);
+      }
+      if (scan) {
+        let p = im.url;
+        try { p = new URL(im.url).pathname; } catch {}
+        smallTextImages.push({
+          path: p,
+          width: Math.round(visW),
+          height: Math.round(visH),
+          medianLinePx: scan.medianLinePx,
+          maxLinePx: scan.maxLinePx,
+          lineCount: scan.lineCount,
+          sourceLeft: Math.round((sx / im.el.naturalWidth) * 10000) / 10000,
+          sourceTop: Math.round((sy / im.el.naturalHeight) * 10000) / 10000,
+          sourceRight: Math.round(((sx + sw) / im.el.naturalWidth) * 10000) / 10000,
+          sourceBottom: Math.round(((sy + sh) / im.el.naturalHeight) * 10000) / 10000,
         });
       }
     }
@@ -1286,7 +1482,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  return { unbackedText, unbackedImageStrips, skinnyImageCrops, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards };
+  return { unbackedText, unbackedImageStrips, skinnyImageCrops, smallTextImages, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards };
 })()`;
 
 type CheckImages = (samples: GraphicImageSample[]) => void;
@@ -2042,6 +2238,8 @@ export interface PageCaptureTypography {
   bodyFontPx?: number;
   /** Character-weighted median visible article/text column width in CSS pixels. */
   contentWidth?: number;
+  /** Document scrollWidth in CSS pixels when the page refused to reflow within the requested viewport width. */
+  scrollWidth?: number;
 }
 
 export interface PageCapture {
@@ -2142,34 +2340,52 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
 /** What a loaded page says of itself: its title, words, height, headings, and typography, measured in CSS pixels. */
 const PAGE_FACTS = String.raw`(() => {
   const height = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+  const scrollWidth = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
   const headingEls = [...document.querySelectorAll("h1, h2, h3")].slice(0, 40).map(h => {
     const r = h.getBoundingClientRect();
-    const fs = parseFloat(getComputedStyle(h).fontSize);
+    const s = getComputedStyle(h);
+    const fs = parseFloat(s.fontSize);
+    const text = (h.innerText || "").trim().slice(0, 300);
     return {
-      text: (h.innerText || "").trim().slice(0, 300),
+      text,
       left: r.left + scrollX, top: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY,
       fontSize: Number.isFinite(fs) && fs > 0 ? fs : 0,
+      visible: s.display !== "none" && s.visibility === "visible",
     };
-  }).filter(h => h.text && h.right > h.left && h.bottom > h.top);
-  const headings = headingEls.map(({ fontSize: _fs, ...rest }) => rest);
+  }).filter(h => h.visible && h.text && h.right > h.left && h.bottom > h.top);
+  const headings = headingEls.map(({ fontSize: _fs, visible: _v, ...rest }) => rest);
   const headingSizes = headingEls.map(h => h.fontSize).filter(n => n > 0);
   const headingFontPx = headingSizes.length ? Math.round(Math.max(...headingSizes) * 10) / 10 : undefined;
   const mainRoot = document.querySelector("article, main, [role='main']") || document.body;
   const samples = [];
-  if (mainRoot) {
-    for (const el of mainRoot.querySelectorAll("p, li, blockquote")) {
+  const collectBody = (selector, leafOnly) => {
+    if (!mainRoot) return;
+    for (const el of mainRoot.querySelectorAll(selector)) {
       if (el.closest("nav, header, footer, aside")) continue;
       const txt = (el.innerText || "").trim();
       if (txt.length < 30) continue;
+      if (leafOnly && [...el.children].some(ch => ((ch.innerText || "").trim()).length >= 30)) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 120 || r.height < 10) continue;
+      if (r.width < 100 || r.height < 10) continue;
       const s = getComputedStyle(el);
       if (s.display === "none" || s.visibility !== "visible") continue;
       const fs = parseFloat(s.fontSize);
-      if (Number.isFinite(fs) && fs >= 8) samples.push({ fs, w: r.width, weight: Math.min(txt.length, 400) });
+      if (Number.isFinite(fs) && fs >= 8) {
+        samples.push({
+          fs,
+          w: r.width,
+          weight: Math.min(txt.length, 400),
+          left: r.left + scrollX,
+          top: r.top + scrollY,
+          right: r.right + scrollX,
+          bottom: r.bottom + scrollY,
+        });
+      }
       if (samples.length >= 60) break;
     }
-  }
+  };
+  collectBody("p, li, blockquote", false);
+  if (samples.length < 3) collectBody("div, span, td, dd", true);
   const wMedian = (arr, pick) => {
     if (!arr.length) return undefined;
     const sorted = [...arr].sort((a, b) => pick(a) - pick(b));
@@ -2181,11 +2397,27 @@ const PAGE_FACTS = String.raw`(() => {
   const bodyRaw = wMedian(samples, x => x.fs);
   const colRaw = wMedian(samples, x => x.w);
   const bodyFontPx = bodyRaw ? Math.round(bodyRaw * 10) / 10 : undefined;
-  const contentWidth = colRaw ? Math.round(Math.min(innerWidth, colRaw)) : undefined;
-  const typography = (headingFontPx || bodyFontPx || contentWidth)
-    ? { ...(headingFontPx && { headingFontPx }), ...(bodyFontPx && { bodyFontPx }), ...(contentWidth && { contentWidth }) }
+  const contentWidth = colRaw ? Math.round(Math.min(Math.max(innerWidth, scrollWidth), colRaw)) : undefined;
+  const overflowWidth = scrollWidth > innerWidth + 8 ? Math.round(scrollWidth) : undefined;
+  const typography = (headingFontPx || bodyFontPx || contentWidth || overflowWidth)
+    ? {
+      ...(headingFontPx && { headingFontPx }),
+      ...(bodyFontPx && { bodyFontPx }),
+      ...(contentWidth && { contentWidth }),
+      ...(overflowWidth && { scrollWidth: overflowWidth }),
+    }
     : undefined;
-  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, ...(typography && { typography }) };
+  const blocks = [
+    ...headingEls.slice(0, 20).map(h => ({
+      left: h.left, top: h.top, right: h.right, bottom: h.bottom,
+      fs: Math.round(h.fontSize * 10) / 10, chars: Math.min(h.text.length, 200), heading: true,
+    })),
+    ...samples.slice(0, 40).map(s => ({
+      left: s.left, top: s.top, right: s.right, bottom: s.bottom,
+      fs: Math.round(s.fs * 10) / 10, chars: s.weight,
+    })),
+  ];
+  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, ...(typography && { typography }), blocks };
 })()`;
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
@@ -2225,6 +2457,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
       const facts = await evaluate<{ title: string; url: string; text: string; height: number;
         typography?: PageCaptureTypography;
+        blocks?: Array<{ left: number; top: number; right: number; bottom: number; fs: number; chars: number; heading?: boolean }>;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
       const wanted = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
       // A whole page too long for one picture at this scale is drawn a little less sharp, in quarter steps, rather
@@ -2260,6 +2493,28 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       }
       const headings = facts.headings.filter(h => h.top < height).map(h => ({ text: h.text, box: {
         left: Math.max(0, h.left / opts.width), top: Math.max(0, h.top / height), right: Math.min(1, h.right / opts.width), bottom: Math.min(1, h.bottom / height) } }));
+      const round4 = (n: number) => Math.round(n * 10000) / 10000;
+      const blocks: CaptureTextBlock[] = (facts.blocks ?? [])
+        .filter(b => b.bottom > 0 && b.top < height && b.right > 0 && b.left < opts.width && b.fs > 0)
+        .map(b => ({
+          l: round4(Math.max(0, b.left / opts.width)),
+          t: round4(Math.max(0, b.top / height)),
+          r: round4(Math.min(1, b.right / opts.width)),
+          b: round4(Math.min(1, b.bottom / height)),
+          fs: b.fs,
+          chars: b.chars,
+          ...(b.heading && { heading: true }),
+        }));
+      // Embed capture layout/typography metadata in a standard PNG tEXt chunk so graphic_render knows exact font scale.
+      png = embedCaptureMeta(png, {
+        cssWidth: opts.width,
+        scale: used,
+        ...(facts.typography?.headingFontPx && { headingFontPx: facts.typography.headingFontPx }),
+        ...(facts.typography?.bodyFontPx && { bodyFontPx: facts.typography.bodyFontPx }),
+        ...(facts.typography?.contentWidth && { contentWidth: facts.typography.contentWidth }),
+        ...(facts.typography?.scrollWidth && { scrollWidth: facts.typography.scrollWidth }),
+        ...(blocks.length && { blocks }),
+      });
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),

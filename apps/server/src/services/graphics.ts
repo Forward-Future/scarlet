@@ -9,7 +9,21 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame, type GraphicImageSample, type GraphicLegibilitySample } from "@scarlet/render";
+import {
+  fileInDirectoryAsync,
+  findChrome,
+  graphicCoverage,
+  graphicOver,
+  readCaptureMeta,
+  readMediaMeta,
+  renderGraphic,
+  renderPdfDocument,
+  renderTimelineFrame,
+  type GraphicImageSample,
+  type GraphicLegibilitySample,
+  type ScarletCaptureMeta,
+  type ScarletMediaMeta,
+} from "@scarlet/render";
 import {
   extractGraphicSlots,
   instantiateGraphicTemplate,
@@ -34,6 +48,7 @@ import { assertDiskSpace, isOutOfDiskError, outOfDiskError } from "./diskSpace.j
 import { ingestMedia } from "./ingest.js";
 import { safeFileName } from "./fileName.js";
 import { previewPictures } from "./previewPictures.js";
+import { cachedScreenTextAt, type ScreenTextSpan } from "./screenText.js";
 import { relieveDiskSpaceIfLow } from "./storage.js";
 import { resolveTimeline } from "./timeline.js";
 
@@ -389,8 +404,8 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders predate the skinny headline-strip, background, and highlight legibility checks.
-  hash.update("scarlet-graphic-v4\0");
+  // Earlier renders predate the screenshot text-readability, skinny headline-strip, background, and highlight legibility checks.
+  hash.update("scarlet-graphic-v5\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -539,6 +554,292 @@ function checkGraphicLegibility(
     issues.push(`This custom dark card (${labels}) is a flat text-only rectangle floating over video with no rim/border, drop shadow, backdrop blur, gradient edge fade, or visual element, so it melts into dark footage and looks unfinished. Either use a fitting saved style template or give the custom card real visual craft: a soft dark gradient edge fade behind its side of the frame, a subtle 1px light rim and soft drop shadow, clear typographic hierarchy, and purposeful inline SVG icons/visuals or speech-synced reveals (or leave clean camera if no graphic earns its place).`);
   }
   if (issues.length) throw badRequest(code, issues.join(" "));
+}
+
+interface ScreenshotAssetMeta {
+  capture?: ScarletCaptureMeta;
+  media?: ScarletMediaMeta;
+  ocrSpans?: ScreenTextSpan[];
+}
+
+interface ExactReadabilityFinding {
+  tooSmall: boolean;
+  renderedBodyPx: number;
+  renderedHeadPx: number;
+  drawnW: number;
+  drawnH: number;
+  sourceKind: "web_capture" | "screen_recording";
+  cssWidth?: number;
+}
+
+interface CanvasReadabilityFinding {
+  width: number;
+  height: number;
+  medianLinePx: number;
+  maxLinePx: number;
+  lineCount: number;
+}
+
+interface TrackedScreenshot {
+  path: string;
+  peakArea: number;
+  exact?: ExactReadabilityFinding;
+  canvasFlag?: CanvasReadabilityFinding;
+}
+
+function weightedMedian(items: ReadonlyArray<{ value: number; weight: number }>): number {
+  if (!items.length) return 0;
+  const sorted = [...items].sort((a, b) => a.value - b.value);
+  const total = sorted.reduce((sum, x) => sum + x.weight, 0);
+  let acc = 0;
+  for (const x of sorted) {
+    acc += x.weight;
+    if (acc >= total / 2) return x.value;
+  }
+  return sorted[sorted.length - 1]!.value;
+}
+
+/** Pre-load embedded PNG metadata (`web_capture` typography and `media_frame` provenance + cached OCR) for assets in `folder`. */
+async function loadScreenshotAssetMeta(
+  ctx: Ctx,
+  project: Project,
+  folder: string,
+): Promise<Map<string, ScreenshotAssetMeta>> {
+  const out = new Map<string, ScreenshotAssetMeta>();
+  const mediaById = new Map(ctx.repos.projects.listMedia(project.id).map(m => [m.id, m]));
+  const ocrCache = new Map<string, ScreenTextSpan[] | undefined>();
+
+  async function walk(dir: string, depth: number) {
+    if (depth > 3) return;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+        continue;
+      }
+      if (!entry.isFile() || !/\.png$/i.test(entry.name)) continue;
+      const bytes = await readFile(full).catch(() => null);
+      if (!bytes) continue;
+      const capture = readCaptureMeta(bytes);
+      const media = readMediaMeta(bytes);
+      if (!capture && !media) continue;
+      let ocrSpans: ScreenTextSpan[] | undefined;
+      if (media) {
+        const key = `${media.mediaId}@${Math.round(media.t * 2)}`;
+        if (ocrCache.has(key)) {
+          ocrSpans = ocrCache.get(key);
+        } else {
+          const asset = mediaById.get(media.mediaId);
+          ocrSpans = asset ? await cachedScreenTextAt(ctx, project.id, asset, media.t) : undefined;
+          ocrCache.set(key, ocrSpans);
+        }
+      }
+      const rel = picturePath(relative(folder, full).split(sep).join("/"));
+      out.set(rel, { ...(capture && { capture }), ...(media && { media }), ...(ocrSpans && { ocrSpans }) });
+    }
+  }
+
+  await walk(folder, 0);
+  return out;
+}
+
+function findAssetMeta(metaMap: Map<string, ScreenshotAssetMeta>, normalizedPath: string): ScreenshotAssetMeta | undefined {
+  const direct = metaMap.get(normalizedPath);
+  if (direct) return direct;
+  for (const [key, value] of metaMap) {
+    if (normalizedPath.endsWith("/" + key)) return value;
+  }
+  return undefined;
+}
+
+function screenshotCropKey(normalizedPath: string, l = 0, t = 0, r = 1, b = 1): string {
+  const q = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 20);
+  return `${normalizedPath}|${q(l)},${q(t)},${q(r)},${q(b)}`;
+}
+
+function evaluateWebCaptureSample(
+  meta: ScarletCaptureMeta,
+  s: GraphicImageSample,
+  pageHeight: number,
+): ExactReadabilityFinding | undefined {
+  const scaleTo1080 = 1080 / Math.max(1, pageHeight);
+  const srcCssW = s.sourceWidth / meta.scale;
+  if (!(srcCssW > 0)) return undefined;
+  const drawnW = Math.round(s.width * scaleTo1080);
+  const drawnH = Math.round(s.height * scaleTo1080);
+  const cssTo1080 = (s.width * scaleTo1080) / srcCssW;
+  const l = s.sourceLeft ?? 0, t = s.sourceTop ?? 0, r = s.sourceRight ?? 1, b = s.sourceBottom ?? 1;
+
+  let bodyCssPx: number | undefined;
+  let headCssPx: number | undefined;
+  if (meta.blocks?.length) {
+    const visible = meta.blocks.filter(blk => {
+      const cx = (blk.l + blk.r) / 2, cy = (blk.t + blk.b) / 2;
+      if (cx >= l && cx <= r && cy >= t && cy <= b) return true;
+      const ow = Math.min(blk.r, r) - Math.max(blk.l, l);
+      const oh = Math.min(blk.b, b) - Math.max(blk.t, t);
+      const area = (blk.r - blk.l) * (blk.b - blk.t);
+      return ow > 0 && oh > 0 && area > 0 && (ow * oh) / area >= 0.35;
+    });
+    const totalChars = visible.reduce((sum, blk) => sum + blk.chars, 0);
+    if (totalChars < 50) return undefined;
+    const bodyBlocks = visible.filter(blk => !blk.heading);
+    const bodyPool = bodyBlocks.length ? bodyBlocks : visible;
+    bodyCssPx = weightedMedian(bodyPool.map(blk => ({ value: blk.fs, weight: blk.chars })));
+    headCssPx = Math.max(...visible.map(blk => blk.fs));
+  } else {
+    bodyCssPx = meta.bodyFontPx ?? meta.headingFontPx;
+    headCssPx = meta.headingFontPx ?? meta.bodyFontPx;
+    if (!bodyCssPx) return undefined;
+  }
+
+  const renderedBodyPx = Math.round(bodyCssPx * cssTo1080 * 10) / 10;
+  const renderedHeadPx = Math.round((headCssPx ?? bodyCssPx) * cssTo1080 * 10) / 10;
+  const tooSmall = renderedBodyPx < 16 || (renderedBodyPx < 18 && renderedHeadPx < 30);
+  return { tooSmall, renderedBodyPx, renderedHeadPx, drawnW, drawnH, sourceKind: "web_capture", cssWidth: meta.cssWidth };
+}
+
+function evaluateMediaOcrSample(
+  media: ScarletMediaMeta,
+  ocrSpans: ScreenTextSpan[],
+  s: GraphicImageSample,
+  pageHeight: number,
+): ExactReadabilityFinding | undefined {
+  const [ax0, ay0, ax1, ay1] = media.area ?? [0, 0, 1, 1];
+  const fx0 = ax0 + (s.sourceLeft ?? 0) * (ax1 - ax0);
+  const fy0 = ay0 + (s.sourceTop ?? 0) * (ay1 - ay0);
+  const fx1 = ax0 + (s.sourceRight ?? 1) * (ax1 - ax0);
+  const fy1 = ay0 + (s.sourceBottom ?? 1) * (ay1 - ay0);
+  const spanY = fy1 - fy0;
+  if (!(spanY > 0.01)) return undefined;
+
+  const visible = ocrSpans.filter(sp => {
+    const cx = (sp.box[0] + sp.box[2]) / 2;
+    const cy = (sp.box[1] + sp.box[3]) / 2;
+    return cx >= fx0 && cx <= fx1 && cy >= fy0 && cy <= fy1;
+  });
+  const totalChars = visible.reduce((sum, sp) => sum + sp.text.trim().length, 0);
+  if (visible.length < 3 || totalChars < 60) return undefined;
+
+  const scaleTo1080 = 1080 / Math.max(1, pageHeight);
+  const drawnW = Math.round(s.width * scaleTo1080);
+  const drawnH = Math.round(s.height * scaleTo1080);
+  const heights = visible.map(sp => ({
+    value: ((sp.box[3] - sp.box[1]) / spanY) * s.height * scaleTo1080,
+    weight: Math.max(1, sp.text.trim().length),
+  }));
+  const medianOcrPx = weightedMedian(heights);
+  const maxOcrPx = Math.max(...heights.map(h => h.value));
+  // PaddleOCR unclipped line boxes are ~1.4× the underlying CSS font size; 19.5px box ≈ 14px body text.
+  const tooSmall = medianOcrPx < 16.5 || (medianOcrPx < 19.5 && maxOcrPx < 32);
+  return {
+    tooSmall,
+    renderedBodyPx: Math.round(medianOcrPx * 0.7),
+    renderedHeadPx: Math.round(maxOcrPx * 0.7),
+    drawnW,
+    drawnH,
+    sourceKind: "screen_recording",
+  };
+}
+
+/**
+ * Track rendered screenshot text sizes across a graphic's settled frames so brief entrance animations
+ * (e.g. scaling up from 0.7 to 1.0) never false-positive, and report non-blocking readability warnings
+ * when screenshot text measures small at 1080p so the active skill or model can decide how to frame it.
+ */
+function createScreenshotReadabilityTracker(
+  metaMap: Map<string, ScreenshotAssetMeta>,
+  pageWidth: number,
+  pageHeight: number,
+) {
+  const entries = new Map<string, TrackedScreenshot>();
+
+  const getOrCreate = (key: string, normalizedPath: string): TrackedScreenshot => {
+    let entry = entries.get(key);
+    if (!entry) {
+      entry = { path: normalizedPath, peakArea: 0 };
+      entries.set(key, entry);
+    }
+    return entry;
+  };
+
+  return {
+    observeImages(samples: GraphicImageSample[]) {
+      for (const s of samples) {
+        if ((s.opacity ?? 1) < 0.85) continue;
+        if (s.width < pageWidth * 0.18 || s.height < pageHeight * 0.10) continue;
+        const normalized = picturePath(s.path);
+        const key = screenshotCropKey(normalized, s.sourceLeft, s.sourceTop, s.sourceRight, s.sourceBottom);
+        const entry = getOrCreate(key, normalized);
+        const area = s.width * s.height;
+        if (area > entry.peakArea * 1.05) {
+          entry.peakArea = area;
+          entry.canvasFlag = undefined;
+        } else if (area > entry.peakArea) {
+          entry.peakArea = area;
+        }
+        const meta = findAssetMeta(metaMap, normalized);
+        if (!meta) continue;
+        const exact = meta.capture
+          ? evaluateWebCaptureSample(meta.capture, s, pageHeight)
+          : (meta.media && meta.ocrSpans?.length ? evaluateMediaOcrSample(meta.media, meta.ocrSpans, s, pageHeight) : undefined);
+        if (exact && (!entry.exact || exact.renderedBodyPx > entry.exact.renderedBodyPx)) {
+          entry.exact = exact;
+        }
+      }
+    },
+    observeLegibility(sample: GraphicLegibilitySample) {
+      for (const st of sample.smallTextImages ?? []) {
+        const normalized = picturePath(st.path);
+        const key = screenshotCropKey(normalized, st.sourceLeft, st.sourceTop, st.sourceRight, st.sourceBottom);
+        const entry = getOrCreate(key, normalized);
+        const area = st.width * st.height;
+        if (entry.peakArea === 0 || area >= entry.peakArea * 0.92) {
+          entry.peakArea = Math.max(entry.peakArea, area);
+          entry.canvasFlag = {
+            width: st.width,
+            height: st.height,
+            medianLinePx: st.medianLinePx,
+            maxLinePx: st.maxLinePx,
+            lineCount: st.lineCount,
+          };
+        }
+      }
+    },
+    warnings(): string[] {
+      const out: string[] = [];
+      const scaleTo1080 = 1080 / Math.max(1, pageHeight);
+      for (const entry of entries.values()) {
+        const name = basename(entry.path) || "the screenshot";
+        if (entry.exact) {
+          if (!entry.exact.tooSmall) continue;
+          const { renderedBodyPx, renderedHeadPx, drawnW, drawnH, sourceKind, cssWidth } = entry.exact;
+          const headPart = renderedHeadPx > renderedBodyPx + 2 ? ` / ~${Math.round(renderedHeadPx)}px headline` : "";
+          const origin = sourceKind === "web_capture"
+            ? (cssWidth ? ` (captured at ${cssWidth}px CSS width)` : "")
+            : " from the screen recording";
+          const suggestion = sourceKind === "web_capture"
+            ? "If viewers are meant to read it, consider recapturing with web_capture at a narrower width (480–560 CSS px, or 400–480 if the site uses small type, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page)."
+            : "If viewers are meant to read it, consider recapturing the live page with web_capture at a narrow width (480–560 CSS px, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).";
+          out.push(
+            `${name}${origin} renders with small text (~${Math.round(renderedBodyPx)}px body${headPart} at 1080p) inside a ${drawnW}×${drawnH} px box, which may be hard to read on smaller screens. ${suggestion}`,
+          );
+          continue;
+        }
+        if (entry.canvasFlag) {
+          const cf = entry.canvasFlag;
+          const drawnW = Math.round(cf.width * scaleTo1080);
+          const drawnH = Math.round(cf.height * scaleTo1080);
+          const headPart = cf.maxLinePx > cf.medianLinePx + 3 ? ` / ~${cf.maxLinePx}px tallest line` : "";
+          out.push(
+            `${name} renders with small text (~${cf.medianLinePx}px body lines${headPart} at 1080p across ${cf.lineCount} lines) inside a ${drawnW}×${drawnH} px box, which may be hard to read on smaller screens. If viewers are meant to read it, consider recapturing the live page with web_capture at a narrow width (480–560 CSS px, leaving scale omitted for 4× sharpness), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).`,
+          );
+        }
+      }
+      return out;
+    },
+  };
 }
 
 const NO_MOTION = "Every rendered frame was identical. Check the saved design's entrance, timed highlights and image swaps if this should move.";
@@ -784,7 +1085,11 @@ function executePreparedGraphic(
             ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
             return {
               missingFonts: [],
-              problems: existing.graphic.identicalFrames ? [...notices, NO_MOTION] : notices,
+              problems: [
+                ...notices,
+                ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
+                ...(existing.graphic.readabilityWarnings ?? []),
+              ],
               checks,
               ...(checkAt !== undefined && { checkAt, checkVersion }),
               width, height, fps, duration,
@@ -803,19 +1108,27 @@ function executePreparedGraphic(
       const pictureCheck: SourcePictureCheck | undefined = design
         ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures } : undefined)
         : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
+      const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
+      const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
 
       let plainTextNotice: { priority: number; message: string } | undefined;
       const plainTextPriority = { "text-only-card": 1, "arrow-box": 2, "quote-box": 3 } as const;
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
-        ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
-        checkLegibility: sample => checkGraphicLegibility(sample, {
-          isCustom: !design,
-          warnPlainText: (reason, message) => {
-            const priority = plainTextPriority[reason];
-            if (!plainTextNotice || priority > plainTextNotice.priority) plainTextNotice = { priority, message };
-          },
-        }),
+        checkImages: (samples: GraphicImageSample[]) => {
+          if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples);
+          readability.observeImages(samples);
+        },
+        checkLegibility: (sample: GraphicLegibilitySample) => {
+          checkGraphicLegibility(sample, {
+            isCustom: !design,
+            warnPlainText: (reason, message) => {
+              const priority = plainTextPriority[reason];
+              if (!plainTextNotice || priority > plainTextNotice.priority) plainTextNotice = { priority, message };
+            },
+          });
+          readability.observeLegibility(sample);
+        },
         onProgress: hooks?.onProgress,
       });
       if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
@@ -825,6 +1138,8 @@ function executePreparedGraphic(
         );
       }
       if (plainTextNotice) notices.push(plainTextNotice.message);
+      const readabilityWarnings = drawn.missingFonts.length ? [] : readability.warnings();
+      if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
@@ -904,6 +1219,7 @@ function executePreparedGraphic(
         ...design,
         ...(sourcePictures.length && { sourcePictures }),
         ...(identicalFrames && { identicalFrames: true }),
+        ...(readabilityWarnings.length && { readabilityWarnings }),
         ...(drawn.holds?.length && format !== "png" && { holds: drawn.holds }),
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
