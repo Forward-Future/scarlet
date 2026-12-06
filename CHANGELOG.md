@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- Clicking around the timeline right after Play or Pause keeps your choice. If the video has to reload, it picks up at the last place you clicked.
 - Linked computers now show live sync status for Styles, Skills, custom transitions, and LUTs across the project dropdown, Project settings, Settings, and the Transitions panel, and clicking a synced style in the project dropdown opens it directly.
 - Status dots for connected computers, offline computers, and customized shortcuts now sit beside their names instead of shifting rows out of alignment.
 - After an edit finishes, Scarlet gives it a final review: a fresh look and listen at every cut, the graphics and your style, and anything that plays wrong waits for you in Needs review.

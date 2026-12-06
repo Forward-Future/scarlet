@@ -56,6 +56,18 @@ it("loads a file whose read failed again by itself, where the editor was, and pl
   expect(play).toHaveBeenCalledTimes(1);
 });
 
+it("honors a newer timeline seek while a failed file reopens", async () => {
+  await show();
+  await opens(60);
+  player.seek(12.5);
+  vi.spyOn(video(), "load").mockImplementation(() => {});
+  await fails();
+  player.seek(48);
+  player.seek(6);
+  await opens(60);
+  expect(video().currentTime).toBe(6);
+});
+
 it("offers Retry once a file keeps failing, and Retry loads it again", async () => {
   await show();
   const load = vi.spyOn(video(), "load").mockImplementation(() => {});

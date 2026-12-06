@@ -136,8 +136,13 @@ void scarletBenchAttach(void *ptr) {
         }
         if (!ready && !querying) {
             querying = YES;
-            NSString *probe = @"(() => ({ loaded:!!document.querySelector('.timeline-slider'), muted:!!window.__scarletBenchMuted && [...document.querySelectorAll('audio,video')].every(v=>v.muted && v.volume===0), vis:document.visibilityState, path:location.pathname, apiOrigin:performance.getEntriesByType('resource').map(r=>new URL(r.name)).find(u=>u.hostname==='127.0.0.1' && u.pathname.startsWith('/api/'))?.origin || '' }))()";
-            [view evaluateJavaScript:probe completionHandler:^(NSDictionary *status, NSError *error) {
+            // Requests through the desktop bridge need not appear in resource timing. Ask the same
+            // private engine the measurement uses and return only its origin to the driver.
+            NSString *probe = @"if (!document.querySelector('.timeline-slider')) return null;"
+                "const engine = await window.__TAURI_INTERNALS__.invoke('engine_status');"
+                "return { loaded:true, muted:!!window.__scarletBenchMuted && [...document.querySelectorAll('audio,video')].every(v=>v.muted && v.volume===0),"
+                "vis:document.visibilityState, path:location.pathname, apiOrigin:new URL(engine.url).origin };";
+            [view callAsyncJavaScript:probe arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(NSDictionary *status, NSError *error) {
                 querying = NO;
                 if (error || ![status isKindOfClass:NSDictionary.class] || ![status[@"loaded"] boolValue]) return;
                 if (![status[@"muted"] boolValue]) { fault(@"Media mute could not be verified"); return; }

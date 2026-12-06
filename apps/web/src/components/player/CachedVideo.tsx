@@ -66,12 +66,13 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
   // never answer (2026-11-29). The file is fine, so it is loaded again where the editor was; Retry is for one that
   // keeps failing.
   const reloaded = useRef<number[]>([]);
-  const reloadAt = useRef<number>(undefined);
+  const reloadAt = useRef<{ time: number; seeks: number }>(undefined);
   const [reparked, setReparked] = useState(0);
   const loadAgain = (el: HTMLVideoElement, by: "error" | "retry") => {
     playbackLog("file reload", { el: logId(el), by, code: el.error?.code, at: usePlayerStore.getState().time, parked: parkedAt !== undefined || undefined });
     if (parkedAt === undefined) {
-      reloadAt.current = usePlayerStore.getState().time;
+      const { time, seeks } = usePlayerStore.getState();
+      if (reloadAt.current?.seeks !== seeks) reloadAt.current = { time, seeks };
       resume.current = resume.current || (!el.paused && !el.ended);
     } else setReparked(n => n + 1);
     el.load();
@@ -126,7 +127,8 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
       onLoadedMetadata={e => {
         if (parkedAt !== undefined) return;
         const saved = usePlayerStore.getState();
-        const time = reloadAt.current ?? saved.time;
+        // Ignore a failed decoder's jump to zero, but honor a newer seek while the file reopens.
+        const time = reloadAt.current?.seeks === saved.seeks ? reloadAt.current.time : saved.time;
         reloadAt.current = undefined;
         e.currentTarget.currentTime = Math.max(0, Math.min(player.mediaTime(time) - start, e.currentTarget.duration));
         e.currentTarget.playbackRate = saved.rate;

@@ -282,7 +282,9 @@ export interface ScrubRelease { marked?: boolean }
  * point they pick. A listen plays on from that point until the editor pauses it, past its own end.
  */
 export function pauseForScrub(gesture: AbortSignal) {
-  const playing = usePlayerStore.getState().playing;
+  // Another click can arrive before the previous play or pause event reaches the store.
+  // Read this transport directly. A Before clip handles its own pause and resume.
+  const playing = isPlaying();
   const resume = playing || (!!audition && finished) || (!!passage && ranOut);
   const owner = audition ?? passage;
   usePlayerStore.setState({ scrubGesture: gesture });
