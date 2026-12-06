@@ -1136,7 +1136,7 @@ describe("style_guide_manage & settings_update", () => {
   });
 
   it("changes only the preferences it names, and adds to Talking to you without losing what is there", async () => {
-    let settings = { defaultAgent: "claude", talkingToYou: "Be brief.", checkIn: "balanced", cutsAsItGoes: true, learningChecks: true };
+    let settings = { defaultAgent: "claude", talkingToYou: "Be brief.", checkIn: "balanced", learningChecks: true };
     mock.state.extra = (req, res) => {
       if (req.method === "GET" && req.path === "/settings") return reply(res, { settings });
       if (req.method === "PATCH" && req.path === "/settings") {
@@ -1153,6 +1153,7 @@ describe("style_guide_manage & settings_update", () => {
       expect((await call(c, "settings_update", { talkingToYou: "x", addToTalkingToYou: "y" })).isError).toBe(true);
       // Nothing outside the named preferences can be set this way.
       expect((await call(c, "settings_update", { defaultAgent: "codex" } as Record<string, unknown>)).isError).toBe(true);
+      expect((await call(c, "settings_update", { cutsAsItGoes: false } as Record<string, unknown>)).isError).toBe(true);
     } finally {
       await c.close();
     }

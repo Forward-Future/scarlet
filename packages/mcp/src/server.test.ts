@@ -2804,16 +2804,14 @@ describe("first-cut dialogue save checkpoints", () => {
     expect(JSON.parse(textOf(await scan(116)))).toMatchObject({ from: 116, to: 176 });
   });
 
-  it("saves in sections only while the editor sees a pass's cuts as it goes", async () => {
+  it("always caps a first-cut save to a section, even if legacy settings still carry cutsAsItGoes: false", async () => {
     const many = () => editor.callTool({ name: "dialogue_apply_cuts", arguments: {
       version: mock.state.project.head, description: "Remove the pauses.",
       cuts: Array.from({ length: 13 }, (_, i) => ({ start: 10 + i * 10, end: 11 + i * 10, kind: "pause", decision: "cut", reason: "Dead air.", summary: "Dead air." })),
     } });
-    // On, as by default: a save holds at most 12 decisions, and the refusal says what to send instead.
     const capped = await many();
     expect(capped.isError).toBe(true);
     expect(textOf(capped)).toContain("Save up to 12 nearby cut or review decisions");
-    // Off: every page is handed out with no section to save, and a save of any size is taken.
     const prior = mock.state.extra!;
     mock.state.extra = (req, res) => {
       if (req.path !== "/settings") return prior(req, res);
@@ -2822,11 +2820,11 @@ describe("first-cut dialogue save checkpoints", () => {
       return true;
     };
     await scan(0);
-    expect(JSON.parse(textOf(await scan(58)))).not.toHaveProperty("saveCheckpoint");
-    const next = await scan(116);
-    expect(next.isError, textOf(next)).toBeFalsy();
-    expect(JSON.parse(textOf(next))).toMatchObject({ from: 116, to: 176 });
-    expect(textOf(await many())).not.toContain("Save up to");
+    expect(JSON.parse(textOf(await scan(58)))).toMatchObject({ saveCheckpoint: { through: 118 } });
+    expect((await scan(116)).isError).toBe(true);
+    const stillCapped = await many();
+    expect(stillCapped.isError).toBe(true);
+    expect(textOf(stillCapped)).toContain("Save up to 12 nearby cut or review decisions");
   });
 
   it("lets a session that opens on a pass with saved work re-read freely", async () => {

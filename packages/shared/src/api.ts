@@ -559,12 +559,6 @@ export const ServerSettings = z.object({
    */
   checkIn: CheckIn.default("balanced"),
   /**
-   * Whether a dialogue pass shows its cuts as it goes: on, it saves them in small sections while it reads on, so the
-   * editor sees the first ones sooner (`FIRST_CUT_BATCH_SIZE` in packages/mcp/src/dialogue-scan-batch.ts); off, it saves
-   * when it chooses.
-   */
-  cutsAsItGoes: z.boolean().default(true),
-  /**
    * Whether Scarlet reads each request, and the editor's decisions once a request's are done, for a rule to offer for
    * their skills (Learnings). Each read is a short model run of its own; off, none is started and none is offered.
    */

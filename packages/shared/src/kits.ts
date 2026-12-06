@@ -13,9 +13,9 @@ export const KitKind = z.enum(["skill", "style", "transition", "lut"]);
 export type KitKind = z.infer<typeof KitKind>;
 
 /** The settings a kit can carry: how Scarlet works with the editor. Accounts, hardware and shortcuts are each editor's own. */
-export const KitSettings = ServerSettings.pick({ talkingToYou: true, checkIn: true, cutsAsItGoes: true, learningChecks: true, taskModels: true }).partial();
+export const KitSettings = ServerSettings.pick({ talkingToYou: true, checkIn: true, learningChecks: true, taskModels: true }).partial();
 export type KitSettings = z.infer<typeof KitSettings>;
-export const KitPreference = z.enum(["defaultStyle", "talkingToYou", "checkIn", "cutsAsItGoes", "learningChecks", "taskModels"]);
+export const KitPreference = z.enum(["defaultStyle", "talkingToYou", "checkIn", "learningChecks", "taskModels"]);
 export type KitPreference = z.infer<typeof KitPreference>;
 
 const LibraryId = Id.regex(/^[a-zA-Z0-9_-]{1,128}$/);
