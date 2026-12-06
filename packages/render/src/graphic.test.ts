@@ -348,9 +348,10 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
   it("autoFormat keeps ProRes 4444 with alpha for transparent animations", async () => {
     const fadeHtml = path.join(dir, "auto-fade.html");
     await fs.writeFile(fadeHtml, `<!doctype html><html><head><style>
-      html,body{margin:0;width:100%;height:100%;background:#111;animation:fade 1s linear both}
+      html,body{margin:0;width:100%;height:100%;background:transparent}
+      .veil{position:fixed;inset:0;background:#111;animation:fade 1s linear both}
       @keyframes fade{from{opacity:0}to{opacity:1}}
-    </style></head><body></body></html>`);
+    </style></head><body><div class="veil"></div></body></html>`);
     const fadeRes = await renderGraphic({ htmlFile: fadeHtml, width: 320, height: 180, fps: 10, duration: 1, output: path.join(dir, "auto-fade.mov"), autoFormat: true });
     expect(fadeRes.format).toBe("mov");
     expect(fadeRes.output).toMatch(/\.mov$/);
@@ -425,7 +426,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       let visitedLate = false;
       window.scarletSeek = (t) => {
         if (t >= 0.7) visitedLate = true;
-        document.body.style.background = (t < 0.5 && visitedLate) ? "#ff0000" : "#0000ff";
+        document.body.style.background = (t < 0.5 && visitedLate) ? "#ff0000" : (t >= 0.7 ? "#00ff00" : "#0000ff");
       };
     </script></body></html>`);
     const leakRes = await renderGraphic({ htmlFile: probeLeakHtml, width: 64, height: 64, fps: 10, duration: 1, output: path.join(dir, "probe-leak.mov"), autoFormat: true, pages: 4 });
@@ -439,12 +440,62 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
 
     // 3. A 2-frame graphic where frame 0 and the last frame are already prefetched by autoFormat must finish cleanly
     // even when pages > total frames.
-    const twoFrameRes = await renderGraphic({ htmlFile: transHtml, width: 64, height: 64, fps: 10, duration: 0.2, output: path.join(dir, "two-frame.mov"), autoFormat: true, pages: 4 });
+    const twoFrameHtml = path.join(dir, "two-frame.html");
+    await fs.writeFile(twoFrameHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:100%;height:100%;background:#00ff00}
+    </style></head><body><script>
+      window.scarletSeek = (t) => { document.body.style.background = t < 0.05 ? "#00ff00" : "#ff0000"; };
+    </script></body></html>`);
+    const twoFrameRes = await renderGraphic({ htmlFile: twoFrameHtml, width: 64, height: 64, fps: 10, duration: 0.2, output: path.join(dir, "two-frame.mov"), autoFormat: true, pages: 4 });
     expect(twoFrameRes.format).toBe("mp4");
     expect(twoFrameRes.frames).toBe(2);
     const twoFrames = await readFramePixels(twoFrameRes.output, 2, 32, 32);
     expect(twoFrames[0]![1]).toBeGreaterThan(230);
-    expect(twoFrames[1]![1]).toBeGreaterThan(230);
+    expect(twoFrames[1]![0]).toBeGreaterThan(230);
+  });
+
+  it("autoFormat detects full-screen gradient/SVG/canvas opaque graphics, compacts all-identical scripted graphics to PNG, and records static holds", async () => {
+    // 1. Full-viewport linear-gradient with transparent background-color saves as opaque MP4.
+    const gradHtml = path.join(dir, "auto-gradient.html");
+    await fs.writeFile(gradHtml, `<!doctype html><html><head><style>
+      html,body{margin:0;width:320px;height:180px;background:transparent;overflow:hidden}
+      .bg{position:absolute;inset:0;background-image:linear-gradient(135deg,#101010,#222233)}
+      .dot{position:absolute;left:10px;top:10px;width:40px;height:40px;background:#ff5033}
+    </style></head><body><div class="bg"><div class="dot" id="d"></div></div><script>
+      window.scarletSeek = (t) => { document.getElementById("d").style.transform = "translateX(" + (t < 0.4 ? Math.round(t * 200) : 80) + "px)"; };
+      window.scarletSeek(0);
+    </script></body></html>`);
+    const gradRes = await renderGraphic({ htmlFile: gradHtml, width: 320, height: 180, fps: 10, duration: 1.2, output: path.join(dir, "auto-gradient.mov"), autoFormat: true, pages: 2 });
+    expect(gradRes.format).toBe("mp4");
+    expect((await probeMedia(gradRes.output)).hasAlpha).toBe(false);
+    // Frames 4..11 (0.4s..1.2s) are identical across the worker boundary (frame 6).
+    expect(gradRes.holds).toEqual([{ start: expect.closeTo(0.4, 3), end: expect.closeTo(1.2, 3) }]);
+
+    // 2. Full-viewport <canvas> that leaves a transparent strip at 50% stays ProRes 4444 .mov.
+    const canvasAlphaHtml = path.join(dir, "auto-canvas-alpha.html");
+    await fs.writeFile(canvasAlphaHtml, `<!doctype html><html><body style="margin:0;background:transparent">
+      <canvas id="c" width="160" height="90" style="display:block;width:160px;height:90px"></canvas><script>
+      const g = document.getElementById("c").getContext("2d");
+      window.scarletSeek = (t) => {
+        g.clearRect(0, 0, 160, 90);
+        g.fillStyle = "#101010";
+        g.fillRect(0, 0, 160, Math.abs(t - 0.5) < 0.15 ? 45 : 90);
+      };
+      window.scarletSeek(0);
+    </script></body></html>`);
+    const canvasAlphaRes = await renderGraphic({ htmlFile: canvasAlphaHtml, width: 160, height: 90, fps: 10, duration: 1, output: path.join(dir, "auto-canvas-alpha.mov"), autoFormat: true, pages: 1 });
+    expect(canvasAlphaRes.format).toBe("mov");
+    expect((await probeMedia(canvasAlphaRes.output)).hasAlpha).toBe(true);
+
+    // 3. Scripted graphic whose frames are all byte-identical compacts to lossless PNG while keeping identicalFrames=true.
+    const frozenHtml = path.join(dir, "auto-frozen-script.html");
+    await fs.writeFile(frozenHtml, `<!doctype html><html><body style="margin:0;width:160px;height:90px;background:#101010">
+      <div style="width:40px;height:40px;background:#ff5033"></div>
+      <script>window.scarletSeek = () => {};</script></body></html>`);
+    const frozenRes = await renderGraphic({ htmlFile: frozenHtml, width: 160, height: 90, fps: 10, duration: 0.6, output: path.join(dir, "auto-frozen-script.mov"), autoFormat: true, pages: 2 });
+    expect(frozenRes.format).toBe("png");
+    expect(frozenRes.identicalFrames).toBe(true);
+    expect(frozenRes.output).toMatch(/\.png$/);
   });
 
   it("freezes autonomous rAF/setInterval loops while keeping async scarletSeek rAF and CSS @keyframes working", async () => {

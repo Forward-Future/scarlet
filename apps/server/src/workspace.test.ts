@@ -3604,7 +3604,7 @@ it("stops an active export on workspace close and resumes that job and its waiti
 
 it("finishes an export after the workspace closes and reopens, and still cancels a viewer's cache", async () => {
   const { ctx } = workspace;
-  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const { head } = ensureHead(ctx, project.id);
   const partial: string[] = [];
   vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _tl, _cache, file, opts) => {
@@ -3646,7 +3646,7 @@ it("lets the editor cancel an export resumed after a hard stop, and removes a ki
   const owner = randomUUID();
   const stops: Array<() => void> = [];
   const stop = () => stops.forEach(done => done());
-  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   vi.spyOn(ctx.render, "renderFullCached").mockImplementation(() => new Promise<void>(resolve => { stops.push(resolve); }));
   const exported = ctx.renders.request({ projectId: project.id, version: head, kind: "full", range: null, quality: "delivery" }, owner, { name: "Cut.mp4", ticket: 7 });
   const viewer = ctx.renders.request({ projectId: project.id, version: head, kind: "full", range: null, quality: "preview" }, randomUUID());

@@ -547,7 +547,10 @@ export const ServerSettings = z.object({
     /** Seconds of context on each side of a change clip. */
     handleSeconds: z.number().min(0).default(1.5),
     previewHeight: z.number().int().default(DEFAULT_PREVIEW_HEIGHT),
+    /** Render jobs side by side. Every library saved the old default of 2, so it counts only once someone saves one. */
     concurrency: z.number().int().min(1).default(2),
+    /** Set when `concurrency` is saved; until then the engine sizes it to the computer (`renderConcurrency`). */
+    concurrencyChosen: z.boolean().optional(),
     hwaccel: HardwareEncoder.default("auto"),
   }),
   /** Default agent for new tasks when the UI doesn't pick one. */

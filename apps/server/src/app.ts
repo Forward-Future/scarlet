@@ -382,7 +382,7 @@ function watchEventLoop(ctx: Ctx) {
     expected = now + STALL_TICK_MS;
     if (late < STALL_MS) return;
     const routes = [...inFlight].slice(0, 8).map(f => `${f.method} ${f.route()}`);
-    ctx.log(`[stall] blocked ${late} ms; requests=${inFlight.size} background=${editorFirst.snapshot().length}${routes.length ? `; in flight: ${routes.join(", ")}${inFlight.size > routes.length ? ` and ${inFlight.size - routes.length} more` : ""}` : ""}`);
+    ctx.log(`[stall] blocked ${late} ms; requests=${inFlight.size} background=${editorFirst.snapshot().length} renders=${ctx.renders.activeCount()} ${recentLoad()}${routes.length ? `; in flight: ${routes.join(", ")}${inFlight.size > routes.length ? ` and ${inFlight.size - routes.length} more` : ""}` : ""}`);
   }, STALL_TICK_MS);
   timer.unref();
   ctx.shutdown.addEventListener("abort", () => clearInterval(timer), { once: true });

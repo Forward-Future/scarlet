@@ -7,8 +7,8 @@
  * engine says what it runs on when it starts, and how busy the computer was beside each request that was slow.
  */
 import { execFile } from "node:child_process";
-import { statfsSync } from "node:fs";
-import { arch, cpus, freemem, platform, release, totalmem } from "node:os";
+import { readFileSync, statfsSync } from "node:fs";
+import { arch, availableParallelism, cpus, freemem, platform, release, totalmem } from "node:os";
 import { ffmpegEncoders, ffmpegVersion, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { selectedLocalModel, type ServerSettings } from "@scarlet/shared";
 
@@ -64,8 +64,86 @@ export async function mediaToolsLine(bin = resolveFfmpeg()): Promise<string> {
  */
 export function settingsLine(settings: Pick<ServerSettings, "render" | "transcription" | "mediaStorage" | "checkIn">): string {
   const { render, transcription } = settings;
-  return `hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${render.concurrency} ` +
+  return `hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${renderConcurrency(settings)} ` +
     `transcription=${transcription.provider} local_model=${selectedLocalModel(transcription)} media_storage=${settings.mediaStorage} check_in=${settings.checkIn}`;
+}
+
+/**
+ * How many render jobs the engine runs side by side on this computer, and how many encoders a whole-video cache runs at
+ * once. Every library saved the old default of 2, whatever it ran on, and on 2026-12-05 an 18-core, 36 GB Mac sat
+ * mostly idle while the editor waited on sections: two jobs at once, and a running one killed for each more urgent one
+ * (600 times that day). So unless someone chose a number (`concurrencyChosen`, set when one is saved), the computer
+ * sets it: one job for every four cores (each 4K decode keeps about that many busy) and every 4 GB of memory, from 2
+ * to 8. Windows, Linux and macOS alike.
+ */
+export function autoRenderConcurrency(cores = availableParallelism(), memory = totalmem()): number {
+  return Math.max(2, Math.min(8, Math.floor(cores / 4), Math.floor(memory / (4 * GB))));
+}
+
+export function renderConcurrency(settings: Pick<ServerSettings, "render">, auto = autoRenderConcurrency()): number {
+  return Math.max(1, settings.render.concurrencyChosen ? settings.render.concurrency : auto);
+}
+
+/**
+ * Parse macOS `vm_stat` into immediately usable memory in bytes (free + inactive + speculative + purgeable pages),
+ * matching Linux `MemAvailable` and Windows `os.freemem()` (`ullAvailPhys`) by counting reclaimable file cache.
+ */
+export function parseVmStat(text: string): number | undefined {
+  const pageMatch = /page size of (\d+) bytes/i.exec(text);
+  const pageSize = pageMatch ? Number(pageMatch[1]) : 0;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return undefined;
+  let pages = 0, found = 0;
+  for (const label of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {
+    const m = new RegExp(`^${label}:\\s+(\\d+)\\.?`, "m").exec(text);
+    if (m) { pages += Number(m[1]); found++; }
+  }
+  return found > 0 ? pages * pageSize : undefined;
+}
+
+/**
+ * Memory immediately usable without heavy swapping: `/proc/meminfo` `MemAvailable` on Linux, cached `vm_stat`
+ * reclaimable + free pages on macOS (when `watchMachine` is running; `os.freemem()` alone omits inactive cache),
+ * and `os.freemem()` on Windows.
+ */
+export function availableMemory(system: string = platform(), fallback: () => number = freemem): number | undefined {
+  if (system === "linux") {
+    try {
+      const m = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(readFileSync("/proc/meminfo", "utf8"));
+      if (m) return Number(m[1]) * 1024;
+    } catch { /* Fall back to os.freemem(). */ }
+  }
+  if (system === "darwin") return recent?.available;
+  return fallback();
+}
+
+export interface RenderLimits {
+  concurrency: number;
+  burst: number;
+  lowMemory: boolean;
+}
+
+/**
+ * Memory-safe render queue limits: honors an explicit user choice (`concurrencyChosen`) verbatim; otherwise caps
+ * total concurrent + urgent-burst renders so multi-job renders do not overrun RAM (while still allowing 1 urgent
+ * burst slot on >=6 GB hosts so playhead seeks need not kill running work), and backs off extra parallelism when
+ * live available memory is low.
+ */
+export function effectiveRenderLimits(
+  settings: Pick<ServerSettings, "render">,
+  host: { cores?: number; memory?: number; available?: number; system?: string } = {},
+): RenderLimits {
+  const system = host.system ?? platform();
+  const memory = host.memory ?? totalmem();
+  const base = renderConcurrency(settings, autoRenderConcurrency(host.cores, memory));
+  if (settings.render.concurrencyChosen) return { concurrency: base, burst: 0, lowMemory: false };
+  const available = host.available !== undefined ? host.available : availableMemory(system);
+  const floor = (memory >= 8 * GB ? 2 : 1) * GB;
+  const lowMemory = available !== undefined && available < floor;
+  const concurrency = lowMemory ? Math.min(base, 2) : base;
+  const memoryCap = Math.max(concurrency, Math.floor(memory / (3 * GB)), memory >= 6 * GB ? concurrency + 1 : concurrency);
+  const wantedBurst = Math.max(1, Math.ceil(concurrency / 2));
+  const burst = lowMemory ? 0 : Math.max(0, Math.min(wantedBurst, memoryCap - concurrency));
+  return { concurrency, burst, lowMemory };
 }
 
 /** Time every core has spent at work and in all, since the computer started. */
@@ -94,25 +172,37 @@ export function loadText(busy: number | undefined, free = freemem()): string {
 }
 
 const RECENT_MS = 5_000;
-let recent: { ticks: CpuTicks; busy?: number } | undefined;
+let recent: { ticks: CpuTicks; busy?: number; available?: number } | undefined;
 
 /**
  * Keep a reading of the last few seconds, so a line about something that just ended slowly can say how busy the
- * computer was meanwhile without each request reading the cores itself.
+ * computer was meanwhile without each request reading the cores itself. On macOS, also samples `vm_stat` in the
+ * background so `availableMemory()` counts reclaimable inactive pages without blocking the event loop.
  */
 export function watchMachine(shutdown: AbortSignal) {
   recent = { ticks: cpuTicks() };
+  let sampling = false;
+  const sampleDarwinMem = () => {
+    if (platform() !== "darwin" || sampling || shutdown.aborted) return;
+    sampling = true;
+    void exec("/usr/bin/vm_stat", []).then(out => {
+      const bytes = parseVmStat(out);
+      if (bytes !== undefined && recent) recent.available = bytes;
+    }, () => {}).finally(() => { sampling = false; });
+  };
+  sampleDarwinMem();
   const timer = setInterval(() => {
     const ticks = cpuTicks();
-    recent = { ticks, busy: cpuBusy(recent!.ticks, ticks) };
+    recent = { ticks, busy: cpuBusy(recent!.ticks, ticks), available: recent?.available };
+    sampleDarwinMem();
   }, RECENT_MS);
   timer.unref();
   shutdown.addEventListener("abort", () => clearInterval(timer), { once: true });
 }
 
-/** The computer over the last few seconds: `cpu_busy=97 free_gb=1.2`. Without the watch, just its free memory. */
+/** The computer over the last few seconds: `cpu_busy=97 free_gb=1.2`. Without the watch, just its available memory. */
 export function recentLoad(): string {
-  return loadText(recent?.busy);
+  return loadText(recent?.busy, availableMemory() ?? freemem());
 }
 
 type Exec = (file: string, args: string[]) => Promise<string>;

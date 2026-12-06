@@ -181,6 +181,8 @@ export const MediaAsset = z.object({
     sourcePictures: z.array(z.string()).optional(),
     /** A scripted graphic drew the same pixels on every frame. */
     identicalFrames: z.boolean().optional(),
+    /** Source-time intervals (in seconds) where consecutive rendered frames are byte-identical. */
+    holds: z.array(z.object({ start: Seconds, end: Seconds })).optional(),
     /** Content hash of resolved page + assets + dimensions + fps + duration, for instant deduplication. */
     renderHash: z.string().optional(),
     /** Earlier builds filled graphics from saved templates. Kept so those projects still open. */

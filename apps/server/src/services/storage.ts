@@ -120,8 +120,8 @@ const segmentName = /^(?:[a-f0-9]{64}\.mp4(?:\.flac-[0-9]+(?:\.section-[a-f0-9]{
 // Engine-written completed render outputs inside `renders/`: unique render IDs (`rnd_*.mp4`) or content-keyed `.mp4`s.
 const renderFileName = /^(?:rnd_[A-Za-z0-9]+|[a-f0-9]{64}(?:-(?:mix\d+|pts\d+))*)\.mp4$/;
 
-// Engine-written playback proxy files and chunk/checkpoint folders inside `proxies/`. Never matches `*.part.mp4`.
-const proxyFileName = /^(?:med_[A-Za-z0-9]+|cached-[a-f0-9]{64}(?:-\d+)?|audio-[a-f0-9]{64})\.mp4$/;
+// Engine-written playback proxy files and chunk/checkpoint folders inside `proxies/`. Never matches `*.part.mp4` / `*.part.mov`.
+const proxyFileName = /^(?:med_[A-Za-z0-9]+\.mp4|cached-[a-f0-9]{64}(?:-\d+)?\.(?:mp4|mov)|audio-[a-f0-9]{64}\.mp4)$/;
 const proxyDirName = /^(?:source-[a-f0-9]{64}|parts-v1-[a-f0-9]{64}(?:-\d+)?)$/;
 
 // Agent-drawn graphic files inside `media/` and their source folders inside `graphics/`.

@@ -192,3 +192,44 @@ it("keeps both pictures when the edge, shape, opacity, clock or media source is 
   }));
   await check(transition);
 });
+
+it("skips the hidden camera under an opaque full-screen graphic (.mp4 or .png) and keeps it under an alpha graphic", async () => {
+  const gfxMp4 = path.join(dir, "opaque-graphic.mp4");
+  const gfxPng = path.join(dir, "opaque-graphic.png");
+  const gfxMov = path.join(dir, "alpha-graphic.mov");
+  await ffmpeg("-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", gfxMp4);
+  await ffmpeg("-f", "lavfi", "-i", "color=c=red:s=64x36:r=1", "-frames:v", "1", gfxPng);
+  await ffmpeg("-f", "lavfi", "-i", "color=c=red@0.5:s=64x36:r=30:d=3,format=rgba", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", gfxMov);
+  const mp4Probe = await probeMedia(gfxMp4);
+  const movProbe = await probeMedia(gfxMov);
+  const gfxProject = {
+    ...project,
+    media: [
+      ...project.media,
+      { id: "gfxMp4", kind: "graphic" as const, name: "Opaque MP4", path: gfxMp4, width: 64, height: 36, duration: mp4Probe.duration, fps: mp4Probe.fps, hasAlpha: false, hasAudio: false, previewClock: mp4Probe.previewClock },
+      { id: "gfxPng", kind: "graphic" as const, name: "Opaque PNG", path: gfxPng, width: 64, height: 36, hasAlpha: false, hasAudio: false },
+      { id: "gfxMov", kind: "graphic" as const, name: "Alpha MOV", path: gfxMov, width: 64, height: 36, duration: movProbe.duration, fps: movProbe.fps, hasAlpha: true, hasAudio: false, previewClock: movProbe.previewClock },
+    ],
+  };
+  const withTop = (topId: string): Timeline => ({
+    version: "draft", parent: null, projectId: gfxProject.id, name: "Edit", background: "#000000", markers: [],
+    tracks: [
+      { id: "cam", kind: "video", name: "cam", muted: false, hidden: false, clips: [makeMediaClip("under", 0, 2, 0)] },
+      { id: "gfx", kind: "video", name: "gfx", muted: false, hidden: false, clips: [makeMediaClip(topId, 0, 2, 0)] },
+    ],
+  });
+  for (const [id, filePath] of [["gfxMp4", gfxMp4], ["gfxPng", gfxPng]] as const) {
+    const g = await buildFilterGraph(gfxProject, withTop(id), range, { mediaRoot: dir, tempDir: dir, pictureOnly: true });
+    try {
+      expect(g.inputs).toEqual([filePath]);
+      const full = await buildFilterGraph({ ...gfxProject, media: gfxProject.media.map(m => m.id === id ? { ...m, hasAlpha: true } : m) },
+        withTop(id), range, { mediaRoot: dir, tempDir: dir, pictureOnly: true });
+      try {
+        expect(full.inputs).toEqual([file("under"), filePath]);
+        expect((await ffmpeg(...g.args, ...raw)).equals(await ffmpeg(...full.args, ...raw))).toBe(true);
+      } finally { await full.cleanup(); }
+    } finally { await g.cleanup(); }
+  }
+  const alphaGraph = await buildFilterGraph(gfxProject, withTop("gfxMov"), range, { mediaRoot: dir, tempDir: dir, pictureOnly: true });
+  try { expect(alphaGraph.inputs).toEqual([file("under"), gfxMov]); } finally { await alphaGraph.cleanup(); }
+});

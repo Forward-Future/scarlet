@@ -78,10 +78,11 @@ export function videoClockStart(
 /**
  * Smallest source picture that preserves the layer at this canvas size. Pixel-sized effects run before scaling,
  * so they need the original. A border or shadow is drawn after fitting the layer, in canvas pixels, and a
- * colour adjustment or sound effect can use the same picture on a clip as on its track.
+ * colour adjustment or sound effect can use the same picture on a clip as on its track. A clip that moves or zooms
+ * (keyframes) needs its closest pose's picture: the copy is the same picture at every pose, only smaller.
  */
 export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: number, height: number, trackEffects?: readonly Effect[]): number | undefined {
-  if (!asset.width || !asset.height || clip.keyframes?.length || hasPixelSizedEffect(clip.effects) || hasPixelSizedEffect(trackEffects) ||
+  if (!asset.width || !asset.height || hasPixelSizedEffect(clip.effects) || hasPixelSizedEffect(trackEffects) ||
       clip.reverse || clip.speedKeyframes?.length) return;
   if (clip.freezeFrame) {
     // A seek on the boundary of two pictures can pick a different one once the timestamp is rounded
@@ -92,11 +93,29 @@ export function proxyHeightForClip(clip: MediaClip, asset: MediaAsset, width: nu
     const tick = clip.sourceIn * rate;
     if (clip.sourceIn !== 0 && Math.abs(tick - Math.round(tick)) <= 0.002 * rate) return;
   }
-  const t = clip.transform;
-  // Crops that add up to the whole frame or more leave the 1 percent the render draws (`transformChain`), not less.
-  const croppedWidth = Math.max(0.01, 1 - (t?.cropLeft ?? 0) - (t?.cropRight ?? 0));
-  const croppedHeight = Math.max(0.01, 1 - (t?.cropTop ?? 0) - (t?.cropBottom ?? 0));
-  return Math.ceil(Math.min(height / croppedHeight, width * asset.height / (asset.width * croppedWidth)) * (t?.scale ?? 1));
+  const poses = [clip.transform, ...(clip.keyframes ?? []).map(key => ({ ...clip.transform, ...key.transform }))];
+  let needed = 0;
+  for (const t of poses) {
+    // Crops that add up to the whole frame or more leave the 1 percent the render draws (`transformChain`), not less.
+    const croppedWidth = Math.max(0.01, 1 - (t?.cropLeft ?? 0) - (t?.cropRight ?? 0));
+    const croppedHeight = Math.max(0.01, 1 - (t?.cropTop ?? 0) - (t?.cropBottom ?? 0));
+    needed = Math.max(needed, Math.ceil(Math.min(height / croppedHeight, width * asset.height / (asset.width * croppedWidth)) * Math.abs(t?.scale ?? 1)));
+  }
+  return needed;
+}
+
+/**
+ * How far a moving preview may stretch a source's preview copy rather than read the original. A punch-in or a crop
+ * asks for a little more picture than the preview's own height, and the copy is made at that height, so every zoomed
+ * or cropped shot was read from the 4K camera original (on 2026-12-05 a 2% crop was enough).
+ * A third more is a soft punch-in in the player, gone in the export; a still the editor or Scarlet inspects keeps
+ * asking for the full picture.
+ */
+export const PREVIEW_COPY_STRETCH = 1.35;
+
+/** The smallest preview copy a moving preview reads for a layer that needs `needed` lines (`proxyHeightForClip`). */
+export function previewCopyHeight(needed: number): number {
+  return Math.ceil(needed / PREVIEW_COPY_STRETCH);
 }
 
 /** Whether a placed clip has a frame of the range to draw. One there for half a frame or more always did. A shorter
@@ -319,6 +338,8 @@ export interface AnimatedMask {
   invert: boolean;
   /** True when at least one mask parameter changes over time across keyframes. */
   animated: boolean;
+  /** Clip-local seconds from the first mask keyframe to the last: outside them the mask holds still. */
+  span?: { start: number; end: number };
   progress: string | number;
   angle: string | number;
   centerX: string | number;
@@ -407,6 +428,7 @@ function resolveMask(
     cornerRadius: resolveField("cornerRadius", (m) => m.cornerRadius),
     feather: resolveField("feather", (m) => m.feather),
     animated,
+    ...(animated ? { span: { start: maskKfs[0]!.time, end: maskKfs.at(-1)!.time } } : {}),
   };
 }
 
@@ -777,6 +799,24 @@ function multiplyCoverageAlpha(covExpr: string, name: string, tenBit = false): s
   return `split=3[${name}a][${name}b][${name}c];[${name}b]alphaextract[${name}aa];[${name}c]trim=end_frame=1,alphaextract,geq=lum='255*${covExpr}':i=nearest[${name}m];[${name}aa][${name}m]blend=all_mode=multiply:eof_action=repeat[${name}am];[${name}a][${name}am]alphamerge=ts_sync_mode=nearest`;
 }
 
+/**
+ * An animated mask that holds still before its first keyframe and after its last, drawn per frame only while it moves.
+ * `geq` works out the mask's coverage for every pixel of every frame, and on 2026-12-05 two masked shots that move for
+ * 0.75 s of 10 made a 23 s preview run take 56 s instead of 7. Each hold's coverage is drawn once and multiplied into
+ * every frame's alpha (as a still mask is, `multiplyCoverageAlpha`); `geq` runs only between the keyframes.
+ */
+function holdingMask(mask: AnimatedMask, span: { start: number; end: number }, name: string): string {
+  const before = maskCoverageExpr(mask, `(${fnum(span.start)})`), after = maskCoverageExpr(mask, `(${fnum(span.end)})`);
+  const t0 = fnum(span.start), t1 = fnum(span.end);
+  return `split=4[${name}a][${name}b][${name}c][${name}d];[${name}b]alphaextract[${name}aa];` +
+    `[${name}c]trim=end_frame=1,alphaextract,geq=lum='255*${before}':i=nearest[${name}m0];` +
+    `[${name}d]trim=end_frame=1,alphaextract,geq=lum='255*${after}':i=nearest[${name}m1];` +
+    `[${name}aa][${name}m0]blend=all_mode=multiply:eof_action=repeat:enable='lt(t,${t0})'[${name}h0];` +
+    `[${name}h0][${name}m1]blend=all_mode=multiply:eof_action=repeat:enable='gt(t,${t1})'[${name}h1];` +
+    `[${name}a][${name}h1]alphamerge=ts_sync_mode=nearest,` +
+    `geq=lum='p(X,Y)':a='alpha(X,Y)*${maskCoverageExpr(mask)}':i=nearest:enable='between(t,${t0},${t1})'`;
+}
+
 export interface CanvasMaskOptions {
   /** Incoming alpha is identical on every frame. */
   constantAlpha?: boolean;
@@ -800,6 +840,7 @@ export function applyCanvasMask(
   H: number,
   opts: CanvasMaskOptions,
 ): string {
+  if (mask.animated && !opts.singleFrame && !opts.tenBit && mask.span) return holdingMask(mask, mask.span, opts.nextName());
   if (mask.animated || opts.singleFrame) return maskFilter(mask);
   if (!opts.tenBit) {
     const rect = hardEvenRectMask(mask, W, H, Boolean(opts.constantAlpha), opts.nextName);
@@ -1080,7 +1121,7 @@ export function smoothTransformStages(
       }
       if (tf.mask) {
         const maskTenBit = Boolean(ctx.tenBit) && !base.shadow && !(base.borderWidth && base.cornerRadius);
-        if (tf.mask.animated) animate.push(maskFilter(tf.mask));
+        if (tf.mask.animated) animate.push(applyCanvasMask(tf.mask, W, H, { tenBit: maskTenBit, singleFrame: ctx.singleFrame, nextName }));
         else {
           prepare.push(applyCanvasMask(tf.mask, W, H, {
             constantAlpha: ctx.constantAlpha,

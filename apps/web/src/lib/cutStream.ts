@@ -38,6 +38,11 @@ const RECENT_SECTIONS = 24;
 const SECTION_EDGE = 0.001;
 // A seek can finish a frame away, or a playing element can already have advanced when WebKit reports it.
 const SEEK_LANDING_TOLERANCE = 0.05;
+// Sections fetched at once.
+const AT_ONCE = 2;
+// Paused, a moment after the playhead settles, the sections after it are fetched so Play starts warm: one used to be,
+// and Play somewhere new waited on the next. They're asked for as standby, which only fills a free render slot.
+const PAUSED_AHEAD = 3;
 
 export function playbackLoader(projectId: string, version: string): Load {
   // Keep the volume consistent across concurrent requests and seeks in this decoder.
@@ -185,7 +190,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
     load.setPriority?.(pending.abort.signal, priority);
   }
   function request(index: number, current: number, neededThrough: number, priority: Priority) {
-    if (loading.size >= 2 || haveOrLoading(index) ||
+    if (loading.size >= AT_ONCE || haveOrLoading(index) ||
         (failedSections.has(index) && priority !== "playback" && (index < current || index > neededThrough))) return;
     const abort = new AbortController();
     // Send "next" only as an update. Older engines can ignore it and keep
@@ -270,7 +275,9 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
         // Keep both workers fed even when the second fragment arrives before the first.
         // Appends still wait for the playhead, and the usual lookahead bounds the work.
         steps = ahead;
-      } else if ((visible && settledAt === current) || nearRelease) {
+      } else if (visible && settledAt === current) {
+        steps = PAUSED_AHEAD;
+      } else if (nearRelease) {
         // With less than a second to watch, waiting for Play to fetch the next
         // section can freeze the picture. Use a spare standby slot on release.
         steps = 1;
@@ -298,7 +305,7 @@ export function openCutStream(video: HTMLVideoElement, segments: TimeRange[], st
       for (const [i, pending] of loading) reprioritize(pending, priorityOf(i));
       // A changed audition can redirect the next jump without a seek event.
       // Don't leave a missing playhead or landing behind two obsolete reads.
-      if (loading.size === 2 && path.some(i => priorityOf(i) === "playback" && !haveOrLoading(i))) {
+      if (loading.size >= AT_ONCE && path.some(i => priorityOf(i) === "playback" && !haveOrLoading(i))) {
         for (const [i, pending] of loading) {
           if (wantedSections.has(i)) continue;
           pending.abort.abort();

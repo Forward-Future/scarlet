@@ -13,6 +13,7 @@ import { recordRenderFinished } from "../telemetry/events.js";
 import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { editorFirst } from "./editorFirst.js";
+import { effectiveRenderLimits } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { quietProgress } from "./progressSave.js";
 import {
@@ -96,6 +97,9 @@ interface Worker {
   release?: () => void;
   finishing?: boolean;
   assembling?: boolean;
+  /** A whole-video cache let go of: it starts no more batches, and the ones encoding finish into the section cache. */
+  drain?: AbortController;
+  draining?: boolean;
 }
 
 function jobFor(render: Render): RenderJob {
@@ -526,7 +530,7 @@ export class RenderQueue {
         // Another version waiting on these exact bytes still needs the running encoder.
         const active = this.running.get(id);
         if (active?.job.playback && !active.controller.signal.aborted && this.queue.some(job => job.key === active.job.key)) this.pump();
-        else this.cancel(id);
+        else if (!this.drain(id)) this.cancel(id);
         return;
       }
       if (hadExportOwner) this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
@@ -536,6 +540,27 @@ export class RenderQueue {
     if (hadExportOwner) {
       this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
     }
+  }
+
+  /**
+   * The last viewer let go of a whole-video preview cache that's encoding (each Keep, Reject, revision or undo makes a
+   * new version, and the player lets the old one go): it is cancelled, but the batches under way finish into the section
+   * cache, where the next version's cache and player find every section the edit didn't touch. Killed, their encoders
+   * threw away up to a batch of sections each, 86 times on 2026-12-05. False when this render can't wind down that way.
+   */
+  private drain(id: string): boolean {
+    const worker = this.running.get(id);
+    if (!worker?.drain || worker.assembling || worker.finishing || worker.draining || worker.controller.signal.aborted) return false;
+    const render = this.ctx.repos.renders.get(id);
+    if (!render || !isFullPreview(render) || render.export || render.state !== "running") return false;
+    worker.draining = true;
+    worker.release?.();
+    worker.release = undefined;
+    worker.drain.abort();
+    this.ctx.log(`[render] winding down render=${logId(id)} project=${logId(render.projectId)} reason=released`);
+    this.finish(id, { state: "cancelled", finishedAt: now() });
+    this.pump();
+    return true;
   }
 
   /** Exports the desktop app still has to save, or to report as failed. */
@@ -548,6 +573,10 @@ export class RenderQueue {
     const jobs = this.ctx.repos.renders.select("project_id = ? AND state IN ('queued','running')", [projectId]);
     for (const job of jobs) {
       if (!previewsOnly || (isFullPreview(job) && !job.export && job.id !== uploadRender)) this.cancel(job.id);
+    }
+    // A cache already let go of finishes its batches only while the project's media may be prepared.
+    for (const worker of this.running.values()) {
+      if (worker.draining && worker.job.projectId === projectId) worker.controller.abort();
     }
   }
 
@@ -680,7 +709,8 @@ export class RenderQueue {
     if (priority >= Priority.Next) return;
     let victim: string | undefined;
     let lowest: Priority = priority;
-    for (const [id, { controller, job, priority: active, finishing, assembling }] of this.running) {
+    for (const [id, { controller, job, priority: active, finishing, assembling, draining }] of this.running) {
+      if (draining) continue; // Winding down on its own: never a victim, nor a slot on its way.
       if (finishing || controller.signal.aborted) return; // A slot is already on its way.
       if (assembling) continue;
       const rank = job.playback ? active : this.priority(job);
@@ -699,11 +729,31 @@ export class RenderQueue {
     }
   }
 
+  /** Number of render jobs currently running (for stall and diagnostics logging). */
+  activeCount(): number {
+    return this.running.size;
+  }
+
+  /** How many slots the running jobs take, and how many of them the editor is waiting on. A cache winding down takes none. */
+  private occupancy() {
+    let total = 0, urgent = 0;
+    for (const worker of this.running.values()) {
+      if (worker.draining) continue;
+      total++;
+      if ((worker.job.playback ? worker.priority : this.priority(worker.job)) <= Priority.Ahead) urgent++;
+    }
+    return { total, urgent };
+  }
+
   private pump() {
     // Keep waiting jobs durable during shutdown. Recovery reuses their original IDs.
     if (this.ctx.shutdown.aborted) return;
     this.updatePlaybackPriority();
-    const concurrency = Math.max(1, this.ctx.settings().render.concurrency);
+    const settings = this.ctx.settings();
+    // Work the editor is waiting on starts beside background work, up to a memory-bounded burst, instead of killing it:
+    // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over. A number of
+    // jobs someone chose is kept to exactly.
+    const { concurrency, burst } = effectiveRenderLimits(settings);
     while (this.queue.length) {
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
       let index = -1, priority = Priority.FullCache;
@@ -720,7 +770,9 @@ export class RenderQueue {
       // Assembly only copies finished picture and sound. Allow at most one extra
       // playhead job here so a seek needn't throw away that last copy or wait for it.
       const spare = priority === Priority.Playback && [...this.running.values()].some(w => w.assembling && this.priority(w.job) === Priority.FullCache);
-      if (this.running.size >= concurrency + (spare ? 1 : 0)) {
+      const { total, urgent } = this.occupancy();
+      const beside = priority <= Priority.Ahead && urgent < concurrency ? burst : 0;
+      if (total >= concurrency + Math.max(spare ? 1 : 0, beside)) {
         this.yieldFor(priority, this.queue[index]!.id);
         break;
       }
@@ -742,11 +794,12 @@ export class RenderQueue {
       delete job.rest;
       this.activeKeys.add(key);
       const ac = new AbortController();
-      const worker = { job, controller: ac, priority,
+      const worker: Worker = { job, controller: ac, priority, drain: new AbortController(),
         release: priority === Priority.Playback || priority === Priority.Ahead ? editorFirst.hold() : undefined };
       this.running.set(id, worker);
       // Recheck ownership while encoding: a preparation can become the section being watched.
       const background = () => {
+        if (worker.draining) return true;
         const rank = job.playback ? worker.priority : this.priority(job);
         if (rank === Priority.Next) return false;
         return rank >= Priority.Inspection || (rank === Priority.Ahead && this.waitingForPicture);
@@ -894,9 +947,10 @@ export class RenderQueue {
           best: render.exportOptions?.bestQuality,
         } : {};
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
-          ...opts, ...custom, concurrency: Math.max(1, this.ctx.settings().render.concurrency),
+          ...opts, ...custom, concurrency: effectiveRenderLimits(this.ctx.settings()).concurrency,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: isFullPreview(render) ? signal => this.beforeCacheBatch(job, signal) : undefined,
+          stopBeforeBatch: isFullPreview(render) && !render.export ? this.running.get(id)?.drain?.signal : undefined,
           onAssembling: isFullPreview(render) ? () => {
             const worker = this.running.get(id);
             if (worker) worker.assembling = true;
@@ -910,9 +964,10 @@ export class RenderQueue {
         const pictures = previewPictures(opts.mediaRoot);
         const result = await this.ctx.render.renderPlaybackSegment(project, timeline, render.range, this.ctx.paths.segments(project.id), output, {
           ...opts,
-          pictureSource: async (asset, from, to, height) => {
-            const copy = await pictures(asset, from, to, height);
-            if (!copy && !signal.aborted && !this.preparingOnly(id)) wantSourceProxy(this.ctx, asset.id, "playback", from);
+          pictureSource: async (asset, from, to, height, stretched) => {
+            const copy = await pictures(asset, from, to, height, stretched);
+            // A stretched ask follows one that already missed and asked for a copy.
+            if (!copy && !stretched && !signal.aborted && !this.preparingOnly(id)) wantSourceProxy(this.ctx, asset.id, "playback", from);
             return copy;
           },
         });
@@ -932,7 +987,8 @@ export class RenderQueue {
           });
         if (!assembled) await this.ctx.render.renderRange(project, scope.timeline, range, output, { ...opts, loudnessCacheDir: this.ctx.paths.segments(project.id) });
       }
-      if (signal.aborted) return;
+      // A cache let go of while it wound down has been cancelled already: its sections are in the cache, its file isn't wanted.
+      if (signal.aborted || this.running.get(id)?.draining) return;
       if (queuedKey) {
         const done = render;
         const linkedNow = this.linkedSourceFiles(done.projectId, done.version, sourceWindow(done));
@@ -960,6 +1016,11 @@ export class RenderQueue {
       }
     } catch (e) {
       if (signal.aborted) return;
+      const winding = this.running.get(id);
+      if (winding?.draining) {
+        if (e !== winding.drain?.signal.reason) this.ctx.log(`[render] ${id} stopped while winding down: ${clip(errorMessage(e), 300)}`);
+        return;
+      }
       const message = errorMessage(e);
       this.ctx.log(`[render] ${id} failed: ${message}`);
       const media = project ? this.ctx.paths.media(project.id) : "";

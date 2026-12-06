@@ -90,7 +90,7 @@ export interface RenderOptions {
    * For a preview: where a recording's pictures are read from instead of its original. Default: its preview copy, when
    * its clock matches the original's frame for frame.
    */
-  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number) => Promise<{ file: string; start: number } | undefined>;
+  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number, stretched?: boolean) => Promise<{ file: string; start: number } | undefined>;
 }
 
 /** How the completed render produced its video. A zero count means the picture was copied or cached. */
@@ -113,7 +113,7 @@ export interface RenderAdapter {
     still?: boolean;
     /** Only this area of the picture, as fractions of it, and labelled percent lines over it. */
     area?: [number, number, number, number]; grid?: { width: number; height: number } }): Promise<Buffer>;
-  makeProxy(input: string, output: string, opts: { height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"]; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void }): Promise<void>;
+  makeProxy(input: string, output: string, opts: { height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"]; preserveAlpha?: boolean; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void }): Promise<void>;
   /** True when footage proxies can be encoded on the GPU. The fallback adapter never can. */
   hardwareProxies?(hwaccel: RenderOptions["hwaccel"]): Promise<boolean>;
   renderRange(project: Project, timeline: Timeline, range: TimeRange, outputPath: string, opts: RenderOptions): Promise<void>;
@@ -122,6 +122,7 @@ export interface RenderAdapter {
     opts: RenderOptions & {
       shortPreviewRuns?: boolean;
       beforePictureBatch?(signal: AbortSignal): void | Promise<void>;
+      stopBeforeBatch?: AbortSignal;
       onAssembling?(): void;
       onCachedRanges?(ranges: TimeRange[]): void;
       onReused?(reused: { seconds: number; progress: number }): void;
