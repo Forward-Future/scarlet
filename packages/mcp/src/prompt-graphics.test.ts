@@ -95,6 +95,7 @@ it("tells a style_guide_edit run what a guide holds and what it has now, leaving
   });
   expect(prompt).toContain("captions, lower thirds, callout boxes, and motion graphics");
   expect(prompt).toContain("a chapter title, a callout box, a lower third and a caption sample");
+  expect(prompt).toContain("Keep brand bars, stripes, and logo motifs sparing across reusable graphic templates");
   expect(prompt).toContain("This style has no Graphics preview yet.");
   expect(prompt).toContain("Current caption style:");
   expect(prompt).toContain(`"fontWeight": "semibold"`);
@@ -139,4 +140,6 @@ it("states in the editing contract that graphics ending at or right before a cut
   expect(prompt).toContain("When a graphic ends at or right before a cut, hold it at full presence right up to the cut so the cut takes it off");
   expect(prompt).toContain("Never float bare text or detached screenshot strips over transparent video");
   expect(prompt).toContain("keep every highlight clearly visible against its surface");
+  expect(prompt).toContain("Keep brand bars and accent marks sparing rather than stamping one onto every graphic");
+  expect(prompt).toContain("never cram two peer items into a single-stat card or settle for a bare text-and-arrow box");
 });
