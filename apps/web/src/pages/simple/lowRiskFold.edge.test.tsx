@@ -61,14 +61,12 @@ afterEach(async () => {
 });
 
 describe("useLeavingRows", () => {
-  function Leaving({ rows }: { rows: { id: string; leaving: boolean; sep?: boolean }[] }) {
+  function Leaving({ rows }: { rows: { id: string; leaving: boolean }[] }) {
     const host = useRef<HTMLUListElement>(null);
     useLeavingRows(host);
     return (
       <ul ref={host}>
-        {rows.map(r => r.sep
-          ? <li key={r.id} id={r.id} role="separator" className={`review-tier-sep${r.leaving ? " is-leaving" : ""}`} data-height="12" style={{ marginTop: "8px", marginBottom: "4px", paddingTop: "2px" }} />
-          : <li key={r.id} id={r.id} className={r.leaving ? "is-leaving" : undefined} data-height="40">{r.id}</li>)}
+        {rows.map(r => <li key={r.id} id={r.id} className={r.leaving ? "is-leaving" : undefined} data-height="40">{r.id}</li>)}
       </ul>
     );
   }
@@ -93,15 +91,12 @@ describe("useLeavingRows", () => {
     expect(row("a").style.overflowY).toBe("");
   });
 
-  it("folds the Safe edits divider with its margins, and forgets a row that has gone", async () => {
+  it("cancels and forgets a leaving row that unmounts", async () => {
     const { made } = stubAnimate();
-    await render(<Leaving rows={[{ id: "sep", leaving: true, sep: true }, { id: "a", leaving: true }]} />);
-    expect(made[0]!.keyframes).toEqual([
-      { height: "12px", marginTop: "8px", marginBottom: "4px", paddingTop: "2px" },
-      { height: "0px", marginTop: "0px", marginBottom: "0px", paddingTop: "0px" },
-    ]);
+    await render(<Leaving rows={[{ id: "a", leaving: true }, { id: "b", leaving: true }]} />);
+    expect(made).toHaveLength(2);
     made[1]!.fail();
-    await render(<Leaving rows={[{ id: "sep", leaving: true, sep: true }]} />);
+    await render(<Leaving rows={[{ id: "a", leaving: true }]} />);
     expect(made[1]!.cancel).toHaveBeenCalledOnce();
     expect(made[0]!.cancel).not.toHaveBeenCalled();
   });

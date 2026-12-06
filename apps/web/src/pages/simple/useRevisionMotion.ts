@@ -22,7 +22,7 @@ function capture(key: string): Origin | undefined {
 
   // On submit, retain positions of nearby rows that may make room for the revision.
   const neighbors = new Map<HTMLElement, number>();
-  for (const el of rail.querySelectorAll<HTMLElement>(".review-rail-foot > .review-sec, .conversation-row, li[data-revision-key], .review-request-sep, .review-tier-sep")) {
+  for (const el of rail.querySelectorAll<HTMLElement>(".review-rail-foot > .review-sec, .conversation-row, li[data-revision-key]")) {
     if (el === row || el.closest("[hidden]")) continue;
     const box = el.getBoundingClientRect();
     if (box.height && Math.abs(box.top - rect.top) < 400) neighbors.set(el, box.top);

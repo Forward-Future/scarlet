@@ -27,8 +27,7 @@ describe("the × on a queued request", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    // These tests exercise queued bubbles in the separate chat column.
-    useUiStore.setState({ ...oldUi, alphaFeatures: { ...oldUi.alphaFeatures, unifiedReview: false } }, true);
+    useUiStore.setState(oldUi, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -96,16 +95,14 @@ describe("the × on a queued request", () => {
     const queueRow = (words: string) => [...container.querySelectorAll<HTMLElement>('[aria-label="Queued requests"] .queue-row')]
       .find(r => r.querySelector(".queue-text")?.textContent === words);
     const draft = () => useUiStore.getState().agentDraft;
-    // Card button actions stay out of the chat queue in the 3-column desktop view; typed requests stay in chat.
-    expect([!!queueRow(ADD_MESSAGE), !!queueRow(REJECT_MESSAGE), !!queueRow("Lower the music.")]).toEqual([false, false, true]);
     expect(draft()).toBe("");
 
     // Working auto-opens for the card actions and lets the editor remove each without touching the draft.
     // The typed request is there too, first, as it is about the whole video.
     const working = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
-    expect(working[0]!.textContent).toContain("AllLower the music.");
+    expect(working[0]!.textContent).toContain("Lower the music.");
     const workingRows = working.slice(1);
-    expect(workingRows.map(li => li.querySelector(".simple-edit-words")?.textContent)).toEqual(["B-roll of the launch", "Opening title"]);
+    expect(workingRows.map(li => li.querySelector(".simple-edit-words")?.firstChild?.textContent)).toEqual(["B-roll of the launch", "Opening title"]);
     await act(async () => workingRows[0]!.querySelector<HTMLButtonElement>(".simple-stop")!.click());
     await act(async () => {});
     expect(cancelTask).toHaveBeenLastCalledWith("task_add", true);
@@ -115,7 +112,10 @@ describe("the × on a queued request", () => {
     expect(cancelTask).toHaveBeenLastCalledWith("task_reject", true);
     expect(draft()).toBe("");
 
-    // A request the editor typed keeps its pencil in chat, and its words land in the empty box on remove.
+    // Opening the typed request's conversation shows its queued bubble (and never card actions), with a pencil and × that restores words to its empty draft.
+    await act(async () => working[0]!.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
+    await act(async () => {});
+    expect([!!queueRow(ADD_MESSAGE), !!queueRow(REJECT_MESSAGE), !!queueRow("Lower the music.")]).toEqual([false, false, true]);
     expect(queueRow("Lower the music.")!.querySelector(".queue-reword")).not.toBeNull();
     let finish!: () => void;
     cancelTask.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
@@ -171,18 +171,19 @@ describe("the × on a queued request", () => {
 
     const rows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] ol > li > button')];
     expect([...container.querySelectorAll(".review-sec")].map(b => b.textContent)).toContain("Working4");
-    expect(rows().map(r => [r.querySelector(".edit-row-time")?.textContent, r.querySelector(".simple-edit-words")?.textContent])).toEqual([
-      ["All", "Add scrolling text to every graphic"],
-      ["All", "Make the slide-outs smoother"],
-      ["All", "1:27 make the screenshots bigger everywhere"],
-      ["0:06", "Cut this"],
+    expect(rows().map(r => r.querySelector(".simple-edit-words")?.firstChild?.textContent)).toEqual([
+      "Add scrolling text to every graphic",
+      "Make the slide-outs smoother",
+      "1:27 make the screenshots bigger everywhere",
+      "Cut this",
     ]);
-    expect(rows().map(r => r.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent)).toEqual(["Working…", "Up next", "Queued", "Working…"]);
+    expect(rows().map(r => r.querySelector(".review-work-step")?.textContent)).toEqual(["Working on your edit", "Up next", "Queued", "Working on your edit"]);
     expect(rows().every(r => !!r.querySelector(".review-work-elapsed-time")?.textContent)).toBe(true);
-    // A press shows the request in the chat: its block while Scarlet is on it, its bubble while it waits.
+    // A press opens the request's conversation: its block while Scarlet is on it, its bubble while it waits.
     await act(async () => rows()[0]!.click());
-    expect(container.querySelector('#simple-chat [data-run="task_all"]')?.matches("[data-flash], :has([data-flash])")).toBe(true);
+    expect(container.querySelector('#conversation-panel [data-run="task_all"]')).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
     await act(async () => rows()[1]!.click());
-    expect(container.querySelector('#simple-chat [data-queued="task_first"]')?.hasAttribute("data-flash")).toBe(true);
+    expect(container.querySelector('#conversation-panel [data-queued="task_first"]')).not.toBeNull();
   });
 });

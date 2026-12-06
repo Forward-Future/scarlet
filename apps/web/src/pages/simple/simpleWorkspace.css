@@ -2,8 +2,6 @@
    the other pages that share simple.css, such as the skill editor, stay as they are. */
 
 /* Workspace composer additions (single-line row-named aim line, timestamp chips, question panel over the box). */
-[data-workspace]:not([data-conversations]) .composer-aim-line:has(.composer-aim-badge) { border-color: rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .045); }
-[data-workspace]:not([data-conversations]) .composer-aim-line:has(.composer-aim-badge):has(.is-need) { border-color: color-mix(in srgb, var(--color-warn) 25%, var(--color-panel)); }
 [data-workspace] .composer-aim-name { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-wrap { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; }
 [data-workspace] .composer-aim-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; color: var(--color-muted); white-space: nowrap; }
@@ -75,7 +73,6 @@
 /* No horizontal dividers across the chat: bubbles separate its parts. */
 [data-workspace] .simple-workspace .composer-dock { border-top: 0; }
 [data-workspace] .simple-target + .composer-dock { border-top: 0; padding-top: 12px; }
-[data-workspace] .simple-pin:has(> .unit:not([hidden])) + .simple-target + .composer-dock { border-top: 0; padding-top: 9px; }
 
 /* Shift + click timeline hover hint. */
 [data-workspace] .simple-timeline-add { display: block; padding: 6px 10px 7px; border-top: 1px solid var(--color-line); text-align: left; font-size: 12px; line-height: 1.35; color: var(--color-fg); }
@@ -85,7 +82,7 @@
 [data-workspace] .simple-chat { gap: 20px; }
 [data-workspace] .simple-msg.from-scarlet p,
 [data-workspace] .req-say:not(.is-yours, .is-quiet, .is-note, .is-bad) { color: #c8c8c8; line-height: 1.6; }
-[data-workspace] :is(.simple-header h1, .review-rail-head h2) { letter-spacing: -.01em; }
+[data-workspace] .simple-header h1 { letter-spacing: -.01em; }
 
 /* Editor bubbles on the right, Scarlet's replies as plain text on the left. */
 [data-workspace] .unit > .unit-msg { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; margin: 0; padding: 4px 0 0; border: 0; background: none; }
@@ -93,12 +90,9 @@
 [data-workspace] .simple-turn > .simple-msg.from-you,
 [data-workspace] .req-say.is-yours { --bubble: #2a2a2a; }
 [data-workspace] .unit-bubble { position: relative; display: flex; flex-direction: column; gap: 6px; max-width: 86%; min-width: 0; padding: 9px 14px; border-radius: 14px; background: var(--bubble); }
-[data-workspace] .unit > .unit-msg .unit-bubble > p,
-[data-workspace] .simple-pin .unit > .unit-msg .unit-bubble > p { display: block; -webkit-line-clamp: unset; overflow: visible; color: var(--color-fg); }
+[data-workspace] .unit > .unit-msg .unit-bubble > p { display: block; -webkit-line-clamp: unset; overflow: visible; color: var(--color-fg); }
 
-/* Chronological single-edit revision slots & quiet single-line reply reference above unified user bubbles. */
-[data-workspace] .simple-revision-slot { display: flex; flex-direction: column; gap: 12px; }
-[data-workspace] .simple-revision-slot:empty { display: none; }
+/* Quiet single-line reply reference above revision user bubbles. */
 [data-workspace] .rev-target { display: inline-flex; align-items: center; gap: 5px; max-width: 86%; min-width: 0; margin: 0; padding: 2px 6px 2px 5px; border: 0;
   border-radius: 6px; background: transparent; color: var(--color-dim); font: inherit; font-size: 11.5px; line-height: 1.35; text-align: left; }
 [data-workspace] .queue-row > .rev-target { max-width: 100%; }
@@ -125,9 +119,6 @@
 [data-workspace] .unit-meta > .unit-state:has(> .unit-dot) { height: 19px; }
 [data-workspace] .simple-turn > .simple-msg.from-you { align-self: flex-end; max-width: 86%; padding: 9px 14px; border: 0; border-radius: 14px; background: var(--bubble); }
 [data-workspace] .simple-turn > .simple-msg.from-you p { display: block; -webkit-line-clamp: unset; overflow: visible; color: var(--color-fg); }
-[data-workspace] .simple-pin { border-top: 0; }
-[data-workspace] .simple-pin > .unit > .unit-msg { padding-top: 8px; }
-[data-workspace] .simple-pin:has(> .unit:not([hidden])) + .composer-dock { border-top: 0; padding-top: 9px; }
 [data-workspace] .req-say.is-yours { display: block; -webkit-line-clamp: unset; overflow: visible; width: fit-content; max-width: 86%; margin-left: auto; padding: 9px 14px; border-left: 0; border-radius: 14px; background: var(--bubble); color: var(--color-fg); }
 /* Scarlet's closing summary shows in full without collapsing (the editor's ask, 2026-12-01). */
 [data-workspace] .req-said:not(.req-lead) > .req-say.said:not(.is-yours),
@@ -211,59 +202,15 @@
 [data-workspace] .queue-batch-close:hover,
 [data-workspace] .queue-batch-close:focus-visible { color: var(--color-fg); }
 
-/* Three-column edits rail between the chat and the video. */
+/* Edits list inside the workspace column. */
 [data-workspace] .review-rail { position: relative; display: flex; flex-direction: column; flex: none; width: clamp(320px, 27vw, 400px); min-height: 0; border-right: 1px solid var(--color-seam); background: #131313; }
 [data-workspace] .review-rail[hidden] { display: none; }
-[data-workspace] .review-rail-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; min-height: 54px; padding: 6px 12px 6px 18px; border-bottom: 1px solid var(--color-seam); }
-[data-workspace] .review-rail-head h2 { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--color-fg); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-[data-workspace] .review-rail-count { font-weight: 500; color: var(--color-warn); font-variant-numeric: tabular-nums; font-size: 12px; }
-[data-workspace] .review-sort-seg { flex: none; display: inline-flex; align-items: center; gap: 1px; padding: 2px; border: 1px solid var(--color-seam); border-radius: 7px; background: rgb(255 255 255 / 3.5%); }
-[data-workspace] .review-sort-seg > button { padding: 3px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--color-dim); font: inherit; font-size: 11px; font-weight: 500; line-height: 1.25; white-space: nowrap; cursor: pointer; transition: background-color .12s ease, color .12s ease; }
-[data-workspace] .review-sort-seg > button:is(:hover, :focus-visible):not(.is-active) { color: var(--color-muted); }
-[data-workspace] .review-sort-seg > button.is-active { background: rgb(255 255 255 / 10%); color: var(--color-fg); }
-/* "Keep N safe edits" is a quiet checkmark action at rest; a soft rounded box appears on hover or focus. */
-[data-workspace] .review-head-keep { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; margin-right: -7px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--color-muted); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer;
-  transition: background-color .12s ease, color .12s ease; }
-[data-workspace] .review-head-keep:is(:hover, :focus-visible) { background: rgb(255 255 255 / 9%); color: var(--color-fg); }
-[data-workspace] .review-head-keep svg { flex: none; }
 [data-workspace] .review-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 [data-workspace] .review-rail-list { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; column-gap: 8px; align-content: start; padding: 8px 12px 12px; }
 [data-workspace] .review-rail-list:has(.has-hours) { grid-template-columns: 60px minmax(0, 1fr) auto; }
 [data-workspace] .review-rail-list > * { grid-column: 1 / -1; }
-[data-workspace] .review-rail-list > .review-tier-sep,
 [data-workspace] .review-rail-list > .simple-review-empty { contain: inline-size; }
-[data-workspace] .review-rail-list > .review-low-body:not([hidden]) { display: grid; grid-template-columns: subgrid; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-flash] > button { background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); }
-[data-workspace] .review-tier-sep { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; margin: 10px 6px 5px; padding-top: 8px;
-  border-top: 1px solid var(--color-seam); font-size: 11.5px; font-weight: 500; color: var(--color-dim); font-variant-numeric: tabular-nums; }
-[data-workspace] .review-tier-sep.is-first { margin-top: 0; padding-top: 2px; border-top: 0; }
-[data-workspace] .review-tier-sep.is-leaving { opacity: 0; transition: opacity .3s ease; }
-[data-workspace] .review-tier-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit;
-  font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
-[data-workspace] .review-tier-toggle:is(:hover, :focus-visible), [data-workspace] .review-tier-toggle[aria-expanded="true"] { color: var(--color-muted); }
-[data-workspace] .review-tier-toggle svg { color: var(--color-dim); transition: transform .14s ease; }
-[data-workspace] .review-tier-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) {
-  [data-workspace] .review-head-keep,
-  [data-workspace] .review-sort-seg > button,
-  [data-workspace] .review-tier-sep.is-leaving,
-  [data-workspace] .review-tier-toggle svg { transition: none; }
-}
-[data-workspace] .review-rail .simple-pass-list.simple-edits > li.review-request-sep {
-  display: flex; align-items: center; gap: 8px; grid-column: 1 / -1; min-width: 0; contain: inline-size;
-  padding: 9px 6px 4px; font-size: 11px; font-weight: 500; color: var(--color-dim);
-}
-[data-workspace] .review-rail .simple-pass-list.simple-edits > li.review-request-sep:first-child { padding-top: 2px; }
-[data-workspace] .review-rail .simple-pass-list.simple-edits > li.review-request-sep > span {
-  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-[data-workspace] .review-rail .simple-pass-list.simple-edits > li.review-request-sep::after {
-  content: ""; flex: 1 0 16px; height: 1px; background: var(--color-seam);
-}
-[data-workspace] .review-low-body[hidden] { display: none; }
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button { color: var(--color-muted); }
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button :is(.simple-pass-value, .simple-edit-value, .simple-pass-time, .simple-pass-check, .simple-edit-check, .edit-version, .edit-row-time) { color: var(--color-dim); }
 [data-workspace] .edit-row-time { flex: none; justify-self: start; min-width: 30px; text-align: center; font-size: 11.5px; line-height: 17px; font-family: var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-dim); }
 [data-workspace] .edit-row-time.is-need { color: var(--color-warn); }
 [data-workspace] .review-rail .simple-pass-list.simple-edits { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; column-gap: 8px; align-content: start; }
@@ -277,27 +224,20 @@
 [data-workspace] .review-rail .simple-pass-list.simple-edits.has-hours > li > .simple-pass-list.is-moment { margin-left: 60px; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li:has(> button.is-asking) > .subunit { display: none; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li > button.is-asking-current:not(.is-on) { background: rgba(255, 255, 255, .07); border-radius: 8px; }
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li:not([data-lingering]) > button :is(.simple-pass-time.is-need, .simple-pass-value.is-need) { border-color: var(--color-dim); background: none; color: var(--color-dim); }
 /* Multi-edit chat reply spotlight: keep the full Edits column in place, gently highlight rows from the clicked reply,
    and dim unrelated rows until another reply/edit is opened or Esc clears it. */
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight] { transition: opacity .15s ease; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="dim"] { opacity: .34; }
 [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="dim"]:is(:hover, :focus-within) { opacity: .72; }
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button,
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button {
+[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button {
   color: var(--color-fg);
 }
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on),
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button:not(.is-on) {
+[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on) {
   background: rgb(255 255 255 / 5%);
   border-radius: 8px;
 }
-[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on):is(:hover, :focus-visible),
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button:not(.is-on):is(:hover, :focus-visible) {
+[data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight="match"] > button:not(.is-on):is(:hover, :focus-visible) {
   background: rgb(255 255 255 / 7.5%);
-}
-[data-workspace] .review-low-body :is(.simple-pass-list, .simple-edits) > li[data-spotlight="match"]:not([data-lingering]) > button :is(.simple-pass-value, .simple-edit-value, .simple-pass-time, .simple-pass-check, .simple-edit-check, .edit-version, .edit-row-time):not(.is-need) {
-  color: var(--color-muted);
 }
 @media (prefers-reduced-motion: reduce) {
   [data-workspace] .review-rail :is(.simple-edits, .simple-pass-list) > li[data-spotlight] { transition: none; }
@@ -320,24 +260,6 @@
 }
 [data-workspace] .review-rail .simple-pass-label:has(> .edit-version):not(:has(> .simple-pass-more)) > :is(.simple-edit-words, .simple-pass-words) {
   flex: 1 1 auto;
-}
-[data-workspace] .review-rail-tip {
-  position: fixed; z-index: 40; display: flex; flex-direction: column; gap: 3px;
-  width: max-content; max-width: min(400px, calc(100vw - 24px));
-  padding: 7px 10px; border: 1px solid var(--color-line); border-radius: 6px;
-  background: var(--color-panel); box-shadow: 0 3px 12px rgb(0 0 0 / 40%);
-  font-size: 12px; line-height: 1.4; font-weight: 400; color: var(--color-fg);
-  text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
-}
-[data-workspace] .review-rail-tip-title { font-weight: 500; color: var(--color-fg); }
-[data-workspace] .review-rail-tip-meta { font-size: 11.5px; color: var(--color-muted); font-variant-numeric: tabular-nums; }
-[data-workspace] .review-rail-tip-detail {
-  font-size: 11.5px; color: var(--color-dim);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
-}
-@media (prefers-reduced-motion: no-preference) {
-  [data-workspace] .review-rail-tip { animation: review-rail-tip-in 90ms ease-out; }
-  @keyframes review-rail-tip-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: translateY(0); } }
 }
 [data-workspace] .review-rail .subunit { margin-left: 8px; }
 
@@ -556,7 +478,7 @@
 
 /* Notes mode is a mode of its own (the editor asked for it on 2026-11-29): the edits column steps aside, and the chat's
    column holds the open file's notes instead of the conversation, which waits as it was for the way back. */
-[data-workspace] :is(.review-rail, .simple-chat, .simple-pin)[hidden] { display: none !important; }
+[data-workspace] :is(.review-rail, .simple-chat)[hidden] { display: none !important; }
 [data-workspace] .notes-list { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 /* The notice that this is Notes mode: plain, but the first thing in the column. */
 [data-workspace] .notes-banner { flex: none; display: flex; gap: 12px; margin: 14px 14px 4px; padding: 14px 14px 13px; border: 1px solid rgb(184 154 218 / 30%);

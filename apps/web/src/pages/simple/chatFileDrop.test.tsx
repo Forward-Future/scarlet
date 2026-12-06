@@ -147,29 +147,3 @@ it("routes chat drops to message attachments and stage drops to project media", 
 
   act(() => { stop(); });
 });
-
-it("adds footage dropped over the separate edits column to Media, lighting the stage while it is held there", async () => {
-  useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
-  type Drop = Parameters<Parameters<typeof desktop.onDropFiles>[0]>[0];
-  let fire!: (event: Drop) => void;
-  vi.spyOn(desktop, "onDropFiles").mockImplementation(handler => { fire = handler; return Promise.resolve(() => {}); });
-  const uploadAttachment = vi.spyOn(api, "uploadAttachment");
-  const importMedia = vi.spyOn(api, "importMedia").mockResolvedValue({ media: data.media[0]! });
-
-  await mount();
-  const stop = listenForFileDrops("macos");
-  const under = vi.spyOn(document, "elementFromPoint");
-  const column = container.querySelector<HTMLElement>(".review-rail")!;
-  const stage = container.querySelector<HTMLElement>(".workspace-stage")!;
-  expect(column).not.toBeNull();
-
-  under.mockReturnValue(column);
-  await act(async () => { fire({ type: "enter", paths: ["/Users/me/clip.mov"], position: { x: 500, y: 300 } } as Drop); });
-  expect(stage.textContent).toContain("Add to project media");
-  await act(async () => { fire({ type: "drop", paths: ["/Users/me/clip.mov"], position: { x: 500, y: 300 } } as Drop); });
-  expect(importMedia).toHaveBeenCalled();
-  expect(uploadAttachment).not.toHaveBeenCalled();
-  expect(stage.textContent).not.toContain("Add to project media");
-
-  act(() => { stop(); });
-});

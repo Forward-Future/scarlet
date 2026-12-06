@@ -83,9 +83,6 @@ it("shows the last remembered workspace greyed out and inert behind Reconnecting
   expect(backdrop.textContent).toContain("Tighten opening pause");
   expect(backdrop.textContent).not.toContain("Safe edits");
   expect(backdrop.querySelector(".rr-edits-foot .rr-sec:last-child")?.textContent).toBe("Done3");
-  await act(async () => useUiStore.getState().setAlphaFeatures({ unifiedReview: false }));
-  expect(backdrop.textContent).toContain("Safe edits (1)");
-  expect(backdrop.querySelector(".rr-edits-foot .rr-sec:last-child")?.textContent).toBe("Done2");
   expect(backdrop.textContent).not.toContain("That’s everything for now");
   expect(backdrop.querySelector<HTMLImageElement>("img.rr-poster")?.src).toBe("data:image/jpeg;base64,/9j/4AAQ");
 

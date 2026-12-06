@@ -7,7 +7,7 @@ const canMove = () => typeof window !== "undefined" && typeof Element !== "undef
   && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 /**
- * A row (or departing Safe edits divider) on its way out of Needs review or Done closes as it fades, so the rows under it
+ * A row on its way out of Needs review or Done closes as it fades, so the rows under it
  * don't jump up when it goes. One that stays after all (⌘Z took its Keep back or a revision restarted it while it faded)
  * is its own height again.
  */
@@ -22,21 +22,11 @@ export function useLeavingRows(host: RefObject<HTMLElement | null>) {
       leaving.current.delete(row);
     }
     if (!canMove()) return;
-    for (const row of host.current?.querySelectorAll<HTMLElement>("li.is-leaving:not([data-closing]), .review-tier-sep.is-leaving:not([data-closing])") ?? []) {
+    for (const row of host.current?.querySelectorAll<HTMLElement>("li.is-leaving:not([data-closing])") ?? []) {
       row.dataset.closing = "";
       row.style.overflowY = "clip";
       const height = `${row.getBoundingClientRect().height}px`;
-      const isSep = row.classList.contains("review-tier-sep");
-      const keyframes: Keyframe[] = isSep
-        ? (() => {
-          const style = getComputedStyle(row);
-          return [
-            { height, marginTop: style.marginTop, marginBottom: style.marginBottom, paddingTop: style.paddingTop },
-            { height: "0px", marginTop: "0px", marginBottom: "0px", paddingTop: "0px" },
-          ];
-        })()
-        : [{ height }, { height: "0px" }];
-      const room = row.animate(keyframes, { duration: LINGER_FADE_MS - 40, easing: EASE, fill: "forwards" });
+      const room = row.animate([{ height }, { height: "0px" }], { duration: LINGER_FADE_MS - 40, easing: EASE, fill: "forwards" });
       room.finished?.catch(() => {});
       leaving.current.set(row, room);
     }
