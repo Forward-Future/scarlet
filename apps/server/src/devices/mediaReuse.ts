@@ -7,12 +7,8 @@ import { HttpError, notFound } from "../errors.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { ingestMedia } from "../services/ingest.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
-import {
-  computeLocalSha256,
-  FileMatchQuerySchema,
-  findLocalMatches,
-  inspectLocalFile,
-} from "./existingMedia.js";
+import { FileMatchQuerySchema, findLocalMatches } from "./existingMedia.js";
+import { computeLocalSha256, inspectLocalFile } from "./fileFingerprints.js";
 import { Id } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { askedFrom } from "./origin.js";

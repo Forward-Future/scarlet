@@ -9,15 +9,10 @@ import { ensureColumn } from "../db.js";
 import { conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { prepareSourceProxies } from "../services/sourcePreviews.js";
 import { cloneOrSteadyCopy } from "../services/steadyCopy.js";
-import { mirrorMovedProjectVideos } from "../services/videoFolders.js";
+import { hasFolderMetaTable, mirrorMovedProjectVideos } from "../services/videoFolders.js";
 import { checkedProjectDir } from "../services/storage.js";
-import {
-  computeLocalSha256,
-  FileMatchQuerySchema,
-  findLocalMatches,
-  inspectLocalFile,
-  type LocalFileInspection,
-} from "./existingMedia.js";
+import { FileMatchQuerySchema, findLocalMatches } from "./existingMedia.js";
+import { computeLocalSha256, inspectLocalFile, isValidSha256, sameTransferStamp, type LocalFileInspection } from "./fileFingerprints.js";
 import { digest, hashFileOnDisk, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { checkFiles, importNames, installRows, Manifest, mappedTokens, projectRows, snapshot, type SnapshotFile } from "./projectSnapshot.js";
@@ -422,7 +417,7 @@ export class ProjectMoves {
     for (const row of m.rows.media ?? []) {
       let asset: { id?: string; path?: string; storage?: string; hash?: unknown };
       try { asset = JSON.parse(String(row.json)); } catch { continue; }
-      if (typeof asset.hash !== "string" || !/^[a-f0-9]{64}$/.test(asset.hash)) continue;
+      if (!isValidSha256(asset.hash)) continue;
       const manifestName = asset.storage === "linked" && typeof asset.path === "string" && m.external[asset.path]
         ? "media/" + m.external[asset.path]
         : typeof asset.path === "string" ? "media/" + asset.path : undefined;
@@ -434,7 +429,7 @@ export class ProjectMoves {
 
     let cloneable = 0;
     const hasFingerprints = Boolean(this.ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_fingerprints'").get());
-    const hasFolderMeta = Boolean(this.ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
+    const hasFolderMeta = hasFolderMetaTable(this.ctx);
     for (const [hash, bytes] of wantedByHash) {
       let path: string | undefined;
       if (hasFingerprints) {
@@ -581,12 +576,7 @@ export class ProjectMoves {
               await mkdir(dirname(target), { recursive: true, mode: 0o700 });
               await cloneOrSteadyCopy(match.path, target, req.signal);
               const [stagedInfo, srcInfo] = await Promise.all([stat(target), stat(match.path)]);
-              if (
-                stagedInfo.size !== spec.size
-                || srcInfo.size !== match.size
-                || Math.abs(srcInfo.mtimeMs - match.mtimeMs) > 1
-                || Math.abs(srcInfo.ctimeMs - match.ctimeMs) > 1
-              ) {
+              if (stagedInfo.size !== spec.size || !sameTransferStamp(srcInfo, match)) {
                 await rm(target, { force: true }).catch(() => {});
                 results.push({ index: item.index, status: "missing" });
                 continue;

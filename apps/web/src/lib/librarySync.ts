@@ -1,5 +1,6 @@
 import {
   sharedLibraryKinds,
+  worstLibrarySyncState,
   type LibrarySyncState,
   type LinkedDevicesView,
   type PeerLibrarySync,
@@ -29,19 +30,6 @@ export interface SyncDisplay {
   tone: "neutral" | "busy" | "warn";
   label: string;
   title: string;
-}
-
-const STATE_RANK: Record<LibrarySyncState, number> = {
-  synced: 0,
-  offline: 1,
-  syncing: 2,
-  out_of_sync: 3,
-};
-
-function worstState(states: readonly LibrarySyncState[]): LibrarySyncState {
-  let worst: LibrarySyncState = "synced";
-  for (const s of states) if (STATE_RANK[s] > STATE_RANK[worst]) worst = s;
-  return worst;
 }
 
 function peerKindState(peer: PeerLibrarySync, kind: SharedLibraryKind, itemId?: string): LibrarySyncState {
@@ -82,12 +70,12 @@ export function describeLibrarySync(query: SyncQuery): SyncDisplay | null {
   if (!peers.length) return null;
 
   const evaluated = peers.map(peer => {
-    const state = worstState(kinds.map(kind => peerKindState(peer, kind, itemId)));
+    const state = worstLibrarySyncState(kinds.map(kind => peerKindState(peer, kind, itemId)));
     const livePeer = devices.peers.find(p => p.id === peer.id);
     return { peer, state, online: livePeer ? livePeer.online : peer.state !== "offline" };
   });
 
-  const state = worstState(evaluated.map(e => e.state));
+  const state = worstLibrarySyncState(evaluated.map(e => e.state));
   const withHint = (text: string) => (clickHint ? `${text} — ${clickHint}` : text);
   const lead = (verb: string) => (subject ? `${subject} ${verb}` : verb.charAt(0).toUpperCase() + verb.slice(1));
 
