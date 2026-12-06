@@ -29,14 +29,14 @@ describe("the workspace and its column of edits", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const initialUi = useUiStore.getState();
-  const oldUi = { ...initialUi, alphaFeatures: { ...initialUi.alphaFeatures, unifiedReview: false } };
+  const oldUi = initialUi;
   const oldProject = useProjectStore.getState();
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     stubMedia();
     localStorage.clear();
-    useUiStore.setState(oldUi, true);
+    useUiStore.setState(initialUi, true);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -132,7 +132,6 @@ describe("the workspace and its column of edits", () => {
     vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits });
     const createTask = vi.fn().mockResolvedValue({ task });
     const retryTask = vi.fn().mockResolvedValue({ task });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     useProjectStore.setState({ current: { ...data, changes, tasks: [task, owner], notes: [], taskEvents: {} }, createTask, retryTask });
     if (conflict) {
       const listening = Task.parse({ ...task, id: "sound", kind: "listen_check", state: "running",
@@ -212,7 +211,6 @@ describe("the workspace and its column of edits", () => {
       cuts: [{ at: 4, beforeClip: 0, removed: { start: 4, end: 5 } }],
     } });
     const current = { ...data, tasks: [task], changes: [pass], notes: [] };
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     useProjectStore.setState({ current });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const list = container.querySelector(".review-rail-list")!;
@@ -262,7 +260,6 @@ describe("the workspace and its column of edits", () => {
       id: "request", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Try some titles",
       state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [proposal.id],
     });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     useProjectStore.setState({ current: { ...data, tasks: [task], changes: [proposal], notes: [] } });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const panel = () => container.querySelector<HTMLElement>("#conversation-panel")!;
@@ -278,23 +275,20 @@ describe("the workspace and its column of edits", () => {
     expect(panel().hidden).toBe(true);
   });
 
-  it.each([false, true])("shows and answers a waiting question in the visible composer (combined layout: %s)", async unifiedReview => {
+  it("shows and answers a waiting question in the visible composer", async () => {
     const { data } = setupReview();
     const task = data.tasks.find(t => t.id === "task_ask")!;
     const answerTask = vi.fn().mockResolvedValue(undefined);
     useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [] }, answerTask });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    if (unifiedReview) {
-      const row = container.querySelector<HTMLButtonElement>(".conversation-row")!;
-      expect(row.textContent).toContain("Needs your answer");
-      await act(async () => row.click());
-    }
+    const row = container.querySelector<HTMLButtonElement>(".conversation-row")!;
+    expect(row.textContent).toContain("Needs your answer");
+    await act(async () => row.click());
     // A request started earlier in this thread can ask later. Leave the first question and its choices in place.
     const later = { ...task, id: "another", context: { threadId: task.id }, createdAt: "2026-11-23T10:00:00.000Z",
       question: "Which music?", questionChoices: ["Upbeat", "Calm"] };
     await act(async () => useProjectStore.setState({ current: { ...data, tasks: [task, later], changes: [], notes: [] } }));
-    const composer = container.querySelector(unifiedReview ? "#conversation-panel .composer-input" : "#simple-chat .composer-input")!;
+    const composer = container.querySelector("#conversation-panel .composer-input")!;
     expect(composer.closest("[hidden]")).toBeNull();
     expect(composer.querySelector(".composer-ask-text")?.textContent).toBe(task.question);
     const choices = [...composer.querySelectorAll<HTMLButtonElement>(".composer-ask-choice")];
@@ -308,7 +302,6 @@ describe("the workspace and its column of edits", () => {
     const { data } = setupReview();
     const task = data.tasks.find(t => t.id === "task_ask")!;
     useProjectStore.setState({ current: { ...data, tasks: [task], changes: [], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const row = container.querySelector<HTMLButtonElement>(".conversation-row")!;
     await act(async () => row.click());
@@ -328,12 +321,11 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
   });
 
-  it.each([false, true])("keeps one visible Resume even with no conversations (combined layout: %s)", async unifiedReview => {
+  it("keeps one visible Resume even with no conversations", async () => {
     const { data } = setupReview();
     const resumeEditing = vi.fn().mockResolvedValue(undefined);
     const paused = { ...data, project: { ...data.project, editingPaused: true }, changes: [], notes: [] };
     useProjectStore.setState({ current: { ...paused, tasks: [] }, resumeEditing });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const resume = () => {
       const buttons = container.querySelectorAll<HTMLButtonElement>(".queue-editing-action");
@@ -342,27 +334,25 @@ describe("the workspace and its column of edits", () => {
       return buttons[0]!;
     };
     expect(resume().closest("#simple-chat")).toBeTruthy();
-    if (unifiedReview) {
-      const task = data.tasks.find(t => t.id === "task_ask")!;
-      await act(async () => useProjectStore.setState({ current: { ...paused, tasks: [task] } }));
-      await act(async () => container.querySelector<HTMLButtonElement>(".conversation-row")!.click());
-      expect(resume().closest("#conversation-panel")).toBeTruthy();
-      const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
-      await click('#conversation-panel [aria-label="Back to Edits"]');
-      expect(resume().closest("#conversation-panel")).toBeNull();
-      await click(".review-rail-list .conversation-row");
-      expect(resume().closest("#conversation-panel")).toBeTruthy();
-      expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
-      await click("#conversation-panel .composer-ask-clear");
-      expect(container.querySelector<HTMLElement>("#simple-review-rail")?.hidden).toBe(false);
-      await act(async () => {
-        container.querySelector("#simple-chat textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
-      });
-      expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
-      await click('[aria-label="Back to Edits"]');
-      expect(document.activeElement).toBe(container.querySelector(".review-rail-list .conversation-row"));
-      expect(resume().closest("#conversation-panel")).toBeNull();
-    }
+    const task = data.tasks.find(t => t.id === "task_ask")!;
+    await act(async () => useProjectStore.setState({ current: { ...paused, tasks: [task] } }));
+    await act(async () => container.querySelector<HTMLButtonElement>(".conversation-row")!.click());
+    expect(resume().closest("#conversation-panel")).toBeTruthy();
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    await click('#conversation-panel [aria-label="Back to Edits"]');
+    expect(resume().closest("#conversation-panel")).toBeNull();
+    await click(".review-rail-list .conversation-row");
+    expect(resume().closest("#conversation-panel")).toBeTruthy();
+    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
+    await click("#conversation-panel .composer-ask-clear");
+    expect(container.querySelector<HTMLElement>("#simple-review-rail")?.hidden).toBe(false);
+    await act(async () => {
+      container.querySelector("#simple-chat textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
+    });
+    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe(task.question);
+    await click('[aria-label="Back to Edits"]');
+    expect(document.activeElement).toBe(container.querySelector(".review-rail-list .conversation-row"));
+    expect(resume().closest("#conversation-panel")).toBeNull();
     await act(async () => resume().click());
     expect(resumeEditing).toHaveBeenCalledExactlyOnceWith(PRJ);
   });
@@ -378,7 +368,6 @@ describe("the workspace and its column of edits", () => {
     const captions = progress("Guest names", "Added both names.", "Checking the spelling.");
     useProjectStore.setState({ current: { ...data, tasks: [task, other], changes: [], notes: [],
       taskEvents: { [task.id]: [sync], [other.id]: [captions] } } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
     const row = (id: string) => `.review-rail [data-run="${id}"] > button`;
@@ -419,7 +408,6 @@ describe("the workspace and its column of edits", () => {
       state: "running", summary: null, createdAt: "2026-11-24T10:03:00.000Z" });
     const update = (...tasks: Task[]) => useProjectStore.setState({ current: { ...data, tasks, changes: [], notes: [] } });
     update(first, question);
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
     const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
@@ -468,7 +456,7 @@ describe("the workspace and its column of edits", () => {
     const oldHosts = useHostsStore.getState();
     afterEach(() => { useHostsStore.setState(oldHosts, true); });
 
-    async function start(tasks: Task[], unifiedReview = true) {
+    async function start(tasks: Task[]) {
       const { db, data } = setupReview();
       useHostsStore.setState({ hosts: db.hosts });
       const createTask = vi.fn().mockResolvedValue(follow);
@@ -478,7 +466,6 @@ describe("the workspace and its column of edits", () => {
         current: { ...data, tasks: [first, ...items], changes: [], notes: [] },
       }));
       await update(tasks);
-      useUiStore.getState().setAlphaFeatures({ unifiedReview });
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       return { update, createTask, answerTask };
     }
@@ -595,19 +582,6 @@ describe("the workspace and its column of edits", () => {
       await scroll(1200);
       expect(container.querySelector(row)?.textContent).not.toContain("New reply");
     });
-
-    it("places a late follow-up after an intervening conversation in classic chat", async () => {
-      const other = task("other", 2, "Check the music", { context: {}, summary: "It sounds fine." });
-      await start([other, follow], false);
-      expect([...container.querySelectorAll<HTMLElement>(".simple-chat .unit[data-run]")].map(el => el.dataset.run))
-        .toEqual([first.id, other.id, follow.id]);
-    });
-
-    it("keeps plain follow-ups after edit-specific replies in classic chat", async () => {
-      await start([answer, follow], false);
-      expect([...container.querySelectorAll<HTMLElement>(".simple-chat .unit[data-run]")].map(el => el.dataset.run))
-        .toEqual([first.id, answer.id, follow.id]);
-    });
   });
 
   it("keeps one conversation in review until Done, restores drafts, and reopens it for a new answer", async () => {
@@ -631,14 +605,10 @@ describe("the workspace and its column of edits", () => {
     const edits = () => container.querySelector<HTMLElement>("#simple-review-rail")!;
     const panel = () => container.querySelector<HTMLElement>("#conversation-panel")!;
     const type = async (text: string) => { await act(async () => useUiStore.getState().setAgentDraft(text)); };
-    const toggle = async (unifiedReview: boolean) => {
-      await act(async () => useUiStore.getState().setAlphaFeatures({ unifiedReview }));
-    };
     try {
       useHostsStore.setState({ hosts: db.hosts });
       useProjectStore.setState({ createTask: create as never });
       update();
-      await toggle(true);
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       expect(panel().hidden).toBe(true);
       expect(container.querySelector(review)?.textContent).toBe(question + "New reply");
@@ -670,11 +640,6 @@ describe("the workspace and its column of edits", () => {
       expect([...edits().querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "1"]);
       // Its row went to Done, so the keyboard waits there rather than on nothing.
       expect(document.activeElement).toBe(edits().querySelector(".review-rail-foot .review-sec:last-of-type"));
-      await toggle(false);
-      expect(panel()).toBeNull();
-      expect(container.querySelector("#simple-chat .simple-chat")?.textContent).toContain(first.summary);
-      await toggle(true);
-      expect(container.querySelector(review)).toBeNull();
       await click(".review-rail-foot .review-sec:last-of-type");
       await click(".review-sec-body[aria-label=Done] .conversation-row");
       expect(edits().hidden).toBe(true);
@@ -731,7 +696,6 @@ describe("the workspace and its column of edits", () => {
     keepEdits(PRJ, change.id, [edits[1]!, edits[2]!], data.project.head!);
     keepSpy.mockClear();
     useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
     const done = container.querySelector('.review-sec-body[aria-label="Done"]')!;
@@ -790,7 +754,6 @@ describe("the workspace and its column of edits", () => {
     try {
       useHostsStore.setState({ hosts: db.hosts });
       useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] }, createTask });
-      useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       const done = ".review-rail-foot > .review-sec:last-of-type";
       if (source !== "review") await click(done);
@@ -841,7 +804,6 @@ describe("the workspace and its column of edits", () => {
       ...data, tasks: [running, queued], changes: [], notes: [],
       taskEvents: { active: [{ type: "tool", text: tool, data: { tool: "scarlet." + tool } }] },
     } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     update("transcript_get");
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const row = (id: string) => container.querySelector<HTMLElement>(`.review-rail-foot li[data-run="${id}"]`)!;
@@ -883,7 +845,6 @@ describe("the workspace and its column of edits", () => {
     try {
       useHostsStore.setState({ hosts: db.hosts });
       useProjectStore.setState({ current: { ...data, tasks: [first], changes: [change], notes: [] }, createTask });
-      useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       const buttons = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
       expect(buttons).toHaveLength(2);
@@ -932,7 +893,6 @@ describe("the workspace and its column of edits", () => {
     try {
       useHostsStore.setState({ hosts: db.hosts });
       useProjectStore.setState({ current: { ...data, tasks: [first, music, captions], changes: [change], notes: [] }, createTask });
-      useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       const buttons = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
       expect(buttons).toHaveLength(2);
@@ -1004,7 +964,6 @@ describe("the workspace and its column of edits", () => {
         changeId: change.id, spot, label, range: { start: spot * 3, end: spot * 3 + 2 }, previous: [], check: "Check it.",
       })) });
     useProjectStore.setState({ current: { ...data, tasks: [first, discussion, question, added, cancelled], changes: [change], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const icons = () => container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
     const attention = () => [...container.querySelectorAll(".edit-conversation[data-attention] button")].map(b => b.getAttribute("aria-label"));
@@ -1047,7 +1006,6 @@ describe("the workspace and its column of edits", () => {
       previous: [], check: "Check it.",
     })) });
     useProjectStore.setState({ current: { ...data, tasks, changes, notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     expect(container.querySelectorAll(".edit-conversation")).toHaveLength(2);
     const drafts = changes.map(c => JSON.stringify([PRJ, JSON.stringify(["conversation", "shared", { changeId: c.id, spot: 0 }])]));
@@ -1076,7 +1034,6 @@ describe("the workspace and its column of edits", () => {
     const stopped = Task.parse({ ...task, id: "stopped", state: "cancelled", instruction: "Try different music",
       changeIds: [], summary: null, createdAt: "2026-11-24T11:00:00.000Z", startedAt: "2026-11-24T11:00:01.000Z" });
     useProjectStore.setState({ current: { ...data, tasks: [task, stopped], changes: [], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const edits = container.querySelector<HTMLElement>("#simple-review-rail")!;
     expect(edits.querySelector(".conversation-heading")).toBeNull();
@@ -1115,7 +1072,6 @@ describe("the workspace and its column of edits", () => {
       edits: id === change.id ? [{ changeId: change.id, spot: 0, label: "Opening", range: { start: 1, end: 3 }, previous: [], check: "Check the cut." }] : [],
     }));
     useProjectStore.setState({ current: { ...data, changes: [change], tasks: [question], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const click = async (selector: string) => {
       const button = container.querySelector<HTMLButtonElement>(selector);
@@ -1145,60 +1101,43 @@ describe("the workspace and its column of edits", () => {
     expect(useUiStore.getState().agentDraft).toBe("Can you give an example?");
   });
 
-  it("renders the chat, the column of edits and the player side by side", async () => {
+  it("renders the unified edits and conversations column beside the player", async () => {
     setupReview();
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Opt-out: three-column layout with bubbles, question panel, and unified Priority list.
-    expect(container.querySelector("[data-workspace]")).not.toBeNull();
-    expect(container.querySelector(".review-rail")).not.toBeNull();
-    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review2");
-    expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
-    expect(container.querySelector(".review-rail-head .review-rail-count")?.textContent).toBe("2");
-    expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
-    expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (1)");
-    expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 1 safe edit");
-    expect(container.querySelector(".review-tier-sep .review-head-keep svg")).not.toBeNull();
-    // Safe edits start folded under their heading; a press on it unfolds them and another folds them again.
-    const safeToggle = container.querySelector<HTMLButtonElement>(".review-tier-toggle")!;
-    const safeBody = () => container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
-    expect(safeToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(safeBody().hidden).toBe(true);
-    await act(async () => safeToggle.click());
-    expect(safeToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(safeBody().hidden).toBe(false);
-    await act(async () => safeToggle.click());
-    expect(safeBody().hidden).toBe(true);
+    expect(container.querySelector("[data-workspace][data-conversations]")).not.toBeNull();
+    expect(container.querySelector("#simple-review-rail")).not.toBeNull();
+    expect(container.querySelector("#simple-review-rail h2.review-sec")?.textContent).toMatch(/^Needs review[1-9]/);
     expect(container.querySelector(".review-filter-bar")).toBeNull();
-    expect(container.querySelector(".composer-ask-text")?.textContent).toBe("How tight should I cut the intro?");
-    expect([...container.querySelectorAll(".composer-ask-choice")].map(b => b.textContent)).toEqual(["Keep the setup", "Jump straight in"]);
-    // Working and Done banners stay visible at the foot even when empty (Working above Done), separated by a divider line, chat doesn't repeat "Needs review N", and every row leads with its time, never a number.
+    expect(container.querySelector(".review-tier-sep, .review-low-body, .review-head-keep")).toBeNull();
+
+    // Opening the waiting question conversation shows its question and choices over the composer.
+    const askRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row")]
+      .find(b => b.textContent?.includes("Needs your answer"))!;
+    expect(askRow).toBeTruthy();
+    await act(async () => askRow.click());
+    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe("How tight should I cut the intro?");
+    expect([...container.querySelectorAll("#conversation-panel .composer-ask-choice")].map(b => b.textContent)).toEqual(["Keep the setup", "Jump straight in"]);
+    await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+
+    // Working and Done banners stay visible at the foot (Working above Done), separated by a divider line, and every edit row leads with its time.
     const footSections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
-    expect(footSections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
-    expect(footSections.every(b => b.disabled && b.classList.contains("is-none") && b.getAttribute("aria-expanded") === "false")).toBe(true);
+    expect(footSections.map(b => b.querySelector("span")?.textContent)).toEqual(["Working", "Done"]);
     expect(footSections[0]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(false);
     expect(footSections[1]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(true);
     const { readFileSync } = await import("node:fs");
     const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
     expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-head-keep\s*\{[^}]*border-radius:\s*6px;[^}]*background:\s*transparent;/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-head-keep:is\(:hover,\s*:focus-visible\)\s*\{[^}]*background:\s*rgb\(255 255 255 \/ 9%\)/);
     // Keep the amber timestamp pill unclipped inside the composer's overflow-hidden aim line.
     expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
     expect(container.querySelector("#simple-chat .simple-need-link")).toBeNull();
     expect(container.querySelector(".review-rail-list .edit-badge")).toBeNull();
-    expect(container.querySelector(".review-rail-list .edit-row-time")?.textContent).toMatch(/^\d+:\d\d$/);
-    expect(container.querySelector(".review-low-body .edit-badge")).toBeNull();
-    expect(container.querySelector(".review-low-body .edit-row-time")?.textContent).toBe("0:00");
-    // Every edit row keeps a consistent word tag on the right (including "Edit" fallback), and clicking a message bubble never turns it violet.
-    const rowValues = [...container.querySelectorAll(".review-rail .simple-edit-value")].map(el => el.textContent?.trim());
-    expect(rowValues.length).toBeGreaterThan(0);
-    expect(rowValues.every(v => !!v && !/^−/.test(v))).toBe(true);
+    expect(container.querySelector(".review-rail-list .review-poster-time")?.textContent).toMatch(/^\d+:\d\d$/);
+    // Clicking a message bubble never turns it violet, and no pinned overlay sits above the composer.
     const bubble = container.querySelector<HTMLElement>("#simple-chat .unit-msg");
     if (bubble) await act(async () => bubble.click());
     expect(container.querySelector("#simple-chat .unit-msg.is-marked")).toBeNull();
-    // No pinned overlay sits between the scrollable chat and composer in desktop 3-column mode.
     expect(container.querySelector(".simple-pin")).toBeNull();
   });
 
@@ -1215,8 +1154,8 @@ describe("the workspace and its column of edits", () => {
       createdAt: "2026-11-24T10:00:00.000Z", startedAt: "2026-11-24T10:00:01.000Z" });
     const queued = Task.parse({ ...request, id: "task_behind", instruction: "Also fix the lighting", state: "queued", createdAt: "2026-11-24T10:02:00.000Z" });
     const data: ProjectData = {
-      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state === "done"), asking, queued], taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
+      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: [change], notes: [], renders: db.renders,
+      tasks: [...db.tasks.filter(t => t.state === "done" && t.changeIds.includes(change.id)), asking, queued], taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
@@ -1236,28 +1175,30 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
     const question = () => container.querySelector(".composer-ask-text")?.textContent;
-    const waits = () => container.querySelector<HTMLElement>(".queue-next.is-waiting");
-    // With nothing open the question is on the message box.
-    expect(question()).toBe("Keep the upbeat bed or the calm one?");
-    expect(waits()?.textContent).toBe("Answer Scarlet first");
+    const waits = () => container.querySelector<HTMLElement>("#conversation-panel .queue-next.is-waiting");
 
-    // An edit opens: the box talks to it, and the question leaves the box.
+    // Open the edit card first, then open the queued request from Working: its queue bubble offers "Answer Scarlet first".
     await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!.click());
     await act(async () => {});
     expect(container.querySelector(".edit-card")).not.toBeNull();
-    expect(question()).toBeUndefined();
+    const workingBtn = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].find(b => b.textContent?.startsWith("Working"))!;
+    if (workingBtn.getAttribute("aria-expanded") !== "true") await act(async () => workingBtn.click());
+    const queuedRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')]
+      .find(b => b.textContent?.includes("Also fix the lighting"))!;
+    await act(async () => queuedRow.click());
+    await act(async () => {});
+    expect(waits()?.textContent).toBe("Answer Scarlet first");
 
-    // The words under the queued request are the way back to it.
+    // The words under the queued request are the way straight to Scarlet's question, leaving the edit card open.
     expect(waits()?.tagName).toBe("BUTTON");
     expect(waits()?.title).toBe("Answer Scarlet’s question");
     await act(async () => waits()!.click());
     expect(question()).toBe("Keep the upbeat bed or the calm one?");
     expect([...container.querySelectorAll(".composer-ask-choice")].map(b => b.textContent)).toEqual(["Upbeat", "Calm"]);
-    // The edit stays open: only the box moved.
     expect(container.querySelector(".edit-card")).not.toBeNull();
   });
 
-  it("covers the polish pass: kept edit lingers in place before smoothly moving to Done, low-risk auto-unfolds, working card shows Stop, paused queue drops Up next, and question names its edit", async () => {
+  it("covers the polish pass: kept edit lingers in place before smoothly moving to Done, working card shows no card, paused queue drops Up next, and question names its edit", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
@@ -1304,10 +1245,10 @@ describe("the workspace and its column of edits", () => {
       project: { ...project, editingPaused: true },
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), revisingTask, askingEditTask, queuedTask],
+      tasks: [...db.tasks.filter(t => t.state === "done" && t.changeIds.includes(change.id)), revisingTask, askingEditTask, queuedTask],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -1329,6 +1270,7 @@ describe("the workspace and its column of edits", () => {
     vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
     vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
     vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
     vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
     vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
@@ -1340,29 +1282,31 @@ describe("the workspace and its column of edits", () => {
         { changeId: change.id, spot: 0, label: "A clean retake.", range: { start: 2, end: 4 }, previous: [], check: "Check the retake." },
         { changeId: change.id, spot: 1, label: "captions", range: { start: 3, end: 8 }, previous: [] },
         { changeId: change.id, spot: 2, label: "music bed", range: { start: 0, end: 10 }, previous: [] },
+        { changeId: change.id, spot: 3, label: "Cut the false start", range: { start: 11, end: 13 }, previous: [], check: "Check the cut." },
       ] : [],
     }));
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // #8: Question panel names the specific edit it asks about, and the asking row is highlighted.
-    expect(container.querySelector(".composer-ask-label")?.textContent).toContain("Scarlet asks about");
-    expect(container.querySelector(".composer-ask-subject")?.textContent).toContain("A clean retake.");
-    expect(container.querySelector(".review-rail-list button.is-asking-current")).not.toBeNull();
+    // #8: Opening the asking edit's conversation shows the question naming the specific edit, and the asking row is marked.
+    expect(container.querySelector(".review-rail-list .edit-conversation[data-attention] button")).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-list .edit-conversation[data-attention] button")!.click());
+    expect(container.querySelector("#conversation-panel .composer-ask-label")?.textContent).toContain("Scarlet asks about");
+    expect(container.querySelector("#conversation-panel .composer-ask-subject")?.textContent).toContain("A clean retake.");
+    await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
 
-    // #11: While paused, queued bubbles sit inside .simple-chat and drop "Up next".
-    expect(container.querySelector(".simple-chat > .queue-chat")).not.toBeNull();
+    // #11: While paused, the paused bar drops "Up next" and offers Resume.
     expect(container.querySelector(".queue-next")).toBeNull();
     expect(container.querySelector(".queue-paused")?.textContent).toBe("Editing paused");
-
-    // No Pause/Resume button on the timeline or chat bubbles; paused projects can still resume from the chat queue.
     expect(container.querySelector("#simple-chat .unit-pause-edit")).toBeNull();
     expect(container.querySelector(".timeline-working-pause")).toBeNull();
     expect(container.querySelector(".queue-editing-action")?.textContent).toBe("Resume");
 
-    // #13: Clicking the Working edit ("captions") shows no card above the timeline until its new version lands, as in
-    // the three-column layout: its row in Working says what Scarlet is doing with it.
+    // #13: Clicking the Working edit ("captions") shows no card above the timeline until its new version lands.
+    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Working"))!;
+    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
     const workingBtn = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot button.simple-edit")]
       .find(b => b.textContent?.includes("captions"))!;
     expect(workingBtn).toBeTruthy();
@@ -1371,15 +1315,15 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector(".edit-card")).toBeNull();
     expect(container.textContent).not.toContain("Scarlet is revising this");
 
-    // #14 & #3: Safe edits sit directly below flagged edits with no filter bar, and Keep lingers briefly before moving cleanly to Done without duplicating.
+    // #14: Safe edits ("music bed") live directly in Done with no filter bar or Safe edits divider; keeping a flagged edit lingers in Needs review before moving cleanly to Done.
     expect(container.querySelector(".review-filter-bar")).toBeNull();
-    // They start folded under their heading; a press on it unfolds them.
-    expect(container.querySelector(".review-low-body")?.hasAttribute("hidden")).toBe(true);
-    await act(async () => container.querySelector<HTMLButtonElement>(".review-tier-toggle")!.click());
-    expect(container.querySelector(".review-low-body")?.hasAttribute("hidden")).toBe(false);
-    const musicRow = [...container.querySelectorAll<HTMLButtonElement>(".review-low-body button.simple-edit")]
-      .find(b => b.textContent?.includes("music bed"))!;
-    await act(async () => musicRow.click());
+    expect(container.querySelector(".review-low-body, .review-tier-sep")).toBeNull();
+    const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")]
+      .find(b => b.textContent?.includes("Done"))!;
+    expect(doneHead.textContent).toBe("Done1");
+    const cutRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")]
+      .find(b => b.textContent?.includes("Cut the false start"))!;
+    await act(async () => cutRow.click());
     await act(async () => {});
     const keepBtn = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
       .find(b => b.textContent?.trim() === "Keep")!;
@@ -1387,23 +1331,15 @@ describe("the workspace and its column of edits", () => {
     try {
       await act(async () => keepBtn.click());
       await act(async () => {});
-      // Immediately after Keep: row stays in Safe edits showing Kept, and is NOT duplicated in Done yet.
-      expect(container.querySelector(".review-low-body")?.hasAttribute("hidden")).toBe(false);
-      const lingeringMusic = container.querySelector<HTMLElement>(".review-low-body ol > li")!;
-      expect(lingeringMusic.textContent).toContain("music bed");
-      expect(lingeringMusic.textContent).toContain("Kept");
-      expect(lingeringMusic.classList.contains("is-leaving")).toBe(false);
-      const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")]
-        .find(b => b.textContent?.includes("Done"))!;
-      expect(doneHead.textContent).toContain("0");
-      // After LINGER_MS: row starts fading out alongside the departing Safe edits divider.
+      const lingering = container.querySelector<HTMLElement>('.review-rail-list li[data-lingering="done"]')!;
+      expect(lingering.textContent).toContain("Cut the false start");
+      expect(lingering.querySelector(".review-poster-kept")).not.toBeNull();
+      expect(lingering.classList.contains("is-leaving")).toBe(false);
+      expect(doneHead.textContent).toBe("Done1");
       await act(async () => { vi.advanceTimersByTime(LINGER_MS); });
-      expect(container.querySelector(".review-low-body ol > li")?.classList.contains("is-leaving")).toBe(true);
-      expect(container.querySelector(".review-tier-sep")?.classList.contains("is-leaving")).toBe(true);
-      // After LINGER_FADE_MS: row leaves Safe edits and lands in Done.
+      expect(container.querySelector('.review-rail-list li[data-lingering="done"]')?.classList.contains("is-leaving")).toBe(true);
       await act(async () => { vi.advanceTimersByTime(LINGER_FADE_MS); });
-      expect(container.querySelector(".review-low-body")?.hasAttribute("hidden")).toBe(true);
-      expect(doneHead.textContent).toContain("1");
+      expect(doneHead.textContent).toBe("Done2");
     } finally {
       vi.useRealTimers();
     }
@@ -1413,17 +1349,16 @@ describe("the workspace and its column of edits", () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
     const data: ProjectData = {
       id: PRJ,
       project,
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+      tasks: [],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -1463,18 +1398,15 @@ describe("the workspace and its column of edits", () => {
       await act(async () => keepBtn.click());
       await act(async () => {});
       expect(container.querySelector('.review-rail-list ol[aria-label="Edits that need you"] > li')?.textContent).toContain("Kept");
-      expect([...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].map(b => b.textContent)).toEqual(["Working0", "Done0"]);
+      expect([...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].map(b => b.textContent)).toEqual(["Working0", "Done1"]);
       await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
     } finally {
       vi.useRealTimers();
     }
 
     const sections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
-    expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done1"]);
-    // With only safe edits left, the header shows just "Needs review" with no total edit count.
-    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
-    expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
-    expect(container.querySelector(".review-rail-head .review-rail-count")).toBeNull();
+    expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done2"]);
+    expect(container.querySelector("#simple-review-rail h2.review-sec")?.textContent).toBe("Needs review0");
     expect(sections[0]!.disabled).toBe(true);
     expect(sections[0]!.classList.contains("is-none")).toBe(true);
     expect(sections[0]!.getAttribute("aria-expanded")).toBe("false");
@@ -1491,22 +1423,23 @@ describe("the workspace and its column of edits", () => {
     });
     await act(async () => {});
     expect(unkeep).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".review-rail-head .review-rail-count")?.textContent).toBe("1");
+    expect(container.querySelector("#simple-review-rail h2.review-sec .review-sec-num")?.textContent).toBe("1");
   });
 
-  it("lets the middle edits column resize from its right edge, keeps rows single-line, and shows a full-line UI tooltip on hover", async () => {
+  it("lets the edits column resize from its right edge, keeps rows single-line, and shows a full-line UI tooltip on hover", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const longLabel = 'Left a To do where you said "Alex, can you throw that on screen right here?"';
+    const change = db.changes.find(c => c.state === "approved")!;
     const data: ProjectData = {
       id: PRJ,
       project,
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user"),
+      tasks: [],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -1526,8 +1459,8 @@ describe("the workspace and its column of edits", () => {
     vi.spyOn(api, "threadEdits").mockResolvedValue({
       version: project.head!,
       edits: [
-        { changeId: db.changes[0]!.id, spot: 0, label: longLabel, kind: "cut", range: { start: 4, end: 4 }, beforeCut: { version: "ver_1", removed: { start: 4, end: 5.8 } }, previous: [], check: "Needs graphic from Alex." },
-        { changeId: db.changes[0]!.id, spot: 1, label: "Quiet music bed", kind: "audio", range: { start: 2, end: 10 }, previous: [] },
+        { changeId: change.id, spot: 0, label: longLabel, kind: "cut", range: { start: 4, end: 4 }, beforeCut: { version: "ver_1", removed: { start: 4, end: 5.8 } }, previous: [], check: "Needs graphic from Alex." },
+        { changeId: change.id, spot: 1, label: "Quiet music bed", kind: "audio", range: { start: 2, end: 10 }, previous: [] },
       ],
     });
     const prevInnerWidth = window.innerWidth;
@@ -1542,69 +1475,46 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
 
-      // Right-edge resize separator on the middle edits column resizes and persists its width.
+      // Right-edge resize separator on the column resizes and persists its width.
+      const column = container.querySelector<HTMLElement>("#simple-chat")!;
       const rail = container.querySelector<HTMLElement>("#simple-review-rail")!;
-      const divider = rail.querySelector<HTMLElement>(':scope > [role="separator"]')!;
+      const divider = column.querySelector<HTMLElement>(':scope > [role="separator"]')!;
       expect(divider).not.toBeNull();
-      expect(divider.getAttribute("aria-label")).toBe("Resize edits");
-      expect(divider.getAttribute("aria-controls")).toBe("simple-review-rail");
-      const startWidth = parseFloat(rail.style.width);
-      // Before either divider is dragged, the chat and the edits column start at the same width.
-      expect(startWidth).toBe(389);
-      expect(parseFloat(container.querySelector<HTMLElement>("#simple-chat")!.style.width)).toBe(startWidth);
+      expect(divider.getAttribute("aria-controls")).toBe("simple-chat");
+      const startWidth = parseFloat(column.style.width);
       divider.setPointerCapture = () => {};
       await act(async () => {
-        divider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: 700 }));
+        divider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: 500 }));
       });
       await act(async () => {
-        divider.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: 840 }));
+        divider.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: 580 }));
       });
       await act(async () => {
-        divider.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: 840 }));
+        divider.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, button: 0, isPrimary: true, clientX: 580 }));
       });
-      expect(parseFloat(rail.style.width)).toBe(startWidth + 140);
-      expect(localStorage.getItem("scarlet.simpleReviewWidth")).toBe(String(startWidth + 140));
+      expect(parseFloat(column.style.width)).toBe(startWidth + 80);
+      expect(localStorage.getItem("scarlet.conversationsWidth")).toBe(String(startWidth + 80));
 
-      // Rows in the edits rail use Scarlet's own hover tooltip with the full line and a plain-English summary.
+      // Edit cards in Edits and conversations omit card-level hover tooltips (inner controls keep their own).
       const row = rail.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
       expect(row.getAttribute("title")).toBeNull();
-      expect(row.dataset.rowTip).toBe(longLabel);
-      expect(row.dataset.rowMeta).toBe("Cut 0:04 – 0:05 · 1.8 s");
+      expect(row.dataset.rowTip).toBeUndefined();
+      expect(row.dataset.rowMeta).toBeUndefined();
       vi.useFakeTimers();
       try {
         await act(async () => {
           row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
           vi.advanceTimersByTime(220);
         });
-        const tip = rail.querySelector<HTMLElement>('[role="tooltip"].review-rail-tip')!;
-        expect(tip).not.toBeNull();
-        expect(tip.querySelector(".review-rail-tip-title")?.textContent).toBe(longLabel);
-        expect(tip.querySelector(".review-rail-tip-meta")?.textContent).toBe("Cut 0:04 – 0:05 · 1.8 s");
-        expect(tip.querySelector(".review-rail-tip-detail")?.textContent).toBe("Needs graphic from Alex.");
-        expect(row.getAttribute("aria-describedby")).toBe(tip.id);
-
-        // Moving to a low-risk non-cut row updates the tooltip immediately (warm hover) with its plain-English summary.
-        const lowRow = rail.querySelector<HTMLButtonElement>(".review-low-body button.simple-edit")!;
-        await act(async () => {
-          lowRow.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
-        });
-        const lowTip = rail.querySelector<HTMLElement>('[role="tooltip"].review-rail-tip')!;
-        expect(lowTip.querySelector(".review-rail-tip-title")?.textContent).toBe("Quiet music bed");
-        expect(lowTip.querySelector(".review-rail-tip-meta")?.textContent).toContain("Audio");
-        expect(lowTip.querySelector(".review-rail-tip-meta")?.textContent).not.toContain("0:02 – 0:10");
-
-        // Leaving the rail dismisses the tooltip cleanly.
-        await act(async () => {
-          rail.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true, pointerType: "mouse" }));
-        });
         expect(rail.querySelector('[role="tooltip"].review-rail-tip')).toBeNull();
+        expect(row.getAttribute("aria-describedby")).toBeNull();
       } finally {
         vi.useRealTimers();
       }
     } finally {
       measured.mockRestore();
       Object.defineProperty(window, "innerWidth", { configurable: true, value: prevInnerWidth });
-      localStorage.removeItem("scarlet.simpleReviewWidth");
+      localStorage.removeItem("scarlet.conversationsWidth");
     }
   });
 
@@ -1730,7 +1640,12 @@ describe("the workspace and its column of edits", () => {
     const answerBubble = container.querySelector<HTMLElement>(".req-say.is-yours")!;
     expect(answerBubble).not.toBeNull();
     expect(foldsAt(answerBubble)).toBeUndefined();
-    const queueBubble = container.querySelector<HTMLElement>(".queue-bubble")!;
+    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].find(b => b.textContent?.startsWith("Working"))!;
+    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
+    const queuedRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')]
+      .find(b => b.textContent?.includes("subtle punch-ins"))!;
+    await act(async () => queuedRow.click());
+    const queueBubble = container.querySelector<HTMLElement>("#conversation-panel .queue-bubble")!;
     expect(queueBubble).not.toBeNull();
     expect(foldsAt(queueBubble)).toBeUndefined();
   });
@@ -1842,6 +1757,7 @@ describe("the workspace and its column of edits", () => {
       id: "chg_add_gfx",
       state: "approved" as const,
       taskId: "task_add_gfx",
+      threadId: "task_add_gfx",
       appliedVersion: project.head!,
       appliedReview: undefined,
       approvedSpots: undefined,
@@ -1859,6 +1775,7 @@ describe("the workspace and its column of edits", () => {
       id: "chg_move_gfx",
       state: "approved" as const,
       taskId: "task_move_gfx",
+      threadId: "task_move_gfx",
       appliedVersion: project.head!,
       appliedReview: undefined,
       approvedSpots: undefined,
@@ -1915,7 +1832,7 @@ describe("the workspace and its column of edits", () => {
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === addThread.id ? [
-        { changeId: addChange.id, spot: 0, label: "Opus 5.5 title", range: { start: 18, end: 21 }, kind: "graphic", previous: [] },
+        { changeId: addChange.id, spot: 0, label: "Opus 5.5 title", range: { start: 18, end: 21 }, kind: "graphic", previous: [], check: "Check placement." },
         { changeId: addChange.id, spot: 1, label: "Haiku 5.5 title", range: { start: 119, end: 122 }, kind: "graphic", previous: [] },
       ] : threadId === moveThread.id ? [
         { changeId: moveChange.id, spot: 0, label: "Opus 5.5 title", summary: "Moved the Opus 5.5 title to the bottom left.", reason: "Moved to bottom left.", range: { start: 18, end: 23 }, kind: "graphic", previous: [] },
@@ -1926,28 +1843,21 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // One unified <ol> inside Safe edits, ordered by video time by default, combining add+move on Opus into one row,
-    // using short edit titles, and keeping every other edit a row of its own.
-    const lowBody = container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
-    expect(lowBody.querySelectorAll("ol")).toHaveLength(1);
-    const lowRows = [...lowBody.querySelectorAll<HTMLButtonElement>("ol > li > button")];
-    expect(lowRows.map(r => [
-      r.querySelector(".edit-row-time")?.textContent,
-      r.querySelector(".simple-pass-words")?.textContent,
-      r.querySelector(".simple-edit-value")?.textContent,
-    ])).toEqual([
-      ["0:18", "Opus 5.5 title", "Graphic"],
-      ["1:02", "Fable 5.2 title", "Graphic"],
-      ["1:59", "Haiku 5.5 title", "Graphic"],
+    // Combined Opus row sits in Needs review; remaining safe edits sit in Done ordered by video time.
+    const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
+    expect(needRows.map(r => [r.querySelector(".review-poster-time")?.textContent, r.querySelector(".simple-pass-words")?.firstChild?.textContent]))
+      .toEqual([["0:18", "Opus 5.5 title"]]);
+    const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.textContent?.includes("Done"))!;
+    expect(doneHead.textContent).toBe("Done2");
+    await act(async () => doneHead.click());
+    const doneRows = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
+    expect(doneRows.map(r => [r.querySelector(".review-poster-meta")?.textContent, r.querySelector(".simple-pass-words")?.firstChild?.textContent])).toEqual([
+      ["1:02 · Applied", "Fable 5.2 title"],
+      ["1:59 · Applied", "Haiku 5.5 title"],
     ]);
-    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
-    expect(container.querySelector(".review-rail-head .review-rail-total")).toBeNull();
-    expect(container.querySelector(".review-rail-head .review-head-keep")).toBeNull();
-    expect(container.querySelector(".review-tier-sep.is-first .review-tier-label")?.textContent).toBe("Safe edits (3)");
-    expect(container.querySelector(".review-tier-sep .review-head-keep")?.textContent).toBe("Keep 3 safe edits");
 
     // Keep on the combined Opus row keeps both requests' edits of it together.
-    await act(async () => lowRows[0]!.click());
+    await act(async () => needRows[0]!.click());
     await act(async () => {});
     const keepBtn = [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")].find(b => b.textContent?.trim().startsWith("Keep"))!;
     expect(keepBtn).toBeTruthy();
@@ -1956,25 +1866,20 @@ describe("the workspace and its column of edits", () => {
       await act(async () => keepBtn.click());
       await act(async () => {});
       expect(keepSpy).toHaveBeenCalledTimes(2);
-      expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
-      expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (2)");
-      const doneHead = [...container.querySelectorAll<HTMLButtonElement>(".review-sec")].find(b => b.textContent?.includes("Done"))!;
-      // Lingers in Safe edits as Kept before moving cleanly to Done.
-      expect(doneHead.textContent).toContain("0");
+      expect(container.querySelector("#simple-review-rail h2.review-sec")?.textContent).toBe("Needs review0");
       await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
-      expect(doneHead.textContent).toContain("1");
+      expect(doneHead.textContent).toBe("Done3");
     } finally {
       vi.useRealTimers();
     }
 
-    // ⌘Z undoes BOTH threads' Keep together so the combined row returns cleanly to Safe edits.
+    // ⌘Z undoes BOTH threads' Keep together so the combined row returns cleanly to Needs review.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true }));
     });
     await act(async () => {});
     expect(unkeepSpy).toHaveBeenCalledTimes(2);
-    expect(container.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
-    expect(container.querySelector(".review-tier-sep .review-tier-label")?.textContent).toBe("Safe edits (3)");
+    expect(container.querySelector("#simple-review-rail h2.review-sec")?.textContent).toBe("Needs review1");
   });
 
   it("closes the card and shows the timeline without the rejected edit, also from a safe edit", async () => {
@@ -2084,14 +1989,16 @@ describe("the workspace and its column of edits", () => {
     expect(needRows.find(r => r.textContent?.includes("Flagged Opus title"))?.textContent).toContain("Rejected");
     expect(container.querySelectorAll('.simple-timeline-mark[data-state="check"]')).toHaveLength(1);
 
-    // Open the first safe edit (Haiku 5.5 title, 25–28 s), keep playhead inside it (26.5 s), and reject ->
+    // Open the first applied edit in Done (Haiku 5.5 title, 25–28 s), keep playhead inside it (26.5 s), and reject ->
     // closes the card instead of stepping to the next one, and leaves the playhead on that exact frame (26.5 s).
-    const safeToggle = container.querySelector<HTMLButtonElement>(".review-tier-sep button.review-low-toggle");
-    if (safeToggle?.getAttribute("aria-expanded") === "false") {
-      await act(async () => safeToggle.click());
+    const doneToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Done"))!;
+    if (doneToggle.getAttribute("aria-expanded") !== "true") {
+      await act(async () => doneToggle.click());
       await act(async () => {});
     }
-    const safeRow = container.querySelector<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')!;
+    const safeRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')]
+      .find(b => b.textContent?.includes("Haiku 5.5 title"))!;
     await act(async () => safeRow.click());
     await act(async () => {});
     expect(aimText()).toContain("Haiku 5.5 title");
@@ -2106,15 +2013,15 @@ describe("the workspace and its column of edits", () => {
       container.querySelector(".simple-timeline-band, .simple-timeline-cut"),
       usePlayerStore.getState().time,
     ]).toEqual([null, null, "", null, 26.5]);
-    // The rejected edit lingers showing Rejected while the other 2 stay in Safe edits, each its own row, with no row open.
-    const safeButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-low-body[aria-label="Safe edits"] ol > li > button')];
-    expect(safeButtons.every(r => r.getAttribute("aria-current") === null)).toBe(true);
-    expect(safeButtons.map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual([
+    // The rejected edit shows Rejected in Done while the other 2 stay Applied, each its own row, with no row open.
+    const doneButtons = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] ol > li > button')];
+    expect(doneButtons.every(r => r.getAttribute("aria-current") === null)).toBe(true);
+    expect(doneButtons.map(r => r.querySelector(".simple-pass-words")?.firstChild?.textContent)).toEqual([
       "Haiku 5.5 title",
       "Sonnet 5.5 title",
       "Hydrogen title",
     ]);
-    expect(safeButtons[0]?.textContent).toContain("Rejected");
+    expect(doneButtons[0]?.textContent).toContain("Rejected");
   });
 
   it("keeps the middle edits column visible on a newly opened project with no edits yet", async () => {
@@ -2152,9 +2059,9 @@ describe("the workspace and its column of edits", () => {
     const rail = container.querySelector<HTMLElement>("#simple-review-rail")!;
     expect(rail).not.toBeNull();
     expect(rail.hidden).toBe(false);
-    expect(rail.querySelector(".review-rail-head h2")?.textContent).toBe("Needs review");
+    expect(rail.querySelector("h2.review-sec")?.textContent).toBe("Needs review0");
     expect(rail.querySelector(".simple-review-empty")?.textContent).toBe("Edits Scarlet makes show up here.");
-    expect(rail.querySelector(':scope > [role="separator"]')).not.toBeNull();
+    expect(container.querySelector('#simple-chat > [role="separator"]')).not.toBeNull();
     const sections = [...rail.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
     expect(sections.map(b => b.textContent)).toEqual(["Working0", "Done0"]);
     expect(sections.every(b => b.disabled)).toBe(true);
@@ -2209,8 +2116,7 @@ describe("the workspace and its column of edits", () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
     const workingTask = Task.parse({
       id: "task_working_sticky",
       projectId: PRJ,
@@ -2228,10 +2134,10 @@ describe("the workspace and its column of edits", () => {
       project,
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), workingTask],
+      tasks: [workingTask],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -2266,11 +2172,10 @@ describe("the workspace and its column of edits", () => {
     expect(doneHead?.textContent).toBe("Done1");
     expect(workingHead?.nextElementSibling).toBe(workingBody);
     expect(doneHead?.nextElementSibling).toBe(doneBody);
-    expect(workingBody?.hidden).toBe(true);
+    expect(workingBody?.hidden).toBe(false);
     expect(doneBody?.hidden).toBe(true);
 
-    // Expanding Working and Done opens both bodies inside the non-scrolling flex column foot.
-    await act(async () => workingHead!.click());
+    // Expanding Done opens both bodies inside the non-scrolling flex column foot.
     await act(async () => doneHead!.click());
     await act(async () => {});
     expect(workingBody?.hidden).toBe(false);
@@ -2291,22 +2196,20 @@ describe("the workspace and its column of edits", () => {
     expect(bodyRule).toMatch(/min-height:\s*0/);
   });
 
-  it("shows a green check mark or working spinner right on Needs review and Safe edit rows before moving them to Done or Working", async () => {
+  it("shows a check mark over a kept Needs review edit before moving it to Done and shows live working statuses in Working", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-      .find(t => t.changes.some(c => c.id === change.id))!.id;
-    const baseTasks = db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running");
+    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
     let data: ProjectData = {
       id: PRJ,
       project: { ...project, editingPaused: false },
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: baseTasks,
+      tasks: [],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -2336,11 +2239,6 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Unfold Safe edits so safe rows are on screen before acting on them.
-    await act(async () => container.querySelector<HTMLButtonElement>(".review-tier-toggle")!.click());
-    await act(async () => {});
-
-    // Open the flagged edit first.
     const flaggedBtn = container.querySelector<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')!;
     await act(async () => flaggedBtn.click());
     await act(async () => {});
@@ -2352,17 +2250,17 @@ describe("the workspace and its column of edits", () => {
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      // 1) Keeping a flagged edit shows data-lingering="done" with a check mark and Kept in Needs review before moving to Done.
+      // 1) Keeping a flagged edit shows data-lingering="done" with the kept check over its thumbnail before moving to Done.
       await act(async () => keepBtn.click());
       await act(async () => {});
       const keptFlagged = container.querySelector<HTMLLIElement>('.review-rail-list ol[aria-label="Edits that need you"] > li')!;
       expect(keptFlagged.dataset.lingering).toBe("done");
-      expect(keptFlagged.querySelector(".simple-pass-tick")).not.toBeNull();
-      expect(keptFlagged.querySelector(".simple-edit-value")?.textContent).toBe("Kept");
+      expect(keptFlagged.querySelector(".review-poster-kept")).not.toBeNull();
+      expect(keptFlagged.querySelector(".review-poster-meta")?.textContent).toContain("Kept");
       expect(keptFlagged.querySelector(".simple-unkeep")).toBeNull();
-      expect(footHead("Done").textContent).toBe("Done0");
+      expect(footHead("Done").textContent).toBe("Done2");
 
-      // 2) Revising a safe edit (running) and queuing another safe edit (pending, unpaused) show spinners & working labels in Safe edits before moving to Working.
+      // 2) Revising safe edits moves them straight to Working with spinner / waiting / reconnecting labels.
       const runningTask = Task.parse({
         id: "task_status_running", projectId: PRJ, kind: "edit", agent: "claude",
         instruction: "Make captions larger", state: "running",
@@ -2377,62 +2275,47 @@ describe("the workspace and its column of edits", () => {
         context: { changeId: change.id, editIndex: 2, threadId: ownerThreadId },
         createdAt: "2026-11-26T10:02:00.000Z",
       });
-      data = { ...data, tasks: [...baseTasks, runningTask, queuedTask] };
+      data = { ...data, tasks: [runningTask, queuedTask] };
       await act(async () => { useProjectStore.setState({ current: data }); });
       await act(async () => {});
 
-      const safeItems = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
-      const runningLi = safeItems.find(li => li.textContent?.includes("Safe captions"))!;
-      const queuedLi = safeItems.find(li => li.textContent?.includes("Safe music bed"))!;
-      expect([runningLi.dataset.lingering, runningLi.dataset.working, runningLi.hasAttribute("data-paused")]).toEqual(["working", "busy", false]);
-      expect(runningLi.querySelector(".simple-pass-spin")).not.toBeNull();
-      expect(runningLi.querySelector(".simple-edit-check")?.textContent).toBe("Revising…");
-      expect([queuedLi.dataset.lingering, queuedLi.dataset.working, queuedLi.hasAttribute("data-paused")]).toEqual(["working", "pending", false]);
-      expect(queuedLi.querySelector(".simple-pass-spin")).not.toBeNull();
-      // Nothing in the queue holds it (another edit), so long after it was asked it waits for an agent to be free.
-      expect(queuedLi.querySelector(".simple-edit-check")?.textContent).toBe("Waiting for an agent");
-      // One whose connection dropped says it is being tried again.
+      expect(footHead("Working").textContent).toBe("Working2");
+      if (footHead("Working").getAttribute("aria-expanded") !== "true") await act(async () => footHead("Working").click());
+      const workingItems = () => [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+      const runningLi = workingItems().find(li => li.textContent?.includes("Safe captions"))!;
+      const queuedLi = workingItems().find(li => li.textContent?.includes("Safe music bed"))!;
+      expect([runningLi.dataset.working, runningLi.hasAttribute("data-paused")]).toEqual(["busy", false]);
+      expect(runningLi.querySelector(".review-work-spin")).not.toBeNull();
+      expect([queuedLi.dataset.working, queuedLi.hasAttribute("data-paused")]).toEqual(["pending", false]);
+      expect(queuedLi.querySelector(".review-work-step")?.textContent).toBe("Waiting for an agent");
+
       const queuedWord = async (task: Task) => {
-        data = { ...data, tasks: [...baseTasks, runningTask, task] };
+        data = { ...data, tasks: [runningTask, task] };
         await act(async () => { useProjectStore.setState({ current: data }); });
         await act(async () => {});
-        return [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')]
-          .find(li => li.textContent?.includes("Safe music bed"))?.querySelector(".simple-edit-check")?.textContent;
+        return workingItems().find(li => li.textContent?.includes("Safe music bed"))?.querySelector(".review-work-step")?.textContent;
       };
       expect(await queuedWord({ ...queuedTask, retryAfter: "2026-11-26T10:03:00.000Z" })).toBe("Reconnecting…");
       expect(await queuedWord(queuedTask)).toBe("Waiting for an agent");
-      // Neither working row is duplicated in Working yet.
-      expect(footHead("Working").textContent).toBe("Working0");
 
-      // 3) Pausing project editing stops the queued lingering row from spinning while keeping the running row spinning.
+      // 3) Pausing project editing marks the queued row paused while keeping the running row spinning.
       data = { ...data, project: { ...data.project, editingPaused: true } };
       await act(async () => { useProjectStore.setState({ current: data }); });
       await act(async () => {});
-      const pausedItems = [...container.querySelectorAll<HTMLLIElement>('.review-low-body[aria-label="Safe edits"] ol > li')];
-      const pausedQueued = pausedItems.find(li => li.textContent?.includes("Safe music bed"))!;
-      const stillRunning = pausedItems.find(li => li.textContent?.includes("Safe captions"))!;
+      const pausedQueued = workingItems().find(li => li.textContent?.includes("Safe music bed"))!;
+      const stillRunning = workingItems().find(li => li.textContent?.includes("Safe captions"))!;
       expect(pausedQueued.hasAttribute("data-paused")).toBe(true);
-      expect(pausedQueued.querySelector(".simple-pass-spin")).toBeNull();
-      expect(stillRunning.querySelector(".simple-pass-spin")).not.toBeNull();
+      expect(pausedQueued.querySelector(".review-work-spin")).toBeNull();
+      expect(stillRunning.querySelector(".review-work-spin")).not.toBeNull();
 
-      // 4) After LINGER_MS + LINGER_FADE_MS, all lingering rows leave Needs review / Safe edits and land cleanly in Done and Working.
+      // 4) After LINGER_MS + LINGER_FADE_MS, the kept flagged row leaves Needs review and lands in Done.
       await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
       expect(container.querySelectorAll('.review-rail-list ol[aria-label="Edits that need you"] > li')).toHaveLength(0);
-      expect(container.querySelectorAll('.review-low-body[aria-label="Safe edits"] ol > li')).toHaveLength(0);
       expect(footHead("Done").textContent).toBe("Done1");
       expect(footHead("Working").textContent).toBe("Working2");
     } finally {
       vi.useRealTimers();
     }
-
-    // CSS lights up lingering kept check marks in --color-ok and turns working/lingering timestamps into spinners while keeping status words visible.
-    const { readFileSync } = await import("node:fs");
-    const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    expect(simpleCss).toMatch(/li\[data-lingering="done"\]\s+\.simple-pass-tick:not\(\.is-rejected\)\s*\{[^}]*color:\s*var\(--color-ok\)/);
-    expect(simpleCss).toMatch(/\.simple-pass-spin\s*\{[^}]*border-radius:\s*50%/);
-    expect(workspaceCss).toContain(':not([data-lingering="working"]) > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) { display: none; }');
-    expect(workspaceCss).toContain('[data-lingering="working"][data-working="pending"]:not([data-paused])');
   });
 
   it("aligns version numbers into one vertical column across rows in the edits lists", async () => {
@@ -2521,13 +2404,13 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // All three back-to-back clips across both requests collapse into ONE Needs review line item at 0:10 with zero leftover Safe edits.
+    // All three back-to-back clips across both requests collapse into ONE Needs review line item at 0:10 with zero leftover Done edits.
     const needRows = [...container.querySelectorAll<HTMLButtonElement>('.review-rail-list ol[aria-label="Edits that need you"] > li > button')];
     expect(needRows).toHaveLength(1);
-    expect(needRows[0]!.querySelector(".edit-row-time")?.textContent).toBe("0:10");
-    expect(needRows[0]!.querySelector(".simple-pass-words")?.textContent).toBe("Wright Flyer on launch rail");
-    expect(needRows[0]!.querySelector(".simple-edit-value")?.textContent).toBe("B-roll");
-    expect(container.querySelector('.review-low-body[aria-label="Safe edits"] ol > li')).toBeNull();
+    expect(needRows[0]!.querySelector(".review-poster-time")?.textContent).toBe("0:10");
+    expect(needRows[0]!.querySelector(".simple-pass-words")?.firstChild?.textContent).toBe("Wright Flyer on launch rail");
+    expect(needRows[0]!.querySelector(".review-poster-meta")?.textContent).toBe("0:10 · B-roll");
+    expect(container.querySelector('.review-sec-body[aria-label="Done"] ol > li')).toBeNull();
 
     // Clicking the one row opens it with one B-roll band and keeping it keeps BOTH threads' edits together.
     await act(async () => needRows[0]!.click());
@@ -2644,16 +2527,26 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    // Both finished and running single-edit revisions stay visible in the chat (not hidden in the rail),
-    // ordered chronologically AFTER the later whole-video message.
-    const chatUnits = [...container.querySelectorAll<HTMLElement>(".simple-chat [data-run]")];
+    // Open the thread's conversation to inspect its revisions (done, working, and queued) in chronological order.
+    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Working"))!;
+    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
+    const workingRowTexts = [...container.querySelectorAll('.review-sec-body[aria-label="Working"] button.simple-edit')].map(el => el.textContent ?? "");
+    expect(workingRowTexts.some(t => t.includes("From separate tools to a long chain"))).toBe(true);
+    expect(workingRowTexts.some(t => t.includes("Quiet music bed"))).toBe(true);
+
+    const openConv = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] .edit-conversation button')]
+      .find(b => b.getAttribute("aria-label")?.includes("From separate tools to a long chain"))!;
+    await act(async () => openConv.click());
+    await act(async () => {});
+    const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+    const chatUnits = [...panel.querySelectorAll<HTMLElement>("[data-run]")];
     const runIds = chatUnits.map(el => el.dataset.run);
-    expect(runIds.indexOf("task_later_whole")).toBeGreaterThanOrEqual(0);
-    expect(runIds.indexOf("task_rev_done")).toBeGreaterThan(runIds.indexOf("task_later_whole"));
+    expect(runIds.indexOf("task_rev_done")).toBeGreaterThanOrEqual(0);
     expect(runIds.indexOf("task_rev_working")).toBeGreaterThan(runIds.indexOf("task_rev_done"));
 
     // Finished revision shows a compact target reference directly above the standard user bubble + Scarlet's reply.
-    const doneUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_done"]')!;
+    const doneUnit = panel.querySelector<HTMLElement>('[data-run="task_rev_done"]')!;
     const doneTarget = doneUnit.querySelector<HTMLElement>(".unit-msg > .rev-target")!;
     const doneBubble = doneUnit.querySelector<HTMLElement>(".unit-msg > .unit-bubble.is-revision")!;
     expect(doneTarget).not.toBeNull();
@@ -2669,20 +2562,28 @@ describe("the workspace and its column of edits", () => {
     expect(doneBubble.querySelector(":scope > p")?.textContent).toContain("Slow down the chain animation so each step lands with my words");
     expect(doneUnit.textContent).toContain("Slowed the graphic so each step enters on your spoken cue.");
 
-    // Working revision shows v3 above the same user bubble right in the chat, while the middle rail still lists it under Working.
-    const workingUnit = container.querySelector<HTMLElement>('.simple-chat [data-run="task_rev_working"]')!;
+    // Working revision shows v3 above the same user bubble right in the conversation.
+    const workingUnit = panel.querySelector<HTMLElement>('[data-run="task_rev_working"]')!;
     expect(workingUnit.querySelector(".unit-msg > .rev-target .rev-target-action")?.textContent).toBe("Revising graphic");
     expect(workingUnit.querySelector(".unit-msg > .rev-target")?.getAttribute("title")).toContain("(v3)");
     // Its Stop is the word Stop on the working line under it, not an icon under the bubble.
     expect(workingUnit.querySelector(".unit-msg .unit-stop-edit")).toBeNull();
     expect(workingUnit.querySelector(".req-now .run-stop")?.textContent).toBe("Stop");
     expect(workingUnit.querySelector(".unit-msg > .unit-bubble > p")?.textContent).toContain("Hold the final frame half a second longer");
-    const workingRowTexts = [...container.querySelectorAll('.review-sec-body[aria-label="Working"] button.simple-edit')].map(el => el.textContent ?? "");
-    expect(workingRowTexts.some(t => t.includes("From separate tools to a long chain"))).toBe(true);
-    expect(workingRowTexts.some(t => t.includes("Quiet music bed"))).toBe(true);
 
-    // Queued single-edit revision also places the compact target reference right above the standard queue bubble.
-    const queuedBubble = container.querySelector<HTMLElement>(".queue-bubble.is-revision")!;
+    // Clicking the revision header opens that edit on the timeline and shows Revising + v2 in the composer aim bar.
+    await act(async () => doneUnit.querySelector<HTMLButtonElement>("button.rev-target")!.click());
+    await act(async () => {});
+    expect(container.querySelector(".composer-aim-badge")?.textContent).toContain("Revising");
+    expect(container.querySelector(".composer-aim-words")?.textContent).toBe("From separate tools to a long chain");
+    expect(container.querySelector(".composer-aim-rowcopy .edit-version")?.textContent).toBe("v2");
+
+    // Queued single-edit revision also places the compact target reference right above the standard queue bubble in its edit's conversation.
+    const openMusicConv = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] .edit-conversation button')]
+      .find(b => b.getAttribute("aria-label")?.includes("Quiet music bed"))!;
+    await act(async () => openMusicConv.click());
+    await act(async () => {});
+    const queuedBubble = panel.querySelector<HTMLElement>(".queue-bubble.is-revision")!;
     expect(queuedBubble).not.toBeNull();
     const queuedRow = queuedBubble.closest<HTMLElement>(".queue-row")!;
     const queuedTarget = queuedRow.querySelector<HTMLElement>(":scope > .rev-target")!;
@@ -2691,13 +2592,6 @@ describe("the workspace and its column of edits", () => {
     expect(queuedTarget.querySelector(".rev-target-action")?.textContent).toBe("Revising audio");
     expect(queuedTarget.querySelector(".rev-target-title")?.textContent).toBe("Quiet music bed");
     expect(queuedBubble.textContent).toContain("Lower the music bed slightly under the intro");
-
-    // Clicking the revision header opens that edit on the timeline and shows Revising + v2 in the composer aim bar.
-    await act(async () => doneUnit.querySelector<HTMLButtonElement>("button.rev-target")!.click());
-    await act(async () => {});
-    expect(container.querySelector(".composer-aim-badge")?.textContent).toContain("Revising");
-    expect(container.querySelector(".composer-aim-words")?.textContent).toBe("From separate tools to a long chain");
-    expect(container.querySelector(".composer-aim-rowcopy .edit-version")?.textContent).toBe("v2");
   });
 
   it("shows no v2 badge after approving a B-roll to-do and labels its first revision as v2 in rail, aim bar, chat, and queue", async () => {
@@ -2848,8 +2742,12 @@ describe("the workspace and its column of edits", () => {
     expect(revDoneUnit.querySelector(".unit-msg > .rev-target")?.getAttribute("title")).toContain("(v2)");
     expect(revDoneUnit.textContent).toContain("Updated to v2");
 
-    // Queued revision of the first-version B-roll shows (v2) (not v3).
-    const queuedTarget = container.querySelector<HTMLElement>(".queue-row > .rev-target")!;
+    // Queued revision of the first-version B-roll shows (v2) (not v3) when its conversation is opened.
+    const openCheckoutConv = [...container.querySelectorAll<HTMLButtonElement>(".review-rail .edit-conversation button")]
+      .find(b => b.getAttribute("aria-label")?.includes("Online payment checkout"))!;
+    await act(async () => openCheckoutConv.click());
+    await act(async () => {});
+    const queuedTarget = container.querySelector<HTMLElement>("#conversation-panel .queue-row > .rev-target")!;
     expect(queuedTarget.getAttribute("title")).toContain("(v2)");
   });
 
@@ -2980,12 +2878,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => { useProjectStore.setState({ current: currentData }); });
       await act(async () => {});
 
-      // While lingering in Done (LINGER_MS + LINGER_FADE_MS), it has not moved into Working yet.
-      expect(workingBtn("Kept captions")).toBeUndefined();
-      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
-      await act(async () => {});
-
-      // Once it lands in Working, it starts highlighted.
+      // Moving a revision into Working puts it there immediately, highlighted.
       expect(workingBtn("Kept captions")?.classList.contains("is-on")).toBe(true);
 
       // Still highlighted just before WORKING_HIGHLIGHT_MS.
@@ -3070,210 +2963,20 @@ describe("the workspace and its column of edits", () => {
     expect(workspaceCss).toContain('.review-sec-body[aria-label="Working"] :is(.simple-pass-list > li > button, .simple-edit) { transition: background-color .3s ease; }');
   });
 
-  it("matches Keep, Revise (paused Queued), and engine Reject look and linger behavior across Needs review and safe edits in both layouts", async () => {
-    const { readFileSync } = await import("node:fs");
-    const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    const styleEl = document.createElement("style");
-    styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-ok: rgb(126, 212, 179); --color-bad: rgb(255, 160, 156); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${simpleCss}\n${workspaceCss}`;
-    document.head.appendChild(styleEl);
-
-    try {
-      const db = buildDb();
-      const project = db.projects.find(p => p.id === PRJ)!;
-      const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-      const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-        .find(t => t.changes.some(c => c.id === change.id))!.id;
-      const baseEdits = [
-        { changeId: change.id, spot: 0, label: "Flagged keep", kind: "cut" as const, range: { start: 1, end: 2 }, previous: [], check: "Check A." },
-        { changeId: change.id, spot: 1, label: "Flagged revise", kind: "zoom" as const, range: { start: 4, end: 6 }, previous: [], check: "Check B." },
-        { changeId: change.id, spot: 2, label: "Flagged reject", kind: "cut" as const, range: { start: 8, end: 9 }, previous: [], check: "Check C." },
-        { changeId: change.id, spot: 3, label: "Safe keep", kind: "overlay" as const, range: { start: 2, end: 5 }, previous: [] },
-        { changeId: change.id, spot: 4, label: "Safe revise", kind: "audio" as const, range: { start: 6, end: 10 }, previous: [] },
-        { changeId: change.id, spot: 5, label: "Safe reject", kind: "cut" as const, range: { start: 11, end: 12 }, previous: [] },
-      ];
-      let liveEdits: typeof baseEdits | Array<(typeof baseEdits)[number] | { changeId: string; spot: number; label: string; range: { start: number; end: number }; previous: { changeId: string; spot: number }[]; rejected: true; wasCheck?: boolean }> = [...baseEdits];
-      let currentHead = project.head!;
-      let currentData: ProjectData = {
-        id: PRJ,
-        project: { ...project, head: currentHead, editingPaused: true },
-        timeline: { ...db.timelines[project.head!]!, version: currentHead },
-        media: project.media,
-        changes: db.changes,
-        notes: db.notes,
-        renders: db.renders,
-        tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
-        taskEvents: db.taskEvents,
-        versions: db.versions[PRJ]!,
-        fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-      };
-
-      vi.restoreAllMocks();
-      localStorage.clear();
-      vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-        matches: false, media: query, onchange: null,
-        addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-      } as unknown as MediaQueryList));
-      useUiStore.setState(oldUi, true);
-      useProjectStore.setState({
-        current: currentData,
-        status: "ready",
-        load: vi.fn(),
-        refreshHead: vi.fn(),
-        loadTaskEvents: vi.fn().mockResolvedValue(undefined),
-      });
-      vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-      vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-      vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-      vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-      vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-      vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-      vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-      vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-      vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-      vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-      vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-      vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-        version: currentHead,
-        edits: threadId === ownerThreadId ? (liveEdits as never) : [],
-      }));
-
-      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-      await act(async () => {});
-
-      // Safe edits starts folded; unfold it so safe rows are on screen.
-      const toggle = container.querySelector<HTMLButtonElement>(".review-tier-toggle");
-      expect(toggle).not.toBeNull();
-      await act(async () => toggle!.click());
-      await act(async () => {});
-
-      vi.useFakeTimers();
-      try {
-        // 1) Keep one flagged edit and one safe edit.
-        const { keepEdits } = await import("../../lib/keptEdits");
-        await act(async () => {
-          keepEdits(PRJ, ownerThreadId, [baseEdits[0]!], currentHead);
-          keepEdits(PRJ, ownerThreadId, [baseEdits[3]!], currentHead);
-        });
-        await act(async () => {});
-
-        // 2) Revise one flagged edit and one safe edit (while paused -> Queued), AND
-        // 3) Reject one flagged edit and one safe edit via engine put-back (head updates -> /thread-edits refetches!).
-        const now = new Date().toISOString();
-        const baseTask = db.tasks.find(t => t.id === "task_done") ?? db.tasks[0]!;
-        currentHead = `${project.head!}_after_reject`;
-        liveEdits = [
-          baseEdits[0]!,
-          baseEdits[1]!,
-          { changeId: "chg_rej_flagged", spot: 0, label: "Flagged reject", range: { start: 8, end: 9 }, previous: [{ changeId: change.id, spot: 2 }], rejected: true, wasCheck: true },
-          baseEdits[3]!,
-          baseEdits[4]!,
-          { changeId: "chg_rej_safe", spot: 0, label: "Safe reject", range: { start: 11, end: 12 }, previous: [{ changeId: change.id, spot: 5 }], rejected: true },
-        ];
-        currentData = {
-          ...currentData,
-          project: { ...currentData.project, head: currentHead, editingPaused: true },
-          timeline: { ...currentData.timeline!, version: currentHead },
-          tasks: [
-            ...currentData.tasks,
-            Task.parse({
-              ...baseTask, id: "task_rev_flagged", kind: "edit", state: "queued",
-              createdAt: now, startedAt: undefined, finishedAt: undefined, summary: null, changeIds: [],
-              instruction: "Tighten", context: { changeId: change.id, editIndex: 1, threadId: ownerThreadId, message: "Tighten" },
-            }),
-            Task.parse({
-              ...baseTask, id: "task_rev_safe", kind: "edit", state: "queued",
-              createdAt: now, startedAt: undefined, finishedAt: undefined, summary: null, changeIds: [],
-              instruction: "Softer", context: { changeId: change.id, editIndex: 4, threadId: ownerThreadId, message: "Softer" },
-            }),
-          ],
-        };
-        await act(async () => { useProjectStore.setState({ current: currentData }); });
-        await act(async () => {});
-        await act(async () => {});
-
-        const listRoot = container.querySelector<HTMLElement>(".review-rail-list")!;
-        // Divider never displays "(0)" while all remaining safe edits are lingering.
-        expect(listRoot.querySelector(".review-tier-sep")?.textContent?.trim()).toBe("Safe edits");
-        // No legacy circle .edit-badge anywhere.
-        expect(listRoot.querySelector(".edit-badge")).toBeNull();
-
-        const rowOf = (label: string) => [...listRoot.querySelectorAll<HTMLLIElement>("li")]
-          .find(li => li.textContent?.includes(label))!;
-        const inspect = (label: string) => {
-          const li = rowOf(label);
-          expect(li, `missing lingering row ${label}`).toBeTruthy();
-          const btn = li.querySelector<HTMLButtonElement>("button")!;
-          const words = li.querySelector<HTMLElement>(".simple-edit-words, .simple-pass-words")!;
-          const tick = li.querySelector<HTMLElement>(".simple-pass-tick");
-          const time = li.querySelector<HTMLElement>(".simple-pass-time, .edit-row-time");
-          const trail = li.querySelector<HTMLElement>(".simple-edit-check, .simple-pass-check, .simple-edit-value, .simple-pass-value");
-          return {
-            lingering: li.dataset.lingering,
-            working: li.dataset.working,
-            paused: li.hasAttribute("data-paused"),
-            hasTime: !!time?.textContent?.trim(),
-            tickClass: tick?.className ?? null,
-            tickColor: tick ? getComputedStyle(tick).color : null,
-            btnColor: getComputedStyle(btn).color,
-            wordsColor: getComputedStyle(words).color,
-            trailColor: trail ? getComputedStyle(trail).color : null,
-          };
-        };
-
-        // Keep looks identical in Needs review and Safe edits.
-        expect(inspect("Safe keep")).toEqual(inspect("Flagged keep"));
-        expect(inspect("Safe keep").lingering).toBe("done");
-        expect(inspect("Safe keep").tickColor).toBe("rgb(126, 212, 179)");
-
-        // Revise (paused / Queued) looks identical in Needs review and Safe edits (bright white title).
-        expect(inspect("Safe revise")).toEqual(inspect("Flagged revise"));
-        expect(inspect("Safe revise").lingering).toBe("working");
-        expect(inspect("Safe revise").btnColor).toBe("rgb(241, 241, 241)");
-
-        // Reject (engine put-back after refetch) lingers and looks identical in Needs review and Safe edits.
-        expect(inspect("Safe reject")).toEqual(inspect("Flagged reject"));
-        expect(inspect("Safe reject")).toMatchObject({
-          lingering: "done",
-          hasTime: true,
-          tickClass: "simple-pass-tick is-rejected",
-          tickColor: "rgb(255, 160, 156)",
-          trailColor: "rgb(146, 146, 146)",
-        });
-
-        // All 6 rows enter their fade-out phase together after LINGER_MS and leave cleanly after LINGER_FADE_MS.
-        await act(async () => { vi.advanceTimersByTime(LINGER_MS); });
-        for (const label of ["Flagged keep", "Flagged revise", "Flagged reject", "Safe keep", "Safe revise", "Safe reject"]) {
-          expect(rowOf(label).classList.contains("is-leaving")).toBe(true);
-        }
-        await act(async () => { vi.advanceTimersByTime(LINGER_FADE_MS); });
-        for (const label of ["Flagged keep", "Flagged revise", "Flagged reject", "Safe keep", "Safe revise", "Safe reject"]) {
-          expect(rowOf(label)).toBeUndefined();
-        }
-      } finally {
-        vi.useRealTimers();
-      }
-      await act(async () => root.render(<></>));
-    } finally {
-      styleEl.remove();
-    }
-  });
-
   it("keeps Working collapsed and bumps its count subtly when revisions move into Working", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
     let currentData: ProjectData = {
       id: PRJ,
       project,
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+      tasks: [],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -3333,20 +3036,16 @@ describe("the workspace and its column of edits", () => {
       await act(async () => { useProjectStore.setState({ current: currentData }); });
       await act(async () => {});
 
-      // After lingering in Needs review, the revision moves into Working without expanding it and bumps 0 -> 1.
-      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
+      // First revision auto-opens Working; once the editor folds Working, later revisions keep it collapsed and bump its count subtly.
       expect(workingBtn().textContent).toBe("Working1");
       expect(workingBtn().disabled).toBe(false);
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("true");
+      expect(workingBody().hidden).toBe(false);
+      await act(async () => workingBtn().click());
       expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
       expect(workingBody().hidden).toBe(true);
-      expect(workingCount().classList.contains("is-bumped")).toBe(true);
-      expect(workingCount().dataset.prev).toBe("0");
 
-      await act(async () => { vi.advanceTimersByTime(800); });
-      expect(workingCount().classList.contains("is-bumped")).toBe(false);
-      expect(workingCount().dataset.prev).toBeUndefined();
-
-      // A second revision moving into Working while collapsed stays collapsed and bumps 1 -> 2.
+      // A second revision moving into Working while manually collapsed stays collapsed and bumps 1 -> 2.
       const rev2 = Task.parse({
         ...baseTask, id: "task_rev_collapse_2", kind: "edit", state: "running",
         createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
@@ -3356,47 +3055,17 @@ describe("the workspace and its column of edits", () => {
       currentData = { ...currentData, tasks: [...currentData.tasks, rev2] };
       await act(async () => { useProjectStore.setState({ current: currentData }); });
       await act(async () => {});
-      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
       expect(workingBtn().textContent).toBe("Working2");
       expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
       expect(workingBody().hidden).toBe(true);
       expect(workingCount().classList.contains("is-bumped")).toBe(true);
       expect(workingCount().dataset.prev).toBe("1");
 
-      // Expanding manually opens Working; once all working items finish (count hits 0), a later revision stays collapsed.
-      await act(async () => workingBtn().click());
-      expect(workingBtn().getAttribute("aria-expanded")).toBe("true");
-      expect(workingBody().hidden).toBe(false);
-
-      currentData = {
-        ...currentData,
-        tasks: currentData.tasks.map(t => (t.id === rev1.id || t.id === rev2.id)
-          ? Task.parse({ ...t, state: "done", finishedAt: now })
-          : t),
-      };
-      await act(async () => { useProjectStore.setState({ current: currentData }); });
-      await act(async () => {});
-      expect(workingBtn().textContent).toBe("Working0");
-      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
-
-      const rev3 = Task.parse({
-        ...baseTask, id: "task_rev_collapse_3", kind: "edit", state: "running",
-        createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [],
-        instruction: "Tighten cut C",
-        context: { changeId: change.id, editIndex: 2, threadId: ownerThreadId, message: "Tighten cut C" },
-      });
-      currentData = { ...currentData, tasks: [...currentData.tasks, rev3] };
-      await act(async () => { useProjectStore.setState({ current: currentData }); });
-      await act(async () => {});
-      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
-      expect(workingBtn().textContent).toBe("Working1");
-      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
-      expect(workingBody().hidden).toBe(true);
-      expect(workingCount().classList.contains("is-bumped")).toBe(true);
-      expect(workingCount().dataset.prev).toBe("0");
-
-      // Revising an already-open edit from Done while Working is collapsed also keeps Working collapsed and bumps 1 -> 2.
       await act(async () => { vi.advanceTimersByTime(800); });
+      expect(workingCount().classList.contains("is-bumped")).toBe(false);
+      expect(workingCount().dataset.prev).toBeUndefined();
+
+      // Revising an already-open edit from Done while Working is folded also keeps Working collapsed and bumps 2 -> 3.
       await act(async () => doneBtn().click());
       await act(async () => {});
       const doneRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')]
@@ -3412,32 +3081,40 @@ describe("the workspace and its column of edits", () => {
       currentData = { ...currentData, tasks: [...currentData.tasks, rev4] };
       await act(async () => { useProjectStore.setState({ current: currentData }); });
       await act(async () => {});
-      await act(async () => { vi.advanceTimersByTime(LINGER_MS + LINGER_FADE_MS); });
-      expect(workingBtn().textContent).toBe("Working2");
+      expect(workingBtn().textContent).toBe("Working3");
       expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
       expect(workingBody().hidden).toBe(true);
       expect(workingCount().classList.contains("is-bumped")).toBe(true);
-      expect(workingCount().dataset.prev).toBe("1");
+      expect(workingCount().dataset.prev).toBe("2");
+
+      // Once all working items finish (count hits 0), Working collapses and resets the fold preference.
+      currentData = {
+        ...currentData,
+        tasks: currentData.tasks.map(t => Task.parse({ ...t, state: "done", finishedAt: now })),
+      };
+      await act(async () => { useProjectStore.setState({ current: currentData }); });
+      await act(async () => {});
+      expect(workingBtn().textContent).toBe("Working0");
+      expect(workingBtn().getAttribute("aria-expanded")).toBe("false");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("keeps Safe edits folded after finishing Needs review via Keep, Revise, or ArrowDown, and steps into Safe edits on ArrowDown only when unfolded", async () => {
+  it("keeps Done folded after finishing Needs review via Keep, Revise, or ArrowDown", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: db.changes, tasks: db.tasks, notes: db.notes })
-      .find(t => t.changes.some(c => c.id === change.id))!.id;
+    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
     let currentData: ProjectData = {
       id: PRJ,
       project,
       timeline: db.timelines[project.head!]!,
       media: project.media,
-      changes: db.changes,
-      notes: db.notes,
+      changes: [change],
+      notes: [],
       renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"),
+      tasks: [],
       taskEvents: db.taskEvents,
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
@@ -3481,18 +3158,19 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
 
-      const safeToggle = () => container.querySelector<HTMLButtonElement>(".review-tier-toggle")!;
-      const safeBody = () => container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
-      const openRowTitle = () => container.querySelector('#simple-review-rail [aria-current="true"] .simple-pass-words')?.textContent;
+      const doneToggle = () => [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+        .find(b => b.textContent?.startsWith("Done"))!;
+      const doneBody = () => container.querySelector<HTMLElement>('.review-sec-body[aria-label="Done"]')!;
+      const openRowTitle = () => container.querySelector('#simple-review-rail [aria-current="true"] .simple-pass-words')?.firstChild?.textContent;
       const flaggedRows = () => [...container.querySelectorAll<HTMLButtonElement>('#simple-review-rail [role="group"][aria-label="Needs review"] > ol > li > button')];
       const pressKey = (key: string, init: KeyboardEventInit = {}) => act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
       });
 
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-      expect(safeBody().hidden).toBe(true);
+      expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(doneBody().hidden).toBe(true);
 
-      // Stepping with ArrowDown past the last flagged edit while Safe edits is folded stays on the last flagged edit.
+      // Stepping with ArrowDown past the last flagged edit stays on the last flagged edit and leaves Done folded.
       await act(async () => flaggedRows()[0]!.click());
       await act(async () => {});
       expect(openRowTitle()).toBe("Flagged cut A");
@@ -3502,47 +3180,29 @@ describe("the workspace and its column of edits", () => {
       await pressKey("ArrowDown");
       await act(async () => {});
       expect(openRowTitle()).toBe("Flagged zoom B");
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-      expect(safeBody().hidden).toBe(true);
+      expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(doneBody().hidden).toBe(true);
 
-      // Once Safe edits is manually unfolded, ArrowDown steps into Safe edits and ArrowUp returns to Needs review.
-      await act(async () => safeToggle().click());
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("true");
-      await pressKey("ArrowDown");
-      await act(async () => {});
-      expect(openRowTitle()).toBe("Safe music bed");
-      await pressKey("ArrowUp");
-      await act(async () => {});
-      expect(openRowTitle()).toBe("Flagged zoom B");
-
-      // Refold Safe edits, then Keep through all remaining Needs review items: card closes and Safe edits stays folded.
-      await act(async () => safeToggle().click());
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-      expect(safeBody().hidden).toBe(true);
+      // Keep through all remaining Needs review items: card closes and Done stays folded.
       await act(async () => flaggedRows()[0]!.click());
       await act(async () => {});
-      expect(openRowTitle()).toBe("Flagged cut A");
-
       const keepBtn = () => [...container.querySelectorAll<HTMLButtonElement>(".edit-card button")]
         .find(b => b.textContent?.trim() === "Keep")!;
       await act(async () => keepBtn().click());
       await act(async () => {});
       expect(openRowTitle()).toBe("Flagged zoom B");
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-
       await act(async () => keepBtn().click());
       await act(async () => {});
       expect(container.querySelector(".edit-card")).toBeNull();
       expect(openRowTitle()).toBeUndefined();
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-      expect(safeBody().hidden).toBe(true);
+      expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(doneBody().hidden).toBe(true);
 
-      // Undo Keep on the last flagged edit (⌘Z reopens it), then Revise it: card closes and Safe edits still stays folded.
+      // Undo Keep on the last flagged edit (⌘Z reopens it), then Revise it: card closes and Done still stays folded.
       await pressKey("z", { metaKey: true });
       await act(async () => {});
       await act(async () => {});
       expect(openRowTitle()).toBe("Flagged zoom B");
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
 
       await act(async () => { useUiStore.getState().setAgentDraft("Zoom a little less"); });
       await act(async () => {});
@@ -3553,9 +3213,8 @@ describe("the workspace and its column of edits", () => {
       await act(async () => {});
       expect(createTask).toHaveBeenCalledTimes(1);
       expect(container.querySelector(".edit-card")).toBeNull();
-      expect(openRowTitle()).toBeUndefined();
-      expect(safeToggle().getAttribute("aria-expanded")).toBe("false");
-      expect(safeBody().hidden).toBe(true);
+      expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
+      expect(doneBody().hidden).toBe(true);
     } finally {
       useHostsStore.setState(prevHosts, true);
     }
@@ -3656,17 +3315,16 @@ describe("the workspace and its column of edits", () => {
       const workingRows = [...workingBody.querySelectorAll<HTMLLIElement>("ol > li")];
       expect(workingRows.map(li => [
         li.dataset.run,
-        li.querySelector(".simple-pass-time")?.textContent,
-        li.querySelector(".simple-pass-words")?.textContent,
-        li.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent,
+        li.querySelector(".review-poster-time")?.textContent,
+        li.querySelector(".simple-pass-words")?.firstChild?.textContent,
+        li.querySelector(".review-work-step")?.textContent,
         !!li.querySelector(".review-work-spin"),
         !!li.querySelector(".review-work-elapsed-time")?.textContent,
       ])).toEqual([
-        [add0.id, "0:01", "Online payment checkout", "Adding…", true, true],
-        [add1.id, "0:06", "A plain message and its scrambled text", "Opus 5.5", true, true],
+        [add0.id, "0:01", "Online payment checkout", "Looking through your edits", true, true],
+        [add1.id, "0:06", "A plain message and its scrambled text", "Working on motion graphics", true, true],
         [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false, true],
       ]);
-      expect(workingRows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
 
       // Clicking "Scarlet is editing" under the timeline highlights the active Working row inside the Edits column.
       const timelineBtn = container.querySelector<HTMLButtonElement>(".timeline-working")!;
@@ -3798,10 +3456,10 @@ describe("the workspace and its column of edits", () => {
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
       version: project.head!,
       edits: [...(id === singleChange.threadId ? [
-        { changeId: singleChange.id, spot: 0, label: "Move Kotlin sponsor segue to 3:23", range: { start: 203, end: 226 }, kind: "insert" as const, previous: [] },
+        { changeId: singleChange.id, spot: 0, label: "Move Kotlin sponsor segue to 3:23", range: { start: 203, end: 226 }, kind: "insert" as const, previous: [], check: "Check the segue." },
       ] : []), ...(id === multiChange.threadId ? [
-        { changeId: multiChange.id, spot: 0, label: "Argonne lab shot", range: { start: 60, end: 68 }, kind: "broll" as const, previous: [] },
-        { changeId: multiChange.id, spot: 1, label: "NREL lab shot", range: { start: 120, end: 128 }, kind: "broll" as const, previous: [] },
+        { changeId: multiChange.id, spot: 0, label: "Argonne lab shot", range: { start: 60, end: 68 }, kind: "broll" as const, previous: [], check: "Check shot 1." },
+        { changeId: multiChange.id, spot: 1, label: "NREL lab shot", range: { start: 120, end: 128 }, kind: "broll" as const, previous: [], check: "Check shot 2." },
       ] : [])],
     }));
 
@@ -3820,15 +3478,13 @@ describe("the workspace and its column of edits", () => {
     // Question-only reply has no jump pill.
     expect(turnOf("thr_qa_pill").querySelector(".reply-jump-pill")).toBeNull();
 
-    // Safe edits starts folded. Clicking the 1-edit pill opens that edit, unfolds Safe edits, and leaves rows un-dimmed.
-    const lowBody = container.querySelector<HTMLElement>('.review-low-body[aria-label="Safe edits"]')!;
-    expect(lowBody.hidden).toBe(true);
+    // Clicking the 1-edit pill opens that edit and leaves rows un-dimmed.
+    const reviewList = container.querySelector<HTMLElement>('.review-rail-list[aria-label="Needs review"]')!;
     await act(async () => singlePill.click());
     await act(async () => {});
-    expect(lowBody.hidden).toBe(false);
     expect(singlePill.classList.contains("is-active")).toBe(true);
     expect(container.querySelector(".edit-card")?.textContent).toContain("Move Kotlin sponsor segue to 3:23");
-    expect(lowBody.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
+    expect(reviewList.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
 
     // Clicking the multi-edit pill opens the first edit of that reply, spotlights both its rows, and dims the unrelated row.
     await act(async () => multiPill.click());
@@ -3836,8 +3492,8 @@ describe("the workspace and its column of edits", () => {
     expect(multiPill.classList.contains("is-active")).toBe(true);
     expect(singlePill.classList.contains("is-active")).toBe(false);
     expect(container.querySelector(".edit-card")?.textContent).toContain("Argonne lab shot");
-    const spotlightState = () => [...lowBody.querySelectorAll<HTMLLIElement>("ol > li")]
-      .map(li => [li.querySelector(".simple-pass-words")?.textContent, li.dataset.spotlight, li.querySelector("button")?.classList.contains("is-on")]);
+    const spotlightState = () => [...reviewList.querySelectorAll<HTMLLIElement>("ol > li")]
+      .map(li => [li.querySelector(".simple-pass-words")?.firstChild?.textContent, li.dataset.spotlight, li.querySelector("button")?.classList.contains("is-on")]);
     expect(spotlightState()).toEqual([
       ["Argonne lab shot", "match", true],
       ["NREL lab shot", "match", false],
@@ -3860,7 +3516,7 @@ describe("the workspace and its column of edits", () => {
     });
     await act(async () => {});
     expect(container.querySelector(".edit-card")).toBeNull();
-    expect(lowBody.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
+    expect(reviewList.querySelectorAll("li[data-spotlight]")).toHaveLength(0);
     expect(multiPill.classList.contains("is-active")).toBe(false);
 
     // A finished edit still opens and replays from chat, but only the Done heading reveals its row.
@@ -4102,7 +3758,7 @@ describe("the workspace and its column of edits", () => {
       expect(spotBtn.getAttribute("aria-current")).toBe("true");
       expect(spotBtn.classList.contains("is-on")).toBe(true);
       expect(spotBtn.textContent).toContain("0:07");
-      expect(spotBtn.textContent).toContain("Working…");
+      expect(spotBtn.querySelector(".review-work-step")?.textContent).toBe("Working on your edit");
 
       // The submitted 0:07–0:09 range stays highlighted on the timeline.
       const band = container.querySelector<HTMLElement>(".simple-timeline-band.is-kept.is-proposed");
@@ -4137,7 +3793,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => { useProjectStore.setState({ current: data }); });
       await act(async () => {});
       // Only the request about the whole video is left there.
-      expect([...workingBody.querySelectorAll("button.simple-edit .edit-row-time")].map(t => t.textContent)).toEqual(["All"]);
+      expect([...workingBody.querySelectorAll("button.simple-edit")].map(b => b.querySelector(".review-poster-time")?.textContent ?? null)).toEqual([null]);
       expect(container.querySelector(".simple-timeline-band")).toBeNull();
     } finally {
       useHostsStore.setState(prevHosts, true);
@@ -4183,21 +3839,29 @@ describe("the workspace and its column of edits", () => {
     try {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
-      // Under each bubble: what it starts after, with why on hover, or that it is starting.
-      const lines = Object.fromEntries([...container.querySelectorAll<HTMLElement>(".queue-chat .queue-row")]
-        .map(row => [row.querySelector(".queue-text")?.textContent, [row.querySelector(".queue-next")?.textContent, row.querySelector(".queue-next")?.getAttribute("title")]]));
-      expect(lines).toEqual({
-        "0:09 make that bigger": ["After 0:07", "Starts after 0:07, which is working close by"],
-        "Add captions": ["After the current edit", "Starts after “Remove the wipe transitions…”, which is working on the whole video"],
-        "0:17 the graphic says parallel computering": ["Starting…", null],
-      });
-      // In Working, a row names the time it starts after, and its tip says why.
+      // In Working, a row names what it starts after, and its tip says why.
+      const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+        .find(b => b.textContent?.startsWith("Working"))!;
+      if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
-      const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent;
+      const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".review-work-step")?.textContent;
       expect(word("Make that bigger")).toBe("After 0:07");
+      expect(word("Add captions")).toBe("Queued");
       expect(word("The graphic says")).toBe("Starting…");
-      expect(rows.find(li => li.textContent?.includes("Make that bigger"))?.querySelector("button.simple-edit")?.getAttribute("data-row-detail"))
-        .toBe("Starts after 0:07, which is working close by");
+
+      // Opening a queued request's conversation shows its bubble with the same start-after label and tooltip.
+      const openQueued = async (text: string) => {
+        const li = rows.find(item => item.textContent?.includes(text))!;
+        const trigger = li.querySelector<HTMLButtonElement>(".edit-conversation button") ?? li.querySelector<HTMLButtonElement>("button.simple-edit")!;
+        await act(async () => trigger.click());
+        const row = container.querySelector<HTMLElement>("#conversation-panel .queue-chat .queue-row")!;
+        const info = [row.querySelector(".queue-next")?.textContent, row.querySelector(".queue-next")?.getAttribute("title")];
+        await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+        return info;
+      };
+      expect(await openQueued("Make that bigger")).toEqual(["After 0:07", "Starts after 0:07, which is working close by"]);
+      expect(await openQueued("Add captions")).toEqual(["After the current edit", "Starts after “Remove the wipe transitions…”, which is working on the whole video"]);
+      expect(await openQueued("The graphic says")).toEqual(["Starting…", null]);
     } finally {
       useHostsStore.setState(prevHosts, true);
     }
@@ -4240,26 +3904,35 @@ describe("the workspace and its column of edits", () => {
     try {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
-      const lines = Object.fromEntries([...container.querySelectorAll<HTMLElement>(".queue-chat .queue-row")]
-        .map(row => [row.querySelector(".queue-text")?.textContent, [row.querySelector(".queue-next")?.textContent, row.querySelector(".queue-next")?.getAttribute("title")]]));
-      expect(lines).toEqual({
-        "Add captions": ["Answer Scarlet first", "Answer Scarlet’s question"],
-        "Brighten the whole video": ["After an earlier edit", "Starts after “Add captions”, which is about the whole video"],
-      });
       // In Working, the next one says it waits for the answer, and nothing says Scarlet is working on either.
+      const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+        .find(b => b.textContent?.startsWith("Working"))!;
+      if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
       const row = (text: string) => rows.find(li => li.textContent?.includes(text));
-      expect(row("Add captions")?.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent).toBe("Answer Scarlet first");
-      expect(row("Add captions")?.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Starts once you’ve answered Scarlet");
-      expect(row("Brighten the whole video")?.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent).toBe("Queued");
-      expect(container.querySelector(".queue-chat")?.innerHTML).not.toContain("which is working");
-      expect(rows.map(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-detail") ?? "").join("|")).not.toContain("which is working");
+      expect(row("Add captions")?.querySelector(".review-work-step")?.textContent).toBe("Answer Scarlet first");
+      expect(row("Brighten the whole video")?.querySelector(".review-work-step")?.textContent).toBe("Queued");
+      expect(rows.map(li => li.textContent ?? "").join("|")).not.toContain("which is working");
+
+      const openQueued = async (text: string) => {
+        await act(async () => row(text)!.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
+        const q = container.querySelector<HTMLElement>("#conversation-panel .queue-chat .queue-row")!;
+        const info = [q.querySelector(".queue-next")?.textContent, q.querySelector(".queue-next")?.getAttribute("title"), container.querySelector("#conversation-panel .queue-chat")?.innerHTML ?? ""];
+        await act(async () => container.querySelector<HTMLButtonElement>("#conversation-panel .conversation-back")!.click());
+        return info;
+      };
+      const [capLabel, capTitle, capHtml] = await openQueued("Add captions");
+      expect([capLabel, capTitle]).toEqual(["Answer Scarlet first", "Answer Scarlet’s question"]);
+      expect(capHtml).not.toContain("which is working");
+      const [brightLabel, brightTitle, brightHtml] = await openQueued("Brighten the whole video");
+      expect([brightLabel, brightTitle]).toEqual(["Answer Scarlet first", "Answer Scarlet’s question"]);
+      expect(brightHtml).not.toContain("which is working");
     } finally {
       useHostsStore.setState(prevHosts, true);
     }
   });
 
-  it("closes an open edit on whole-video submit, releases a hidden Done revision when seeking away, and stays put when rejecting a staged cut", async () => {
+  it("leaves an open edit card in view on unscoped submit, releases a hidden Done revision when seeking away, and stays put when rejecting a staged cut", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
     const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
@@ -4369,7 +4042,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       await act(async () => {});
 
-      // 1. Open an edit, dismiss Revising, and submit a whole-video request -> old edit card closes cleanly.
+      // 1. Open an edit, dismiss Revising, and submit an unscoped message -> card stays open (it could be a question) while composer clears.
       const graphicRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list button.simple-edit")]
         .find(b => b.textContent?.includes("Animated graphic"))!;
       await act(async () => graphicRow.click());
@@ -4381,7 +4054,7 @@ describe("the workspace and its column of edits", () => {
       await act(async () => container.querySelector<HTMLButtonElement>(".composer-send")!.click());
       await act(async () => {});
       expect(createTask).toHaveBeenCalledTimes(1);
-      expect(container.querySelector(".edit-card")).toBeNull();
+      expect(container.querySelector(".edit-card")).not.toBeNull();
       expect(container.querySelector(".composer-aim")).toBeNull();
 
       // 2. Rejecting a staged dialogue cut closes the card instead of jumping to the second cut.
@@ -4629,7 +4302,6 @@ describe("the workspace and its column of edits", () => {
       summary: "Finished the pass.", createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:01:00.000Z",
     });
     useProjectStore.setState({ current: { ...data, tasks: [first], changes: [], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     const toggle = vi.spyOn(player, "toggle").mockImplementation(() => {});
     const stopRing = startFocusRing();
     try {
@@ -4716,7 +4388,6 @@ describe("the workspace and its column of edits", () => {
       version: timeline.version, edits: id === change.id ? edits : [],
     }));
     useProjectStore.setState({ current: { ...data, project, media, timeline, changes: [change], tasks: [], notes: [] } });
-    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
     const doneImgs = [...container.querySelectorAll<HTMLImageElement>('.review-sec-body[aria-label="Done"] .review-poster img')];

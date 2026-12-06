@@ -49,9 +49,9 @@ import { cutChange } from "../../lib/appliedCutPlayback";
 import { cutViewBase } from "../../lib/cutViewBase";
 import { usePlayerStore } from "../../stores/player";
 import type { JoinClock } from "../../lib/joinClock";
-import { buildThreads, firstCutDeliveries, isRecheck, isRedo, reuseThreads, revisionTarget, stagedCuts, type Thread } from "../../lib/threads";
+import { buildThreads, firstCutDeliveries, isRedo, reuseThreads, revisionTarget, stagedCuts, type Thread } from "../../lib/threads";
 import { runIsActive } from "../../lib/taskRun";
-import { aboutOne, aimOf, lastAttempt, laterAttempts, notesStillAsked, redoWords, requestRoots, stagingTask, takenFromQueue, threadRuns, waitingToStart } from "../../lib/requestRuns";
+import { lastAttempt, laterAttempts, notesStillAsked, redoWords, requestRoots, stagingTask, takenFromQueue, waitingToStart } from "../../lib/requestRuns";
 import { callRevisions, decidedPassCalls, isOpenPass, noRevisions, openPass, passForYouOrder, passRevision, reviewCalls, revisedFrom, revisionCut, savedChoices,
   type Call, type CutChoice } from "../../lib/passCalls";
 import { callNow, carriedCall, carryingVersions, revisedCall } from "../../lib/carriedCuts";
@@ -76,16 +76,15 @@ import { AspectGlyph, versionDisplayName } from "../../components/shell/VersionS
 import { TRANSCRIPT_RAIL_MIN, TranscriptRail } from "./TranscriptRail";
 import { NoteSavedNotice, NotesList, NotesModeHeader, notesByFile, type NoteNoticeState } from "./NotesMode";
 import { savedRewording, saveRewording } from "./rewordingStorage";
-import { savedOpenLists, saveOpenLists, savedSafeEditsSort, saveSafeEditsSort } from "./openListsStorage";
+import { savedOpenLists, saveOpenLists } from "./openListsStorage";
 import { AppliedEditCard, CallCard, RejectedEditCard, SuggestionCard, UndoError } from "./ReviewCards";
 import { useRevisionMotion } from "./useRevisionMotion";
-import { REVIEW_RAIL_MIN, ReviewRail, sideRailWidth } from "./ReviewRail";
-import { doneInTimelineOrder, RailStore, ReviewRailContext, type RailRow, type RailSection, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
+import { ReviewRail } from "./ReviewRail";
+import { doneInTimelineOrder, RailStore, ReviewRailContext, type RailRow, type RailSection, type UnifiedRailRow } from "./railStore";
 import { runNow } from "../../lib/runNow";
 import { useHandedOffModel } from "../../lib/workingModel";
 import { showRequestInChat, TimelineWorking } from "../../components/review/TimelineWorking";
 import { Turn } from "./Turn";
-import { ChatSlotContext, ChatSlotStore } from "./chatSlots";
 import { fallbackRevisionTitle, revisionActionLabel, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { useCallListen } from "./useCallListen";
 import { nextQuestionQueue, sameWaitingQuestion, type QuestionQueueState } from "./questionQueue";
@@ -97,11 +96,6 @@ import { useCallCardShortcuts, useCarryingFootage, useChatAutoFollow, useSuggest
 import "../../simple.css";
 import "./simpleWorkspace.css";
 
-const narrow = window.matchMedia("(max-width: 767px)");
-function subscribeWidth(update: () => void) {
-  narrow.addEventListener("change", update);
-  return () => narrow.removeEventListener("change", update);
-}
 /** A revision of a whole applied edit, aimed at the version it made, from its first place. */
 function wholeEdit(change: Change): AgentContext {
   const range = change.ranges[0];
@@ -229,7 +223,6 @@ export function Workspace() {
       buildThreads({ changes, tasks: requestTasks.filter(t => !takenFromQueue(t) || again.has(t.id)), notes: notesStillAsked(notes, requestTasks) }));
   }, [changes, requestTasks, notes]);
   const ordered = useMemo(() => [...threads].sort((a, b) => parseTimestamp(a.createdAt) - parseTimestamp(b.createdAt)), [threads]);
-  const unified = useUiStore(s => !!s.alphaFeatures.unifiedReview);
   const { justLanded, landedAt } = useLandingTracker(changes, current.reviewStatus);
 
   // Waiting questions stay in strict arrival (FIFO) order: newly arriving questions join the end
@@ -250,11 +243,11 @@ export function Workspace() {
   const firstQuestionIn = useCallback((thread: Thread) =>
     questions.find(q => thread.tasks.some(t => t.id === q.id)) ?? thread.question, [questions]);
   // The heading and the input must agree even when an older request asks later.
-  const conversationThreads = useMemo(() => unified && questions.length ? ordered.map(thread => {
+  const conversationThreads = useMemo(() => questions.length ? ordered.map(thread => {
     if (!thread.question) return thread;
     const question = firstQuestionIn(thread);
     return question === thread.question ? thread : { ...thread, question };
-  }) : ordered, [unified, ordered, questions, firstQuestionIn]);
+  }) : ordered, [ordered, questions, firstQuestionIn]);
   // Opening an edit clears what the message box was aimed at, also when it is the edit already open. This asks for the
   // box to be aimed at what's open again.
   const [aimAgain, setAimAgain] = useState(0);
@@ -269,23 +262,12 @@ export function Workspace() {
     listsOf.current = current.id;
     setLists(savedOpenLists(current.id));
   }, [current.id, lists]);
-  // The column of edits beside the chat is one unified list per section for the whole video (`rail`).
-  // Working, at the column's foot, is open until the editor folds it, so what Scarlet has is in view; Done opens on a press.
-  const [lowSort, setLowSort] = useState<SafeEditsSort>(savedSafeEditsSort);
-  const [rail] = useState(() => {
-    const store = new RailStore();
-    store.setLowSort(savedSafeEditsSort(), false);
-    return store;
-  });
-  const chooseLowSort = useCallback((next: SafeEditsSort) => {
-    saveSafeEditsSort(next);
-    rail.setLowSort(next);
-    setLowSort(next);
-  }, [rail]);
-  const [chatSlots] = useState(() => new ChatSlotStore());
+  // The unified list of edits per section for the whole video (`rail`).
+  // Working, at the column's foot, auto-opens while work runs unless folded; Done opens on a press.
+  const [rail] = useState(() => new RailStore());
   useEffect(() => () => rail.dispose(), [rail]);
   const railVersion = useSyncExternalStore(rail.subscribe, rail.snapshot, rail.snapshot);
-  const [railOpen, setRailOpen] = useState({ working: false, done: false, low: false });
+  const [railOpen, setRailOpen] = useState({ working: false, done: false });
   const [sendingRevision, setSendingRevision] = useState<string>();
   const captureRevision = useRevisionMotion(sendingRevision);
   const [spotlight, setSpotlight] = useState<{ replyId: string; rows: ReadonlySet<string> }>();
@@ -332,46 +314,38 @@ export function Workspace() {
       || (item.task.resumeRootId && item.task.resumeRootId === selectedPendingSpot.taskId));
     if (!inList) setSelectedPendingSpot(undefined);
   }, [selectedPendingSpot, pendingRequests]);
-  rail.setLowOpen(!unified && railOpen.low);
   rail.setDoneOpen(railOpen.done);
-  rail.setRevisionDisplay(unified, sendingRevision);
+  rail.setRevisionDisplay(sendingRevision);
   const railView = rail.view();
   const rootOf = useMemo(() => requestRoots(tasks), [tasks]);
-  const threadsByRun = useMemo(() => unified ? indexThreadsByRun(threads, rootOf) : undefined, [unified, threads, rootOf]);
-  const conversations = useConversations(unified, [current.id, activeBranch, current.project.branchId],
+  const threadsByRun = useMemo(() => indexThreadsByRun(threads, rootOf), [threads, rootOf]);
+  const conversations = useConversations([current.id, activeBranch, current.project.branchId],
     conversationThreads, railView.display.sections, threadsByRun, questions);
   const railWorkingCount = railView.display.working + conversations.workingCount;
-  const railDoneCount = railView.display.done + conversations.doneCount + (unified ? railView.display.sections.low.length : 0);
-  const railLowCount = railView.optional + railView.display.sections.low.length;
+  const railDoneCount = railView.display.done + conversations.doneCount + railView.display.sections.low.length;
   const railHasCardActionWorking = railView.display.hasCardActionWorking;
-  const compact = useSyncExternalStore(subscribeWidth, () => narrow.matches) && !unified;
-  const cardActionsInRail = !compact;
-  // Remember if the editor manually folded Working during the current batch, so auto-opening for card clicks doesn't fight them.
+  // Remember if the editor manually folded Working during the current batch, so auto-opening doesn't fight them.
   const workingFoldedByUser = useRef(false);
   useEffect(() => {
     if (railWorkingCount === 0 && pendingRequests.length === 0) workingFoldedByUser.current = false;
   }, [railWorkingCount, pendingRequests.length, current.id]);
   useEffect(() => {
-    if (cardActionsInRail && (railHasCardActionWorking || (unified && railWorkingCount > 0)) && !workingFoldedByUser.current && !railOpen.working) {
+    if ((railHasCardActionWorking || railWorkingCount > 0) && !workingFoldedByUser.current && !railOpen.working) {
       setRailOpen(was => was.working ? was : { ...was, working: true });
     }
-  }, [cardActionsInRail, railHasCardActionWorking, railOpen.working, unified, railWorkingCount]);
+  }, [railHasCardActionWorking, railOpen.working, railWorkingCount]);
   useEffect(() => {
     // Keep the source section open if the send fails and its last row returns.
     if (sendingRevision) return;
     const workingEmpty = railWorkingCount === 0 && pendingRequests.length === 0;
-    setRailOpen(was => (was.working && workingEmpty) || (was.done && railDoneCount === 0) || (was.low && railLowCount === 0)
-      ? { ...was, ...(workingEmpty && { working: false }), ...(railDoneCount === 0 && { done: false }), ...(railLowCount === 0 && { low: false }) }
+    setRailOpen(was => (was.working && workingEmpty) || (was.done && railDoneCount === 0)
+      ? { ...was, ...(workingEmpty && { working: false }), ...(railDoneCount === 0 && { done: false }) }
       : was);
-  }, [railWorkingCount, pendingRequests.length, railDoneCount, railLowCount, sendingRevision]);
+  }, [railWorkingCount, pendingRequests.length, railDoneCount, sendingRevision]);
   // Navigation respects a folded Done, including the safe edits inside it.
   function revealRailSections(sections: RailSection[]) {
-    const low = !unified && sections.includes("low");
-    const working = sections.includes("working");
-    if (!low && !working) return;
-    setRailOpen(was => (low && !was.low) || (working && !was.working)
-      ? { ...was, low: was.low || low, working: was.working || working }
-      : was);
+    if (!sections.includes("working")) return;
+    setRailOpen(was => was.working ? was : { ...was, working: true });
   }
   // One list of every edit is open at a time, so two "Hide" links never stand for one timeline: opening another
   // request's closes it. The list of what needs the editor is a review list, and leaves the others as they are.
@@ -1898,7 +1872,7 @@ export function Workspace() {
     const whereAt = reviewingEdit ? (reviewingEdit.at ?? reviewingEdit.range.start)
       : openCall ? (listedAt.get(openCall.index) ?? openCall.start)
       : 0;
-    const rows = unified && (section === "low" || section === "done")
+    const rows = section === "low" || section === "done"
       ? doneInTimelineOrder(view.sections) : view.sections[section];
     const list = rows.filter(isSteppableRailRow);
     let next: UnifiedRailRow | undefined;
@@ -1916,13 +1890,7 @@ export function Workspace() {
         appLog("action", "step", { to: "edit", change: next.editRef.changeId });
       }
       next.open?.();
-      return;
     }
-    if (unified) return;
-    // Past the end of flagged rows, ↓ continues into Safe edits only when Safe edits is already open;
-    // above Safe edits, ↑ goes back into flagged rows. Working and Done stay within their own unified lists.
-    if (section === "you" && delta > 0 && railOpen.low) view.sections.low.find(isSteppableRailRow)?.open?.();
-    else if (section === "low" && delta < 0) view.sections.you.findLast(isSteppableRailRow)?.open?.();
   }
   function stepEdit(delta: number) {
     return stepInRail(delta > 0 ? 1 : -1);
@@ -2099,9 +2067,9 @@ export function Workspace() {
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
-    // Already-kept edits (and safe edits already in Done in Edits and conversations) have nothing left to keep.
+    // Already-kept edits and safe edits already in Done have nothing left to keep.
     const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (railRow?.section === "done" || (unified && (railRow?.section === "low" || !!openMoment))) { closeEdit(); return; }
+    if (railRow?.section === "done" || railRow?.section === "low" || !!openMoment) { closeEdit(); return; }
     const kept = railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
     appLog("action", "keep-edit", { edit: shownIndex + 1, of: threadEdits.length, change: reviewingEdit.changeId, flagged: !!reviewingEdit.check || undefined });
@@ -2151,23 +2119,6 @@ export function Workspace() {
     }
     moveOnFromShown();
   }
-  // Keep all keeps every low-risk edit of the column at once, every request's, as Keep keeps one: the engine is
-  // told, each is Done's, and one ⌘Z takes them all back (the editor's choice, 2026-11-24). A low-risk edit open on the
-  // card goes on as Keep would from it, to what still waits, else the card closes.
-  function keepLowRisk() {
-    const view = rail.view();
-    const parts = view.lowRiskParts().flatMap(({ threadId, edits }) => {
-      const fresh = notYetKept(current.id, threadId, edits);
-      return fresh.length ? [{ threadId, refs: fresh }] : [];
-    });
-    if (!parts.length) return;
-    const wasOpen = !!reviewingEdit && onLowRisk;
-    for (const part of parts) if (keepEdits(current.id, part.threadId, part.refs, head ?? undefined)) recordEditReviews(current.id, part.refs, "keep");
-    // ⌘Z names it as the button counted it: a moment or a stretch of B-roll is one row of several edits.
-    recordUndo({ kind: "keepAll", word: "Keep all", projectId: current.id, branch: activeBranch, branchId: current.project.branchId, parts, count: view.optional });
-    appLog("action", "keep-low-risk", { count: parts.reduce((n, part) => n + part.refs.length, 0), requests: parts.length });
-    if (wasOpen && !openWaiting()) closeEdit();
-  }
   /** Next row in the edits column after keeping the open edit. */
   function nextRailAfterKeep(): UnifiedRailRow | undefined {
     const view = rail.view();
@@ -2175,18 +2126,11 @@ export function Workspace() {
       ?? (reviewingEdit ? view.findOpen() : undefined);
     const whereAt = reviewingEdit ? (reviewingEdit.at ?? reviewingEdit.range.start) : 0;
     const section = current?.section ?? (onLowRisk ? "low" : "you");
-    if (section === "done" || (unified && section === "low")) return undefined;
-    if (section === "low") {
-      const lows = view.sections.low.filter(isSteppableRailRow);
-      const idx = current ? lows.findIndex(r => r.key === current.key) : -1;
-      return (idx >= 0 ? lows[idx + 1] : lows.find(r => r.key !== current?.key))
-        ?? view.sections.you.find(r => isSteppableRailRow(r) && (r.needs || r.asks) && r.key !== current?.key);
-    }
+    if (section === "done" || section === "low") return undefined;
     const waits = view.sections.you.filter(r => isSteppableRailRow(r) && (r.needs || r.asks));
     return nextRowAfter(waits, current, whereAt);
   }
-  /** Keep and Add go on to the next row that waits in Needs review (without auto-opening Safe
-   * edits), or from a safe edit to the next safe edit (then what waits), else the card closes. */
+  /** Keep and Add go on to the next row that waits in Needs review, else the card closes. */
   function moveOnFromShown() {
     if (openMoment && reviewingEdit && nextEditAfterKeep && openMoment.edits.includes(nextEditAfterKeep)) {
       latestActions.current.playEdit(nextEditAfterKeep, true);
@@ -2195,13 +2139,6 @@ export function Workspace() {
     const next = nextRailAfterKeep();
     if (next) { next.open?.(); return; }
     closeEdit();
-  }
-  /** Opens the first row that still waits on the editor in unified Needs review. Says whether there was any. */
-  function openWaiting(exclude?: UnifiedRailRow) {
-    const first = rail.view().sections.you.find(r => isSteppableRailRow(r) && (r.needs || r.asks) && r.key !== exclude?.key);
-    if (!first) return false;
-    first.open?.();
-    return true;
   }
   // Sending a revision from Needs review or Safe edits closes the card and keeps you at
   // that spot on the timeline instead of jumping across the video to a different edit. From Done or Working it stays
@@ -2347,33 +2284,6 @@ export function Workspace() {
 
   useAnswerVisibility(chat, conversation && conversations.unread, conversations.markRead);
 
-  // Classic chat interleaves requests from every thread. Both revisions and plain
-  // follow-ups need their own place, or a later follow-up jumps above a revision.
-  const chatFeed = useMemo(() => {
-    type FeedItem = { kind: "thread"; thread: Thread; index: number; at: number }
-      | { kind: "revision"; thread: Thread; runId: string; at: number };
-    const items: FeedItem[] = [];
-    ordered.forEach((thread, index) => {
-      items.push({ kind: "thread", thread, index, at: parseTimestamp(thread.createdAt) });
-      // A conversation shows just one thread. Turn already orders its requests by time.
-      // Moving revisions outside it would put every later follow-up above them.
-      if (unified) return;
-      const next = ordered[index + 1];
-      const nextAt = next ? parseTimestamp(next.createdAt) : Infinity;
-      let interleaved = false;
-      for (const run of threadRuns(thread)) {
-        const aim = aimOf(run);
-        if (isRecheck(run.task) || (cardActionsInRail && (isAddRequest(aim) || isRejectRequest(aim)))) continue;
-        const at = parseTimestamp(run.attempts[0]?.createdAt ?? run.task.createdAt);
-        // Consecutive replies can stay in Turn until the first revision or another thread intervenes.
-        if (!interleaved && !aboutOne(run) && at <= nextAt) continue;
-        interleaved = true;
-        items.push({ kind: "revision", thread, runId: run.root, at });
-      }
-    });
-    return items.sort((a, b) => a.at - b.at);
-  }, [cardActionsInRail, ordered, unified]);
-
   // The open edit's card sits right on top of the timeline, above the passage it cut, so watching the join and deciding
   // happen in one place: what the edit did and Scarlet's note on top, then the controls. Its
   // words open under that row, behind Show transcript. Keys show on hover, not in boxes.
@@ -2496,8 +2406,8 @@ export function Workspace() {
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
   const openEditRow = reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined;
-  // In Edits and conversations, safe edits are already applied in Done — they never offer Keep (or Unkeep).
-  const editAppliedInDone = unified && !!reviewingEdit && !!focusThread && (
+  // Safe edits are already applied in Done — they never offer Keep (or Unkeep).
+  const editAppliedInDone = !!reviewingEdit && !!focusThread && (
     openEditRow ? openEditRow.section === "low" || (openEditRow.section === "done" && !!openEditRow.safeEdit)
       : hereStop?.place === "optional" || (!reviewingEdit.check && !reviewingEdit.marker
         && !decidedCallEditKeys.has(editKey(reviewingEdit))
@@ -2661,7 +2571,7 @@ export function Workspace() {
     // Clearing an edit in the combined list starts an independent conversation.
     // Leave any unfinished revision with its edit, including when returning from a thread.
     // An answer whose question disappeared must travel with the box, never into the next question.
-    const parkRevision = unified && why === "new" && !!replyTo && !replyQuestionGone;
+    const parkRevision = why === "new" && !!replyTo && !replyQuestionGone;
     const carry = why === "take" || (why === "new" && !parkRevision);
     // A message being spoken can't be brought along: its recording is in this box, and aiming the box elsewhere builds
     // it again, which would drop it. The tag's × waits until it is out.
@@ -2735,7 +2645,7 @@ export function Workspace() {
     }
     // While the editor is already answering a live waiting question and didn't navigate to another
     // cut/edit or mode, newly arriving questions join the back of the queue instead of switching away.
-    if (conversation && navigated) closeConversation();
+    if (conversation && navigated && !heldForWords.current) closeConversation();
     if (!navigated && liveAnsweredQuestionRef.current) return;
     settleAim.current("moved");
   }, [selected, openAimKey, openCardKey, aimAgain, notesMode, replyQuestionGone, conversation?.id]);
@@ -3006,7 +2916,7 @@ export function Workspace() {
       setAutoClearWorking(was => ({ key: openItemRootKey, seq: (was?.seq ?? 0) + 1 }));
     }
   }, [openItemRootKey, openItemInWorking]);
-  const openWorkingRendered = !!openItemRootKey && openItemInWorking && (compact || openDisplaySection === "working");
+  const openWorkingRendered = !!openItemRootKey && openItemInWorking && openDisplaySection === "working";
   // Only the row's light goes after a moment: the edit stays open, with the message box on it, and its card comes back
   // on the new version (AGENTS.md; the edit had stayed closed when its revision landed, so a safe edit's came back unseen).
   const [quietWorkingKey, setQuietWorkingKey] = useState<string>();
@@ -3037,9 +2947,6 @@ export function Workspace() {
       }
     });
   }, [openItemInWorking, openWorkingRange?.start, openWorkingRange?.end]); // eslint-disable-line react-hooks/exhaustive-deps
-  // On a narrow window, what stays put above the message box: the request Scarlet is on now, else the
-  // pass waiting on the editor's calls. Everything queued waits behind it, so it holds the same place until it's done.
-  const [pinHost, setPinHost] = useState<HTMLElement | null>(null);
   const editingPaused = current.project.editingPaused;
   // A request in line again after its question was answered is still the one Scarlet is on: it holds its place for the
   // moment before Scarlet picks it back up, instead of dropping into the conversation and coming back.
@@ -3053,7 +2960,6 @@ export function Workspace() {
   const timelineWork = useMemo(() => editingPaused || chosenSource ? [] : tasks
     .filter(task => isProjectEditTask(task) && isWorking(task.state))
     .sort((a, b) => (a.startedAt ?? a.createdAt ?? "").localeCompare(b.startedAt ?? b.createdAt ?? "")), [editingPaused, chosenSource, tasks]);
-  const pinned = front ? rootOf(front) : pass && passTask ? rootOf(passTask) : undefined;
   // The requests waiting their turn, in the order Scarlet will run them: a note on a call of the pass that waits goes
   // ahead of a new edit asked before it, which the calls hold back. An interrupted request keeps its place here.
   const cancelTask = useProjectStore(s => s.cancelTask);
@@ -3373,7 +3279,7 @@ export function Workspace() {
   const [rewording, setRewording] = useState<{ id: string; text: string } | undefined>(() => savedRewording(current.id));
   const restoringReword = useRef(rewording?.id);
   useEffect(() => saveRewording(current.id, rewording), [current.id, rewording]);
-  const rewordingHere = !unified || conversation?.tasks.some(t => t.id === rewording?.id);
+  const rewordingHere = conversation?.tasks.some(t => t.id === rewording?.id);
   const rewordingItem = rewording && rewordingHere ? queuedItems.find(item => item.id === rewording.id) : undefined;
   // While those words are in the box it stays aimed as it was. Once they are done with, it follows what opened meanwhile.
   const rewordingOn = !!rewordingItem;
@@ -3546,7 +3452,7 @@ export function Workspace() {
     }
     clampRestored.current = undefined;
     rail.resetLinger();
-    setRailOpen({ working: false, done: false, low: false });
+    setRailOpen({ working: false, done: false });
     clearSpotlight();
     setQuestionSpot(undefined);
     leftCut.current = undefined;
@@ -3726,15 +3632,10 @@ export function Workspace() {
   const stopWorking = (taskIds: readonly string[], queuedOnly = false) => {
     for (const id of taskIds) void queueAction(cancelTask(id, queuedOnly)).catch(() => {});
   };
-  // In the 3-column desktop view, card-triggered Add / Reject actions live in the Edits column's Working section
-  // instead of appearing as queued "Add it" / "Reject edit" bubbles in chat.
-  const chatQueued = useMemo(() => cardActionsInRail
-    ? queued.filter(t => !isAddRequest(t) && !isRejectRequest(t) && (!unified || conversation?.tasks.some(q => q.id === t.id)))
-    : queued, [cardActionsInRail, queued, unified, conversation]);
+  // Card-triggered Add / Reject actions live in Working instead of appearing as queued "Add it" / "Reject edit" bubbles in chat.
+  const chatQueued = useMemo(() => queued.filter(t => !isAddRequest(t) && !isRejectRequest(t) && conversation?.tasks.some(q => q.id === t.id)), [queued, conversation]);
   const chatQueuedIds = useMemo(() => new Set(chatQueued.map(t => t.id)), [chatQueued]);
-  const chatQueueItems = useMemo(() => cardActionsInRail
-    ? queueItems.filter(item => chatQueuedIds.has(item.id))
-    : queueItems, [cardActionsInRail, queueItems, chatQueuedIds]);
+  const chatQueueItems = useMemo(() => queueItems.filter(item => chatQueuedIds.has(item.id)), [queueItems, chatQueuedIds]);
   const chatQueueHint = !editingPaused && chatQueued[0] ? waitHint(chatQueued[0]) : undefined;
   const chatQueueWaitsOn = !editingPaused && chatQueued[0] ? waitsOnEditor(chatQueued[0]) : undefined;
   const chatQueueAskedTask = useMemo(() => {
@@ -3779,7 +3680,7 @@ export function Workspace() {
   const composerProps = {
     onOpenMarked: returnToMarked,
     onSendingAnswer: setSendingAnswer,
-    onSendingRevision: unified ? (target?: AgentContext) => {
+    onSendingRevision: (target?: AgentContext) => {
       const row = target?.changeId && replyThread
         ? target.editIndex !== undefined
           ? rail.view().findForEdit(replyThread.id, { changeId: target.changeId, spot: target.editIndex })
@@ -3791,7 +3692,7 @@ export function Workspace() {
         workingFoldedByUser.current = false;
         setRailOpen(was => was.working ? was : { ...was, working: true });
       }
-    } : undefined,
+    },
     welcome: !ordered.length && media.length > 0,
     suggestSkills,
     // In Notes mode the box takes notes, even with a request's reply open in the chat: that waits for the way back.
@@ -3803,7 +3704,7 @@ export function Workspace() {
       const now = useProjectStore.getState().current;
       if (now?.id !== current.id || (now.project.branch ?? "main") !== activeBranch || now.project.branchId !== current.project.branchId) return;
       // An unscoped message can be a question. Leave the editor looking at the same card.
-      if (unified && !notesMode && (editOpen || callCard) && !(task && taskSpotRange(task))) return;
+      if (!notesMode && (editOpen || callCard) && !(task && taskSpotRange(task))) return;
       setQuestionSpot(undefined);
       follow.current = true;
       closedForPendingSpot.current = true;
@@ -3925,7 +3826,7 @@ export function Workspace() {
   };
   const { askedSubject, askedTimeline } = questionAids(activeAskedTask, replyThread, askedInfo);
   const conversationAids = questionAids(conversationQuestion, conversation, conversationAskedInfo);
-  const composer = <WorkspaceComposer newRequestHint={unified ? "Describe an edit or ask a question…" : undefined} key={JSON.stringify([current.id, replyTo])} {...composerProps}
+  const composer = <WorkspaceComposer newRequestHint="Describe an edit or ask a question…" key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
@@ -3966,23 +3867,21 @@ export function Workspace() {
   const reviewNotice = current.reviewStatus === "loading" ? <Loading label="Loading edits…" />
     : current.reviewStatus === "error" ? reviewError(current.reviewError) : null;
   // Resume belongs to the whole project. Keep it by the visible box when the conversation panel is closed.
-  const queueByComposer = compact || (unified && !conversation);
+  const queueByComposer = !conversation;
   const chatContent = <div ref={chat} className="simple-chat" hidden={notesMode} onScroll={e => {
     const pane = e.currentTarget;
     follow.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 48;
   }}>
-    {reviewNotice ?? (ordered.length ? chatFeed.map(item => {
-        const node = item.kind === "thread"
-          ? <Turn key={item.thread.id} projectId={current.id} thread={item.thread} threadOrder={item.index} actions={chatActions}
-            pinned={compact ? pinned : undefined} pinHost={compact ? pinHost : null} list={listOf(item.thread.id)}
-            askingRowKey={askedInfo?.rowKey} cardActionsInRail={cardActionsInRail} showStages={conversation?.id === item.thread.id}
-            conversationFocus={conversation?.id === item.thread.id ? conversations.focus : undefined}
-            reportReviewMarkers={showOtherFlags && item.thread.id !== focusThread?.id && item.thread.id !== passThread?.id
+    {reviewNotice ?? (ordered.length ? ordered.map((thread, index) => (
+        <div key={thread.id} className="conversation-turn" hidden={thread.id !== conversation?.id}>
+          <Turn projectId={current.id} thread={thread} threadOrder={index} actions={chatActions}
+            list={listOf(thread.id)}
+            askingRowKey={askedInfo?.rowKey} showStages={conversation?.id === thread.id}
+            conversationFocus={conversation?.id === thread.id ? conversations.focus : undefined}
+            reportReviewMarkers={showOtherFlags && thread.id !== focusThread?.id && thread.id !== passThread?.id
               ? reportReviewMarkers : undefined} />
-          : <div key={`rev:${item.runId}`} className="simple-revision-slot" ref={chatSlots.ref(item.runId)} />;
-        return unified ? <div key={item.kind === "thread" ? item.thread.id : "rev:" + item.runId}
-          className="conversation-turn" hidden={item.thread.id !== conversation?.id}>{node}</div> : node;
-      })
+        </div>
+      ))
       : !media.length ? <p className="simple-empty">Say what you want to make, or drop files here to attach them.</p>
       : caching ? <p className="simple-empty" role="status">You can start editing while the video caches.</p>
       : activeBranch !== "main" ? (
@@ -4001,14 +3900,10 @@ export function Workspace() {
       )
       // Footage and no request yet: the chat stays clear, and the message box glows softly to say where to begin.
       : null)}
-    {/* A new timeline that keeps failing to read is said after the conversation, which stays where it is. */}
-    {!unified && !current.reviewStatus && current.headError && reviewError(current.headError)}
-    {/* With room for three columns, queued bubbles stay inside the one chat scroll flow so no pinned block
-        can overlap or slice chat text. */}
     {!queueByComposer && !notesMode && queueRows}
   </div>;
-  const reviewList = <ReviewRail projectId={current.id} store={rail} compact={compact} reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0} hidden={notesMode || !!conversation}
-    conversations={unified ? {
+  const reviewList = <ReviewRail projectId={current.id} store={rail} hidden={notesMode || !!conversation}
+    conversations={{
       rows: conversations.rows, selected: conversation?.id, selectedRow: conversations.focus?.row.key, open: openConversation, close: closeConversation,
       // Sample the full composited video frame (layers, framing, graphics, captions), clamping end-of-video edits to the last frame.
       thumbnail: time => cutDuration
@@ -4017,23 +3912,21 @@ export function Workspace() {
         : undefined,
       threadForRow: conversations.threadForRow,
       callTime: actions.callTime,
-    } : undefined}
+    }}
     open={railOpen} onOpen={(section, open) => {
       if (section === "working") workingFoldedByUser.current = !open;
       setRailOpen(was => ({ ...was, [section]: open }));
     }}
-    lowSort={lowSort} onLowSort={chooseLowSort}
     selected={reviewingEdit ? editKey(reviewingEdit) : listening ? `call/${listening.index}` : activePendingSpot ? `spot/${activePendingSpot.task.id}` : undefined}
     spotlightRows={spotlight?.rows} quietWorking={quietWorking}
-    onDoneLow={unified ? undefined : keepLowRisk} onStopWorking={stopWorking} onHover={lightMark} />;
+    onStopWorking={stopWorking} onHover={lightMark} />;
   const page = <>
-    <main className="min-h-0 flex flex-1 flex-col" data-workspace="" data-conversations={unified ? "" : undefined}>
+    <main className="min-h-0 flex flex-1 flex-col" data-workspace="" data-conversations="">
       <div {...workspaceDropProps} className="edit-workspace simple-workspace">
-        <ChatRail compact={compact} id="simple-chat" className="simple-rail" label={unified ? "Edits and conversations" : "Chat"}
-          storageKey={unified ? "scarlet.conversationsWidth" : "scarlet.simpleChatWidth"}
-          initialWidth={unified ? width => width * .35 : sideRailWidth} minWidth={SIMPLE_RAIL_MIN}
-          // Leave space for the transcript and, in the original layout, the separate edits column.
-          reserve={(!notesMode && !unified ? REVIEW_RAIL_MIN : 0) + (transcript ? TRANSCRIPT_RAIL_MIN : 0)}>
+        <ChatRail compact={false} id="simple-chat" className="simple-rail" label="Edits and conversations"
+          storageKey="scarlet.conversationsWidth"
+          initialWidth={width => width * .35} minWidth={SIMPLE_RAIL_MIN}
+          reserve={transcript ? TRANSCRIPT_RAIL_MIN : 0}>
           <SimpleHeader projectName={current.project.name} importing={importing} importFailed={importFailed}
             threadInput={conversation ? conversationQuestion ? "answer" : "reply" : replyThread ? activeAskedTask ? "answer" : "reply" : undefined} menuSays={menuSays} toLearn={toLearn}
             transcript={transcript} setTranscript={setTranscript} setPanel={setPanel} openLearnings={() => { setLearnFocus(undefined); setPanel("learnings"); }}
@@ -4051,9 +3944,9 @@ export function Workspace() {
             {notesMode && <NotesList name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id) ?? []}
               onSeek={time => player.seek(time, true)}
               onRemove={note => void useProjectStore.getState().dismissNote(current.id, note.id).catch(() => {})} />}
-            {unified && !notesMode && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
-            {unified && reviewList}
-            {unified ? <ConversationPanel thread={conversation}
+            {!notesMode && (reviewNotice ?? (current.headError && reviewError(current.headError)))}
+            {reviewList}
+            <ConversationPanel thread={conversation}
               close={closeConversation} finish={conversations.finish}
               cancelReword={composerProps.rewording?.onCancel}
               yieldEscape={suggestionOverConversation || hasMarkedRange || (!!activeQuestionSpot && activeQuestionSpot.threadId === conversation?.id)}>
@@ -4069,8 +3962,7 @@ export function Workspace() {
                 askedTask={conversationQuestion ?? null} rewording={composerProps.rewording}
                 askedSubject={conversationAids.askedSubject} askedTimeline={conversationAids.askedTimeline}
                 onOpenAsked={conversationQuestion?.cutConflict?.range && pass ? () => replyToThread(conversation, conversationQuestion) : undefined} />}
-            </ConversationPanel> : chatContent}
-            {compact && <div ref={setPinHost} className="simple-pin" aria-label="Working on now" hidden={notesMode} />}
+            </ConversationPanel>
             {queueByComposer && !notesMode && queueRows}
             {/* The tag in the box shows where a message goes. This line says it for screen readers only. */}
             {!conversation && !rewordingItem && (replyThread || !aimMatches) && <div className="simple-target" role="status">
@@ -4086,8 +3978,6 @@ export function Workspace() {
             </div>}
           </div>
         </ChatRail>
-        {/* Notes mode edits nothing, so the edits column steps aside while it's on and the player takes its room. */}
-        {!unified && reviewList}
         <Dropzone className="workspace-stage simple-stage" label="Add to project media" notice={notice} hint="Drop here to add to media"
           lit={workspaceDropping} onPaths={addPathsToMedia} onFiles={addFilesToMedia}>
           {notesMode && <NotesModeHeader name={chosenSource!.name} notes={fileNotes.get(chosenSource!.id)?.length ?? 0} onBack={backToVideo} />}
@@ -4102,10 +3992,10 @@ export function Workspace() {
                 <span aria-hidden="true">·</span>
                 <button type="button" title="Play Before (\)" onClick={letGo(() => chooseCutSide("before"))}>Show Before</button>
               </div> : undefined,
-            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={unified ? id => {
-              const thread = threadsByRun?.get(id);
+            marks: source ? noteDots : beforeCut ? [] : suggestion && lineFocus ? marks : shownMarks, fit: fitTimeline, focus: lineFocus, label: onVideo, compareHost: reviewingEdit ? compareHost : undefined, above: rejectedCard ?? editCard ?? callCard ?? suggestCard, foot: <><TimelineWorking tasks={timelineWork} rootOf={rootOf} onShow={id => {
+              const thread = threadsByRun.get(id);
               if (thread && thread.id !== conversation?.id) openConversation(thread.id);
-            } : undefined} />{undoFoot}</>,
+            }} />{undoFoot}</>,
             gaps: cutKey && !afterFallback ? [...gaps, ...stagedGaps] : callGaps ?? (stagedGaps.length ? stagedGaps : undefined),
             skippedRanges: afterFallback ? (stagedCalls.length ? stagedCalls.map(c => c.removed) : undefined)
               : cutKey || callView || !stagedCalls.length
@@ -4137,8 +4027,8 @@ export function Workspace() {
             change={side === "after" && draftVersion && !appliedCut ? viewed : undefined} spot={shownPlace} approval={side === "after" && !!draftVersion && !appliedCut} playChange={reviewPlays}
             active={workspaceActive} onMedia={() => setPanel("media")} joined={joinedPlayer} />
         </Dropzone>
-        {transcript && <TranscriptRail compact={compact} paneKey={source?.id ?? previewVersion ?? head}
-          draft={previewTimeline} displayClock={displayClock} source={source} beside={["simple-chat", "simple-review-rail"]} onAsk={askAbout} onClose={() => setTranscript(false)} />}
+        {transcript && <TranscriptRail compact={false} paneKey={source?.id ?? previewVersion ?? head}
+          draft={previewTimeline} displayClock={displayClock} source={source} onAsk={askAbout} onClose={() => setTranscript(false)} />}
       </div>
     </main>
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
@@ -4146,7 +4036,7 @@ export function Workspace() {
     {panel === "updates" && <UpdatesDialog onClose={() => setPanel(null)} />}
     {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
   </>;
-  return <ReviewRailContext.Provider value={rail}><ChatSlotContext.Provider value={chatSlots}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>
+  return <ReviewRailContext.Provider value={rail}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>
       {page}
-    </EditHoverContext.Provider></AimHostContext.Provider></ChatSlotContext.Provider></ReviewRailContext.Provider>;
+    </EditHoverContext.Provider></AimHostContext.Provider></ReviewRailContext.Provider>;
 }

@@ -13,9 +13,6 @@ export const ARRIVE_MS = 320;
 /** The lists of the column of edits: what waits on the editor, the edits Scarlet didn't flag (Low risk), what is with Scarlet, what is decided. */
 export type RailSection = "you" | "low" | "working" | "done";
 
-/** Sort order for Safe edits: pure video timeline order (default) or grouped newest request first. */
-export type SafeEditsSort = "time" | "request";
-
 /** One applied edit backing a rail row (a combined cross-request row holds one or more members across threads). */
 export interface RailEditMember {
   threadId: string;
@@ -194,7 +191,6 @@ export interface RailView {
   findOpen(): UnifiedRailRow | undefined;
   findForEdit(threadId: string, ref: EditRef): UnifiedRailRow | undefined;
   findForCall(threadId: string, callIndex: number): UnifiedRailRow | undefined;
-  lowRiskParts(): { threadId: string; edits: Omit<ThreadEdit, "at">[] }[];
 }
 
 /**
@@ -481,18 +477,10 @@ const byVideoTime = (a: UnifiedRailRow, b: UnifiedRailRow) =>
   || (a.threadId === b.threadId ? a.sourceOrder - b.sourceOrder : b.threadOrder - a.threadOrder)
   || a.key.localeCompare(b.key);
 
-/** The combined layout has one Done list. A saved request sort from the separate layout never changes its order. */
+/** Done lists applied safe edits and kept edits together in timeline order. */
 export function doneInTimelineOrder(sections: RailView["sections"]) {
   return sections.low.length ? [...sections.done, ...sections.low].sort(byVideoTime) : sections.done;
 }
-
-/** Safe edits surface newest requests first so a new request's edits appear at the top, ordered by video time within each request. */
-const byNewestRequestThenTime = (a: UnifiedRailRow, b: UnifiedRailRow) =>
-  b.latestThreadOrder - a.latestThreadOrder
-  || a.at - b.at
-  || a.displayAt - b.displayAt
-  || a.sourceOrder - b.sourceOrder
-  || a.key.localeCompare(b.key);
 
 const sameRows = (a: readonly UnifiedRailRow[], b: readonly UnifiedRailRow[]) => a.length === b.length && a.every((row, i) => row === b[i]);
 
@@ -561,7 +549,7 @@ export interface RailLingerLookup {
 /**
  * Combine cross-request edits that modify the same clip/stretch and sort every section of the edits column into
  * one unified timeline-ordered list (never stacked by chat request). `sections` holds pure logical placement (used for
- * keyboard stepping, Keep-next, and Keep all); `display` holds the visual lists where rows briefly pause and fade out
+ * keyboard stepping and Keep-next); `display` holds the visual lists where rows briefly pause and fade out
  * in their previous section before moving cleanly into Working or Done without appearing twice.
  */
 export function buildUnifiedRail(
@@ -569,8 +557,6 @@ export function buildUnifiedRail(
   lingerState?: RailLingerLookup,
   /** The rows `synthesizeUnifiedRows(infos)` makes, when the caller already has them for these same infos. */
   unified?: readonly UnifiedRailRow[],
-  /** Sort order for Safe edits (`"time"` default: pure timeline order; `"request"`: newest request first). */
-  lowSort: SafeEditsSort = "time",
 ): RailView {
   const hasStructured = [...infos.values()].some(info => info.rows !== undefined);
   const sections: Record<RailSection, UnifiedRailRow[]> = { you: [], low: [], working: [], done: [] };
@@ -599,7 +585,6 @@ export function buildUnifiedRail(
       findOpen: () => undefined,
       findForEdit: () => undefined,
       findForCall: () => undefined,
-      lowRiskParts: () => [],
     };
   }
 
@@ -627,17 +612,16 @@ export function buildUnifiedRail(
   }
 
   const lowIn = sections.low, doneIn = sections.done;
-  const sortLow = lowSort === "request" ? byNewestRequestThenTime : byVideoTime;
   sections.you.sort(byVideoTime);
   // Every edit is a row of its own (the editor took grouping out on 2026-11-30): a heading's count is its rows.
-  sections.low = [...lowIn].sort(sortLow);
+  sections.low = [...lowIn].sort(byVideoTime);
   sections.working.sort(byVideoTime);
   sections.done = [...doneIn].sort(byVideoTime);
 
   // With no row held or arriving in a list, its display list holds the very rows of its logical list in the same order:
   // reuse them (as a list of its own).
   dispRaw.you.sort(byVideoTime);
-  dispRaw.low = sameRows(dispRaw.low, lowIn) ? [...sections.low] : [...dispRaw.low].sort(sortLow);
+  dispRaw.low = sameRows(dispRaw.low, lowIn) ? [...sections.low] : [...dispRaw.low].sort(byVideoTime);
   dispRaw.working.sort(byVideoTime);
   dispRaw.done = sameRows(dispRaw.done, doneIn) ? [...sections.done] : [...dispRaw.done].sort(byVideoTime);
 
@@ -691,21 +675,6 @@ export function buildUnifiedRail(
         if (found) return found;
       }
       return undefined;
-    },
-    lowRiskParts: () => {
-      const byThread = new Map<string, Omit<ThreadEdit, "at">[]>();
-      const seen = new Set<string>();
-      for (const row of sections.low) {
-        for (const member of row.members) {
-          const mk = `${member.threadId}:${editKey(member.edit)}`;
-          if (seen.has(mk)) continue;
-          seen.add(mk);
-          const list = byThread.get(member.threadId);
-          if (list) list.push(member.edit);
-          else byThread.set(member.threadId, [member.edit]);
-        }
-      }
-      return [...byThread.entries()].map(([threadId, edits]) => ({ threadId, edits }));
     },
   };
 }
@@ -806,12 +775,9 @@ export class RailStore {
   private signatures = new Map<string, string>();
   private viewSignatures = new Map<string, string>();
   private linger = new ReviewLinger();
-  private lowShown = false;
   private doneShown = false;
-  private immediateWorking = false;
   private sendingRevision?: string;
   private sendingSince?: string;
-  private lowSort: SafeEditsSort = "time";
   private prevHeldKeys = new Set<string>();
   /** The rows that have just arrived, each with the rows that arrived with it: those share one timer, so their flag clears in one change. */
   private arrived = new Map<string, { keys: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
@@ -829,44 +795,19 @@ export class RailStore {
   snapshot = () => this.version;
   private changed() { this.cachedView = undefined; this.version++; for (const listener of this.listeners) listener(); }
 
-  /** Whether Safe edits in Needs review is currently expanded (so acted-on safe edits linger in place). */
-  setLowOpen(open: boolean) {
-    if (this.lowShown === open) return;
-    this.lowShown = open;
-    this.syncLinger();
-    this.cachedView = undefined;
-  }
-
-  /** Whether the Done section at the foot of the rail is currently expanded (so revisions sent from Done linger in place). */
+  /** Whether the Done section at the foot of the rail is currently expanded. */
   setDoneOpen(open: boolean) {
     if (this.doneShown === open) return;
     this.doneShown = open;
     this.cachedView = undefined;
   }
 
-  /** In the combined list, a submitted revision belongs in Working even while queued. */
-  setRevisionDisplay(immediate: boolean, sending?: string) {
-    const key = immediate ? sending : undefined;
-    if (this.immediateWorking === immediate && this.sendingRevision === key) return;
-    if (this.sendingRevision !== key) this.sendingSince = key ? new Date().toISOString() : undefined;
-    this.sendingRevision = key;
-    if (this.immediateWorking !== immediate) {
-      this.immediateWorking = immediate;
-      this.syncLinger();
-    }
+  /** A submitted revision moves to Working immediately, even while queued. */
+  setRevisionDisplay(sending?: string) {
+    if (this.sendingRevision === sending) return;
+    this.sendingSince = sending ? new Date().toISOString() : undefined;
+    this.sendingRevision = sending;
     this.cachedView = undefined;
-  }
-
-  /** Sort order for Safe edits ("time" default: pure timeline order; "request": newest request first). */
-  getLowSort(): SafeEditsSort {
-    return this.lowSort;
-  }
-
-  setLowSort(sort: SafeEditsSort, notify = true) {
-    if (this.lowSort === sort) return;
-    this.lowSort = sort;
-    if (notify) this.changed();
-    else this.cachedView = undefined;
   }
 
   private clearArrived(key: string) {
@@ -903,7 +844,7 @@ export class RailStore {
     const tracked = unifiedRows
       .filter(u => u.isCall || u.rows.some(r => this.infos.get(r.threadId)?.listLoaded !== false))
       .map(u => ({ key: u.key, place: u.place, was: u.was, busy: u.busy }));
-    this.linger.track(tracked, this.lowShown, this.doneShown, reloading, this.immediateWorking);
+    this.linger.track(tracked, false, this.doneShown, reloading, true);
     const nextHeld = new Set<string>();
     for (const row of tracked) if (this.linger.of(row.key)) nextHeld.add(row.key);
     for (const key of this.prevHeldKeys) if (this.linger.of(key)) nextHeld.add(key);
@@ -1057,12 +998,12 @@ export class RailStore {
         if (key === sending) return undefined;
         const held = this.linger.of(key);
         if (!held) return undefined;
-        if (held.from === "optional" && !this.lowShown) return undefined;
+        if (held.from === "optional") return undefined;
         if (held.from === "done" && !this.doneShown) return undefined;
         return held;
       },
       arrived: this.arrived.size ? new Set(this.arrived.keys()) : undefined,
-    }, displayed, this.lowSort));
+    }, displayed));
   }
 
   total(section: Exclude<RailSection, "low"> | "optional") {
