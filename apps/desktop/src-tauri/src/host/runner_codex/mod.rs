@@ -19,6 +19,7 @@ use super::detect::has_api_key;
 use super::runner::{cut_short, exit_error, report_usage, write_files, RunOptions};
 use super::spawn::spawn_lines;
 use super::usage::AgentUsage;
+use super::usage_steps::{report_steps, steps_report, StepTokens};
 use super::types::{tail_summary, PlanStep, RunResult};
 use command::{app_server_args_with_fallback, build_codex_command_with_fallback, codex_executable};
 #[cfg(test)]
@@ -54,6 +55,10 @@ pub struct CodexState {
     /// What a resumed thread had counted before this run, taken off each count it reports: the engine adds one count
     /// per run, so a total that carried the earlier runs' tokens would count them twice.
     usage_base: Option<AgentUsage>,
+    /// Last observed thread total usage, to deduplicate repeated token notifications per step.
+    last_total_usage: Option<AgentUsage>,
+    /// Per-step token snapshots observed via `thread/tokenUsage/updated` `last`, for cache-miss reporting.
+    pub steps: Vec<StepTokens>,
 }
 
 /// The run's own Codex home, beside its task folder: outside the folder the agent may write to, and the same for every
@@ -158,12 +163,16 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
     spawn.env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
     // The child already starts in the task directory. Passing cwd explicitly on thread/start
     // can make Codex trust a project and load its local configuration.
+    // Deliver the static system prompt via `developerInstructions` on `thread/start` (not `AGENTS.md`, which Codex
+    // wraps with the unique per-task cwd) and omit it on `thread/resume` so the resumed thread keeps its cached prefix.
     let mut thread = json!({ "model": opts.model, "serviceTier": opts.service_tier });
     let mut turn = json!({ "input": [{ "type": "text", "text": opts.instruction, "text_elements": [] }] });
+    if opts.resume_session.is_none() {
+        thread["developerInstructions"] = json!(opts.system_prompt);
+    }
     if mxc_fallback {
         // This turn uses Scarlet's MCP server. It needs no local environment to discover AGENTS.md.
         if opts.resume_session.is_none() { thread["environments"] = json!([]); }
-        thread["developerInstructions"] = json!(opts.system_prompt);
         turn["environments"] = json!([]);
     }
     let st = Arc::new(Mutex::new(CodexState { resumed: opts.resume_session.is_some(), ..Default::default() }));
@@ -211,6 +220,9 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
             super::spawn::SpawnOutcome { aborted: opts.cancel.is_cancelled(), ..Default::default() }
         }
     };
+    if let Some(report) = steps_report(&state.steps) {
+        report_steps("codex", &report, &opts.on_event);
+    }
     let last = state.final_message.take().or_else(|| state.last_message.take());
     Ok(Some(codex_result(state, opts.model.as_deref(), &outcome, last, false)))
 }
@@ -219,12 +231,7 @@ async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fall
 /// that can't say leaves the prompt as it was.
 async fn tell_without_shell(opts: &mut RunOptions) {
     let Some(fetch) = opts.prompt_without_shell.clone() else { return };
-    let task = opts.task.clone().unwrap_or_else(|| "none".into());
     let Some((system_prompt, instruction)) = fetch().await else { return };
-    if let Err(e) = write_files(&std::collections::BTreeMap::from([(opts.cwd.join("AGENTS.md"), system_prompt.clone())])).await {
-        log::warn!("[host] prompt-without-shell task={task} outcome=unwritten reason={:?}", format!("{e:#}"));
-        return;
-    }
     opts.system_prompt = system_prompt;
     opts.instruction = instruction;
 }
@@ -270,9 +277,6 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     };
     let tmp_dir = opts.cwd.join(".scarlet");
     let _ = tokio::fs::create_dir_all(&tmp_dir).await;
-    if let Err(e) = write_files(&std::collections::BTreeMap::from([(opts.cwd.join("AGENTS.md"), opts.system_prompt.clone())])).await {
-        return RunResult::failed(format!("{e:#}"));
-    }
     let mut without_mxc = false;
     match isolated_codex_home(&opts) {
         Ok(home) => {
@@ -315,6 +319,9 @@ async fn run_codex_exec(opts: &RunOptions, bin: &str, tmp_dir: &Path, without_mx
         opts.model.as_deref(), opts.effort.as_deref(), opts.service_tier.as_deref(),
         &opts.system_prompt, &opts.instruction, opts.plan, opts.workspace.as_ref(), &opts.mcp, &opts.cwd, bin, tmp_dir, without_mxc,
     );
+    if let Err(e) = write_files(&built.cmd.files).await {
+        return (RunResult::failed(format!("{e:#}")), false);
+    }
     let st = Arc::new(Mutex::new(CodexState::default()));
     let st2 = st.clone();
     let on_event = opts.on_event.clone();

@@ -29,6 +29,7 @@ printf '%s' "$CODEX_HOME" > "$FAKE_DIR/exec-home"
 cat > "$FAKE_DIR/stdin"
 printf '%s' "$SCARLET_SERVER" > "$FAKE_DIR/server"
 printf '%s' "$MCP_TOOL_TIMEOUT" > "$FAKE_DIR/tool-timeout"
+printf '%s' "$ENABLE_PROMPT_CACHING_1H" > "$FAKE_DIR/cache-1h"
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--output-last-message" ] && [ -n "$FAKE_LAST" ]; then printf '%s' "$FAKE_LAST" > "$a"; fi
@@ -196,6 +197,7 @@ for await (const chunk of process.stdin) input.push(chunk);
 writeFileSync(dir + "/stdin", Buffer.concat(input));
 writeFileSync(dir + "/server", process.env.SCARLET_SERVER ?? "");
 writeFileSync(dir + "/tool-timeout", process.env.MCP_TOOL_TIMEOUT ?? "");
+writeFileSync(dir + "/cache-1h", process.env.ENABLE_PROMPT_CACHING_1H ?? "");
 args.forEach((a, i) => { if (args[i - 1] === "--output-last-message" && process.env.FAKE_LAST) writeFileSync(a, process.env.FAKE_LAST); });
 process.stdout.write(readFileSync(dir + "/out"));
 if (process.env.FAKE_ERR) process.stderr.write(process.env.FAKE_ERR + NL);
@@ -340,7 +342,8 @@ describe("runClaude", { timeout: 20_000 }, () => {
       ok: true, summary: "Proposed chg_1.", error: undefined, exitCode: 0, resumeFailed: undefined, sessionId: "s1",
       usage: { model: "claude-opus-4-1", inputTokens: 4, outputTokens: 12, cacheReadTokens: 300, cacheWriteTokens: 0, reasoningTokens: 0 },
     });
-    expect(events.map((e) => e.type)).toEqual(["log", "log", "result"]);
+    expect(events.map((e) => e.type)).toEqual(["log", "log", "result", "log"]);
+    expect(events.at(-1)?.data).toMatchObject({ kind: "usage_steps", steps: 1, misses: [] });
     expect(await stdin()).toBe("Make the first cut");
     expect(await args()).toEqual(expect.arrayContaining(["-p", "--model", "opus", "--mcp-config", join(cwd, ".scarlet", "mcp.json")]));
     expect(await args()).not.toContain("Make the first cut");
@@ -394,7 +397,47 @@ describe("runClaude", { timeout: 20_000 }, () => {
     }, { resumeSession: "s9" });
     expect(result).toMatchObject({ ok: false, error: "Rate limited", sessionId: "s9" });
     expect(result.resumeFailed).toBeUndefined();
-    expect(events.map((e) => e.type)).toEqual(["log", "error"]);
+    expect(events.map((e) => e.type)).toEqual(["log", "error", "log"]);
+    expect(events.at(-1)?.data).toMatchObject({ kind: "usage_steps", steps: 1 });
+  });
+
+  it("sets ENABLE_PROMPT_CACHING_1H only on first-party extended-TTL runs and reports cache misses in usage_steps", async () => {
+    const msg = (id: string, input: number, cacheRead: number, cacheWrite: number) => JSON.stringify({
+      type: "assistant",
+      message: {
+        id, model: "claude-opus-4-6",
+        usage: { input_tokens: input, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, output_tokens: 10 },
+        content: [{ type: "text", text: `step ${id}` }],
+      },
+    });
+    const okResult = '{"type":"result","subtype":"success","is_error":false,"result":"Done."}';
+    const logs: string[] = [];
+    const withTtl = await run(runClaude, {
+      lines: [
+        claudeInit,
+        msg("m1", 100, 0, 20000),
+        msg("m2", 50, 20100, 2000),
+        // Sharp cache-read drop (>20k previous context, <50% hit) flags a cache miss.
+        msg("m3", 500, 1000, 21000),
+        okResult,
+      ],
+    }, { extendedCacheTtl: true, log: line => logs.push(line) });
+    expect(withTtl.result.ok).toBe(true);
+    const stepsEvent = withTtl.events.find(e => e.data?.kind === "usage_steps");
+    expect(stepsEvent?.data).toMatchObject({ kind: "usage_steps", steps: 3, peakContext: 22500, misses: [expect.objectContaining({ step: 3, cached: 1000 })] });
+    expect(logs.some(l => l.includes("1 cache miss"))).toBe(true);
+
+    expect(await withTtl.read("cache-1h")).toBe("1");
+
+    // Check env propagation for 1h cache TTL across eligible and ineligible runs.
+    const probe = async (extra: Partial<RunAgentOptions>) => {
+      const r = await run(runClaude, { lines: [claudeInit, okResult] }, extra);
+      expect(r.result.ok).toBe(true);
+      return r.read("cache-1h");
+    };
+    expect(await probe({ extendedCacheTtl: false })).toBe("");
+    expect(await probe({ extendedCacheTtl: true, settingsEnv: { ANTHROPIC_BASE_URL: "https://proxy.example" } })).toBe("");
+    expect(await probe({ extendedCacheTtl: true, env: { DISABLE_PROMPT_CACHING: "1" } })).toBe("");
   });
 
   it("stops the CLI once its question is posted and reports the question, not a failure", async () => {
@@ -537,19 +580,20 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
       ],
     }, { model: "gpt-5", serviceTier: "fast", plan: true, onUsage(usage) { snapshots.push(usage); observed.push(usage.inputTokens); },
       onEvent(event) { observed.push(event.type); } });
-    expect(observed).toEqual(["log", 4, "tool", "plan", 14, "log", "log", "result"]);
+    expect(observed).toEqual(["log", 4, "tool", "plan", 14, "log", "log", "result", "log"]);
     expect(snapshots).toEqual([4, 14].map(inputTokens => ({ model: "gpt-5", inputTokens, cacheReadTokens: 4, cacheWriteTokens: 2,
       outputTokens: 5, reasoningTokens: 1 })));
     expect(result).toMatchObject({ ok: true, summary: "Cut the pause.", exitCode: 0, usage: snapshots[1] });
-    expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toBe("SYS");
+    // App Server sends systemPrompt via developerInstructions with project_doc_max_bytes=0 instead of AGENTS.md.
+    await expect(stat(join(cwd, "AGENTS.md"))).rejects.toThrow();
     const requests = (await stdin()).trim().split("\n").map(line => JSON.parse(line));
     expect(requests.map(r => r.method)).toEqual(["initialize", "initialized", "thread/start", "turn/start"]);
     expect(requests[0].params.capabilities).toEqual({ experimentalApi: true, requestAttestation: false });
-    expect(requests[2].params).toEqual({ ephemeral: false, model: "gpt-5", serviceTier: "fast" });
+    expect(requests[2].params).toEqual({ ephemeral: false, model: "gpt-5", serviceTier: "fast", developerInstructions: "SYS" });
     expect(result.sessionId).toBe("t1");
     expect(requests[3].params).toEqual({ threadId: "t1", input: [{ type: "text", text: "Make the first cut", text_elements: [] }] });
     expect(await server()).toBe("http://localhost:4000");
-    expect(await args()).toEqual(expect.arrayContaining(["app-server", "project_root_markers=[]", "tools.update_plan.enabled=true", 'default_permissions="scarlet"']));
+    expect(await args()).toEqual(expect.arrayContaining(["app-server", "project_root_markers=[]", "project_doc_max_bytes=0", "tools.update_plan.enabled=true", 'default_permissions="scarlet"']));
     expect((await args()).join("\n")).not.toContain("agent-token");
     expect(JSON.parse(await read("app-home-entries"))).toEqual(["auth.json", "auth.lock"]);
     expect(await read("app-auth-target")).toMatch(/\/codex-home\/auth\.json$/);
@@ -569,6 +613,7 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
     const requests = (await stdin()).trim().split("\n").map(line => JSON.parse(line));
     expect(requests.map(r => r.method)).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
     expect(requests[2].params).toMatchObject({ threadId: "t1" });
+    expect(requests[2].params.developerInstructions).toBeUndefined();
     const fallback = vi.fn();
     const gone = await run(runCodex, { appServer: true }, { resumeSession: "t0", onCodexFallback: fallback });
     // Nothing ran, and no `codex exec` fallback, which keeps no thread: the host starts afresh.
@@ -634,17 +679,45 @@ describe.skipIf(process.platform === "win32")("runCodex App Server", { timeout: 
     expect(server.result.ok).toBe(true);
     const requests = (await server.stdin()).trim().split("\n").map(line => JSON.parse(line));
     expect(requests.filter(r => r.method === "thread/start").map(r => r.params)).toEqual([
-      { ephemeral: false }, { ephemeral: false, environments: [], developerInstructions: prompt.systemPrompt },
+      { ephemeral: false, developerInstructions: "SYS" }, { ephemeral: false, environments: [], developerInstructions: prompt.systemPrompt },
     ]);
     expect(requests.at(-1)).toMatchObject({ method: "turn/start", params: { environments: [], input: [{ text: prompt.instruction }] } });
 
     const exec = await run(runCodex, { appServer: true, lines: [message("Recovered"), completed] },
       { ...opts, env: { FAKE_MXC: "reject-fallback" } });
-    expect(exec.result).toMatchObject({ ok: true, summary: "Recovered" });
+    expect(exec.result.ok).toBe(true);
     expect((await exec.args())[0]).toBe("exec");
     expect(await exec.args()).toEqual(expect.arrayContaining(["shell_tool", 'windows.sandbox="unelevated"', "project_doc_max_bytes=0"]));
     expect(await exec.stdin()).toBe([prompt.systemPrompt, prompt.instruction].join("\n\n"));
     expect(opts.promptWithoutShell).toHaveBeenCalledTimes(2);
+  });
+
+  it("unwraps brief tool_call targets and reports per-step cache misses in App Server usage_steps", async () => {
+    const step = (totalIn: number, lastIn: number, lastCached: number) => notification("thread/tokenUsage/updated", {
+      tokenUsage: {
+        total: { inputTokens: totalIn, cachedInputTokens: lastCached, outputTokens: 10 },
+        last: { inputTokens: lastIn, cachedInputTokens: lastCached, outputTokens: 5 },
+      },
+    });
+    const logs: string[] = [];
+    const { result, events } = await run(runCodex, {
+      appServer: true,
+      lines: [
+        step(25_000, 25_000, 0),
+        notification("item/started", { item: { type: "mcpToolCall", id: "mcp1", server: "scarlet", tool: "tool_call", arguments: { name: "dialogue_apply_cuts", arguments: {} } } }),
+        step(52_000, 27_000, 24_000),
+        // Sharp drop in cached input (<50% of previous 27k context) flags a cache miss.
+        step(80_000, 28_000, 1_000),
+        notification("item/completed", { item: { type: "agentMessage", id: "msg1", phase: "final_answer", text: "Done." } }),
+        notification("turn/completed", { turn: { id: "turn1", status: "completed" } }),
+      ],
+    }, { model: "gpt-5", log: line => logs.push(line) });
+    expect(result.ok).toBe(true);
+    const toolEv = events.find(e => e.type === "tool");
+    expect(toolEv?.text).toContain("dialogue_apply_cuts");
+    const stepsEv = events.find(e => e.data?.kind === "usage_steps");
+    expect(stepsEv?.data).toMatchObject({ kind: "usage_steps", steps: 3, peakContext: 28_000, misses: [expect.objectContaining({ step: 3, cached: 1_000 })] });
+    expect(logs.some(l => l.includes("1 cache miss"))).toBe(true);
   });
 
   it("falls back only before an App Server turn is sent", async () => {

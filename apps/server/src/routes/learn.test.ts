@@ -143,8 +143,8 @@ describe("Learn mode server routes", () => {
     expect(promptRes.status).toBe(200);
     const promptBody = await promptRes.json() as TaskPrompt;
     expect(promptBody.systemPrompt).toContain("Scarlet Learn mode");
-    expect(promptBody.systemPrompt).toContain("episode-01.mp4");
-    expect(promptBody.systemPrompt).toContain("cuts/min");
+    expect(promptBody.instruction).toContain("episode-01.mp4");
+    expect(promptBody.instruction).toContain("cuts/min");
     expect(promptBody.workspace).toBe(true);
 
     // Claim task as active on host_1

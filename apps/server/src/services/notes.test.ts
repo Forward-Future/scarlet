@@ -48,7 +48,7 @@ it("keeps a note on a raw file for every later request, at its time in the file,
   await createNote(app.ctx, user, project.id, { mediaId: "acam", time: 130, end: 185, text: "Phone rings and we start over" });
 
   const request = () => createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Make a first cut", context: {}, createdBy: { type: "human", name: "Editor" } });
-  const prompt = taskPrompt(app.ctx, request()).systemPrompt;
+  const prompt = taskPrompt(app.ctx, request()).instruction;
   expect(prompt).toContain("# The editor's notes on the raw files");
   expect(prompt).toContain('- "A-cam interview.mp4" (acam):\n  - at 130.00–185.00 s: "Phone rings and we start over"\n  - at 312.00 s: "Great laugh. Keep all of it."');
   // They aren't counted as review notes to list as well.
@@ -56,7 +56,7 @@ it("keeps a note on a raw file for every later request, at its time in the file,
 
   // Taken off, a note is no longer read.
   app.ctx.repos.notes.put({ ...note, state: "dismissed" });
-  expect(taskPrompt(app.ctx, request()).systemPrompt).not.toContain("Great laugh");
+  expect(taskPrompt(app.ctx, request()).instruction).not.toContain("Great laugh");
 });
 
 it("refuses a note on a file of another project, and one sent to a model", async () => {

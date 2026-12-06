@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AgentCapabilities, Skill } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
-import { buildSystemPrompt, PLAN_STEPS, SCARLET_INTRO, stripFrontmatter } from "./prompt.js";
+import { buildPromptParts, buildSystemPrompt, PLAN_STEPS, SCARLET_INTRO, stripFrontmatter } from "./prompt.js";
 
 const skill = (over: Partial<Skill> = {}): Skill => ({ id: "skl_house", name: "house-style", description: "Our house rules for interviews.",
   content: "---\nname: house-style\ndescription: Our house rules for interviews.\n---\n# House style\n\nNever cut laughter.", scope: "team", ownerId: null,
@@ -55,8 +55,9 @@ describe("the prompt for revising a skill", () => {
     expect(prompt).toContain("# The skill: house-style\n\n## Description\n\nAgents read this line to decide when the skill applies.\n\nOur house rules for interviews.\n\n## Instructions\n\n# House style\n\nNever cut laughter.");
     // The header is Scarlet's to keep, so the model never sees it.
     expect(prompt).not.toContain("name: house-style\n");
-    // Scarlet's own guide closes the prompt, for reference.
-    expect(prompt.endsWith(SCARLET_INTRO)).toBe(true);
+    // Scarlet's own guide stays in the static prefix before the skill, for prompt caching.
+    expect(prompt).toContain(SCARLET_INTRO);
+    expect(prompt.indexOf(SCARLET_INTRO)).toBeLessThan(prompt.indexOf("# The skill: house-style"));
     // No project and no other skill is in it.
     expect(prompt).not.toContain("A project the task only borrows.");
     expect(prompt).not.toContain("Other brief.");
@@ -86,7 +87,7 @@ describe("the prompt for revising a skill", () => {
       qa: [{ question: " Which interviews? ", answer: " The long ones. " }] });
     expect(prompt).toContain("## Description\n\nAgents read this line to decide when the skill applies.\n\n(none)\n\n## Instructions\n\n(empty)");
     expect(prompt).toContain('1. You asked: "Which interviews?"\n   The editor answered: "The long ones."');
-    expect(prompt.indexOf("# Earlier questions and answers")).toBeLessThan(prompt.indexOf(SCARLET_INTRO));
+    expect(prompt.indexOf(SCARLET_INTRO)).toBeLessThan(prompt.indexOf("# Earlier questions and answers"));
   });
 });
 
@@ -156,7 +157,9 @@ describe("the prompt for reading a request for a standing rule", () => {
 
   it("says when the request is the project's first, and leaves out the rules when Scarlet has none", () => {
     const prompt = buildSystemPrompt({ project: "", skills: [], learningCheck: check });
-    expect(prompt).toContain("# The request\n\nIt is the first thing they asked.\n\n# The editor’s skills");
+    expect(prompt).toContain("# The editor’s skills");
+    expect(prompt).toContain("# The request\n\nIt is the first thing they asked.");
+    expect(prompt.indexOf("# The editor’s skills")).toBeLessThan(prompt.indexOf("# The request"));
     expect(prompt).not.toContain("# Rules Scarlet already has");
     expect(prompt).not.toContain("# What they decided lately");
   });
@@ -303,7 +306,7 @@ describe("an editing prompt", () => {
     const plain = buildSystemPrompt({ ...base, change: { change }, task: task({ changeId: "chg_3", editIndex: 0 }) });
     expect(plain).toContain(`- Selected edit index: 0, "Frame the watch"`);
     expect(plain).not.toMatch(/What you told the editor|Why you made this edit|What you asked the editor/);
-    expect(buildSystemPrompt({ ...base, change: { change }, task: task({ changeId: "chg_other", editIndex: 1 }) })).toContain("- Selected edit index: 1\n");
+    expect(buildSystemPrompt({ ...base, change: { change }, task: task({ changeId: "chg_other", editIndex: 1 }) })).toMatch(/- Selected edit index: 1(?:\n|$)/);
     // An index means nothing without the change it belongs to.
     expect(buildSystemPrompt({ ...base, task: task({ editIndex: 2, cutIndex: 1 }) })).not.toMatch(/Selected edit index|Staged cut being revised/);
   });
@@ -324,7 +327,9 @@ describe("an editing prompt", () => {
 
   it("tells a request what its harness's own tools are for, and that B-roll and graphics are the editor's to ask for", () => {
     const prompt = buildSystemPrompt({ ...base, workDir: "/work/task_1/artifacts", capabilities: { images: true, audio: false, files: true, shell: true, web: true, plan: false } });
-    expect(prompt).toContain("Your task artifact directory is: /work/task_1/artifacts\nBeside Scarlet's tools you have your harness's own: a shell, sandboxed to this task's folder, with ffmpeg and ffprobe on its PATH where this machine has them, file tools, and web search.");
+    expect(prompt).toContain("Beside Scarlet's tools you have your harness's own: a shell, sandboxed to this task's folder, with ffmpeg and ffprobe on its PATH where this machine has them, file tools, and web search.");
+    expect(prompt).toContain("Your task artifact directory is: /work/task_1/artifacts");
+    expect(prompt.indexOf("Beside Scarlet's tools")).toBeLessThan(prompt.indexOf("Your task artifact directory is: /work/task_1/artifacts"));
     expect(prompt).toContain("`media_frame` with `path` saves a full-resolution lossless still from any project recording straight to your task folder (or pass `{ mediaId, t, area }` directly in `graphic_render` fields), `web_capture` takes a crisp 8K picture of a public web page (use it freely whenever a fresh capture or narrower layout looks cleaner than a screen recording), `web_video` reads a video on the web and saves a part of it, `graphic_render` draws a saved style template or a page you write, and `asset_add` brings a finished file into the project, with `source` for anything taken from the web.");
     expect(prompt).toContain("B-roll and graphics are made when the editor asked for them, in their words or in a skill of theirs, never on your own initiative.");
     // A run launched with Scarlet's tools only is told nothing of a shell.
@@ -484,14 +489,15 @@ describe("saying each thing once", () => {
     expect(watchPrompt).toContain("the whole graphic or clip when the problem applies to all of it");
   });
 
-  it("names the kinds of work given to other models and leaves the rest to hand_off", () => {
+  it("names the kinds of work given to other models in the per-request context so hand_off's schema stays static", () => {
     const prompt = buildSystemPrompt({ project: "", skills: [], task, taskModels: [
       { name: "Motion graphics", description: "Titles, lower thirds", by: { agent: "gemini", model: "gemini-3-pro" } },
       { name: "Cutting", by: { agent: "codex" } },
     ] });
-    expect(prompt).toContain("# Work the editor gives to other models\n\nIn Scarlet's settings the editor gave Motion graphics and Cutting to other models. `hand_off` says what counts as each");
+    expect(prompt).toContain("# Work the editor gives to other models\n\nIn Scarlet's settings the editor gave Motion graphics and Cutting to other models:");
+    expect(prompt).toContain("- Motion graphics (gemini-3-pro): Titles, lower thirds");
+    expect(prompt).toContain("- Cutting (codex)");
     expect(prompt).toContain("flag the matching edit with `edit_flag`");
-    expect(prompt).not.toContain("Titles, lower thirds");
     expect(prompt).not.toContain("instead of doing it yourself");
   });
 
@@ -563,7 +569,8 @@ describe("the model that listens or watches for one that can't", () => {
       expect(prompt).not.toMatch(/motion graphics animations|reference video|learn_video_clip/);
     }
     const slowed = watch({ mediaId: "m2", slow: 4 });
-    expect(slowed).toContain("First write down what you watched: what happens on screen");
+    expect(slowed).toContain("First write down what you watched.");
+    expect(slowed).toContain("slowed, it has no sound");
     expect(slowed).toContain("You take in 4 pictures of each second, so say so where something could have happened between them.");
   });
 
@@ -583,14 +590,72 @@ describe("the model that listens or watches for one that can't", () => {
     const learn = { learnSessionId: "lrn_1", learnVideoId: "lv_1" };
     const heard = listen(learn);
     expect(heard).toContain("Another model is studying this reference video and can't hear. It reads measurements and still frames, which miss what an editor hears: pacing, pauses, vocal energy, music bed, sound effects, and transitions.");
-    expect(heard).toContain("First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in the reference video's seconds (the passage starts at 12 s).");
+    expect(heard).toContain("First write down what you hear: delivery pace, breaths and pauses, background music, sound effects, and any notable audio cues, with timestamps in the requested clock.");
+    expect(heard).toContain("Give timestamps in the reference video's seconds (the passage starts at 12 s).");
     expect(heard).toContain('`learn_video_audio` with `videoId` "lv_1", `from` 12 and `to` 20');
     expect(heard).not.toMatch(/false start|tidied away|source_audio/);
     const seen = watch(learn);
     expect(seen).toContain("Another model is studying this reference video and can't watch video.");
-    expect(seen).toContain("First write down what you watched and heard: cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in the reference video's seconds (the stretch starts at 12 s).");
+    expect(seen).toContain("First write down what you watched (and heard when played at normal speed): cuts, camera framing, transitions, motion graphics animations, caption timing, and sound cues with timestamps in the requested clock.");
+    expect(seen).toContain("First write down what you watched and heard with timestamps in the reference video's seconds (the stretch starts at 12 s).");
     expect(seen).toContain('`learn_video_clip` with `videoId` "lv_1", `from` 12 and `to` 20');
     // A reference clip carries no time on its pictures: the check doesn't send the watcher looking for one.
     expect(seen).not.toMatch(/top-left corner|picture's corner|watch_video/);
+  });
+});
+
+describe("buildPromptParts static-first caching split", () => {
+  it("produces byte-identical systemPrompt across different workDirs, projects, timelines, chat histories, and instructions", () => {
+    const p1 = createProject("Video A", { fps: 30 });
+    const p2 = createProject("Video B", { fps: 24 });
+    const skills = [skill()];
+    const caps: AgentCapabilities = { images: true, audio: false, files: true, shell: true, web: true, plan: true, toolPrefix: "mcp__scarlet__" };
+    const a = buildPromptParts({
+      project: { project: p1, timeline: emptyTimeline(p1.id) },
+      skills,
+      capabilities: caps,
+      workDir: "/tmp/tasks-v2/aaa/artifacts",
+      openNotes: 0,
+      task: { kind: "edit", instruction: "Tighten the intro", agent: "claude", context: { time: 10 } },
+    });
+    const b = buildPromptParts({
+      project: { project: p2, timeline: emptyTimeline(p2.id) },
+      skills,
+      capabilities: caps,
+      workDir: "/tmp/tasks-v2/bbb/artifacts",
+      openNotes: 4,
+      earlier: [{ asked: "First cut", replied: "Done" }],
+      task: { kind: "edit", instruction: "Add a punch-in at 2:10", agent: "claude", context: { time: 130 } },
+      taskModels: [{ name: "Motion graphics", description: "Titles", by: { agent: "gemini", model: "gemini-3-pro" } }],
+    });
+    expect(a.systemPrompt).toBe(b.systemPrompt);
+    expect(a.systemPrompt).toContain("# Your skills");
+    expect(a.systemPrompt).not.toContain("/tmp/tasks-v2/");
+    expect(a.systemPrompt).not.toContain("Video A");
+    expect(a.systemPrompt).not.toContain("Tighten the intro");
+    expect(a.contextMessage).toContain("Your task artifact directory is: /tmp/tasks-v2/aaa/artifacts");
+    expect(a.contextMessage).toContain("Video A");
+    expect(a.contextMessage).toContain("## Instruction\nTighten the intro");
+    expect(a.includesInstruction).toBe(true);
+    expect(b.contextMessage).toContain("Your task artifact directory is: /tmp/tasks-v2/bbb/artifacts");
+    expect(b.contextMessage).toContain("# Earlier in this chat");
+    expect(b.contextMessage).toContain("# Work the editor gives to other models");
+  });
+
+  it("keeps side-check systemPrompts byte-identical across different frames, passages, and timestamps", () => {
+    const caps: AgentCapabilities = { images: true, audio: false, audioFiles: true, videoFiles: true, files: true, plan: false };
+    const area1 = buildPromptParts({ project: "", skills: [], capabilities: caps, areaCheck: { mediaId: "m1", at: 12.5 } });
+    const area2 = buildPromptParts({ project: "", skills: [], capabilities: caps, areaCheck: { mediaId: "m9", at: 304.0 } });
+    expect(area1.systemPrompt).toBe(area2.systemPrompt);
+    expect(area1.contextMessage).toContain("m1");
+    expect(area2.contextMessage).toContain("m9");
+
+    const listen1 = buildPromptParts({ project: "", skills: [], capabilities: caps, listenCheck: { mediaId: "m1", from: 10, to: 20, question: "First?" } });
+    const listen2 = buildPromptParts({ project: "", skills: [], capabilities: caps, listenCheck: { mediaId: "m2", from: 80, to: 110, question: "Second?" } });
+    expect(listen1.systemPrompt).toBe(listen2.systemPrompt);
+
+    const watch1 = buildPromptParts({ project: "", skills: [], capabilities: caps, watchCheck: { version: "v1", from: 0, to: 20, question: "Opening?" } });
+    const watch2 = buildPromptParts({ project: "", skills: [], capabilities: caps, watchCheck: { version: "v5", from: 40, to: 50, slow: 4, question: "Transition?" } });
+    expect(watch1.systemPrompt).toBe(watch2.systemPrompt);
   });
 });

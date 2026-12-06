@@ -105,6 +105,7 @@ impl HostManager {
             last_error: StdMutex::new(None),
             on_host_id,
             undelivered: self.undelivered.clone(),
+            warm_cleanups: StdMutex::new(HashMap::new()),
         });
         let limit = |d: Option<Duration>| d.map(human_duration).unwrap_or_else(|| "off".into());
         log::info!("agent host starting for {server} ({max_parallel} at once per assistant; stall limit {}; run limit {})", limit(stall), limit(timeout));

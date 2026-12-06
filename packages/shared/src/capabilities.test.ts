@@ -7,7 +7,7 @@ describe("agentCapabilities", () => {
   it("gives each known harness what it delivers, and an unknown one the conservative set", () => {
     // No harness's to-do tool is on: the chat shows no plan. Gemini's runner reads none.
     expect(agentCapabilities("claude")).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
-    expect(agentCapabilities("codex")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    expect(agentCapabilities("codex")).toEqual({ images: true, audio: false, files: true, plan: false, briefTools: true, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
     expect(agentCapabilities("gemini")).toEqual({ images: true, audio: false, audioFiles: true, videoFiles: true, files: false, plan: false, briefTools: true, resultChars: 9_000, toolWaitSeconds: 120, resume: true });
     for (const agent of [undefined, "", "api", "toString", "Claude"]) expect(agentCapabilities(agent), String(agent)).toEqual({ images: true, audio: false, files: false, plan: false, resultChars: 40_000 });
   });
@@ -39,12 +39,12 @@ describe("agentCapabilities", () => {
     expect(agentCapabilities("claude", { audio: true })).toEqual({ images: true, audio: true, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
     expect(agentCapabilities("claude", '{"plan":true}').plan).toBe(true);
     expect(agentCapabilities("codex", '{"plan":true}').plan).toBe(true);
-    expect(agentCapabilities("codex", '{"audio":true,"files":false}')).toEqual({ images: true, audio: true, files: false, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    expect(agentCapabilities("codex", '{"audio":true,"files":false}')).toEqual({ images: true, audio: true, files: false, plan: false, briefTools: true, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
     expect(agentCapabilities("claude", ' {"images": false, "audio": "yes", "files": 1, "shell": "yes"} ')).toEqual({ images: false, audio: false, files: false, plan: false, resultChars: 40_000, toolPrefix: "mcp__scarlet__", toolWaitSeconds: 240, resume: true, unlistedDefault: true });
     expect(agentCapabilities("codex", '{"resultChars":8000}').resultChars).toBe(8_000);
     expect(agentCapabilities("gemini", '{"resultChars":20000}').resultChars).toBe(20_000);
     // A tool wait and brief listing are set the same way, for a harness whose deadline or tool budget differs.
-    expect(agentCapabilities("codex", '{"toolWaitSeconds":90,"briefTools":true}')).toMatchObject({ toolWaitSeconds: 90, briefTools: true });
+    expect(agentCapabilities("codex", '{"toolWaitSeconds":90,"briefTools":false}')).toMatchObject({ toolWaitSeconds: 90, briefTools: false });
     expect(agentCapabilities("gemini", '{"briefTools":false}').briefTools).toBe(false);
     for (const bad of ['{"toolWaitSeconds":0}', '{"toolWaitSeconds":-5}', '{"toolWaitSeconds":"90"}', '{"briefTools":"yes"}'])
       expect(agentCapabilities("claude", bad), bad).toMatchObject({ toolWaitSeconds: 240 });
@@ -52,8 +52,8 @@ describe("agentCapabilities", () => {
     expect(agentCapabilities("codex", { resultChars: 200 }).resultChars).toBe(40_000);
     expect(agentCapabilities("gemini", { resultChars: 200 }).resultChars).toBe(9_000);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    for (const unset of [undefined, "", "   "]) expect(agentCapabilities("codex", unset)).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
-    expect(agentCapabilities("codex", "{}")).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    for (const unset of [undefined, "", "   "]) expect(agentCapabilities("codex", unset)).toEqual({ images: true, audio: false, files: true, plan: false, briefTools: true, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+    expect(agentCapabilities("codex", "{}")).toEqual({ images: true, audio: false, files: true, plan: false, briefTools: true, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -61,7 +61,7 @@ describe("agentCapabilities", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     for (const bad of ["files=true", "{files:true}", '{"files":true', "null", '["files"]', '"files"', "17"]) {
       warn.mockClear();
-      expect(agentCapabilities("codex", bad), bad).toEqual({ images: true, audio: false, files: true, plan: false, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
+      expect(agentCapabilities("codex", bad), bad).toEqual({ images: true, audio: false, files: true, plan: false, briefTools: true, resultChars: 40_000, toolWaitSeconds: 240, resume: true });
       expect(warn, bad).toHaveBeenCalledTimes(1);
       // One fixed line: the variable's name and what it should hold, never what it held.
       expect(warn.mock.calls[0]).toEqual(['[scarlet] SCARLET_AGENT_CAPS ignored: it must be a JSON object such as {"audio":true}']);

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::runner::{cut_short, exit_error, report_usage, write_files, RunOptions};
 use super::spawn::spawn_lines;
 use super::usage::{add_usage, AgentUsage};
+use super::usage_steps::{report_steps, steps_report, StepTokens, StepsReport};
 use super::types::{tail_summary, RunResult, CONTROL_DIR};
 use command::{build_claude_command, can_run_bare, strip_compat_flag, unsupported_compat_flag, with_tool_timeout, COMPAT_FLAGS};
 use events::parse_claude_line;
@@ -57,6 +58,8 @@ pub struct ClaudeState {
     pub usage: Option<AgentUsage>,
     /// Per API message, by message id, for a run stopped before its result line.
     pub message_usage: BTreeMap<String, AgentUsage>,
+    /// Chronological order of API message ids observed, for per-step cache-miss analysis.
+    pub message_order: Vec<String>,
     /// The agent's own plan, when the CLI was launched with its to-do tools.
     pub plan: ClaudePlan,
     /// Whether Claude Code is currently compacting the session's context.
@@ -71,6 +74,17 @@ pub fn claude_run_usage(st: &ClaudeState, model: Option<&str>) -> Option<AgentUs
     st.usage.clone()
         .or_else(|| st.message_usage.values().cloned().fold(None, |sum, u| add_usage(sum, Some(u))))
         .map(|u| u.or_model(model))
+}
+
+/// Per-step context and cache-miss summary from Claude's chronological API messages.
+pub fn claude_steps_report(st: &ClaudeState) -> Option<StepsReport> {
+    let steps: Vec<StepTokens> = st
+        .message_order
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, id)| st.message_usage.get(id).map(|u| StepTokens::from_usage(u, Some((idx + 1) as u64))))
+        .collect();
+    steps_report(&steps)
 }
 
 /// Whether a pre-start failure indicates Claude Code's OS sandbox couldn't start (for example, Linux without bubblewrap).
@@ -140,6 +154,13 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
         });
         let mut spawn = opts.spawn_options(cmd.stdin.clone());
         spawn.env = with_tool_timeout(&opts.env);
+        if opts.extended_cache_ttl
+            && opts.agent == "claude"
+            && !spawn.env.contains_key("ENABLE_PROMPT_CACHING_1H")
+            && !spawn.env.contains_key("DISABLE_PROMPT_CACHING")
+        {
+            spawn.env.insert("ENABLE_PROMPT_CACHING_1H".into(), "1".into());
+        }
         let outcome = match spawn_lines(&cmd.file, &cmd.args, spawn, handler).await {
             Ok(o) => o,
             Err(e) => return RunResult::failed(format!("{e:#}")),
@@ -152,6 +173,9 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
             ..Default::default()
         };
         if let Some(result) = cut_short(&s.texts, s.question.as_ref(), s.question_posted, &outcome, &session) {
+            if let Some(report) = claude_steps_report(&s) {
+                report_steps("claude", &report, &opts.on_event);
+            }
             return result;
         }
         let mcp_failed = s.mcp_status.as_deref() == Some("failed");
@@ -188,6 +212,9 @@ pub async fn run_claude(mut opts: RunOptions) -> RunResult {
                     continue;
                 }
             }
+        }
+        if let Some(report) = claude_steps_report(&s) {
+            report_steps("claude", &report, &opts.on_event);
         }
         let summary = match s.result.as_deref() {
             Some(r) if !r.is_empty() => r.to_string(),

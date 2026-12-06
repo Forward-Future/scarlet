@@ -432,28 +432,48 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   };
 
   // A request whose model can't hear has another model listen for it, when one that can is signed in.
-  const listenerName = listener && modelDisplayName(listener);
+  // Keep the tool description static (never interpolate the live model name) so tool schemas stay prompt-cached.
   if (!listen && listener && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("listen",
-    `Have ${listenerName}, a model that can hear, listen to up to ${SOURCE_AUDIO_MOST} seconds for you and answer your question about it in words: an original microphone or video in its own seconds (mediaId), or the edit itself as the viewer will hear it, in timeline seconds (leave out mediaId; version, default head). You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, an off-camera aside, crew chatter, muttered editor note or trailing-off abandoned take that looks like narration on paper, a hum or a click. ` +
+    `Have Scarlet's listening model (a model that can hear) listen to up to ${SOURCE_AUDIO_MOST} seconds for you and answer your question about it in words: an original microphone or video in its own seconds (mediaId), or the edit itself as the viewer will hear it, in timeline seconds (leave out mediaId; version, default head). You can't hear, and a transcript misses what an editor hears: a false start that reads as a finished line, a word cut off or slurred, a repeated word the transcript tidied away, an off-camera aside, crew chatter, muttered editor note or trailing-off abandoned take that looks like narration on paper, a hum or a click. ` +
       "Use it proactively during dialogue cutting whenever text alone can't settle delivery: decide where a restart's abandoned attempt ends and the kept line begins (for a restart, give it the stretch from before the first try to the line said through, since the join alone sounds fine), distinguish full-voice viewer address from muttered notes, crew chatter or brainstorming, and compare competing takes on energy and clarity. Hear the edit to check what you did: a join after a cut, an audio effect or cleanup, a music bed under speech. " +
       "Ask an open question, such as what is said there, how it is delivered, and whether any point sounds like a rough edit, and don't name the flaw you expect: a listener told what to find tends to find it. It answers from the sound, with times on the clock you gave, and says what it is unsure of. " +
-      "A listen takes a minute or so, and several can run at once; asked again with the same passage and question, it returns the answer already given. When that answer doesn't hold up (it contradicts what you measured, or misses what you asked), ask with `again` for a fresh listen.",
-    { ...HearOptions, question: z.string().trim().min(1).max(2000).describe("What to listen for, in plain words"),
+      "A listen takes a minute or so, and several can run in parallel: call listen for independent passages in parallel in the same turn, or pass `passages` (up to 4) to check multiple spots on the same recording/version in one call; asked again with the same passage and question, it returns the answer already given. When that answer doesn't hold up (it contradicts what you measured, or misses what you asked), ask with `again` for a fresh listen.",
+    { mediaId: HearOptions.mediaId, version: HearOptions.version,
+      from: HearOptions.from.optional(), to: HearOptions.to.optional(), voice: HearOptions.voice,
+      question: z.string().trim().min(1).max(2000).optional().describe("What to listen for, in plain words (for a single passage)"),
+      passages: z.array(z.object({
+        from: HearOptions.from, to: HearOptions.to, voice: HearOptions.voice,
+        question: z.string().trim().min(1).max(2000).describe("What to listen for in this passage, in plain words"),
+      })).min(1).max(4).optional().describe("Check up to 4 passages on the same recording or edit version in parallel in one call, instead of from/to/question"),
       again: z.literal(true).optional().describe("Listen afresh instead of returning the answer already given") },
-    async ({ mediaId, version, from, to, voice, question, again }) => {
+    async ({ mediaId, version, from, to, voice, question, passages, again }) => {
       if (mediaId && version) return text("Give a recording (mediaId) or a version of the edit, not both.");
       const what = mediaId ?? "the edit";
+      const runOne = async (p: { from: number; to: number; voice?: z.infer<typeof SourceAudioOptions.voice>; question: string }, pinned: string | undefined) => {
+        if (!(p.to > p.from)) return { from: p.from, to: p.to, error: `Choose a passage that ends after it starts: ${p.from}–${p.to}.` };
+        if (p.to - p.from > SOURCE_AUDIO_MOST + 1e-6) return { from: p.from, to: p.to, error: overAudioLimit(SOURCE_AUDIO_MOST, what, p.from, p.to) };
+        const heard = await client.listen(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from: p.from, to: p.to, ...(p.voice && { voice: p.voice }), question: p.question, ...(again && { again }) }, waitLeft(10));
+        const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
+        if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
+        const where = mediaId ? `${mediaId} ${p.from}–${p.to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${p.from}–${p.to} s`;
+        if (heard.state === "heard" && !mediaId) await noteHeard(pinned, p.from, p.to);
+        if (heard.state === "heard") return { from: p.from, to: p.to, heardBy: by, heard: heard.answer };
+        if (heard.state === "listening") return { from: p.from, to: p.to, listening: `${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.` };
+        if (heard.state === "failed") return { from: p.from, to: p.to, error: `${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.` };
+        return { from: p.from, to: p.to, unavailable: `No model that can hear is available now: ${heard.reason}` };
+      };
+      if (passages?.length) {
+        const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
+        const results = await Promise.all(passages.map(p => runOne(p, pinned)));
+        return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), results });
+      }
+      if (from === undefined || to === undefined || !question) return text("Give from, to, and question for one passage, or passages (1 to 4) for several.");
+      if (!(to > from)) return text(`Choose a passage that ends after it starts: ${from}–${to}.`);
       if (to - from > SOURCE_AUDIO_MOST + 1e-6) return text(overAudioLimit(SOURCE_AUDIO_MOST, what, from, to));
       const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
-      const heard = await client.listen(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(voice && { voice }), question, ...(again && { again }) }, waitLeft(10));
-      const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
-      if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
-      const where = mediaId ? `${mediaId} ${from}–${to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${from}–${to} s`;
-      if (heard.state === "heard" && !mediaId) await noteHeard(pinned, from, to);
-      if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), from, to, heardBy: by, heard: heard.answer });
-      if (heard.state === "listening") return text(`${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.`);
-      if (heard.state === "failed") return text(`${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.`);
-      return text(`No model that can hear is available now: ${heard.reason}`);
+      const single = await runOne({ from, to, voice, question }, pinned);
+      if ("heard" in single) return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), ...single });
+      return text(single.listening ?? single.unavailable ?? single.error ?? "Couldn't listen to that passage.");
     });
 
   /** Where a stretch is: a recording's own seconds, or the edit's, as the tools take them. */
@@ -509,40 +529,60 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     });
 
   // A request whose model can't watch has another model watch for it, when one that can is signed in.
-  const watcherName = watcher && modelDisplayName(watcher);
+  // Keep the tool description static (never interpolate the live model name) so tool schemas stay prompt-cached.
   if (!watches && watcher && taskId && task && (isProjectEditTask(task) || isHandOff(task))) tool("watch",
-    `Have ${watcherName}, a model that watches video, watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
+    `Have Scarlet's vision model (a model that watches video) watch up to ${WATCH_MINUTES} minutes for you, picture and sound together, and answer your question about it in words: a recording in its own seconds (mediaId), or the edit as the viewer will see and hear it, in timeline seconds (version, default head). ` +
       "Ask about a short stretch, 30 seconds to 2 minutes round what you changed or want to judge: it comes back fastest. Have the whole edit watched only when the editor asks for all of it. " +
       (caps.images
         ? "You see stills and read a transcript, which miss how a moment plays: whether a graphic lands with the words, what happens on screen in a demo, whether a cut feels abrupt, whether visuals keep moving with varied layouts instead of repeating static slides, and which take reads better. Ask what you need to decide. "
         : "You can't see pictures or watch video, so ask it proactively whenever you need to see what's on screen, how a frame looks, or how a moment plays: whether a graphic lands with the words, what happens in a demo, whether layouts vary and keep the speaker visible, whether a cut feels abrupt, and which take reads better. Ask what you need to decide. ") +
       `Ask an open question, such as what happens and whether anything plays wrong, and don't name the flaw you expect: a watcher told what to find tends to find it. It answers from what it watched, with times on the clock you asked for, and says what it is unsure of. It takes in one picture a second, so something on screen for under a second can fall between two: \`slow\` (up to ${WATCH_SLOWEST}×) has it watch a short stretch that many times slower, without sound (e.g. slow ${WATCH_SLOWEST} over ~0.5–1 s shows every frame of a 30 fps cut).` +
       (caps.images ? " For one exact frame, or small text, use media_frame or frame_contact_sheet. " : " ") +
-      "A watch takes a minute or two, longer for a long stretch, and several can run at once; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch. " +
+      "A watch takes a minute or two, longer for a long stretch, and several can run in parallel: call watch for independent stretches in parallel in the same turn, or pass `stretches` (up to 4) to check multiple stretches on the same recording/version in one call; asked again with the same stretch and question, it returns the answer already given. When that answer doesn't hold up, ask with `again` for a fresh watch. " +
       "Account for every real problem the watcher reports on the edit: fix what you are sure of and verify it, or bring anything left unfixed to the editor in Needs review with `edit_flag` (or a `todo` marker if no edit covers that spot).",
-    { ...WatchOptions, question: z.string().trim().min(1).max(2000).describe("What to watch for, in plain words"),
+    { mediaId: WatchOptions.mediaId, version: WatchOptions.version,
+      from: WatchOptions.from.optional(), to: WatchOptions.to.optional(), slow: WatchOptions.slow,
+      question: z.string().trim().min(1).max(2000).optional().describe("What to watch for, in plain words (for a single stretch)"),
+      stretches: z.array(z.object({
+        from: WatchOptions.from, to: WatchOptions.to, slow: WatchOptions.slow,
+        question: z.string().trim().min(1).max(2000).describe("What to watch for in this stretch, in plain words"),
+      })).min(1).max(4).optional().describe("Watch up to 4 stretches on the same recording or edit version in parallel in one call, instead of from/to/question"),
       again: z.literal(true).optional().describe("Watch afresh instead of returning the answer already given") },
-    async ({ mediaId, version, from, to, slow, question, again }) => {
+    async ({ mediaId, version, from, to, slow, question, stretches, again }) => {
+      if (mediaId && version) return text("Give a recording (mediaId) or a version of the edit, not both.");
+      const runOne = async (s: { from: number; to: number; slow?: number; question: string }, pinned: string | undefined) => {
+        const refusal = watchRefusal({ mediaId, version, from: s.from, to: s.to, slow: s.slow });
+        if (refusal) return { from: s.from, to: s.to, error: refusal };
+        const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from: s.from, to: s.to, ...(s.slow && s.slow > 1 && { slow: s.slow }), question: s.question, ...(again && { again }) }, waitLeft(10));
+        const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
+        if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
+        const where = watchTarget(mediaId, pinned, s.from, s.to);
+        if (seen.state === "seen" && !mediaId && !(s.slow && s.slow > 1)) await noteHeard(pinned, s.from, s.to);
+        if (seen.state === "seen") return { from: s.from, to: s.to, ...(s.slow && s.slow > 1 && { slow: s.slow }), seenBy: by, seen: seen.answer };
+        if (seen.state === "watching") return { from: s.from, to: s.to, watching: `${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.` };
+        if (seen.state === "failed") return { from: s.from, to: s.to, error: `${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.` };
+        return { from: s.from, to: s.to, unavailable: `No model that watches video is available now: ${seen.reason}` };
+      };
+      if (stretches?.length) {
+        const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
+        const results = await Promise.all(stretches.map(s => runOne(s, pinned)));
+        return json({
+          ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
+          results,
+          ...(!mediaId && results.some(r => "seen" in r) && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
+        });
+      }
+      if (from === undefined || to === undefined || !question) return text("Give from, to, and question for one stretch, or stretches (1 to 4) for several.");
       const refusal = watchRefusal({ mediaId, version, from, to, slow });
       if (refusal) return text(refusal);
       const pinned = mediaId ? undefined : version && version !== "head" ? version : (await getHeader()).project.head ?? undefined;
-      const seen = await client.watch(projectId, { taskId, ...(mediaId ? { mediaId } : pinned ? { version: pinned } : {}), from, to, ...(slow && slow > 1 && { slow }), question, ...(again && { again }) }, waitLeft(10));
-      const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
-      if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
-      const where = watchTarget(mediaId, pinned, from, to);
-      if (seen.state === "seen" && !mediaId && !(slow && slow > 1)) await noteHeard(pinned, from, to);
-      if (seen.state === "seen") return json({
+      const single = await runOne({ from, to, slow, question }, pinned);
+      if ("seen" in single) return json({
         ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
-        from,
-        to,
-        ...(slow && slow > 1 && { slow }),
-        seenBy: by,
-        seen: seen.answer,
+        ...single,
         ...(!mediaId && { next: "Account for every real problem reported here: fix what you are sure of and verify the fix, or bring anything left unfixed to the editor in Needs review with edit_flag (or a todo marker if no edit covers that spot)." }),
       });
-      if (seen.state === "watching") return text(`${by} is still watching ${where}. Call watch again with the same stretch and question for its answer.`);
-      if (seen.state === "failed") return text(`${by} couldn't watch ${where}: ${seen.error} Ask again to have it watch afresh.`);
-      return text(`No model that watches video is available now: ${seen.reason}`);
+      return text(single.watching ?? single.unavailable ?? single.error ?? "Couldn't watch that stretch.");
     });
 
   /** One recording's sound picture over a passage: its layout, the picture, and the audio for a model that can hear. */

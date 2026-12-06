@@ -77,13 +77,17 @@ interface RunningTask {
   task: Task;
   controller: AbortController;
   promise: Promise<void>;
+  /** Actual workspace directory currently in use (may be a warm session's workspace). */
+  cwd?: string;
 }
 
 interface Prepared {
   systemPrompt: string;
   instruction: string;
-  /** CLI session to continue with the instruction (the editor's answer). */
+  /** CLI session to continue with the instruction (the editor's answer or warm follow-up). */
   resumeSession?: string;
+  /** Request extended (1-hour) prompt-cache TTL on harnesses that support it. */
+  extendedCacheTtl?: boolean;
   /** Launch the CLI with its own to-do tool on. */
   plan?: boolean;
   /** The engine's words for the turn after a refused tool (`refusedTool`). */
@@ -106,11 +110,12 @@ interface Completion {
 
 /**
  * Whether the engine has a run's completion, and whether it handed the attempt's CLI session to the attempt that
- * resumes it, as a pause of the project's editing does.
+ * resumes it, as a pause of the project's editing does, or keeps it warm briefly for a follow-up request.
  */
 interface Delivery {
   landed: boolean;
   carriesOn: boolean;
+  warmUntil?: string;
 }
 
 export class AgentHost {
@@ -120,6 +125,8 @@ export class AgentHost {
   private readonly log: (msg: string) => void;
   private agents: AgentAvailability[] = [];
   private running = new Map<string, RunningTask>(); // taskId -> run
+  /** Delayed CLI session cleanup timers for warm follow-up workspaces, keyed by cwd. */
+  private warmCleanups = new Map<string, NodeJS.Timeout>();
   private beating = false;
   private beatAgain = false;
   /** Running task count per runtime; each may run up to maxParallel at once. */
@@ -196,6 +203,8 @@ export class AgentHost {
     this.wake();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.wsTimer) clearTimeout(this.wsTimer);
+    for (const timer of this.warmCleanups.values()) clearTimeout(timer);
+    this.warmCleanups.clear();
     this.ws?.close();
     for (const r of this.running.values()) r.controller.abort();
     await Promise.allSettled([...this.running.values()].map((r) => r.promise));
@@ -627,8 +636,27 @@ export class AgentHost {
   // -- running one task -----------------------------------------------------
 
   /** Clean up control files and CLI sessions for a completed task attempt unless handed on to a resume. */
-  private async cleanupTaskWorkspace(task: Task, cwd: string, signal: AbortSignal, landed: boolean, interrupted: boolean): Promise<void> {
-    if (this.sharedWithAnotherAttempt(task, signal)) {
+  private cancelWarmCleanup(cwd: string): void {
+    const timer = this.warmCleanups.get(cwd);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.warmCleanups.delete(cwd);
+  }
+
+  private async removeCliSessions(agent: AgentId, cwd: string, real?: string): Promise<void> {
+    if (real) {
+      await removeClaudeSessions(real, claudeConfigDir(this.env)).catch((err) => this.log(`could not remove Claude sessions: ${errMsg(err)}`));
+    }
+    if (agent === "codex") {
+      await rm(codexHomeDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Codex home: ${errMsg(err)}`));
+    }
+    if (agent === "gemini") {
+      await rm(geminiDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Gemini folder: ${errMsg(err)}`));
+    }
+  }
+
+  private async cleanupTaskWorkspace(task: Task, cwd: string, signal: AbortSignal, landed: boolean, interrupted: boolean, warmUntil?: string): Promise<void> {
+    if (this.sharedWithAnotherAttempt(task, signal, cwd)) {
       this.log(`task ${task.id}: left its folder to another attempt at the same run`);
       return;
     }
@@ -636,15 +664,23 @@ export class AgentHost {
     // runs are Claude Code's too.
     const real = harnessOf(task.agent) === "claude" ? await realpath(cwd).catch(() => undefined) : undefined;
     await removeControlFiles(cwd).catch((err) => this.log(`could not clean task folder: ${errMsg(err)}`));
-    if (real && landed && !interrupted) {
-      await removeClaudeSessions(real, claudeConfigDir(this.env)).catch((err) => this.log(`could not remove Claude sessions: ${errMsg(err)}`));
+    if (!landed || interrupted) return;
+    const warmMs = warmUntil ? Date.parse(warmUntil) - Date.now() : Number.NaN;
+    if (!this.stopped && Number.isFinite(warmMs) && warmMs > 0) {
+      // Keep CLI session files warm until slightly past warmUntil so an immediate follow-up reuses the prompt cache.
+      this.cancelWarmCleanup(cwd);
+      const waitMs = Math.min(15 * 60_000, warmMs + 60_000);
+      const timer = setTimeout(() => {
+        this.warmCleanups.delete(cwd);
+        if ([...this.running.values()].some((r) => r.cwd === cwd)) return;
+        void this.removeCliSessions(task.agent, cwd, real);
+      }, waitMs);
+      timer.unref();
+      this.warmCleanups.set(cwd, timer);
+      return;
     }
-    if (task.agent === "codex" && landed && !interrupted) {
-      await rm(codexHomeDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Codex home: ${errMsg(err)}`));
-    }
-    if (task.agent === "gemini" && landed && !interrupted) {
-      await rm(geminiDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Gemini folder: ${errMsg(err)}`));
-    }
+    this.cancelWarmCleanup(cwd);
+    await this.removeCliSessions(task.agent, cwd, real);
   }
 
   async runTask(task: Task, signal: AbortSignal): Promise<void> {
@@ -653,6 +689,11 @@ export class AgentHost {
     const identity = `task=${task.id} attempt=${task.startedAt ?? "unknown"}`;
     const events = createEventForwarder(this.client, task, signal, this.log, this.opts.eventFlushMs ?? 30_000);
     let cwd: string | undefined;
+    const setActiveCwd = (next: string) => {
+      cwd = next;
+      const entry = this.running.get(task.id);
+      if (entry && entry.controller.signal === signal) entry.cwd = next;
+    };
     const complete = async (state: Completion["state"], summary?: string, error?: string, stopped = false) => {
       // A newer claim of this task may be using the folder.
       if (signal.reason === "superseded") return;
@@ -664,10 +705,10 @@ export class AgentHost {
       } else {
         delivery = await this.postCompletion(task, signal, { state, summary, error, stopped }, identity, started);
       }
-      const { landed, carriesOn } = delivery;
+      const { landed, carriesOn, warmUntil } = delivery;
       if (cwd) {
         const interrupted = (state === "cancelled" && this.stopped) || stopped || carriesOn;
-        await this.cleanupTaskWorkspace(task, cwd, signal, landed, interrupted);
+        await this.cleanupTaskWorkspace(task, cwd, signal, landed, interrupted, warmUntil);
       }
       // A side check is small and many finish together: the request they belong to reads the quota when it ends.
       if (!this.stopped && state !== "cancelled" && !isSideCheck(task)) {
@@ -680,7 +721,7 @@ export class AgentHost {
     let prepared: Prepared;
     try {
       prepared = await this.prepare(task);
-      cwd = prepared.cwd;
+      setActiveCwd(prepared.cwd);
     } catch (err) {
       await events.post({ type: "error", text: `Could not prepare task: ${errMsg(err)}` });
       return complete("failed", undefined, errMsg(err));
@@ -708,6 +749,7 @@ export class AgentHost {
       systemPrompt: p.systemPrompt,
       instruction: p.instruction,
       resumeSession: p.resumeSession,
+      extendedCacheTtl: p.extendedCacheTtl,
       plan: p.plan,
       refusedTool: p.refusedTool,
       workspace: p.workspace,
@@ -754,7 +796,12 @@ export class AgentHost {
       // The CLI no longer has the session. Start over with the answers in the prompt.
       this.log(`task ${task.id}: could not resume the CLI session (${result.error ?? "unknown"}); starting a fresh run`);
       try {
+        const failedCwd = cwd;
         const fresh = await this.prepare(task, true);
+        if (failedCwd && fresh.cwd !== failedCwd && !this.sharedWithAnotherAttempt(task, signal, failedCwd)) {
+          await removeControlFiles(failedCwd).catch((err) => this.log(`could not clean task folder: ${errMsg(err)}`));
+        }
+        setActiveCwd(fresh.cwd);
         const freshStarted = performance.now();
         result = await run(fresh, usage);
         ended(result, freshStarted);
@@ -780,7 +827,8 @@ export class AgentHost {
           const { waiting } = await this.client.postTaskQuestion(task.id, task.startedAt, question, signal, { sessionId: result.sessionId ?? null });
           this.log(`[host] question ${identity} outcome=${waiting ? "waiting" : "not_waiting"}`);
           // The answer may be days away. The run that carries on writes the token file again.
-          if (!this.sharedWithAnotherAttempt(task, signal)) await removeTokenFiles(prepared.cwd).catch((err) => this.log(`could not clean task folder: ${errMsg(err)}`));
+          const activeDir = cwd ?? prepared.cwd;
+          if (!this.sharedWithAnotherAttempt(task, signal, activeDir)) await removeTokenFiles(activeDir).catch((err) => this.log(`could not clean task folder: ${errMsg(err)}`));
         },
         onError: (err) => { deliveryError = err; },
       });
@@ -812,6 +860,7 @@ export class AgentHost {
     const body = { state, ifStartedAt: task.startedAt, summary, error, interrupted: (state === "cancelled" && this.stopped) || stopped ? true : undefined };
     let landed = false;
     let carriesOn = false;
+    let warmUntil: string | undefined;
     let savedState: TaskState | undefined;
     let superseded = false;
     let changes = 0;
@@ -821,6 +870,7 @@ export class AgentHost {
       run: async () => {
         const saved = (await this.client.completeTask(task.id, body))?.task;
         carriesOn = sessionCarriesOn(saved);
+        warmUntil = sessionWarmUntil(saved);
         const parsed = TaskState.safeParse(saved?.state);
         if (parsed.success) savedState = parsed.data;
         superseded = !!task.startedAt && !!saved?.startedAt && saved.startedAt !== task.startedAt;
@@ -833,7 +883,7 @@ export class AgentHost {
     // A failed run's reason stays in the local log: the engine may never have received it.
     const reason = state === "failed" ? ` reason=${JSON.stringify((error ?? "no reason given").slice(0, 300))}` : "";
     this.log(`[host] completion ${identity} requested=${state} state=${savedState ?? "unknown"} outcome=${outcome} elapsedMs=${Math.round(performance.now() - started)} changes=${changes}${reason}`);
-    return { landed, carriesOn };
+    return { landed, carriesOn, warmUntil };
   }
 
   /**
@@ -853,10 +903,13 @@ export class AgentHost {
     }
   }
 
-  /** Whether another attempt at the same run is at work in the folder this one shares with it. */
-  private sharedWithAnotherAttempt(task: Task, signal: AbortSignal): boolean {
+  /** Whether another attempt at the same run (or a follow-up reusing the same warm folder) is at work in `cwd`. */
+  private sharedWithAnotherAttempt(task: Task, signal: AbortSignal, cwd?: string): boolean {
     const root = task.resumeRootId ?? task.id;
-    return [...this.running.values()].some((r) => r.controller.signal !== signal && r.task.projectId === task.projectId && (r.task.resumeRootId ?? r.task.id) === root);
+    return [...this.running.values()].some((r) => r.controller.signal !== signal && (
+      (cwd !== undefined && r.cwd === cwd)
+      || (r.task.projectId === task.projectId && (r.task.resumeRootId ?? r.task.id) === root)
+    ));
   }
 
   /** The optional cap on one run: the host's option, or else the config's minutes. None by default. */
@@ -879,16 +932,28 @@ export class AgentHost {
       const scope = JSON.stringify([new URL(this.config.server).href, task.projectId, id]);
       return join(this.opts.workRoot, "tasks-v2", createHash("sha256").update(scope).digest("hex"));
     };
-    const cwd = workspaceFor(task.resumeRootId ?? task.id);
+    const defaultOwner = fresh ? (task.resumeRootId ?? task.id) : (current.sessionWorkspaceId ?? task.sessionWorkspaceId ?? task.resumeRootId ?? task.id);
+    let cwd = workspaceFor(defaultOwner);
     await privateDirectory(cwd);
-    const artifacts = join(cwd, "artifacts");
+    let artifacts = join(cwd, "artifacts");
     await privateDirectory(artifacts);
     // The run is stopped at its time cap, so the prompt says so: the agent is told it will be cut off.
     const promptOptions = { workDir: artifacts, fresh, timeLimitMinutes: promptTimeLimit(this.runTimeoutMs) };
     const prompt = await this.client.taskPrompt(task.id, promptOptions);
-    const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, shell: false })
+    const warmWorkspaceId = !fresh && typeof (prompt as { sessionWorkspaceId?: unknown }).sessionWorkspaceId === "string"
+      ? (prompt as { sessionWorkspaceId: string }).sessionWorkspaceId
+      : undefined;
+    if (warmWorkspaceId && warmWorkspaceId !== defaultOwner) {
+      cwd = workspaceFor(warmWorkspaceId);
+      await privateDirectory(cwd);
+      artifacts = join(cwd, "artifacts");
+      await privateDirectory(artifacts);
+    }
+    this.cancelWarmCleanup(cwd);
+    const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, workDir: artifacts, shell: false })
       .then(({ systemPrompt, instruction }) => ({ systemPrompt, instruction }));
     const { systemPrompt, instruction, resumeSession, plan } = prompt;
+    const extendedCacheTtl = (prompt as { extendedCacheTtl?: unknown }).extendedCacheTtl === true ? true : undefined;
     // Read with care: an engine from before it had the words leaves them out.
     const refused = (prompt as { refusedTool?: unknown }).refusedTool;
     const refusedTool = typeof refused === "string" && refused.trim() ? refused : undefined;
@@ -909,7 +974,7 @@ export class AgentHost {
         SCARLET_WORKDIR: artifacts,
       }),
     };
-    return { systemPrompt, instruction, resumeSession, plan, refusedTool, workspace, promptWithoutShell, cwd, mcp };
+    return { systemPrompt, instruction, resumeSession, extendedCacheTtl, plan, refusedTool, workspace, promptWithoutShell, cwd, mcp };
   }
 }
 
@@ -942,6 +1007,12 @@ export function claimableAgents(agents: AgentAvailability[]): AgentAvailability[
 /** Whether the engine says this attempt's CLI session carries on in a later attempt. Read with care, as an older engine leaves it out. */
 function sessionCarriesOn(task: unknown): boolean {
   return (task as { sessionCarriesOn?: unknown } | undefined)?.sessionCarriesOn === true;
+}
+
+/** ISO deadline while a completed task's CLI session stays warm for a follow-up request. */
+function sessionWarmUntil(task: unknown): string | undefined {
+  const value = (task as { sessionWarmUntil?: unknown } | undefined)?.sessionWarmUntil;
+  return typeof value === "string" && value.trim() ? value : undefined;
 }
 
 /** Run `run` up to `attempts` times with 250ms linear backoff, respecting `signal`. Returns true on success. */

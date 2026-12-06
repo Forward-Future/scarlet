@@ -43,8 +43,11 @@ import {
   type LogSnapshot,
   type StartupRetryPolicy,
 } from "./geminiOffline.js";
-import { TranscriptUsageTailer, userGeminiDir, type StepsReport } from "./geminiTranscript.js";
+import { TranscriptUsageTailer, userGeminiDir } from "./geminiTranscript.js";
+import { reportSteps } from "./usageSteps.js";
 import { asRecord, asString, earlyResult, errMsg, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
+
+export { reportSteps };
 import { clip } from "../logText.js";
 import { addUsage, createUsageReporter, geminiUsage, usageWithModel } from "./usage.js";
 
@@ -73,17 +76,6 @@ type PendingStep =
   | "set_effort"
   | "prompt"
   | "done";
-
-/**
- * A run's steps, peak context and cache misses, as a task event the evals read (`usage_steps`, no text, so the editor
- * sees nothing) and a line of the host's log. Only per-run totals were kept, so a pass's misses couldn't be seen after it.
- */
-export function reportSteps(report: StepsReport | undefined, onEvent: (ev: RunnerEvent) => void, log: (line: string) => void) {
-  if (!report) return;
-  onEvent({ type: "log", text: "", data: { kind: "usage_steps", ...report } });
-  log(`${report.steps} step${report.steps === 1 ? "" : "s"}, peak context ${report.peakContext} tokens, ` +
-    `${report.misses.length} cache miss${report.misses.length === 1 ? "" : "es"}${report.misses.length ? ` (${report.missedTokens} tokens sent again uncached)` : ""}`);
-}
 
 interface StartupFailure {
   step: "initialize" | "authenticate" | "session_open" | "set_model";

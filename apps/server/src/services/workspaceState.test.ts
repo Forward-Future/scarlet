@@ -268,7 +268,7 @@ describe("workspace state and edit control", () => {
     expect(allRes.json.edits!.items[0]!.branch).toBe("Vertical Short");
 
     // Verify taskPrompt receives compact workspace state
-    const prompt = taskPrompt(ctx, t1).systemPrompt;
+    const prompt = taskPrompt(ctx, t1).instruction;
     expect(prompt).toContain('Edits on "main":');
     expect(prompt).toContain('All mixes (`mix_list`):');
     expect(prompt).toContain('"Vertical Short" (9:16');

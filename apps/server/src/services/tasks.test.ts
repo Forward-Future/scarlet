@@ -58,31 +58,33 @@ async function claimed(agent = "claude", instruction = "Tighten the intro", cont
   return task;
 }
 
-it("builds the one prompt every host uses, with answers in the system prompt for a fresh run", async () => {
+it("builds the one prompt every host uses, with volatile context and answers in instruction and static rules in systemPrompt", async () => {
   const task = await claimed();
   const workDir = "/work/tasks-v2/abc/artifacts";
   const first = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt?workDir=${encodeURIComponent(workDir)}`)).body;
-  expect(first.instruction).toBe("Tighten the intro");
+  expect(first.instruction).toContain("## Instruction\nTighten the intro");
   expect(first.resumeSession).toBeUndefined();
   expect(first.systemPrompt).toContain("# You are editing a video in Scarlet");
-  // Every request has its harness's own shell and file tools, so the prompt names the artifact directory to each.
-  expect(first.systemPrompt).toContain(`Your task artifact directory is: ${workDir}`);
+  // Every request has its harness's own shell and file tools, so volatile per-run workDir/project go in instruction to keep systemPrompt cacheable.
+  expect(first.instruction).toContain(`Your task artifact directory is: ${workDir}`);
+  expect(first.systemPrompt).not.toContain(workDir);
   expect(first.workspace).toBe(true);
   const codex = await claimed("codex");
-  expect((await api<TaskPrompt>("GET", `/tasks/${codex.id}/prompt?workDir=${encodeURIComponent(workDir)}`)).body.systemPrompt)
+  expect((await api<TaskPrompt>("GET", `/tasks/${codex.id}/prompt?workDir=${encodeURIComponent(workDir)}`)).body.instruction)
     .toContain(`Your task artifact directory is: ${workDir}`);
-  expect(first.systemPrompt).toContain('Project "Prompt fixture"');
+  expect(first.instruction).toContain('Project "Prompt fixture"');
+  expect(first.systemPrompt).not.toContain('Project "Prompt fixture"');
   // Stock workflows are read on demand.
   expect(first.systemPrompt).toMatch(/## dialogue-pass\n\n[^\n]*\n\nRead this workflow when it applies using skills_list/);
 
-  // The MCP server posts the question without a session. Answers without one replay in the system prompt only.
+  // The MCP server posts the question without a session. Answers without one replay in the first user message.
   expect((await api("POST", `/tasks/${task.id}/question`, { startedAt: task.startedAt, text: "Keep the cold open?" })).body).toEqual({ waiting: true });
   await api("POST", `/tasks/${task.id}/answer`, { text: "Yes, keep it" });
   const fresh = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
   expect(fresh.resumeSession).toBeUndefined();
-  expect(fresh.instruction).toBe("Tighten the intro");
-  expect(fresh.systemPrompt).toContain("# Earlier questions and answers");
-  expect(fresh.systemPrompt).toContain('The editor answered: "Yes, keep it"');
+  expect(fresh.instruction).toContain("## Instruction\nTighten the intro");
+  expect(fresh.instruction).toContain("# Earlier questions and answers");
+  expect(fresh.instruction).toContain('The editor answered: "Yes, keep it"');
   expect((await api("GET", `/tasks/${task.id}/prompt?workDir=a%0Ab`)).status).toBe(400);
 });
 
@@ -133,9 +135,9 @@ it("names the agent in a project's history as the interface does, never by its i
 it("keeps a typed shortcut out of the CLI's own slash commands, and the editor's words as typed", async () => {
   const task = await claimed("claude", " /first-cut-dialogue ");
   const prompt = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
-  // Claude Code would read a first message of "/first-cut-dialogue" as a command it doesn't have, and tell the model so.
-  expect(prompt.instruction).toBe("The editor's request: /first-cut-dialogue");
-  expect(prompt.systemPrompt).toContain("## Instruction\n/first-cut-dialogue");
+  // Claude Code would read a first message starting with "/first-cut-dialogue" as a command it doesn't have.
+  expect(prompt.instruction.startsWith("/")).toBe(false);
+  expect(prompt.instruction).toContain("## Instruction\n/first-cut-dialogue");
 });
 
 it("resumes the Claude session that asked, with just the answer", async () => {
@@ -153,7 +155,7 @@ it("resumes the Claude session that asked, with just the answer", async () => {
   expect(resumed.systemPrompt).not.toContain("# Earlier questions and answers");
   const fallback = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt?fresh=1`)).body;
   expect(fallback.resumeSession).toBeUndefined();
-  expect(fallback.systemPrompt).toContain("The second take");
+  expect(fallback.instruction).toContain("The second take");
 
   // The host's confirmation can arrive after the editor already answered.
   const quick = await claimed("claude");
@@ -176,10 +178,10 @@ it("resumes a Codex run's thread after an answer, which its host keeps in a Code
   const prompt = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
   expect(prompt.resumeSession).toBe("thread-1");
   expect(prompt.instruction).toContain("The second take");
-  // A thread the host no longer has starts afresh, with the answer in the prompt.
+  // A thread the host no longer has starts afresh, with the answer in the first message.
   const fresh = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt?fresh=1`)).body;
   expect(fresh.resumeSession).toBeUndefined();
-  expect(fresh.systemPrompt).toContain("The second take");
+  expect(fresh.instruction).toContain("The second take");
 });
 
 it("rejects editing requests for the api agent, which no host runs", async () => {
@@ -259,7 +261,7 @@ it("pairs questions with the answers that followed", () => {
 it("asks for stages on project edit tasks and keeps their results when a request reopens", async () => {
   const task = await claimed("codex", "Show the score after each goal.");
   const { systemPrompt, instruction } = taskPrompt(app.ctx, task);
-  expect(instruction).toBe(task.instruction);
+  expect(instruction).toContain(`## Instruction\n${task.instruction}`);
   expect(systemPrompt).toContain("Choose the stages yourself");
   expect(systemPrompt).toContain("stageResult");
   expect(systemPrompt).not.toContain("shows your latest update whole");
@@ -438,8 +440,9 @@ it("still hands over the prompt for a revision whose edit can no longer be laid 
   app.ctx.db.prepare("DELETE FROM timeline_versions WHERE project_id = ? AND version = ?").run(project.id, change.toVersion);
   const partial = await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`);
   expect(partial.status).toBe(200);
-  expect(partial.body.systemPrompt).toContain("Add label");
-  expect(partial.body.systemPrompt.length).toBeLessThanOrEqual(whole.systemPrompt.length);
+  expect(partial.body.instruction).toContain("Add label");
+  expect(partial.body.instruction.length).toBeLessThanOrEqual(whole.instruction.length);
+  expect(partial.body.systemPrompt).toBe(whole.systemPrompt);
   expect(lines.filter(line => line.startsWith("[task]"))).toEqual([expect.stringMatching(new RegExp(`^\\[task\\] ${task.id} is told about ${change.id} without its diff: .+ not found$`))]);
 });
 
@@ -509,7 +512,7 @@ it("rewords a waiting new edit at a point and its note, so the agent is asked on
   const { body: { task } } = await api<{ task: Task }>("POST", `/projects/${project.id}/notes`,
     { time: 12, text: "Cut the cough at the start", voiceTranscript: "um cut the cough uh at the start", assignTo: "claude" });
   expect(task.kind).toBe("note");
-  const before = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body.systemPrompt;
+  const before = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body.instruction;
   expect(before).toContain("Cut the cough at the start");
   const { body: { task: reworded } } = await api<{ task: Task }>("POST", `/tasks/${task.id}/reword`, { text: "Tighten the pause after the laugh" });
   expect(reworded.instruction).toBe("Tighten the pause after the laugh");
@@ -517,7 +520,7 @@ it("rewords a waiting new edit at a point and its note, so the agent is asked on
   expect(note.text).toBe("Tighten the pause after the laugh");
   expect(note.voiceTranscript).toBeUndefined();
   const prompt = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
-  expect(prompt.systemPrompt).toContain("Tighten the pause after the laugh");
+  expect(prompt.instruction).toContain("Tighten the pause after the laugh");
   expect(JSON.stringify(prompt)).not.toMatch(/cough/);
 });
 
@@ -873,8 +876,8 @@ it("tells a new request the chat before it: what the editor asked and what Scarl
   const next = await send("tell me the tiemstamps");
   at(next, 60);
   const told = await prompt(next);
-  expect(told.instruction).toBe("tell me the tiemstamps");
-  const chat = told.systemPrompt.slice(told.systemPrompt.indexOf("# Earlier in this chat"));
+  expect(told.instruction).toContain("## Instruction\ntell me the tiemstamps");
+  const chat = told.instruction.slice(told.instruction.indexOf("# Earlier in this chat"));
   expect(chat).toContain('1. The editor asked: "find both of those clips"');
   expect(chat).toContain("   You told them: Kontorovich: https://example.com/watch?v=a&t=508s\n   Ellenberg: https://example.com/watch?v=a&t=86s");
   expect(chat).toContain("   You closed with: Found both clips. I shared the timestamped links above.");
@@ -891,7 +894,7 @@ it("tells a new request the chat before it: what the editor asked and what Scarl
   }
   const last = await send("and the last one");
   at(last, 200);
-  const long = (await prompt(last)).systemPrompt;
+  const long = (await prompt(last)).instruction;
   expect(long).not.toContain("find both of those clips");
   expect(long).not.toContain('"request 0"');
   expect(long).toContain('1. The editor asked: "request 1"\n   It hasn’t finished yet.');
@@ -901,12 +904,12 @@ it("tells a new request the chat before it: what the editor asked and what Scarl
   const followUp = await send("which one is longer?", { threadId: find.id });
   at(followUp, 300);
   expect(followUp.instruction).toContain(`- Asked: find both of those clips\n  You told the editor: Kontorovich: https://example.com/watch?v=a&t=508s\n  Ellenberg: https://example.com/watch?v=a&t=86s\n  You replied: Found both clips.`);
-  const inThread = (await prompt(followUp)).systemPrompt;
+  const inThread = (await prompt(followUp)).instruction;
   expect(inThread.slice(inThread.indexOf("# Earlier in this chat"))).not.toContain("find both of those clips");
 
   // A check that reads a request for a rule edits no video and is told none of the chat.
   const check = app.ctx.repos.tasks.select("kind = 'learning_check' AND json_extract(json, '$.context.checksTaskId') = ?", [last.id])[0]!;
-  expect((await prompt(check)).systemPrompt).not.toContain("# Earlier in this chat");
+  expect((await prompt(check)).instruction).not.toContain("# Earlier in this chat");
 });
 
 it("names the staged cut a request is about from the pass that waits when it runs, after the editor's words as said", () => {
@@ -922,9 +925,10 @@ it("names the staged cut a request is about from the pass that waits when it run
     context: { changeId: "chg_seen", cutIndex: 0, time: 10, end: 12, message: "Leave more air before it" }, createdBy: editor });
   expect(sent.instruction).toBe("Leave more air before it");
   const told = taskPrompt(app.ctx, sent).instruction;
-  expect(told).toMatch(/^Leave more air before it\n\nThis feedback is about one staged cut only: cut index 0 of change chg_now, removing 10\.00–12\.00 s\./);
-  expect(told).toContain('Why this cut was proposed: "The second take is cleaner."');
-  expect(told).not.toContain("chg_seen");
+  const instrSection = told.slice(told.indexOf("## Instruction"), told.indexOf("## Context"));
+  expect(instrSection).toContain("Leave more air before it\n\nThis feedback is about one staged cut only: cut index 0 of change chg_now, removing 10.00–12.00 s.");
+  expect(instrSection).toContain('Why this cut was proposed: "The second take is cleaner."');
+  expect(instrSection).not.toContain("chg_seen");
   // A request saved before the reference was built at run time has it in its words already, and keeps it as it was.
   const frozen = createTask(app.ctx, { projectId: project.id, kind: "revise", agent: "claude",
     instruction: "Leave more air before it\n\nThis feedback is about one staged cut only: cut index 0 of change chg_seen.",
@@ -938,7 +942,7 @@ it("tells a run its host relaunched without its harness's shell that it has none
   expect(taskPrompt(app.ctx, task, { workDir: "/run/artifacts" }).systemPrompt).toContain(shell);
   const without = taskPrompt(app.ctx, task, { workDir: "/run/artifacts", shell: false });
   expect(without.systemPrompt).not.toContain(shell);
-  expect(without.systemPrompt).toContain("Your task artifact directory is: /run/artifacts");
+  expect(without.instruction).toContain("Your task artifact directory is: /run/artifacts");
   // Hosts ask for it by the prompt's address.
   const asked = await app.app.request(`/api/tasks/${task.id}/prompt?workDir=%2Frun%2Fartifacts&shell=0`, { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(((await asked.json()) as TaskPrompt).systemPrompt).not.toContain(shell);
@@ -967,7 +971,7 @@ it("validates referenced project mediaIds on create and answer, and includes the
   const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
   const { body: { task: active } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: created.body.task.id });
   const initialPrompt = (await api<TaskPrompt>("GET", `/tasks/${active.id}/prompt`)).body;
-  expect(initialPrompt.systemPrompt).toContain('- Project media referenced by the editor: "a-cam.mov" (video, 12.5 s), mediaId med_a');
+  expect(initialPrompt.instruction).toContain('- Project media referenced by the editor: "a-cam.mov" (video, 12.5 s), mediaId med_a');
 
   // Answering a question with dragged project media merges mediaIds and tells a resumed session.
   await api("POST", `/tasks/${active.id}/question`, { startedAt: active.startedAt, text: "Which logo?", sessionId: "sess_1" });
@@ -1034,4 +1038,91 @@ it("claims non-conflicting highlighted spot edits beside a whole-video run, and 
   const spotDuringDialogue = await send("3:10 – 3:12 cut this", { kind: "note", context: { time: 190, end: 192 } });
   expect((await readQueue()).wait(spotDuringDialogue.id)).toMatchObject({ kind: "run", task: { id: dialoguePass.id } });
   expect(await claim()).toBeNull();
+});
+
+it("freezes the static systemPrompt in task_prompt_snapshots across resumes even when settings change mid-run", async () => {
+  const task = await claimed("claude", "Tighten the intro");
+  const initial = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
+  // Ask a question with a session id, then mutate a global setting that would normally change systemPrompt.
+  await api("POST", `/tasks/${task.id}/question`, { startedAt: task.startedAt, text: "Keep the laugh?", sessionId: "sess_frozen" });
+  expect((await api("PATCH", "/settings", { talkingToYou: "Use super short sentences." })).status).toBe(200);
+  await api("POST", `/tasks/${task.id}/answer`, { text: "Yes, keep it" });
+
+  const resumed = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt`)).body;
+  expect(resumed.resumeSession).toBe("sess_frozen");
+  expect(resumed.extendedCacheTtl).toBe(true);
+  // Resumed prompt must stay byte-identical to initial snapshot so provider caches don't bust.
+  expect(resumed.systemPrompt).toBe(initial.systemPrompt);
+  expect(resumed.systemPrompt).not.toContain("Use super short sentences.");
+
+  // A fresh fallback (?fresh=1) rebuilds with current settings instead of the stale snapshot.
+  const fresh = (await api<TaskPrompt>("GET", `/tasks/${task.id}/prompt?fresh=1`)).body;
+  expect(fresh.resumeSession).toBeUndefined();
+  expect(fresh.systemPrompt).toContain("Use super short sentences.");
+  app.ctx.repos.settings.update({ talkingToYou: "" });
+});
+
+it("keeps a clean short session warm for a matching follow-up and skips reuse on bust conditions", async () => {
+  const { body: { project: own } } = await api<{ project: { id: string } }>("POST", "/projects", { name: "Warm session fixture" });
+  const { body: { host } } = await api<{ host: { id: string } }>("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "claude", installed: true }] });
+  const start = async (instruction: string, extra?: Record<string, unknown>) => {
+    const { body } = await api<{ task: Task }>("POST", `/projects/${own.id}/tasks`, { kind: "edit", agent: "claude", model: "opus", instruction, ...extra });
+    const claimedRes = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: body.task.id });
+    return claimedRes.body.task;
+  };
+
+  // Turn 1: prompt snapshot saved + session id recorded via init event + low peak context (< 120k) -> completes warm.
+  const t1 = await start("Tighten the intro");
+  const p1 = (await api<TaskPrompt>("GET", `/tasks/${t1.id}/prompt?workDir=%2Ftmp%2Fw1`)).body;
+  expect(p1.resumeSession).toBeUndefined();
+  expect(p1.extendedCacheTtl).toBeUndefined();
+  await api("POST", `/tasks/${t1.id}/events`, { startedAt: t1.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_w1" } });
+  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(t1.id)!, { type: "log", text: "", data: { kind: "usage_steps", steps: 2, peakContext: 35_000, misses: [], missedTokens: 0 } });
+  const done1 = (await api<{ task: Task }>("POST", `/tasks/${t1.id}/complete`, { state: "done", summary: "Tightened." })).body.task;
+  expect(done1.sessionWarmUntil).toBeDefined();
+  expect(done1.sessionWorkspaceId).toBe(t1.id);
+
+  // Turn 2 (immediate follow-up on same project/model/prompt): reuses warm session and workspace with delta instruction.
+  const t2 = await start("Now tighten the outro too");
+  const p2 = (await api<TaskPrompt>("GET", `/tasks/${t2.id}/prompt?workDir=%2Ftmp%2Fw2`)).body;
+  expect(p2.resumeSession).toBe("sess_w1");
+  expect(p2.sessionWorkspaceId).toBe(t1.id);
+  expect(p2.systemPrompt).toBe(p1.systemPrompt);
+  expect(p2.extendedCacheTtl).toBe(true);
+  expect(p2.instruction).toContain("Now tighten the outro too");
+  expect(p2.instruction).not.toContain("Your task artifact directory is:");
+  expect(p2.instruction).not.toContain("# Earlier in this chat");
+
+  // Asking with ?fresh=1 falls back to a fresh session and clears sessionWorkspaceId.
+  const p2Fresh = (await api<TaskPrompt>("GET", `/tasks/${t2.id}/prompt?fresh=1`)).body;
+  expect(p2Fresh.resumeSession).toBeUndefined();
+  expect(p2Fresh.sessionWorkspaceId).toBeUndefined();
+
+  // Complete turn 2 with high peak context (>= 120k): must NOT stay warm.
+  await api("POST", `/tasks/${t2.id}/events`, { startedAt: t2.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_w2" } });
+  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(t2.id)!, { type: "log", text: "", data: { kind: "usage_steps", steps: 4, peakContext: 125_000, misses: [], missedTokens: 0 } });
+  const done2 = (await api<{ task: Task }>("POST", `/tasks/${t2.id}/complete`, { state: "done", summary: "Done." })).body.task;
+  expect(done2.sessionWarmUntil).toBeUndefined();
+
+  const t3 = await start("One more trim");
+  const p3 = (await api<TaskPrompt>("GET", `/tasks/${t3.id}/prompt`)).body;
+  expect(p3.resumeSession).toBeUndefined();
+
+  // Complete turn 3 warm, then mutate talkingToYou (changes systemPrompt): turn 4 must NOT reuse the stale warm session.
+  await api("POST", `/tasks/${t3.id}/events`, { startedAt: t3.startedAt, type: "log", text: "Claude Code session started", data: { kind: "init", sessionId: "sess_w3" } });
+  const done3 = (await api<{ task: Task }>("POST", `/tasks/${t3.id}/complete`, { state: "done", summary: "Trimmed." })).body.task;
+  expect(done3.sessionWarmUntil).toBeDefined();
+  expect((await api("PATCH", "/settings", { talkingToYou: "Be playful." })).status).toBe(200);
+  const t4 = await start("Check the audio");
+  const p4 = (await api<TaskPrompt>("GET", `/tasks/${t4.id}/prompt`)).body;
+  expect(p4.resumeSession).toBeUndefined();
+  expect(p4.systemPrompt).toContain("Be playful.");
+  app.ctx.repos.settings.update({ talkingToYou: "" });
+});
+
+it("sets extendedCacheTtl selectively for first-cut runs and omits it on short plain edits", async () => {
+  const plain = await claimed("claude", "Add a lower third");
+  expect((await api<TaskPrompt>("GET", `/tasks/${plain.id}/prompt`)).body.extendedCacheTtl).toBeUndefined();
+  const firstCut = await claimed("claude", "/first-cut-dialogue", { dialogueOperation: "first-cut" });
+  expect((await api<TaskPrompt>("GET", `/tasks/${firstCut.id}/prompt`)).body.extendedCacheTtl).toBe(true);
 });

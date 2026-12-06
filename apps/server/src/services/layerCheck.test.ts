@@ -184,10 +184,11 @@ it("tells a check the request's words and the skills it names, and nothing it co
   const asked = ask("/polish but keep it calm", { skillIds: [skill.id] });
   ask("Add a title");
   next(); next();
-  const { systemPrompt } = taskPrompt(ctx, checkOf(asked), {});
-  expect(systemPrompt).toContain("/polish but keep it calm");
-  expect(systemPrompt).toContain("Captions, music and a colour look");
-  expect(systemPrompt).not.toContain("Add a title");
+  const { systemPrompt, instruction } = taskPrompt(ctx, checkOf(asked), {});
+  expect(systemPrompt).toContain("You are sorting one request");
+  expect(instruction).toContain("/polish but keep it calm");
+  expect(instruction).toContain("Captions, music and a colour look");
+  expect(instruction).not.toContain("Add a title");
 });
 
 it("isn’t a request anyone can send, and stays out of the conversation", async () => {

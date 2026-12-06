@@ -5,10 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use serde_json::Value;
 
 use super::super::usage::{add_usage, gemini_transcript_step_usage, AgentUsage};
+pub(super) use super::super::usage_steps::{cache_miss, steps_report, StepTokens, StepsReport};
+#[cfg(test)]
+use super::super::usage_steps::CacheMiss;
 use crate::util::{env_get, home_dir};
 
 /// The user's own Gemini folder, which `agy` uses when a run gives it none.
@@ -37,70 +39,6 @@ pub fn agy_transcript_path(env: &HashMap<String, String>, gemini_dir: Option<&Pa
             .join("logs")
             .join("transcript.jsonl"),
     )
-}
-
-/// One model step's tokens, from its `PLANNER_RESPONSE` (port of `StepTokens` in apps/agent/src/runners/geminiTranscript.ts).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct StepTokens {
-    pub step: Option<u64>,
-    pub input: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-}
-
-impl StepTokens {
-    /// The context the step sent: its input, uncached and cached.
-    fn context(&self) -> u64 {
-        self.input.saturating_add(self.cache_read).saturating_add(self.cache_write)
-    }
-}
-
-/// A step that read much less from the cache than the step before sent: Gemini billed the rest of it uncached.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct CacheMiss {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub step: Option<u64>,
-    pub context: u64,
-    pub cached: u64,
-    pub missed: u64,
-}
-
-/// A run's steps: how many, the largest context one sent, and its cache misses with the tokens they re-sent uncached.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct StepsReport {
-    pub steps: usize,
-    pub peak_context: u64,
-    pub misses: Vec<CacheMiss>,
-    pub missed_tokens: u64,
-}
-
-/// Least shortfall, in tokens and as a share of the step before's context, read as a miss rather than a trimmed prompt.
-const MISS_TOKENS: u64 = 4_096;
-const MISS_SHARE: f64 = 0.25;
-
-/// Whether `step` missed the cache: agy's cache holds the whole of the request before, so a read far under it means
-/// Gemini sent that context again uncached (`cacheMiss` in geminiTranscript.ts).
-pub(super) fn cache_miss(before: &StepTokens, step: &StepTokens) -> Option<CacheMiss> {
-    let context = before.context();
-    let missed = context.saturating_sub(step.cache_read);
-    (missed as f64 > (MISS_TOKENS as f64).max(context as f64 * MISS_SHARE))
-        .then_some(CacheMiss { step: step.step, context, cached: step.cache_read, missed })
-}
-
-/// What a run's steps add up to, or nothing when the transcript gave none.
-pub(super) fn steps_report(steps: &[StepTokens]) -> Option<StepsReport> {
-    if steps.is_empty() {
-        return None;
-    }
-    let misses: Vec<CacheMiss> = steps.windows(2).filter_map(|w| cache_miss(&w[0], &w[1])).collect();
-    Some(StepsReport {
-        steps: steps.len(),
-        peak_context: steps.iter().map(StepTokens::context).max().unwrap_or(0),
-        missed_tokens: misses.iter().map(|m| m.missed).sum(),
-        misses,
-    })
 }
 
 /// Incrementally tails `agy`'s `transcript.jsonl` to report live token counts mid-turn,

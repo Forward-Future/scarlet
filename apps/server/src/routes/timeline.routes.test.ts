@@ -126,7 +126,7 @@ it("hints at other versions in the prompt and returns their durations on demand"
   const promptOf = async () => {
     const task = createTask(workspace.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Make a short, not about the same topic as the others",
       context: {}, createdBy: { type: "human", name: "Editor" } });
-    return (await api("GET", `/tasks/${task.id}/prompt`)).json.systemPrompt as string;
+    return (await api("GET", `/tasks/${task.id}/prompt`)).json.instruction as string;
   };
   // One mix: nothing added to the prompt.
   expect(await promptOf()).not.toContain("other mix");
@@ -533,8 +533,9 @@ it("creates background versions without switching main, isolates spawned edits t
     });
 
     const prompt = taskPrompt(ctx, child);
-    expect(prompt.systemPrompt).toContain("1080x1920");
+    expect(prompt.instruction).toContain("1080x1920");
     expect(prompt.systemPrompt).not.toContain("/clips make 2 viral clips");
+    expect(prompt.instruction).not.toContain("/clips make 2 viral clips");
 
     // Child task proposes a requested edit: auto-applies onto Clip 1 without moving main.
     const proposed = await api("POST", path("/changes"), {
@@ -586,13 +587,13 @@ it("creates background versions without switching main, isolates spawned edits t
     const withoutStatus = await api("GET", path("/branches"));
     expect(withoutStatus.json.branches.every((b: Record<string, unknown>) => !("taskState" in b))).toBe(true);
     // Parent's prompt notes that another mix is currently being edited.
-    expect(taskPrompt(ctx, parent).systemPrompt).toContain('Mix "main" (1 other mix in this project, 1 currently being edited; `project_get` lists it).');
+    expect(taskPrompt(ctx, parent).instruction).toContain('Mix "main" (1 other mix in this project, 1 currently being edited; `project_get` lists it).');
 
     // Finishing the running edit leaves the queued edit visible; finishing both clears taskState even if a listen_check runs.
     ctx.repos.tasks.put({ ...child, state: "done" });
     const afterRunningDone = await api("GET", path("/branches?include=status"));
     expect(afterRunningDone.json.branches.find((b: { name: string }) => b.name === "Clip 1 - Hot take")).toMatchObject({ taskState: "queued" });
-    expect(taskPrompt(ctx, parent).systemPrompt).toContain('Mix "main" (1 other mix in this project; `project_get` lists it).');
+    expect(taskPrompt(ctx, parent).instruction).toContain('Mix "main" (1 other mix in this project; `project_get` lists it).');
     ctx.repos.tasks.put({ ...queuedOnClip, state: "done" });
     ctx.repos.tasks.put({ ...parent, state: "done" });
     const afterAllEditsDone = await api("GET", path("/branches?include=status"));

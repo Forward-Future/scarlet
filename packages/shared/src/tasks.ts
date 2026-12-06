@@ -340,6 +340,17 @@ export const Task = z.object({
    * the project's editing. The host keeps the session's files when the run ends; a run the editor stopped has none.
    */
   sessionCarriesOn: z.boolean().optional(),
+  /**
+   * While before this timestamp, a finished project-edit session stays warm on its host so an immediate follow-up or
+   * revision on the same branch with the exact same static system prompt can resume its CLI session and reuse the
+   * cached prefix instead of re-sending the entire project context from scratch.
+   */
+  sessionWarmUntil: z.string().datetime().optional(),
+  /**
+   * Task id whose host workspace directory (`tasks-v2/<sha256(id)>`) owns the resumed CLI session, when continuing a
+   * warm follow-up session created by an earlier task.
+   */
+  sessionWorkspaceId: Id.optional(),
   /** Attempt `startedAt` whose CLI session was discarded (a model switch on an answer), so that host's late callbacks can't attach it again. */
   sessionRevokedFor: z.string().datetime().optional(),
   /** Pending question from the agent, if waiting_for_user. */
@@ -689,8 +700,18 @@ export type CompleteTaskRequest = z.infer<typeof CompleteTaskRequest>;
 export const TaskPrompt = z.object({
   systemPrompt: z.string(),
   instruction: z.string(),
-  /** Continue this CLI session with `instruction` (the editor's answer). Absent: start a fresh run. */
+  /** Continue this CLI session with `instruction` (the editor's answer or warm follow-up). Absent: start a fresh run. */
   resumeSession: z.string().optional(),
+  /**
+   * Workspace owner task id for `resumeSession` when resuming a warm session created by an earlier task.
+   * Absent: use this task's own run root (`resumeRootId ?? id`).
+   */
+  sessionWorkspaceId: Id.optional(),
+  /**
+   * Request extended (1-hour) prompt-cache TTL on harnesses that support it (Claude `ENABLE_PROMPT_CACHING_1H=1`).
+   * Set on long editing runs likely to sit idle >5 minutes while waiting on helpers, transcription, or editor answers.
+   */
+  extendedCacheTtl: z.boolean().optional(),
   /** Launch the CLI with its own to-do tool on, so the plan it keeps reaches Scarlet (`plan` in capabilities.ts). */
   plan: z.boolean().optional(),
   /**
