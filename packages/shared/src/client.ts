@@ -28,7 +28,6 @@ import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usag
 import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
 import type { Skill, SkillVersion, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
-import type { BuiltInStyleSound } from "./builtInSfx.js";
 import type {
   ActiveStyleGuide,
   CreateStyleGuideRequest,
@@ -37,7 +36,6 @@ import type {
   ImportStyleGuideSoundRequest,
   SetStyleGuidePreviewBackdropRequest,
   StyleGuideAsset,
-  StyleGuideFromGraphicRequest,
   StyleGuideGraphicKind,
   StyleGuidePreviewRenderRequest,
   StyleGuidePreviewRenderResponse,
@@ -526,9 +524,6 @@ export class ScarletClient extends ClientTransport {
   keptEdits(projectId: string, threadId: string) {
     return this.get<{ kept: KeptEdit[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}`);
   }
-  proposeChange(projectId: string, body: ProposeChangeRequest) {
-    return this.post<{ change: Change; timeline: Timeline; diffDescription?: string[] }>(`/projects/${projectId}/changes`, body);
-  }
   proposeChangeSummary(projectId: string, body: ProposeChangeRequest) {
     // Older engines return the full response when they receive the summary query.
     return this.post<{
@@ -572,9 +567,6 @@ export class ScarletClient extends ClientTransport {
   approveChange(changeId: string, spots?: number[], restoredCuts?: number[]) {
     return this.post<ApproveResponse>(`/changes/${changeId}/approve`, { spots, restoredCuts });
   }
-  unapproveChange(changeId: string) {
-    return this.post<{ change: Change; project: Project }>(`/changes/${changeId}/unapprove`);
-  }
   rejectChange(changeId: string, reason?: string) {
     return this.post<{ change: Change }>(`/changes/${changeId}/reject`, { reason });
   }
@@ -588,29 +580,6 @@ export class ScarletClient extends ClientTransport {
   // Notes
   createNote(projectId: string, body: CreateNoteRequest) {
     return this.post<{ note: Note; task?: Task }>(`/projects/${projectId}/notes`, body);
-  }
-  createVoiceNote(
-    projectId: string,
-    audio: Blob,
-    fields: Omit<CreateNoteRequest, "text" | "voiceTranscript">,
-  ) {
-    const fd = new FormData();
-    fd.append("audio", audio, `note${audioExt(audio)}`);
-    appendFields(fd, {
-      time: String(fields.time),
-      end: fields.end !== undefined ? String(fields.end) : undefined,
-      version: fields.version || undefined,
-      branch: fields.branch,
-      branchId: fields.branchId,
-      mediaId: fields.mediaId,
-      clipIds: fields.clipIds ? JSON.stringify(fields.clipIds) : undefined,
-      skillIds: fields.skillIds ? JSON.stringify(fields.skillIds) : undefined,
-      assignTo: fields.assignTo || undefined,
-      effort: fields.effort || undefined,
-      serviceTier: fields.serviceTier || undefined,
-      changeId: fields.changeId || undefined,
-    });
-    return this.post<{ note: Note; task?: Task }>(`/projects/${projectId}/notes/voice`, fd);
   }
   /** Transcribe a short voice clip (push-to-talk) to text. */
   speechToText(audio: Blob, opts?: { signal?: AbortSignal }) {
@@ -905,9 +874,6 @@ export class ScarletClient extends ClientTransport {
   createStyleGuide(body: CreateStyleGuideRequest) {
     return this.post<{ styleGuide: StyleGuideRecord }>("/style-guides", body);
   }
-  createStyleGuideFromGraphic(body: StyleGuideFromGraphicRequest) {
-    return this.post<{ styleGuide: StyleGuideRecord }>("/style-guides/from-graphic", body);
-  }
   importStyleGuideFile(file: Blob | { path: string }, opts: { styleGuideId?: string; name?: string } = {}) {
     const query = opts.styleGuideId ? `?styleGuideId=${encodeURIComponent(opts.styleGuideId)}` : "";
     const path = `/style-guides/import-file${query}`;
@@ -951,9 +917,6 @@ export class ScarletClient extends ClientTransport {
   }
   styleGuideAssetUrl(styleGuideId: string, assetId: string) {
     return this.fileUrl(`/style-guides/${apiPathId(styleGuideId)}/assets/${apiPathId(assetId)}`);
-  }
-  builtInStyleSounds() {
-    return this.get<{ sounds: BuiltInStyleSound[] }>("/style-guides/sounds/builtin");
   }
   builtInStyleSoundUrl(soundId: string) {
     const slug = soundId.startsWith("builtin:") ? soundId.slice("builtin:".length) : soundId;
@@ -1180,12 +1143,9 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ learning: Learning }>(`/projects/${projectId}/learnings/${learningId}/decline`, {});
   }
 
-  // Activity, trash, DaVinci
+  // Activity and trash
   activity(projectId: string, q: { before?: string; beforeId?: string; limit?: number; type?: string } = {}) {
     return this.get<{ activity: ActivityEntry[] }>(withQuery(`/projects/${projectId}/activity`, q));
-  }
-  serverActivity(q: { before?: string; beforeId?: string; limit?: number } = {}) {
-    return this.get<{ activity: ActivityEntry[] }>(withQuery("/activity", q));
   }
   trash(opts?: { sizes?: boolean }) {
     return this.get<{ projects: TrashedProject[] }>(opts?.sizes ? "/trash?sizes=1" : "/trash");
@@ -1196,10 +1156,6 @@ export class ScarletClient extends ClientTransport {
   /** What the folder for finishing the edit in another app holds, linked as it will sit at `folder`. */
   handoff(projectId: string, version: string, folder: string) {
     return this.post<HandoffResponse>(`/projects/${projectId}/versions/${version}/handoff`, { folder });
-  }
-
-  importOtio(projectId: string, otio: unknown, opts: { autoApprove?: boolean } = {}) {
-    return this.post<{ change: Change; timeline: Timeline }>(`/projects/${projectId}/import/otio`, { otio, autoApprove: opts.autoApprove });
   }
 
   storage() {

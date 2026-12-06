@@ -585,7 +585,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   }, [params, hash, navigate, noteId, linkedTime, draftVersion, draft, draftFailed, cut]);
 
   useHotkeys((e) => {
-    if (!active || useUiStore.getState().notePopover) return;
+    if (!active) return;
     if (cutReview && !inFullScreen() && handleCutArrow(e, stepCut)) return;
     if (matchesShortcut(e, "playPause")) {
       if (playingBefore) return;
@@ -638,7 +638,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   useEffect(() => {
     if (!active) return;
     const onChatKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isComposing(e) || playingBefore || !playable || useUiStore.getState().notePopover) return;
+      if (e.defaultPrevented || isComposing(e) || playingBefore || !playable) return;
       if (!isInEditableElement(e.target) || !e.target.closest(".composer-box")) return;
       if (document.querySelector('dialog[open], [role="dialog"], [role="menu"]')) return;
       if (matchesShortcut(e, "chatBack")) {

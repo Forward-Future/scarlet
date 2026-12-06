@@ -162,91 +162,6 @@ describe("style guide assets", () => {
   });
 });
 
-describe("1-click save as style from graphic", () => {
-  it("copies graphic HTML and linked files into a reusable style guide with clean names", async () => {
-    const mediaId = "med_gfx_save";
-    const gfxDir = join(workspace.ctx.paths.project(project.id), "graphics", mediaId);
-    const linkedDir = join(gfxDir, "linked");
-    mkdirSync(linkedDir, { recursive: true });
-    writeFileSync(join(linkedDir, "a1b2c3d4-logo.svg"), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-    writeFileSync(
-      join(gfxDir, "index.html"),
-      `<!doctype html><html><head><style>body{background:#121316;color:#f5f2eb;font-family:Inter,sans-serif;}</style></head><body><img src="linked/a1b2c3d4-logo.svg"></body></html>`,
-    );
-
-    const media: MediaAsset = {
-      id: mediaId,
-      name: "Lower Third.mov",
-      kind: "video",
-      path: `graphics/${mediaId}/graphic.mov`,
-      duration: 4,
-      width: 1280,
-      height: 720,
-      fps: 30,
-      hasAudio: false,
-      graphic: {
-        source: `graphics/${mediaId}/index.html`,
-      },
-    };
-    workspace.ctx.repos.projects.putMedia(project.id, media, "ready");
-
-    const res = await api("POST", "/style-guides/from-graphic", {
-      projectId: project.id,
-      mediaId,
-      name: "lower-third-look",
-    });
-    expect(res.status).toBe(201);
-    const { styleGuide } = await res.json() as { styleGuide: StyleGuideRecord };
-    expect(styleGuide.name).toBe("lower-third-look");
-    expect(styleGuide.description).toBe("Saved from Lower Third");
-    expect(styleGuide.instructions).toContain("#121316");
-    expect(styleGuide.instructions).toContain("Inter,sans-serif");
-    // Dedupe hash prefix stripped from linked asset name
-    expect(styleGuide.assets).toHaveLength(1);
-    expect(styleGuide.assets[0]!.name).toBe("logo.svg");
-    const copiedPath = join(workspace.ctx.paths.styleGuideAssets(styleGuide.id), styleGuide.assets[0]!.id, "logo.svg");
-    expect(readFileSync(copiedPath, "utf8")).toContain("<svg");
-  });
-
-  it("rewrites each asset link to its own copy when one file name is inside another", async () => {
-    const mediaId = "med_gfx_overlap";
-    const gfxDir = join(workspace.ctx.paths.project(project.id), "graphics", mediaId);
-    mkdirSync(gfxDir, { recursive: true });
-    writeFileSync(join(gfxDir, "bg.png"), "bg");
-    writeFileSync(join(gfxDir, "hero-bg.png"), "hero");
-    writeFileSync(
-      join(gfxDir, "index.html"),
-      `<!doctype html><html><head><style>.hero{background:url(hero-bg.png)}</style></head><body><img src="bg.png"><img src="./hero-bg.png"></body></html>`,
-    );
-    workspace.ctx.repos.projects.putMedia(project.id, {
-      id: mediaId,
-      name: "Hero.mov",
-      kind: "video",
-      path: `graphics/${mediaId}/graphic.mov`,
-      duration: 4,
-      width: 1280,
-      height: 720,
-      fps: 30,
-      hasAudio: false,
-      graphic: { source: `graphics/${mediaId}/index.html` },
-    }, "ready");
-
-    const res = await api("POST", "/style-guides/from-graphic", { projectId: project.id, mediaId, name: "hero-look" });
-    expect(res.status).toBe(201);
-    const { styleGuide } = await res.json() as { styleGuide: StyleGuideRecord };
-    const pathOf = (name: string) => {
-      const asset = styleGuide.assets.find(a => a.name === name)!;
-      return join(workspace.ctx.paths.styleGuideAssets(styleGuide.id), asset.id, name);
-    };
-    const html = styleGuide.instructions.split("## Reference HTML")[1]!;
-    expect(html).toContain(`url(${pathOf("hero-bg.png")})`);
-    expect(html).toContain(`src="${pathOf("bg.png")}"`);
-    expect(html).toContain(`src="${pathOf("hero-bg.png")}"`);
-    expect(html).not.toContain("hero-/");
-    expect(html).not.toContain(".//");
-  });
-});
-
 describe("style_guide_edit authoring flow and project isolation", () => {
   it("runs style_guide_edit outside project tasks, builds its prompt, accepts authorized saves, and blocks project edits", async () => {
     const guide = (await (await api("POST", "/style-guides", { name: "editorial-look" })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
@@ -561,11 +476,6 @@ describe("live preview rendering", () => {
 
 describe("style guide transitions, sound effects, and camera color looks", () => {
   it("streams built-in starter SFX (including Range requests), imports built-in and custom SFX into project media with dedupe, and cleans up deleted assets", async () => {
-    const catalogRes = await api("GET", "/style-guides/sounds/builtin");
-    expect(catalogRes.status).toBe(200);
-    const { sounds: builtIns } = await catalogRes.json() as { sounds: Array<{ id: string; name: string }> };
-    expect(builtIns.some(s => s.id === "soft-whoosh")).toBe(true);
-
     const wavRes = await api("GET", "/style-guides/sounds/builtin/soft-whoosh");
     expect(wavRes.status).toBe(200);
     expect(wavRes.headers.get("content-type")).toBe("audio/wav");

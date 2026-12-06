@@ -1,6 +1,6 @@
 import { BROLL_CONTIGUOUS_GAP, matchesEdit, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { type TimeRange } from "@scarlet/timeline";
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext } from "react";
 import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
 import { lengthLabel } from "../../lib/format";
@@ -1072,15 +1072,6 @@ export class RailStore {
 }
 
 export const ReviewRailContext = createContext<RailStore | undefined>(undefined);
-
-const never = () => () => {};
-const zero = () => 0;
-/** The column of edits, when the page has one: a request reports its rows there and does not draw them in the chat. */
-export function useReviewRail() {
-  const store = useContext(ReviewRailContext);
-  useSyncExternalStore(store?.subscribe ?? never, store?.snapshot ?? zero, store?.snapshot ?? zero);
-  return store;
-}
 
 /**
  * The column of edits, for a request that only reports its rows there: it reads nothing of the column, so it isn't

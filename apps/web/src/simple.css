@@ -647,8 +647,6 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
    every webview: the browser's own scroll anchoring, where there is one, stays out of it. */
 .simple-pass-list, .simple-edits { overflow-anchor: none; }
 .simple-review-empty { box-sizing: border-box; margin: 0; padding: 8px 0; color: var(--color-muted); font-size: 12.5px; }
-/* Match the tallest tab's height below Needs review / Working / Done so switching tabs keeps the heading and tabs still. */
-.simple-pass[data-review-pad] > :is(.simple-pass-list, .simple-edits, .simple-review-empty) { min-height: var(--review-body-height); }
 /* A row the editor has just decided or sent back fades before it leaves Needs review or Done. */
 .simple-pass-list > li.is-leaving, .simple-edits > li.is-leaving { opacity: 0; transition: opacity .3s ease; }
 @media (prefers-reduced-motion: reduce) {
@@ -940,7 +938,6 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .simple-pin:has(.simple-pass-list, .simple-edits, .simple-review-empty),
 .simple-pin :is(.unit, .req, .simple-pass):has(.simple-pass-list, .simple-edits, .simple-review-empty) { display: flex; flex-direction: column; min-height: 0; }
 .simple-pin :is(.simple-pass-list, .simple-edits) { max-height: none; overflow-y: auto; }
-.simple-pin .simple-pass[data-review-pad] > :is(.simple-pass-list, .simple-edits, .simple-review-empty) { min-height: 0; flex: 0 1 var(--review-body-height); }
 /* A row's fill reaches 8px past the list either side; a list that scrolls keeps that room inside itself, so no row is cut off or scrolls sideways. */
 .simple-pin .simple-edits { margin-inline: -8px; padding-inline: 8px; }
 /* Fixed above the message box, the band's own top rule would double the spot's. */

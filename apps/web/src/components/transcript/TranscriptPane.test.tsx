@@ -306,7 +306,7 @@ it("says how a recording without words stands after the words, plainly, instead 
 
 it("aims the message box at the words selected in a clip, by the clip and their time, and lets go of the selection", async () => {
   const ui = useUiStore.getState();
-  useUiStore.setState({ agentContext: null, composerFocus: 0, notePopover: null });
+  useUiStore.setState({ agentContext: null, composerFocus: 0 });
   const onAsk = vi.fn();
   await act(async () => root.render(<MemoryRouter><TranscriptPane source={source} onAsk={onAsk} /></MemoryRouter>));
   // Nothing is selected, so there is nothing to ask about.
@@ -336,7 +336,7 @@ it("aims the message box at the words selected in a clip, by the clip and their 
 
 it("asks about words in the edit by the clips they play from", async () => {
   const ui = useUiStore.getState();
-  useUiStore.setState({ agentContext: null, composerFocus: 0, notePopover: null });
+  useUiStore.setState({ agentContext: null, composerFocus: 0 });
   // The edit plays the clip from its tenth second: the words' times are the edit's, ten seconds earlier.
   const edited = { ...timelineFromKeepRanges(PRJ, source.id, [{ start: 10, end: 60 }]), version: "after" };
   useProjectStore.setState({ current: { ...useProjectStore.getState().current!, timeline: edited, project: { ...project, head: edited.version } } });
@@ -354,7 +354,7 @@ it("asks about words in the edit by the clips they play from", async () => {
 
 it("labels words asked about in the edit with the version they were read on, while a newer one isn't on screen yet", async () => {
   const ui = useUiStore.getState();
-  useUiStore.setState({ agentContext: null, composerFocus: 0, notePopover: null });
+  useUiStore.setState({ agentContext: null, composerFocus: 0 });
   // The head moved on, but its timeline isn't here yet: the words and their times are the older version's.
   const older = { ...timelineFromKeepRanges(PRJ, source.id, [{ start: 10, end: 60 }]), version: "old" };
   useProjectStore.setState({ current: { ...useProjectStore.getState().current!, timeline: older, project: { ...project, head: "new" } } });

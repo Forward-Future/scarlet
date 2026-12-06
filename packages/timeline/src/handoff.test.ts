@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  createProject, emptyTimeline, exactRate, fromOtio, handoffFileNames, handoffLosses, handoffReadMe, makeMediaClip,
+  createProject, emptyTimeline, exactRate, handoffFileNames, handoffLosses, handoffReadMe, makeMediaClip,
   makeTrack, timecodeFrames, toFcpxml, toOtio, timelineFromKeepRanges, trackLayers, type HandoffSource, type Timeline,
 } from "./index.js";
 
@@ -201,7 +201,7 @@ describe("FCPXML", () => {
 });
 
 describe("OTIO for a hand-off", () => {
-  it("links the copies, counts from their timecode, and comes back into Scarlet unchanged", () => {
+  it("links the copies and counts from their timecode", () => {
     const project = project30();
     const tl = { ...timelineFromKeepRanges(project.id, "cam", [{ start: 1, end: 3 }, { start: 5, end: 8 }]), version: "v1" };
     const tc = source({ timecode: { frames: 107892, rate: { num: 30000, den: 1001 }, dropFrame: true } });
@@ -210,18 +210,8 @@ describe("OTIO for a hand-off", () => {
     expect(sound!.name).toBe("V1 sound");
     expect(v1!.children[0]!.media_references.DEFAULT_MEDIA.target_url).toBe("file:///Users/me/Edit/Media/cam.mov");
     expect(v1!.children[0]!.source_range.start_time.value).toBe(107892 + 30);
-    // Times come back on the project's frames, within a frame of where they were.
-    const back = fromOtio(otio, project, tl);
-    const clips = (t: Timeline) => t.tracks.map(track => track.clips.map(c => c.kind === "media" ? [c.mediaId, c.sourceIn, c.sourceOut, c.timelineIn] : c.id));
-    expect(back.tracks.map(t => t.clips.length)).toEqual(tl.tracks.map(t => t.clips.length));
-    for (const [i, track] of clips(back).entries()) {
-      for (const [j, c] of track.entries()) {
-        const want = clips(tl)[i]![j] as [string, number, number, number];
-        (c as [string, number, number, number]).forEach((v, k) => typeof v === "number" ? expect(Math.abs(v - (want[k] as number))).toBeLessThan(1 / 29.97) : expect(v).toBe(want[k]));
-      }
-    }
   });
-  it("turns off a hidden picture track and a muted sound track, keeps a hidden picture's sound on, and reads both back", () => {
+  it("turns off a hidden picture track and a muted sound track, and keeps a hidden picture's sound on", () => {
     const project = project30();
     const tl: Timeline = { ...emptyTimeline(project.id), version: "v1" };
     tl.tracks[0]!.clips = [makeMediaClip("cam", 0, 10, 0, { id: "main" })];
@@ -234,11 +224,6 @@ describe("OTIO for a hand-off", () => {
     const state = Object.fromEntries(otio.tracks.children.map(t => [`${t.kind} ${t.name}`, t.enabled]));
     expect(state).toMatchObject({ "Video V1": true, "Video Hidden": false, "Audio V1 sound": true, "Audio Hidden sound": true });
     expect(state["Audio Muted"]).toBe(false);
-    const back = fromOtio(otio, project, { ...tl, tracks: tl.tracks.map(t => ({ ...t, hidden: false, muted: false })) });
-    const byId = new Map(back.tracks.map(t => [t.id, t]));
-    expect(byId.get("v2")).toMatchObject({ hidden: true, muted: false });
-    expect(byId.get("a2")).toMatchObject({ muted: true, hidden: false });
-    expect(byId.get(tl.tracks[0]!.id)).toMatchObject({ hidden: false, muted: false });
   });
 
   it("marks only the captions the editor sees, leaving out hidden caption tracks and disabled captions", () => {
@@ -376,23 +361,6 @@ describe("what doesn't carry over", () => {
       name: "Dissolve",
       transition_type: "SMPTE_Dissolve",
     });
-
-    // Round-trip OTIO preserves exact Scarlet transitions.
-    const roundTripped = fromOtio(otio, project, tl);
-    const clips = roundTripped.tracks[0]!.clips;
-    expect(clips[1]?.kind === "media" && clips[1].transitionIn).toMatchObject({ type: "dissolve", duration: 1 });
-    expect(clips[2]?.kind === "media" && clips[2].transitionIn).toMatchObject({ type: "push", duration: 0.5, direction: "left" });
-    expect(clips[3]?.kind === "media" && clips[3].transitionIn).toMatchObject({ type: "whip", duration: 0.35, direction: "left" });
-    expect(clips[4]?.kind === "media" && clips[4].transitionIn).toMatchObject({ type: "pack", packId: "txp_1", packName: "Ink sweep" });
-
-    // When an external editor strips Scarlet's metadata from a Transition.1, Scarlet keeps the clip's style with the new duration.
-    const stripped = structuredClone(otio);
-    for (const child of stripped.tracks.children[0]!.children) {
-      if (child.OTIO_SCHEMA === "Transition.1") child.metadata = {};
-    }
-    const afterResolve = fromOtio(stripped, project, tl);
-    const afterClips = afterResolve.tracks[0]!.clips;
-    expect(afterClips[3]?.kind === "media" && afterClips[3].transitionIn).toMatchObject({ type: "whip", direction: "left" });
   });
 });
 

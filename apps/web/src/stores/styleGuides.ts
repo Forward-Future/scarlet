@@ -3,7 +3,6 @@ import {
   styleGuideCommands,
   styleGuideMentions,
   type CreateStyleGuideRequest,
-  type StyleGuideFromGraphicRequest,
   type StyleGuideRecord,
   type UpdateStyleGuideRequest,
 } from "@scarlet/shared";
@@ -19,7 +18,6 @@ interface StyleGuidesState {
   apply(guide: StyleGuideRecord): void;
   removeLocal(id: string): void;
   create(body: CreateStyleGuideRequest): Promise<StyleGuideRecord>;
-  createFromGraphic(body: StyleGuideFromGraphicRequest): Promise<StyleGuideRecord>;
   update(id: string, body: UpdateStyleGuideRequest): Promise<StyleGuideRecord>;
   remove(id: string): Promise<void>;
 }
@@ -78,11 +76,6 @@ export const useStyleGuidesStore = create<StyleGuidesState>((set, get) => ({
   },
   async create(body) {
     const { styleGuide } = await computerApi().createStyleGuide(body);
-    get().apply(styleGuide);
-    return styleGuide;
-  },
-  async createFromGraphic(body) {
-    const { styleGuide } = await computerApi().createStyleGuideFromGraphic(body);
     get().apply(styleGuide);
     return styleGuide;
   },

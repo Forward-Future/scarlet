@@ -5,7 +5,7 @@ import { namedTimelineEdits, ApproveRequest, FlagEditRequest, KeepEditsRequest, 
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
-import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, unapproveChange, withSpotCapability } from "../services/changes.js";
+import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, keptEdits, unkeepEdits, saveCutAssessments, saveCutChoices, prepareCutReview, proposeChange, scheduleSpotCheck, submitDialogueCuts, rejectChange, reopenChange, reviseChange, reviseStagedCut, withSpotCapability } from "../services/changes.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
 import { startDecisionCheck } from "../services/learnings.js";
@@ -166,11 +166,6 @@ export function changeRoutes(ctx: Ctx) {
     const body = await jsonBody(c, ApproveRequest);
     if (body.spots?.length) await withSpotCapability(ctx, requireChange(c.req.param("changeId")));
     return c.json(ctx.db.transaction(() => approveChange(ctx, c.var.user, requireChange(c.req.param("changeId")), body), "immediate")());
-  });
-
-  r.post("/changes/:changeId/unapprove", (c) => {
-    // Moving the head back is a check-then-write against the head another engine may be moving too.
-    return c.json(ctx.db.transaction(() => unapproveChange(ctx, c.var.user, requireChange(c.req.param("changeId"))), "immediate")());
   });
 
   r.post("/changes/:changeId/reject", async (c) => {

@@ -12,11 +12,6 @@ export function sortedSpeedKeyframes(clip: Pick<MediaClip, "speedKeyframes">): S
   return [...clip.speedKeyframes].sort((a, b) => a.time - b.time);
 }
 
-/** True when a clip uses variable speed keyframes. */
-export function hasSpeedRamp(clip: Pick<MediaClip, "speedKeyframes" | "freezeFrame">): boolean {
-  return !clip.freezeFrame && Boolean(clip.speedKeyframes?.length);
-}
-
 function easeValue(ease: SpeedKeyframe["ease"], p: number): number {
   switch (ease) {
     case "hold":

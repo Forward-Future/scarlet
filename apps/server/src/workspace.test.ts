@@ -1022,28 +1022,6 @@ it("finishes a legacy transcript left part-aligned without recognizing its audio
   } finally { t.restore(); }
 });
 
-it("places an older transcript's words again with the current aligner, keeping its words and speakers, and leaves a current one alone", async () => {
-  const t = twoTurnTranscription();
-  const old = t.ctx.repos.transcripts.put({ id: "older", projectId: project.id, mediaId: t.media.id, language: "en", provider: "whispercpp",
-    localModel: "whispercpp", createdAt: "2020-01-01T00:00:00.000Z", speakerAnalysis: { version: speakerAnalysisVersion, count: 1 }, segments: [
-      { id: "first", text: "hello again", start: 10, end: 12, words: [{ text: "hello", start: 10.1, end: 10.5, detectedSpeaker: 1 }, { text: "again", start: 11, end: 11.4, detectedSpeaker: 1 }] },
-    ] });
-  t.ctx.repos.projects.putMedia(project.id, { ...t.media, transcriptId: old.id }, "ready");
-  try {
-    const realign = () => api("POST", `${projectsPath()}/media/${t.media.id}/realign`, {});
-    const first = await realign();
-    expect(first.status).toBe(200);
-    expect(await first.json()).toMatchObject({ state: "realigned", words: 2, moved: 2 });
-    const now = t.linked()!;
-    expect(now.id).not.toBe(old.id);
-    expect(now).toMatchObject({ alignment: alignmentVersion, speakerAnalysis: old.speakerAnalysis,
-      segments: [{ id: "first", words: [{ text: "hello", start: 10.2, detectedSpeaker: 1 }, { text: "again", start: 11.1, detectedSpeaker: 1 }] }] });
-    expect(t.recognitions()).toBe(0);
-    expect(await (await realign()).json()).toEqual({ state: "current" });
-    expect(t.linked()!.id).toBe(now.id);
-  } finally { t.restore(); }
-});
-
 it("corrects a word in the transcripts with its times, keeps the fix while the words are placed, and applies it to a transcription made again", async () => {
   await api("PATCH", "/settings", { transcription: { provider: "whispercpp", whisperModelPath: "fixture" } });
   const fix = (body: object) => api("POST", `${projectsPath()}/transcripts/fix`, body);
@@ -1076,22 +1054,6 @@ it("corrects a word in the transcripts with its times, keeps the fix while the w
     expect(t.linked()!.segments.flatMap(s => s.words.map(w => w.text))).toEqual(["hullo", "a", "gain"]);
     expect(t.linked()!.wordFixes).toHaveLength(2);
   } finally { t.restore(); }
-});
-
-it("keeps an older transcript eligible for realignment when its recording cannot be decoded", async () => {
-  const { ctx } = workspace;
-  ctx.paths.ensureProject(project.id);
-  writeFileSync(join(ctx.paths.media(project.id), "unreadable.wav"), "invalid audio");
-  ctx.repos.transcripts.put({ id: "old-times", projectId: project.id, mediaId: "recording", language: "en", alignment: alignmentVersion - 1,
-    segments: [{ id: "s", start: 0, end: 1, text: "Hello.", words: [{ text: "Hello.", start: 0, end: 1 }] }] });
-  ctx.repos.projects.putMedia(project.id, { id: "recording", kind: "audio", path: "unreadable.wav", name: "Recording", duration: 1, hasAudio: true,
-    transcriptId: "old-times" }, "ready");
-  const realign = () => api("POST", `${projectsPath()}/media/recording/realign`, {});
-  for (let attempt = 0; attempt < 2; attempt++) {
-    expect(await (await realign()).json()).toMatchObject({ state: "unavailable" });
-    expect(ctx.repos.projects.getMedia("recording")?.transcriptId).toBe("old-times");
-  }
-  expect(ctx.repos.transcripts.count()).toBe(1);
 });
 
 it("saves the readable transcript without marking an unfinished alignment current", async () => {
@@ -1713,7 +1675,7 @@ it("previews staged restorations, applies that exact version once, and refuses a
   expect(detail.diff.durationAfter).toBe(12);
   expect((await (await api("POST", path + "/approve", { restoredCuts: [0] })).json()).project.head).toBe(draft.version);
   expect((await api("POST", path + "/approve", { restoredCuts: [1] })).status).toBe(409);
-  await api("POST", path + "/unapprove", {});
+  await api("POST", projectsPath() + "/edits/action", { action: "unapprove_change", changeId: change.id });
   const other = await (await api("POST", projectsPath() + "/changes", { description: "Marker", ops: marker })).json();
   await api("POST", "/changes/" + other.change.id + "/approve", {});
   expect((await api("POST", path + "/approve", { restoredCuts: [0] })).status).toBe(409);
@@ -1900,7 +1862,7 @@ it("applies activity filters and page limits before loading documents", async ()
   const parse = vi.spyOn(activity, "parse");
   const cases = [
     [projectsPath() + "/activity?type=media&limit=1.5", `${project.id}-2`],
-    [`/activity?before=${dates[2]}&limit=1`, "null-1"],
+    [projectsPath() + `/activity?before=${dates[2]}&limit=1`, `${project.id}-1`],
   ] as const;
   for (const [path, id] of cases) {
     parse.mockClear();
@@ -1910,16 +1872,16 @@ it("applies activity filters and page limits before loading documents", async ()
   }
 });
 
-it("pages server activity through entries logged in the same millisecond", async () => {
+it("pages project activity through entries logged in the same millisecond", async () => {
   const createdAt = "2025-02-01T00:00:00.000Z";
   for (const id of ["tie-a", "tie-b", "tie-c"]) {
-    workspace.ctx.repos.activity.put({ id, projectId: null, createdAt, type: "note.added", summary: "test",
+    workspace.ctx.repos.activity.put({ id, projectId: project.id, createdAt, type: "note.added", summary: "test",
       actor: { type: "scarlet", name: "Scarlet" }, data: {} });
   }
   const ids = async (path: string) => (await (await api("GET", path)).json()).activity.map((a: { id: string }) => a.id);
-  const first = await ids("/activity?limit=2&before=2025-02-01T00:00:00.001Z");
+  const first = await ids(projectsPath() + "/activity?limit=2&before=2025-02-01T00:00:00.001Z");
   expect(first).toEqual(["tie-c", "tie-b"]);
-  expect(await ids(`/activity?limit=2&before=${createdAt}&beforeId=${first[1]}`)).toEqual(["tie-a"]);
+  expect(await ids(projectsPath() + `/activity?limit=2&before=${createdAt}&beforeId=${first[1]}`)).toEqual(["tie-a"]);
 });
 
 it("uses the project frame rate for proposal previews and version diffs", async () => {
@@ -2805,13 +2767,9 @@ it("refuses to send a recording that held no words", async () => {
     return form;
   };
   try {
-    const notesBefore = ctx.repos.notes.select().length;
     const blank = await api("POST", "/speech", voice());
     expect(blank.status).toBe(400);
     expect((await blank.json()).error.code).toBe("no_speech");
-    const note = await api("POST", `/projects/${project.id}/notes/voice`, voice());
-    expect(note.status).toBe(400);
-    expect(ctx.repos.notes.select()).toHaveLength(notesBefore);
     said = " [ Silence ] Trim the intro (music)";
     expect(await (await api("POST", "/speech", voice())).json()).toEqual({ text: "Trim the intro" });
   } finally {

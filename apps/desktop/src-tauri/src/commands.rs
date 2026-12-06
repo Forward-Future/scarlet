@@ -273,24 +273,6 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
-/// Native folder picker (used to choose a library drive/folder).
-#[tauri::command]
-pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<Option<String>, String> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<Option<FilePath>>();
-    let mut picker = app.dialog().file();
-    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
-        picker = picker.set_title(t);
-    }
-    picker.pick_folder(move |path| {
-        let _ = tx.send(path);
-    });
-    let path = rx.await.map_err(|e| e.to_string())?;
-    Ok(path.and_then(|p| match p {
-        FilePath::Path(p) => Some(p.to_string_lossy().to_string()),
-        FilePath::Url(u) => u.to_file_path().ok().map(|p| p.to_string_lossy().to_string()),
-    }))
-}
-
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 pub enum UiLogMessage {

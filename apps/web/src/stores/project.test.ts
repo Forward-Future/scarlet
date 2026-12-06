@@ -662,22 +662,18 @@ it("doesn't put a new request back in line when the reply that made it arrives a
   const note = { ...db.notes[0]!, id: "note_new", projectId: PRJ };
   const change = { ...db.changes.find(c => c.state === "ready")!, projectId: PRJ };
   vi.spyOn(api, "createNote").mockResolvedValue({ note, task: queued });
-  vi.spyOn(api, "createVoiceNote").mockResolvedValue({ note, task: queued });
   // An approval that overlaps a newer edit is sent back to Scarlet, as a request of its own.
   vi.spyOn(api, "approveChange").mockResolvedValue({ change, project, outcome: "sent_back", task: queued });
   vi.spyOn(api, "workspace").mockResolvedValue({ project, timeline: current.timeline });
   const typed = () => initial.createNote(PRJ, { time: 3, text: "Tighten this" });
-  const spoken = () => initial.createVoiceNote(PRJ, new Blob(["voice"]), { time: 3 } as never);
   const approved = () => initial.approve(change.id);
   open({ changes: [change], tasks: [claimed] });
   await typed();
   expect(store().tasks).toEqual([claimed]);
-  await spoken();
-  expect(store().tasks).toEqual([claimed]);
   await approved();
   expect(store().tasks).toEqual([claimed]);
   // With the socket not there yet, the reply is what the store has.
-  for (const send of [typed, spoken, approved]) {
+  for (const send of [typed, approved]) {
     open({ changes: [change] });
     await send();
     expect(store().tasks).toEqual([queued]);
@@ -1000,19 +996,15 @@ it("adds each step the socket sends once, in the order it happened", () => {
 });
 
 it("applies what the socket says about the open project, and nothing about another", () => {
-  const { db, project } = open({ activity: [] });
+  const { db, project } = open();
   const note = { ...db.notes[0]!, projectId: PRJ };
   const change = { ...db.changes[0]!, projectId: PRJ };
-  const entry = { id: "act_1", projectId: PRJ, actor: note.author, type: "change.approved", summary: "Approved", data: {}, createdAt: "2026-10-30T12:00:00.000Z" };
   const usage = { runs: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 15, firstAt: null, lastAt: null };
   const preview = { ...db.renders[0]!, id: "rnd_preview", projectId: PRJ, kind: "preview" as const };
   const task = { ...db.tasks[0]!, id: "task_new", projectId: PRJ };
   initial.applyEvent({ type: "note.updated", projectId: PRJ, note });
   initial.applyEvent({ type: "note.updated", projectId: PRJ, note: { ...note, text: "Edited" } });
   initial.applyEvent({ type: "change.updated", projectId: PRJ, change });
-  initial.applyEvent({ type: "activity.added", projectId: PRJ, entry });
-  initial.applyEvent({ type: "activity.added", projectId: PRJ, entry });
-  initial.applyEvent({ type: "activity.added", projectId: PRJ, entry: { ...entry, id: "act_2" } });
   initial.applyEvent({ type: "task.usage", projectId: PRJ, taskId: "task_new", usage });
   initial.applyEvent({ type: "media.previewReady", projectId: PRJ, mediaId: "med_1" });
   initial.applyEvent({ type: "media.previewReady", projectId: PRJ, mediaId: "med_1" });
@@ -1026,45 +1018,10 @@ it("applies what the socket says about the open project, and nothing about anoth
     notes: [{ id: note.id, text: "Edited" }], changes: [change], taskUsage: { task_new: usage }, sourcePreviewRevisions: { med_1: 2 },
     renders: [preview], tasks: [task], project: { name: "Renamed" },
   });
-  // Newest first, each entry once.
-  expect(store().activity?.map(a => a.id)).toEqual(["act_2", "act_1"]);
   const before = store();
   initial.applyEvent({ type: "note.updated", projectId: "prj_other", note: { ...note, id: "note_other" } });
   initial.applyEvent({ type: "host.updated", host: {} as never });
   expect(store()).toBe(before);
-});
-
-it("leaves the activity log alone until it has been opened", () => {
-  const { db } = open();
-  const entry = { id: "act_1", projectId: PRJ, actor: db.notes[0]!.author, type: "change.approved", summary: "Approved", data: {}, createdAt: "2026-10-30T12:00:00.000Z" };
-  initial.applyEvent({ type: "activity.added", projectId: PRJ, entry });
-  expect(store().activity).toBeUndefined();
-});
-
-it("merges activity received during the first history read without duplicates or reordering", async () => {
-  open();
-  const entry = (id: string, second: number): ActivityEntry => ({ id, projectId: PRJ, actor: { type: "scarlet", name: "Scarlet" },
-    type: "change.approved", summary: id, data: {}, createdAt: new Date(second * 1000).toISOString() });
-  const activity = Array.from({ length: 200 }, (_, index) => entry(`page_${String(200 - index).padStart(3, "0")}`, 1));
-  const newest = entry("newest", 2), earlier = entry("new_earlier", 1);
-  const repeated = activity[1]!;
-  let release!: (response: { activity: ActivityEntry[] }) => void;
-  const read = vi.spyOn(api, "activity").mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-  const reading = initial.loadActivity();
-  for (const value of [earlier, newest, repeated, newest]) initial.applyEvent({ type: "activity.added", projectId: PRJ, entry: value });
-  expect(store().activity).toBeUndefined();
-  release({ activity });
-
-  await reading;
-  expect(store().activity).toEqual([newest, ...activity, earlier]);
-  expect(store().activityComplete).toBe(false);
-  // One live event sorts below the page's last ID but must not skip the same-timestamp IDs before it.
-  const between = entry("order", 1), old = entry("old", 0);
-  read.mockResolvedValueOnce({ activity: [between, earlier, old] });
-  await initial.loadActivity(true);
-  expect(read).toHaveBeenLastCalledWith(PRJ, { before: activity.at(-1)!.createdAt, beforeId: activity.at(-1)!.id, limit: 200 });
-  expect(store().activity).toEqual([newest, ...activity, between, earlier, old]);
-  expect(store().activityComplete).toBe(true);
 });
 
 it("keeps a speaker's progress as it was when the engine repeats it, so its clock isn't restarted", () => {
@@ -1190,26 +1147,6 @@ it("keeps a render the socket updated over the answer to the request that starte
   await expect(initial.requestRender({ kind: "full" })).rejects.toThrow("No project loaded");
 });
 
-it("loads the activity log a page at a time, from the last entry it has", async () => {
-  const { db } = open();
-  const entry = (n: number) => ({ id: `act_${n}`, projectId: PRJ, actor: db.notes[0]!.author, type: "change.approved", summary: "Approved", data: {}, createdAt: new Date(Date.UTC(2026, 9, 30, 12, 0, 300 - n)).toISOString() });
-  const page = Array.from({ length: 200 }, (_, n) => entry(n));
-  const read = vi.spyOn(api, "activity").mockResolvedValueOnce({ activity: page }).mockResolvedValueOnce({ activity: [entry(200), entry(201)] });
-  await initial.loadActivity();
-  expect(read).toHaveBeenLastCalledWith(PRJ, { before: undefined, beforeId: undefined, limit: 200 });
-  // A full page means there may be more.
-  expect(store()).toMatchObject({ activityComplete: false });
-  await initial.loadActivity(true);
-  expect(read).toHaveBeenLastCalledWith(PRJ, { before: page[199]!.createdAt, beforeId: "act_199", limit: 200 });
-  expect(store().activity).toHaveLength(202);
-  expect(store().activity!.at(-1)!.id).toBe("act_201");
-  expect(store().activityComplete).toBe(true);
-  // Opened again, it starts from the top.
-  read.mockResolvedValueOnce({ activity: [entry(0)] });
-  await initial.loadActivity();
-  expect(store().activity).toEqual([entry(0)]);
-});
-
 it("moves to an earlier version or a restored one, and reads the timeline it now has", async () => {
   const { db, project } = open({ versions: [] });
   const change = { ...db.changes[0]!, projectId: PRJ, toVersion: "v_restored" };
@@ -1262,17 +1199,6 @@ it("puts a revision's note and request beside the change it revises", async () =
   vi.mocked(api.reviseChange).mockResolvedValue({ change: revised, note: { ...note, id: "note_second" } });
   await expect(initial.revise(change.id, { text: "And the next" })).resolves.toBeUndefined();
   expect(store().tasks).toEqual([task]);
-});
-
-it("adds a voice note and the request it starts", async () => {
-  const { db } = open();
-  const note = { ...db.notes[0]!, projectId: PRJ, state: "open" as const };
-  open({ notes: [note] });
-  const spoken = { ...note, id: "note_voice" };
-  const task = { ...db.tasks[0]!, id: "task_voice", projectId: PRJ };
-  vi.spyOn(api, "createVoiceNote").mockResolvedValue({ note: spoken, task });
-  await expect(initial.createVoiceNote(PRJ, new Blob(["voice"]), { time: 3 } as never)).resolves.toEqual({ note: spoken, task });
-  expect(store()).toMatchObject({ notes: [{ id: note.id }, spoken], tasks: [task] });
 });
 
 it("follows a request through stop, retry and finishing when its transcripts are ready", async () => {

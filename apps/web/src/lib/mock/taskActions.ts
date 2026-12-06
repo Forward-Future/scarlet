@@ -20,7 +20,6 @@ export function createTask(store: MockStore, projectId: string, body: CreateTask
   }
   const branch = store.resolveBranch(project, body.context?.branch, body.context?.branchId);
   const followUp = body.context?.threadId;
-  store.log(projectId, "request.created", `${store.currentUser().name} asked ${AGENT_LABEL[body.agent]}: “${body.context?.message ?? body.instruction}”${followUp ? " (follow-up)" : ""}`);
   // As the engine does: what the person said is the request itself, unless the app sent their words apart from what
   // it asks of the agent.
   const said = body.context?.message ?? body.instruction;
@@ -112,7 +111,6 @@ export function rewordTask(store: MockStore, taskId: string, text: string, skill
     Object.assign(note, { text: words, voiceTranscript: undefined, updatedAt: now() });
     store.emit({ type: "note.updated", projectId: note.projectId, note: { ...note } });
   }
-  store.log(task.projectId, "request.reworded", `${store.currentUser().name} changed a waiting request to: “${words}”`);
   return { task };
 }
 
