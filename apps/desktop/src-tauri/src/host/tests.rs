@@ -47,6 +47,7 @@ fn runtime(server: &str, work_root: &Path) -> (Arc<HostRuntime>, EmittedEvents) 
         last_error: StdMutex::new(None),
         on_host_id: Arc::new(|_, _| {}),
         undelivered: Arc::default(),
+        warm_cleanups: StdMutex::new(HashMap::new()),
     });
     (rt, sent)
 }
@@ -306,6 +307,20 @@ async fn a_run_the_engine_hands_to_a_later_attempt_keeps_its_session() {
     let (_, session, codex_home) = with_codex_home(&stopped);
     rt.complete(&stopped, "cancelled", None, Some("cancelled".into())).await;
     assert!(session_gone(&session) && !codex_home.exists());
+
+    // A clean completion with sessionWarmUntil keeps CLI session files alive while removing .scarlet control files.
+    let warm_until = "2099-01-01T00:00:00.000Z";
+    let warm_engine = api::fake::engine(move |_, _| {
+        (200, json!({ "task": { "state": "done", "sessionWarmUntil": warm_until } }).to_string())
+    }).await;
+    let warm_dir = tempfile::tempdir().unwrap();
+    let (warm_rt, _) = runtime(&warm_engine.url, warm_dir.path());
+    let warm_task = task("tsk_warm");
+    let (warm_folder, warm_session) = claude_run_files(&warm_rt, &warm_task);
+    warm_rt.complete(&warm_task, "done", Some("Done.".into()), None).await;
+    assert!(!warm_folder.join(".scarlet").exists(), "control files must be removed immediately");
+    assert!(warm_session.exists(), "warm session should stay on disk until its TTL expires");
+    warm_rt.cancel.cancel();
 }
 
 #[tokio::test]

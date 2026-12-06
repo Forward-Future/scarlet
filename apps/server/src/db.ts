@@ -191,6 +191,9 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   CREATE TABLE IF NOT EXISTS batch_summaries (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, batch_key TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY (project_id, batch_key)
+  );
+  CREATE TABLE IF NOT EXISTS task_prompt_snapshots (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, system_prompt TEXT NOT NULL, created_at TEXT NOT NULL
   );`);
   // Files another of the editor's computers is sending here (devices/arrivals.ts).
   db.exec(`CREATE TABLE IF NOT EXISTS files_on_the_way (

@@ -182,7 +182,7 @@ fn grants_only_the_resolved_codex_executable() {
     let (opts, _) = crate::host::runner::testing::options("codex", dir.path(), None);
     let args = app_server_args(&opts, Some(&resolved));
     assert!(args.contains(&format!("permissions.scarlet.filesystem={{\":root\"=\"deny\",\":minimal\"=\"read\",\":workspace_roots\"={{\".\"=\"write\"}},{path}=\"read\"}}", path = toml_string(&resolved))));
-    assert!(args.contains(&"project_doc_max_bytes=4194304".to_string()));
+    assert!(args.contains(&"project_doc_max_bytes=0".to_string()));
 }
 
 #[test]
@@ -517,8 +517,8 @@ case "$args" in
   *'windows.sandbox="unelevated"'*)
     case "$args" in *'--disable shell_tool'*) ;; *) exit 5 ;; esac
     case "$args" in *'":root"="deny"'*) exit 6 ;; esac
-    # Relaunched without its shell, it is told so: its AGENTS.md and first message are the prompt for a run without one.
-    grep -q 'SYS without a shell' AGENTS.md || exit 7
+    # Relaunched without its shell, App Server carries developerInstructions directly instead of AGENTS.md.
+    [ ! -f AGENTS.md ] || exit 7
     case "$request" in *'"environments":[]'*) ;; *) exit 13 ;; esac
     case "$request" in *'"developerInstructions":"SYS without a shell"'*) ;; *) exit 14 ;; esac
     if [ -f reject-thread ]; then

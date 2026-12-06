@@ -188,7 +188,8 @@ describe("claude stream-json parser", () => {
     const cmd = buildClaudeCommand({ instruction: "Make the first cut", systemPrompt: "SYS", mcp, model: "opus" }, "claude", "/tmp/t");
     expect(cmd.args).toEqual([
       "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", expect.stringMatching(/mcp\.json$/), "--strict-mcp-config",
-      "--restricted", "--disable-slash-commands", "--tools", "ToolSearch", "--allowedTools", "mcp__scarlet__*,ToolSearch", "--append-system-prompt-file", expect.stringMatching(/system\.md$/), "--permission-mode", "dontAsk",
+      "--restricted", "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections", "--system-prompt-snapshot", "on",
+      "--tools", "ToolSearch", "--allowedTools", "mcp__scarlet__*,ToolSearch", "--append-system-prompt-file", expect.stringMatching(/system\.md$/), "--permission-mode", "dontAsk",
       "--model", "opus", "--settings", expect.any(String),
     ]);
     const resumed = buildClaudeCommand({ instruction: "The editor answered", systemPrompt: "SYS", mcp, resumeSession: "s1" }, "claude", "/tmp/t", true);

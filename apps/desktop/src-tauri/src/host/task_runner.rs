@@ -1,7 +1,7 @@
 //! Single-task execution lifecycle on `HostRuntime`: workspace preparation, event
 //! forwarding, live token reporting, completion retries, question delivery, and cleanup.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -19,7 +19,7 @@ use super::types::{self, CompleteTaskRequest, McpSpec, RunResult, RunnerEvent, T
 use super::usage;
 use super::workspace::{self, real_path, remove_claude_sessions, remove_control_files, remove_token_file, TASKS_DIR};
 use super::{HostRuntime, RunningTask};
-use crate::util::{child_env, now_iso};
+use crate::util::{child_env, now_iso, unix_now, unix_secs_from_iso};
 
 /// Save one event of a run with the engine, which shows it in the window.
 async fn send_event(api: &Api, task_id: &str, started_at: Option<&str>, ev: &TaskEvent) {
@@ -32,6 +32,7 @@ pub(super) struct Prepared {
     pub(super) system_prompt: String,
     pub(super) instruction: String,
     pub(super) resume_session: Option<String>,
+    pub(super) extended_cache_ttl: bool,
     pub(super) plan: bool,
     pub(super) refused_tool: Option<String>,
     /// The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt).
@@ -40,6 +41,26 @@ pub(super) struct Prepared {
     pub(super) prompt_without_shell: runner::PromptWithoutShell,
     pub(super) cwd: PathBuf,
     pub(super) mcp: McpSpec,
+}
+
+fn remove_cli_sessions(task_id: &str, dir: &Path, real: Option<&Path>, claude_dir: Option<&Path>) {
+    if let (Some(real), Some(claude_dir)) = (real, claude_dir) {
+        if let Err(e) = remove_claude_sessions(real, claude_dir) {
+            log::warn!("task {task_id}: could not remove its Claude sessions: {e}");
+        }
+    }
+    let codex_home = runner_codex::codex_home_dir(dir);
+    if std::fs::symlink_metadata(&codex_home).is_ok_and(|m| m.is_dir()) {
+        if let Err(e) = std::fs::remove_dir_all(&codex_home) {
+            log::warn!("task {task_id}: could not remove its Codex home: {e}");
+        }
+    }
+    let gemini_dir = runner_gemini::gemini_dir(dir);
+    if std::fs::symlink_metadata(&gemini_dir).is_ok_and(|m| m.is_dir()) {
+        if let Err(e) = std::fs::remove_dir_all(&gemini_dir) {
+            log::warn!("task {task_id}: could not remove its Gemini folder: {e}");
+        }
+    }
 }
 
 impl HostRuntime {
@@ -78,20 +99,28 @@ impl HostRuntime {
 
     #[cfg(test)]
     pub(super) async fn complete(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>) {
-        self.finish_attempt(task, state, summary, error, false, None).await
+        let dir = self.run_dir(task);
+        self.finish_attempt_in_dir(task, state, summary, error, false, None, &dir).await
     }
 
     #[cfg(test)]
     pub(super) async fn finish(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, stopped: bool) {
-        self.finish_attempt(task, state, summary, error, stopped, None).await
+        let dir = self.run_dir(task);
+        self.finish_attempt_in_dir(task, state, summary, error, stopped, None, &dir).await
+    }
+
+    fn cancel_warm_cleanup(&self, dir: &Path) {
+        if let Some(handle) = self.warm_cleanups.lock().unwrap().remove(dir) {
+            handle.abort();
+        }
     }
 
     pub(super) async fn complete_attempt(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, run: Option<&Arc<RunningTask>>) {
-        self.finish_attempt(task, state, summary, error, false, run).await
+        let dir = run.map(|r| r.run_dir.lock().unwrap().clone()).unwrap_or_else(|| self.run_dir(task));
+        self.finish_attempt_in_dir(task, state, summary, error, false, run, &dir).await
     }
 
-    /// `stopped`: the host stopped the run before it finished. The editor can resume it from what it saved.
-    async fn finish_attempt(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, stopped: bool, run: Option<&Arc<RunningTask>>) {
+    async fn finish_attempt_in_dir(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, stopped: bool, run: Option<&Arc<RunningTask>>, dir: &Path) {
         let task_id = &task.id;
         let interrupted = stopped || (state == "cancelled" && self.cancel.is_cancelled());
         let body = CompleteTaskRequest { state: state.into(), if_started_at: task.started_at.clone(), summary, error, interrupted, engine_lost: interrupted && self.engine_lost.load(Ordering::SeqCst) };
@@ -127,8 +156,13 @@ impl HostRuntime {
         log_completion(task_id, &body, ack.as_ref(), elapsed_ms);
         let handover = (!landed && self.cancel.is_cancelled()).then_some(CompleteTaskRequest { engine_lost: true, ..body });
         let carries_on = ack.as_ref().is_some_and(|ack| ack.session_carries_on == Some(true));
-        let dir = self.run_dir(task);
-        if self.newer_attempt(task, run) {
+        let warm_secs = ack
+            .as_ref()
+            .and_then(|ack| ack.session_warm_until.as_deref())
+            .and_then(unix_secs_from_iso)
+            .map(|until| until - unix_now().as_secs() as i64)
+            .filter(|secs| *secs > 0);
+        if self.newer_attempt_in_dir(task, run, dir) {
             log::info!("task {task_id}: left its folder to a newer attempt at the same run");
             if let Some(body) = handover {
                 self.undelivered.hand_over(task_id, body);
@@ -136,32 +170,35 @@ impl HostRuntime {
             return;
         }
         // Resolve before the folder can go: Claude Code names its project folder after the real path.
-        let real = if task.agent == "claude" || super::providers::is_extra_provider(&task.agent) { real_path(&dir) } else { None };
-        if let Err(e) = remove_control_files(&dir) {
+        let real = if task.agent == "claude" || super::providers::is_extra_provider(&task.agent) { real_path(dir) } else { None };
+        if let Err(e) = remove_control_files(dir) {
             log::warn!("task {task_id}: could not clean its folder: {e}");
         }
         // A run the host cut short keeps its CLI session: the attempt that resumes it carries on there.
         // So does one whose completion never landed: the engine takes it for interrupted and resumes it.
         // So does one the engine handed to a later attempt, as a pause does, though the host never stopped it.
+        // A completed project-edit session with `sessionWarmUntil` stays warm briefly for a follow-up request.
         // The folder's prune removes it if nothing ever does.
         let session_stays = !landed || interrupted || carries_on;
-        if let (Some(real), Some(claude_dir), false) = (real, self.claude_dir.as_deref(), session_stays) {
-            if let Err(e) = remove_claude_sessions(&real, claude_dir) {
-                log::warn!("task {task_id}: could not remove its Claude sessions: {e}");
-            }
-        }
-        // A Codex run keeps its thread in a home beside the folder, on the same terms.
-        let codex_home = runner_codex::codex_home_dir(&dir);
-        if !session_stays && std::fs::symlink_metadata(&codex_home).is_ok_and(|m| m.is_dir()) {
-            if let Err(e) = std::fs::remove_dir_all(&codex_home) {
-                log::warn!("task {task_id}: could not remove its Codex home: {e}");
-            }
-        }
-        // So does a Gemini run, in its own Gemini folder.
-        let gemini_dir = runner_gemini::gemini_dir(&dir);
-        if !session_stays && std::fs::symlink_metadata(&gemini_dir).is_ok_and(|m| m.is_dir()) {
-            if let Err(e) = std::fs::remove_dir_all(&gemini_dir) {
-                log::warn!("task {task_id}: could not remove its Gemini folder: {e}");
+        if !session_stays {
+            if let (Some(secs), false) = (warm_secs, self.cancel.is_cancelled()) {
+                self.cancel_warm_cleanup(dir);
+                let wait = Duration::from_secs(((secs as u64).saturating_add(60)).min(15 * 60));
+                let cancel = self.cancel.clone();
+                let dir_buf = dir.to_path_buf();
+                let task_id_owned = task_id.clone();
+                let claude_dir = self.claude_dir.clone();
+                let handle = tokio::spawn(async move {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                    remove_cli_sessions(&task_id_owned, &dir_buf, real.as_deref(), claude_dir.as_deref());
+                });
+                self.warm_cleanups.lock().unwrap().insert(dir.to_path_buf(), handle);
+            } else {
+                self.cancel_warm_cleanup(dir);
+                remove_cli_sessions(task_id, dir, real.as_deref(), self.claude_dir.as_deref());
             }
         }
         // Handed over once its folder is clean: the attempt that resumes the run works in the same folder.
@@ -172,17 +209,17 @@ impl HostRuntime {
 
     /// An attempt the editor stopped can still be winding down when the attempt that resumes it is at work in the
     /// folder they share. The folder and its CLI session are then the newer attempt's, to clean when it ends.
-    fn newer_attempt(&self, task: &Task, run: Option<&Arc<RunningTask>>) -> bool {
-        let dir = self.run_dir(task);
+    fn newer_attempt_in_dir(&self, task: &Task, run: Option<&Arc<RunningTask>>, dir: &Path) -> bool {
         let running = self.running.lock().unwrap();
+        let same_dir = |other: &Arc<RunningTask>| *other.run_dir.lock().unwrap() == dir;
         match run {
             Some(mine) => {
                 mine.superseded.load(Ordering::SeqCst)
-                    || running.values().any(|other| !Arc::ptr_eq(other, mine) && other.run_dir == dir && other.seq > mine.seq)
+                    || running.values().any(|other| !Arc::ptr_eq(other, mine) && same_dir(other) && other.seq > mine.seq)
             }
             None => running
                 .get(&task.id)
-                .is_some_and(|mine| running.values().any(|other| other.run_dir == dir && other.seq > mine.seq)),
+                .is_some_and(|mine| running.values().any(|other| same_dir(other) && other.seq > mine.seq)),
         }
     }
 
@@ -190,6 +227,7 @@ impl HostRuntime {
     /// folder and CLI session stay for the attempt that carries on with the answer, which writes its control files
     /// again. The file holding the engine token goes now, rather than at the folder's prune two weeks on.
     pub(super) async fn ask_editor(&self, task: &Task, question: &str, session_id: Option<&str>, cancel: &CancellationToken, run: Option<&Arc<RunningTask>>) {
+        let dir = run.map(|r| r.run_dir.lock().unwrap().clone()).unwrap_or_else(|| self.run_dir(task));
         // Confirm with the engine even when a provider reported tool success.
         for attempt in 1..=3 {
             let posted = tokio::select! {
@@ -199,8 +237,8 @@ impl HostRuntime {
             match posted {
                 Ok(waiting) => {
                     log_question(task, if waiting { "waiting" } else { "not_waiting" });
-                    if !self.newer_attempt(task, run) {
-                        if let Err(e) = remove_token_file(&self.run_dir(task)) {
+                    if !self.newer_attempt_in_dir(task, run, &dir) {
+                        if let Err(e) = remove_token_file(&dir) {
                             log::warn!("task {}: could not remove the file with its token: {e}", task.id);
                         }
                     }
@@ -210,7 +248,7 @@ impl HostRuntime {
                     let error = format!("Could not deliver the editor question: {e}");
                     log_question(task, "undelivered");
                     log::warn!("task {}: {error}", task.id);
-                    return self.complete_attempt(task, "failed", None, Some(error), run).await;
+                    return self.finish_attempt_in_dir(task, "failed", None, Some(error), false, run, &dir).await;
                 }
                 Err(_) => tokio::time::sleep(Duration::from_millis(250 * attempt)).await,
             }
@@ -227,9 +265,14 @@ impl HostRuntime {
     }
 
     /// The folder a run works in. Every attempt at an interrupted run shares the first attempt's folder,
-    /// so the attempt that resumes it finds its CLI session and artifacts there.
+    /// and a warm follow-up shares its warm session owner's folder.
     pub(super) fn run_dir(&self, task: &Task) -> PathBuf {
-        self.task_dir(&task.project_id, task.resume_root_id.as_deref().unwrap_or(&task.id))
+        let owner = task
+            .session_workspace_id
+            .as_deref()
+            .or(task.resume_root_id.as_deref())
+            .unwrap_or(&task.id);
+        self.task_dir(&task.project_id, owner)
     }
 
     /// One folder per task id, so a task resumed after a question finds its CLI session again.
@@ -268,6 +311,10 @@ impl HostRuntime {
                 return false;
             }
         };
+        let mut active_dir = prepared.cwd.clone();
+        if let Some(r) = &run {
+            *r.run_dir.lock().unwrap() = active_dir.clone();
+        }
 
         // Events: forwarded in order by a consumer task so completion waits for them.
         let (sink, consumer) = self.forward_events(&task.id, task.started_at.clone());
@@ -277,7 +324,7 @@ impl HostRuntime {
         // Persist the start before the CLI can have side effects. A dead desktop's unstarted claim can be resumed.
         let start = TaskEvent { task_id: Some(task.id.clone()), at: Some(now_iso()), kind: "log".into(), text: "Starting the editing agent.".into(), data: None };
         if let Err(e) = self.api.post_task_event(&task.id, task.started_at.as_deref(), &start).await {
-            self.complete_attempt(&task, "failed", None, Some(e.to_string()), run.as_ref()).await;
+            self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, run.as_ref(), &active_dir).await;
             return false;
         }
         // Tokens so far, sent to the engine while the agent works, for the count beside Stop.
@@ -290,6 +337,7 @@ impl HostRuntime {
             system_prompt: p.system_prompt,
             instruction: p.instruction,
             resume_session: p.resume_session,
+            extended_cache_ttl: p.extended_cache_ttl,
             plan: p.plan,
             refused_tool: p.refused_tool,
             workspace: p.workspace,
@@ -315,6 +363,13 @@ impl HostRuntime {
             log::info!("task {}: could not resume the CLI session ({}); starting a fresh run", task.id, result.error.as_deref().unwrap_or("unknown"));
             match self.prepare(&task, true).await {
                 Ok(p) => {
+                    if p.cwd != active_dir && !self.newer_attempt_in_dir(&task, run.as_ref(), &active_dir) {
+                        let _ = remove_control_files(&active_dir);
+                    }
+                    active_dir = p.cwd.clone();
+                    if let Some(r) = &run {
+                        *r.run_dir.lock().unwrap() = active_dir.clone();
+                    }
                     live.set_base(usage.clone());
                     result = run_agent(options(p)).await;
                     log::info!("task {}: {} ended (exit code {:?})", task.id, task.agent, result.exit_code);
@@ -325,7 +380,7 @@ impl HostRuntime {
                     live.stop().await;
                     self.record_usage(&task, usage.as_ref()).await;
                     self.post_event(&task, "error", format!("Could not prepare task: {e}"), None).await;
-                    self.complete_attempt(&task, "failed", None, Some(e.to_string()), run.as_ref()).await;
+                    self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, run.as_ref(), &active_dir).await;
                     return false;
                 }
             }
@@ -341,7 +396,7 @@ impl HostRuntime {
 
         match outcome(&result, cancel.is_cancelled(), self.timeout, self.stall) {
             Outcome::Cancelled { summary } => {
-                self.complete_attempt(&task, "cancelled", summary, Some("cancelled".into()), run.as_ref()).await;
+                self.finish_attempt_in_dir(&task, "cancelled", summary, Some("cancelled".into()), false, run.as_ref(), &active_dir).await;
                 false
             }
             Outcome::Question(q) => {
@@ -349,7 +404,7 @@ impl HostRuntime {
                 false
             }
             Outcome::Done { summary } => {
-                self.complete_attempt(&task, "done", Some(summary), None, run.as_ref()).await;
+                self.finish_attempt_in_dir(&task, "done", Some(summary), None, false, run.as_ref(), &active_dir).await;
                 false
             }
             Outcome::Failed { error, summary, stopped } => {
@@ -363,22 +418,37 @@ impl HostRuntime {
                     self.mark_agent_signed_out(&task.agent).await;
                 }
                 self.post_event(&task, "error", error.clone(), None).await;
-                self.finish_attempt(&task, "failed", summary, Some(error), stopped, run.as_ref()).await;
+                self.finish_attempt_in_dir(&task, "failed", summary, Some(error), stopped, run.as_ref(), &active_dir).await;
                 model_unavailable
             }
         }
     }
 
     /// Prepare the task folder, fetch the engine's prompt and build the MCP spec (mirrors host.ts `prepare`).
-    /// `fresh` skips resuming the CLI session that asked a question.
+    /// `fresh` skips resuming the CLI session that asked a question or stayed warm.
     pub(super) async fn prepare(&self, task: &Task, fresh: bool) -> anyhow::Result<Prepared> {
         // Resumed attempts share the folder, its artifacts and its CLI session. Each gets its own MCP identity.
-        let cwd = self.run_dir(task);
+        let mut cwd = if fresh {
+            self.task_dir(&task.project_id, task.resume_root_id.as_deref().unwrap_or(&task.id))
+        } else {
+            self.run_dir(task)
+        };
         crate::config::private_directory(&cwd)?;
-        let artifacts = cwd.join("artifacts");
+        let mut artifacts = cwd.join("artifacts");
         crate::config::private_directory(&artifacts)?;
-        let work_dir = artifacts.to_string_lossy().to_string();
+        let mut work_dir = artifacts.to_string_lossy().to_string();
         let prompt = self.api.task_prompt(&task.id, &work_dir, fresh, self.timeout).await?;
+        if let (false, Some(ws_id)) = (fresh, prompt.session_workspace_id.as_deref()) {
+            let warm_dir = self.task_dir(&task.project_id, ws_id);
+            if warm_dir != cwd {
+                cwd = warm_dir;
+                crate::config::private_directory(&cwd)?;
+                artifacts = cwd.join("artifacts");
+                crate::config::private_directory(&artifacts)?;
+                work_dir = artifacts.to_string_lossy().to_string();
+            }
+        }
+        self.cancel_warm_cleanup(&cwd);
 
         let model = task.model.clone().or_else(|| self.models.get(&task.agent).cloned());
         let mut mcp = self.mcp.spec(&self.server, self.api.token().unwrap_or(""), &task.project_id, Some(&task.id), &task.agent, model.as_deref(), &work_dir);
@@ -405,7 +475,7 @@ impl HostRuntime {
                 }
             })
         });
-        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, plan: prompt.plan, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
+        Ok(Prepared { system_prompt: prompt.system_prompt, instruction: prompt.instruction, resume_session: prompt.resume_session, extended_cache_ttl: prompt.extended_cache_ttl, plan: prompt.plan, refused_tool: prompt.refused_tool, workspace, prompt_without_shell, cwd, mcp })
     }
 
     /// Mark a CLI assistant signed out immediately after a run fails with an auth error so this host stops claiming

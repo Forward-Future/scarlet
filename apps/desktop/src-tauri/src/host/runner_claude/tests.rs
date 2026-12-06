@@ -295,8 +295,9 @@ mod runs {
         assert_eq!(run.session_id.as_deref(), Some("s1"));
         assert_eq!(run.usage.as_ref().map(|u| (u.input_tokens, u.output_tokens)), Some((10, 20)));
         assert!(!run.resume_failed && run.question.is_none());
-        // Every line reached the host, in order.
-        assert_eq!(events.lock().unwrap().iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["log", "log", "result"]);
+        // Every line reached the host, in order, followed by the usage_steps summary log.
+        assert_eq!(events.lock().unwrap().iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["log", "log", "result", "log"]);
+        assert_eq!(events.lock().unwrap().last().and_then(|e| e.data.as_ref()).and_then(|d| d.get("kind")), Some(&json!("usage_steps")));
         // The CLI's own files hold the engine token and the prompt.
         let mcp: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join(".scarlet/mcp.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"]["scarlet"]["env"]["SCARLET_TOKEN"], json!("sct_test"));
@@ -353,7 +354,48 @@ mod runs {
         opts.resume_session = Some("s9".into());
         let run = run_claude(opts).await;
         assert_eq!((run.resume_failed, run.session_id.as_deref()), (false, Some("s9")));
-        assert_eq!(events.lock().unwrap().iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["log", "error"]);
+        assert_eq!(events.lock().unwrap().iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["log", "error", "log"]);
+    }
+
+    #[tokio::test]
+    async fn sets_1h_cache_ttl_only_on_first_party_extended_runs_and_reports_cache_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let m1 = r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":20000,"output_tokens":10},"content":[{"type":"text","text":"s1"}]}}"#;
+        let m2 = r#"{"type":"assistant","message":{"id":"m2","model":"claude-opus-4-6","usage":{"input_tokens":50,"cache_read_input_tokens":20100,"cache_creation_input_tokens":2000,"output_tokens":10},"content":[{"type":"text","text":"s2"}]}}"#;
+        let m3 = r#"{"type":"assistant","message":{"id":"m3","model":"claude-opus-4-6","usage":{"input_tokens":500,"cache_read_input_tokens":1000,"cache_creation_input_tokens":21000,"output_tokens":10},"content":[{"type":"text","text":"s3"}]}}"#;
+        let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"Done."}"#;
+        let (mut opts, events) = options("claude", dir.path(), Some(fake_cli(dir.path(), &[INIT, m1, m2, m3, done], "exit 0")));
+        opts.extended_cache_ttl = true;
+        let run = run_claude(opts).await;
+        assert!(run.ok, "{run:?}");
+        let usage_ev = events.lock().unwrap().iter().find(|e| e.data.as_ref().and_then(|d| d.get("kind")) == Some(&json!("usage_steps"))).cloned().expect("usage_steps event");
+        let data = usage_ev.data.unwrap();
+        assert_eq!(data["steps"], json!(3));
+        assert_eq!(data["peakContext"], json!(22500));
+        assert_eq!(data["misses"].as_array().unwrap().len(), 1);
+        assert_eq!(data["misses"][0]["step"], json!(3));
+
+        // Verify ENABLE_PROMPT_CACHING_1H env behavior.
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.path().join("fake-claude-ttl");
+        std::fs::write(&bin, "#!/bin/sh\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ttl=%s\"}\\n' \"${ENABLE_PROMPT_CACHING_1H:-unset}\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (agent, ttl, disabled, expected) in [
+            ("claude", true, false, "ttl=1"),
+            ("claude", false, false, "ttl=unset"),
+            ("openrouter", true, false, "ttl=unset"),
+            ("claude", true, true, "ttl=unset"),
+        ] {
+            let sub = tempfile::tempdir().unwrap();
+            let (mut o, _) = options(agent, sub.path(), Some(bin.to_string_lossy().into_owned()));
+            o.extended_cache_ttl = ttl;
+            if disabled {
+                o.env.insert("DISABLE_PROMPT_CACHING".into(), "1".into());
+            }
+            let r = run_claude(o).await;
+            assert!(r.ok, "{r:?}");
+            assert_eq!(r.summary, expected);
+        }
     }
 
     #[tokio::test]

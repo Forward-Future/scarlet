@@ -91,6 +91,9 @@ pub fn parse_claude_line(line: &str, st: &mut ClaudeState) -> Vec<RunnerEvent> {
             // One API message can arrive as several lines; the last carries its final count.
             let model = message.and_then(|m| m.get("model")).and_then(Value::as_str).or(st.model.as_deref());
             if let Some(usage) = claude_usage(message.and_then(|m| m.get("usage")), model) {
+                if !st.message_usage.contains_key(id) {
+                    st.message_order.push(id.to_string());
+                }
                 st.message_usage.insert(id.to_string(), usage);
             }
         }

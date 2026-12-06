@@ -30,6 +30,8 @@ pub struct RunOptions {
     pub instruction: String,
     /// Continue this CLI session (it asked the question `instruction` answers).
     pub resume_session: Option<String>,
+    /// Request extended (1-hour) prompt-cache TTL on harnesses that support it (Claude `ENABLE_PROMPT_CACHING_1H=1`).
+    pub extended_cache_ttl: bool,
     /// Launch the CLI with its own to-do tool on. The engine decides (`plan` in the task's prompt).
     pub plan: bool,
     /// The engine's words for a run to carry on with after Scarlet refused one of its harness's own tools, `{tool}`
@@ -276,6 +278,7 @@ pub(crate) mod testing {
             system_prompt: "SYSTEM".into(),
             instruction: "Cut the pauses".into(),
             resume_session: None,
+            extended_cache_ttl: false,
             cwd: cwd.to_path_buf(),
             mcp,
             on_event: Arc::new(move |ev| seen.lock().unwrap().push(ev)),

@@ -1304,7 +1304,9 @@ describe("hand_off", () => {
     const c = await connect({ taskId: edit.id, task: edit, taskModels: offers });
     try {
       const listed = (await c.listTools()).tools.find(t => t.name === "hand_off");
-      expect(listed?.description).toContain("- Motion graphics (gemini-3-pro): Titles and lower thirds.");
+      expect(listed?.description).toContain("listed in the prompt under Work the editor gives to other models");
+      // Tool schema stays static (no live model names or per-kind text) so prompt caches survive model changes.
+      expect(listed?.description).not.toContain("gemini-3-pro");
       // Told to say what each model did, all four replies after a hand-off credited the model, not Scarlet (2026-11-30).
       expect(listed?.description).toContain("In your updates and closing words, speak of the handed-off work as yours and don't name the model");
       expect(listed?.description).not.toContain("what each model did");
@@ -1556,12 +1558,75 @@ describe("watch_video and watch", () => {
     const textOnly = await connect({ taskId: edit.id, task: edit, capabilities: { ...agentCapabilities("claude"), images: false }, watcher: { agent: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon" } });
     try {
       const watchTool = (await textOnly.listTools()).tools.find(t => t.name === "watch");
-      expect(watchTool?.description).toContain("Gemini 4 Neon");
+      expect(watchTool?.description).toContain("Scarlet's vision model");
+      expect(watchTool?.description).not.toContain("Gemini 4 Neon");
       expect(watchTool?.description).toContain("You can't see pictures or watch video");
     } finally { await textOnly.close(); }
     // No watcher signed in: no tool.
     const none = await connect({ taskId: edit.id, task: edit });
     try { expect((await none.listTools()).tools.map(t => t.name)).not.toContain("watch"); } finally { await none.close(); }
+  });
+
+  it("keeps tool descriptions byte-identical when listener, watcher, or taskModels change", async () => {
+    const a = await connect({
+      taskId: "edit-a", task: Task.parse({ ...edit, id: "edit-a" }),
+      listener: { agent: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon" },
+      watcher: { agent: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon" },
+      taskModels: [{ id: "motion-graphics", name: "Motion graphics", description: "Titles.", by: { agent: "gemini", model: "gemini-4-neon" } }],
+    });
+    const b = await connect({
+      taskId: "edit-b", task: Task.parse({ ...edit, id: "edit-b" }),
+      listener: { agent: "gemini", model: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+      watcher: { agent: "gemini", model: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+      taskModels: [
+        { id: "cutting", name: "Cutting", description: "First cuts.", by: { agent: "claude", model: "opus" } },
+        { id: "color", name: "Color", description: "Grading.", by: { agent: "gemini", model: "gemini-4-carbon" } },
+      ],
+    });
+    try {
+      expect(await a.listTools()).toEqual(await b.listTools());
+    } finally { await Promise.all([a.close(), b.close()]); }
+  });
+
+  it("batches multiple passages on listen and multiple stretches on watch in one call", async () => {
+    mock.state.project.head = "v_batch";
+    mock.state.extra = (req, res) => {
+      if (req.path === "/projects/prj_test/listen") {
+        const body = req.body as { from: number; to: number; question: string };
+        return reply(res, { state: "heard", answer: `heard ${body.from}-${body.to}: ${body.question}`, by: { agent: "gemini", model: "gemini-4-neon" } });
+      }
+      if (req.path === "/projects/prj_test/watch") {
+        const body = req.body as { from: number; to: number; question: string; version?: string };
+        if (body.from === 30) return reply(res, { state: "watching", by: { agent: "gemini", model: "gemini-4-neon" } });
+        return reply(res, { state: "seen", answer: `seen ${body.from}-${body.to}: ${body.question}`, by: { agent: "gemini", model: "gemini-4-neon" } });
+      }
+      return false;
+    };
+    const c = await connect({ taskId: edit.id, task: edit, listener: { agent: "gemini", model: "gemini-4-neon" }, watcher: { agent: "gemini", model: "gemini-4-neon" } });
+    try {
+      const listenRes = JSON.parse(textOf(await ok(c, "listen", {
+        mediaId: "m2",
+        passages: [
+          { from: 10, to: 15, question: "How does the take end?" },
+          { from: 20, to: 26, question: "Is there a breath?" },
+        ],
+      }))) as { mediaId: string; results: Array<{ from: number; to: number; heard: string }> };
+      expect(listenRes.mediaId).toBe("m2");
+      expect(listenRes.results).toHaveLength(2);
+      expect(listenRes.results[0]).toMatchObject({ from: 10, to: 15, heard: "heard 10-15: How does the take end?" });
+      expect(listenRes.results[1]).toMatchObject({ from: 20, to: 26, heard: "heard 20-26: Is there a breath?" });
+
+      const watchRes = JSON.parse(textOf(await ok(c, "watch", {
+        stretches: [
+          { from: 5, to: 12, question: "Does the lower third clear the face?" },
+          { from: 30, to: 40, question: "How does the demo play?" },
+        ],
+      }))) as { version: string; results: Array<{ from: number; to: number; seen?: string; watching?: string }> };
+      expect(watchRes.version).toBe("v_batch");
+      expect(watchRes.results).toHaveLength(2);
+      expect(watchRes.results[0]).toMatchObject({ from: 5, to: 12, seen: "seen 5-12: Does the lower third clear the face?" });
+      expect(watchRes.results[1]).toMatchObject({ from: 30, to: 40, watching: expect.stringContaining("still watching") });
+    } finally { await c.close(); }
   });
 
   it("gives the run that watches the stretch as a file and nothing else", async () => {
@@ -1737,7 +1802,7 @@ describe("tool annotations", () => {
     // Whether a breath before the quiet plays is taste: the stock skill cuts it, and an editor's skill can keep it (2026-11-21).
     const task = Task.parse({ id: "breath-task", state: "running", projectId: "prj_test", kind: "edit", agent: "codex", instruction: "/first-cut-dialogue",
       context: {}, createdBy: { type: "human", name: "Editor" } });
-    const c = await connect({ agent: "codex", taskId: task.id, task, author: { type: "agent", id: "codex", name: "codex" } });
+    const c = await connect({ agent: "codex", taskId: task.id, task, author: { type: "agent", id: "codex", name: "codex" }, capabilities: { ...agentCapabilities("codex"), briefTools: false } });
     try {
       const { tools } = await c.listTools();
       for (const name of ["dialogue_check_join", "dialogue_apply_cuts"]) {
@@ -1775,7 +1840,7 @@ describe("tool annotations", () => {
       await connect({ agent: "codex", taskId: learnCodexTask.id, task: learnCodexTask, listener: { agent: "gemini" }, watcher: { agent: "gemini" } }),
       await connect({ agent: "gemini", taskId: learnGeminiTask.id, task: learnGeminiTask, capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false } }),
       await connect({ agent: "codex", taskId: check.id, task: check }),
-      await connect({ agent: "codex", taskId: edit.id, task: edit }), await connect({ taskId: edit.id, task: edit, listener: { agent: "gemini" }, watcher: { agent: "gemini" },
+      await connect({ agent: "codex", taskId: edit.id, task: edit, capabilities: { ...agentCapabilities("codex"), briefTools: false } }), await connect({ taskId: edit.id, task: edit, listener: { agent: "gemini" }, watcher: { agent: "gemini" },
         taskModels: [{ id: "motion-graphics", name: "Motion graphics", by: { agent: "gemini" } }] }),
       await connect({ agent: "gemini", capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), files: true, briefTools: false } })];
     try {

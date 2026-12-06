@@ -43,8 +43,38 @@ import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { renamedTo } from "./skillSeed.js";
 import { notify } from "./notify.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
-import { runAttemptIds } from "./runAttempts.js";
-import { followUpInstruction } from "./taskPrompts.js";
+import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
+
+/** How long a finished project-edit CLI session stays warm on its host for a follow-up request on the same branch. */
+const WARM_SESSION_TTL_MS = 10 * 60_000;
+/** Don't reuse a warm session whose peak context already grew large; start fresh so reasoning stays sharp. */
+const WARM_SESSION_MAX_CONTEXT = 120_000;
+
+/**
+ * Whether a completed project-edit task's CLI session is safe and worthwhile to keep warm on its host for an
+ * immediate follow-up or revision: resumable harness, recorded session id, frozen static prompt snapshot, never
+ * compacted, and below the context-size ceiling.
+ */
+function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
+  if (!isProjectEditTask(task) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
+  const workspaceId = task.sessionWorkspaceId ?? runRoot(task);
+  if (!loadPromptSnapshot(ctx, workspaceId)) return false;
+  const compacted = ctx.db.prepare(
+    `SELECT 1 FROM task_events WHERE task_id = ?
+       AND json_extract(json, '$.type') = 'log'
+       AND json_extract(json, '$.data.kind') = 'compaction'
+       AND json_extract(json, '$.data.active') IS NULL LIMIT 1`,
+  ).get(task.id);
+  if (compacted) return false;
+  const steps = ctx.db.prepare(
+    `SELECT json_extract(json, '$.data.peakContext') AS peak FROM task_events
+       WHERE task_id = ? AND json_extract(json, '$.type') = 'log' AND json_extract(json, '$.data.kind') = 'usage_steps'
+       ORDER BY rowid DESC LIMIT 1`,
+  ).get(task.id) as { peak?: number | null } | undefined;
+  if (typeof steps?.peak === "number" && steps.peak >= WARM_SESSION_MAX_CONTEXT) return false;
+  return true;
+}
 
 /** States a task never leaves. */
 export const FINISHED_TASK: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
@@ -445,6 +475,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   const needsTranscripts = body.state === "done" && task.kind !== "transcribe" ? unmetTranscriptWaits(ctx, task.id) : [];
   const finishedAt = now();
   const closed = recordWorkThrough(task, finishedAt);
+  const keepWarm = body.state === "done" && !needsTranscripts.length && canKeepSessionWarm(ctx, task);
   const saved = saveTask(ctx, {
     ...closed,
     workedMs: closed.workedMs ?? pausedWork(ctx, task),
@@ -458,6 +489,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
     questionAt: undefined,
     questionChoices: undefined,
     finishedAt,
+    sessionWarmUntil: keepWarm ? new Date(Date.parse(finishedAt) + WARM_SESSION_TTL_MS).toISOString() : undefined,
+    ...(keepWarm ? { sessionWorkspaceId: task.sessionWorkspaceId ?? runRoot(task) } : {}),
     // The host stopped a stalled run. Its saved work stands, and the editor can resume it.
     ...(body.state === "failed" && body.interrupted ? { interrupted: true } : {}),
   });

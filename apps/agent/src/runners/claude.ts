@@ -5,6 +5,7 @@ import { writePrivateFile } from "../private-files.js";
 import { briefInput, COMPACTED, COMPACTING, COMPACTION_ENDED, CONTROL_DIR, DEFAULT_STALL_MS, isAuthError, isQuestionTool, nextPlanEvent, prettyToolName, questionText, toolCallTarget, workspaceEnv, type RunAgentOptions, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { earlyResult, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
 import { addUsage, claudeUsage, createUsageReporter, usageWithModel } from "./usage.js";
+import { reportSteps, stepsReport, stepTokensFromUsage, type StepsReport } from "./usageSteps.js";
 import type { AgentUsage, PlanStep } from "@scarlet/shared";
 
 /**
@@ -119,6 +120,8 @@ export interface ClaudeParseState {
   usage?: AgentUsage;
   /** Per API message, by message id, for a run stopped before its result line. */
   messageUsage: Record<string, AgentUsage>;
+  /** Chronological order of API message ids observed, for per-step cache-miss analysis. */
+  messageOrder: string[];
   /** The agent's own plan, when the CLI was launched with its to-do tools. */
   plan: ClaudePlanState;
   /** Whether Claude Code is currently compacting the session's context. */
@@ -126,7 +129,7 @@ export interface ClaudeParseState {
 }
 
 export function newClaudeState(): ClaudeParseState {
-  return { texts: [], questionPosted: false, shouldStop: false, messageUsage: {}, plan: { steps: [], calls: {} } };
+  return { texts: [], questionPosted: false, shouldStop: false, messageUsage: {}, messageOrder: [], plan: { steps: [], calls: {} } };
 }
 
 type ContentBlock =
@@ -188,7 +191,10 @@ export function parseClaudeLine(line: string, st: ClaudeParseState): RunnerEvent
     if (type === "assistant" && typeof message?.id === "string") {
       // One API message can arrive as several lines; the last carries its final count.
       const usage = claudeUsage(message.usage, typeof message.model === "string" ? message.model : st.model);
-      if (usage) st.messageUsage[message.id] = usage;
+      if (usage) {
+        if (!(message.id in st.messageUsage)) st.messageOrder.push(message.id);
+        st.messageUsage[message.id] = usage;
+      }
     }
     if (typeof content === "string") {
       if (type === "assistant" && content.trim()) {
@@ -273,6 +279,15 @@ export function claudeRunUsage(st: ClaudeParseState, model?: string): AgentUsage
   return usageWithModel(usage, model);
 }
 
+/** Per-step context and cache-miss summary from Claude's chronological API messages. */
+export function claudeStepsReport(st: ClaudeParseState): StepsReport | undefined {
+  const steps = st.messageOrder.flatMap((id, idx) => {
+    const u = st.messageUsage[id];
+    return u ? [stepTokensFromUsage(u, idx + 1)] : [];
+  });
+  return stepsReport(steps);
+}
+
 function flattenToolResult(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -332,6 +347,9 @@ export function buildClaudeCommand(
     "--strict-mcp-config",
     "--restricted",
     "--disable-slash-commands",
+    "--exclude-dynamic-system-prompt-sections",
+    "--system-prompt-snapshot",
+    "on",
     "--tools",
     // Tool search, a request's own shell, file and web tools, and Claude Code's to-do list when the engine asks for the
     // agent's plan. A side check has only tool search.
@@ -372,6 +390,8 @@ const CLAUDE_COMPAT_FLAGS: ReadonlyArray<readonly [flag: string, takesValue: boo
   ["--restricted", false],
   ["--bare", false],
   ["--disable-slash-commands", false],
+  ["--exclude-dynamic-system-prompt-sections", false],
+  ["--system-prompt-snapshot", true],
   ["--effort", true],
 ];
 
@@ -445,6 +465,12 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   env.MCP_TOOL_TIMEOUT = mcpToolTimeout(env.MCP_TOOL_TIMEOUT);
+  // Long editing runs (with helpers, media ingest, first-cut passes, or resumes) often pause >5 minutes between turns;
+  // use 1-hour cache TTL on first-party Claude unless the user explicitly configured caching env vars.
+  if (runOpts.extendedCacheTtl && runOpts.agent === "claude" && !runOpts.settingsEnv
+      && env.ENABLE_PROMPT_CACHING_1H === undefined && env.DISABLE_PROMPT_CACHING === undefined) {
+    env.ENABLE_PROMPT_CACHING_1H = "1";
+  }
 
   const stamp = await binaryStamp(cmd.file);
   const known = unsupportedClaudeFlags.get(stamp);
@@ -489,7 +515,10 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
     if (notJson) runLog(`wrote ${notJson} output line${notJson === 1 ? "" : "s"} that weren't JSON`);
     const session = { sessionId: st.sessionId ?? (st.started ? runOpts.resumeSession : undefined), usage: claudeRunUsage(st, runOpts.model) };
     const early = earlyResult(st, outcome, session);
-    if (early) return early;
+    if (early) {
+      reportSteps(claudeStepsReport(st), runOpts.onEvent, runLog);
+      return early;
+    }
     const mcpFailed = st.mcpStatus === "failed";
     const ok = !mcpFailed && !st.resultIsError && (outcome.code === 0 || st.result !== undefined);
     if (!ok && !st.started && !mcpFailed && runOpts.workspace && sandboxUnavailableFailure(outcome.stderr, st.result)) {
@@ -515,6 +544,7 @@ export async function runClaude(opts: RunAgentOptions): Promise<RunAgentResult> 
         continue;
       }
     }
+    reportSteps(claudeStepsReport(st), runOpts.onEvent, runLog);
     const error = ok ? undefined : mcpFailed ? MCP_FAILED : st.resultIsError ? st.result : exitError("claude", outcome);
     return {
       ok,

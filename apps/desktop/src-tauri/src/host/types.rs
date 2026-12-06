@@ -124,6 +124,12 @@ pub struct Task {
     /// the session stays for that attempt to carry on in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_carries_on: Option<bool>,
+    /// While before this timestamp, a finished project-edit session stays warm on this host for an immediate follow-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_warm_until: Option<String>,
+    /// Workspace owner task id for a resumed warm follow-up session created by an earlier task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_workspace_id: Option<String>,
 }
 
 fn default_kind() -> String {
@@ -167,9 +173,15 @@ pub struct CompleteTaskRequest {
 pub struct TaskPrompt {
     pub system_prompt: String,
     pub instruction: String,
-    /// Continue this CLI session with `instruction` (the editor's answer).
+    /// Continue this CLI session with `instruction` (the editor's answer or warm follow-up).
     #[serde(default)]
     pub resume_session: Option<String>,
+    /// Workspace owner task id when resuming a warm follow-up session created by an earlier task.
+    #[serde(default)]
+    pub session_workspace_id: Option<String>,
+    /// Request extended (1-hour) prompt-cache TTL on harnesses that support it (Claude `ENABLE_PROMPT_CACHING_1H=1`).
+    #[serde(default)]
+    pub extended_cache_ttl: bool,
     /// Launch the CLI with its own to-do tool on, so the plan it keeps reaches Scarlet.
     #[serde(default)]
     pub plan: bool,

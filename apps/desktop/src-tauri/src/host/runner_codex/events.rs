@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 
 use super::CodexState;
 use crate::host::runner::parse_json_object;
-use crate::host::types::{brief, brief_input, compacted_event, compacting_event, is_question_tool, prune_nulls, question_words, record_plan, trimmed_str, truthy, value_text, PlanStep, RunnerEvent};
+use crate::host::types::{brief, brief_input, compacted_event, compacting_event, is_question_tool, prune_nulls, question_words, record_plan, tool_call_target, trimmed_str, truthy, value_text, PlanStep, RunnerEvent};
 use crate::host::usage::{add_usage, codex_app_server_usage, codex_usage};
+use crate::host::usage_steps::{cache_miss, StepTokens};
 
 /// The steps of a `todo_list` item: Codex's `update_plan`, as `codex exec --json` reports it. Each step is its text and
 /// whether it is finished. The stream leaves out which step is under way, so none is "in_progress".
@@ -114,8 +115,12 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
                 "mcp_tool_call" | "mcpToolCall" => {
                     let server = s(item.get("server")).unwrap_or_else(|| "mcp".into());
                     let tool = s(item.get("tool"));
-                    let name = format!("{server}.{}", tool.clone().unwrap_or_else(|| "?".into()));
+                    let raw_name = format!("{server}.{}", tool.clone().unwrap_or_else(|| "?".into()));
                     let arguments = item.get("arguments");
+                    // Brief tools dispatch most Scarlet tools through `tool_call`; unwrap so logs record the real tool.
+                    let unwrapped = tool_call_target(&raw_name, arguments);
+                    let name = unwrapped.as_ref().map(|(t, _)| format!("scarlet.{t}")).unwrap_or_else(|| raw_name.clone());
+                    let args_ref = unwrapped.as_ref().map(|(_, a)| a).or(arguments);
                     let status = item.get("status").and_then(Value::as_str);
                     let has_error = truthy(item.get("error"));
                     let failure = |name: &str| {
@@ -138,7 +143,7 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
                                 st.question_posted = true;
                                 st.should_stop = true;
                                 let mut data = serde_json::Map::new();
-                                data.insert("tool".into(), Value::String(name.clone()));
+                                data.insert("tool".into(), Value::String(raw_name.clone()));
                                 if let Some(id) = id {
                                     data.insert("itemId".into(), id);
                                 }
@@ -151,15 +156,15 @@ fn codex_events(kind: &str, msg: &Value, st: &mut CodexState) -> Vec<RunnerEvent
                                     st.question_item = None;
                                 }
                                 if refused {
-                                    events.push(failure(&name));
+                                    events.push(failure(&raw_name));
                                 }
                             }
                         }
                     } else if started {
-                        let text = format!("{name} {}", brief(arguments)).trim().to_string();
+                        let text = format!("{name} {}", brief(args_ref)).trim().to_string();
                         let mut data = serde_json::Map::new();
                         data.insert("tool".into(), Value::String(name));
-                        data.insert("input".into(), arguments.cloned().unwrap_or(Value::Null));
+                        data.insert("input".into(), args_ref.cloned().unwrap_or(Value::Null));
                         if let Some(id) = item.get("id") {
                             data.insert("itemId".into(), id.clone());
                         }
@@ -274,8 +279,25 @@ pub(super) fn app_server_events(method: &str, params: &Value, st: &mut CodexStat
             // `last`, the call it is about, is what the earlier runs used; a Codex that starts the count again has
             // nothing there to take off. Without a `last` the whole first count is taken for theirs.
             if let Some(total) = codex_app_server_usage(params.pointer("/tokenUsage/total"), st.model.as_deref()) {
+                let last = codex_app_server_usage(params.pointer("/tokenUsage/last"), None);
+                if st.last_total_usage.as_ref() != Some(&total) {
+                    st.last_total_usage = Some(total.clone());
+                    if let Some(ref step_usage) = last {
+                        let step = StepTokens::from_usage(step_usage, Some((st.steps.len() + 1) as u64));
+                        if step.context() > 0 {
+                            if let Some(miss) = st.steps.last().and_then(|before| cache_miss(before, &step)) {
+                                log::info!(
+                                    "codex cache miss at step {}: read {} of the {} tokens the step before sent",
+                                    miss.step.map_or_else(|| "?".to_string(), |s| s.to_string()),
+                                    miss.cached,
+                                    miss.context
+                                );
+                            }
+                            st.steps.push(step);
+                        }
+                    }
+                }
                 if st.resumed && st.usage_base.is_none() {
-                    let last = codex_app_server_usage(params.pointer("/tokenUsage/last"), None);
                     st.usage_base = Some(last.map_or_else(|| total.clone(), |last| total.clone().less(&last)));
                 }
                 st.usage = Some(match &st.usage_base {

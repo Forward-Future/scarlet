@@ -58,6 +58,10 @@ interface Srv {
   refusedTool?: string;
   /** The engine launches this run with the harness's own tools (`workspace`). */
   workspace?: boolean;
+  /** Optional custom prompt response hook for multi-task host tests. */
+  onPrompt?: (id: string, query: Record<string, string>) => unknown;
+  /** Optional custom complete response hook for multi-task host tests. */
+  onComplete?: (id: string, body: { state?: Task["state"] }) => unknown;
 }
 
 async function startServer(questionFailures = 0): Promise<Srv> {
@@ -103,6 +107,7 @@ async function startServer(questionFailures = 0): Promise<Srv> {
       // The engine builds the prompt (see apps/server taskPrompt). The host passes it through.
       const query = Object.fromEntries(req.query);
       srv.prompts.push({ id: prompt[1]!, ...query });
+      if (srv.onPrompt) return send(200, srv.onPrompt(prompt[1]!, query));
       const last = srv.taskEvents.filter((e) => e.type === "question" || e.type === "answer").at(-1);
       const resumeSession = !query.fresh && last?.type === "answer" ? srv.session : undefined;
       const words = { ...(srv.refusedTool && { refusedTool: srv.refusedTool }), ...(srv.workspace && { workspace: true }) };
@@ -110,7 +115,8 @@ async function startServer(questionFailures = 0): Promise<Srv> {
         ? { systemPrompt: `SYS ${query.workDir}`, instruction: `The editor answered: "${last!.text}"`, resumeSession, ...words }
         : { systemPrompt: `SYS ${query.workDir}`, instruction: task.instruction, ...words });
     }
-    if (req.method === "POST" && req.path === "/tasks/task_1/events") {
+    const eventsRoute = /^\/tasks\/([^/]+)\/events$/.exec(req.path);
+    if (req.method === "POST" && eventsRoute && (eventsRoute[1] === "task_1" || srv.onComplete)) {
       const store = () => {
         srv.taskEvents.push(req.body as TaskEvent);
         return send(200, {});
@@ -126,10 +132,12 @@ async function startServer(questionFailures = 0): Promise<Srv> {
       res.once("finish", () => srv.events.emit("question"));
       return send(200, { waiting: true });
     }
-    if (req.method === "POST" && ["/tasks/task_1/complete", "/tasks/resumed/complete"].includes(req.path)) {
+    const completeRoute = /^\/tasks\/([^/]+)\/complete$/.exec(req.path);
+    if (req.method === "POST" && completeRoute && (["task_1", "resumed"].includes(completeRoute[1]!) || srv.onComplete)) {
       if (failed("complete")) return true;
       srv.completes.push(req.body);
       res.once("finish", () => srv.events.emit("complete"));
+      if (srv.onComplete) return send(200, srv.onComplete(completeRoute[1]!, req.body as { state?: Task["state"] }));
       // The engine keeps the ids of the changes the run's events named, and answers with them.
       const changeIds = srv.taskEvents.flatMap((e) => (e.type === "change" ? [String(e.data?.changeId)] : []));
       return send(200, { task: { ...task, state: (req.body as { state: string }).state, changeIds, ...(srv.carriesOn && { sessionCarriesOn: true }) } });
@@ -1488,4 +1496,66 @@ it("rewrites auth failures into a plain sign-in prompt and immediately marks the
   expect(lastAgents).toEqual([expect.objectContaining({ id: "codex", loggedIn: false })]);
   expect(lastAgents?.[0]?.quota).toBeUndefined();
   expect(logs).toContain("[host] auth-invalidated provider=codex");
+});
+
+it("keeps a warm completed task workspace alive for a follow-up sessionWorkspaceId and removes .scarlet control files immediately", async ({ signal }) => {
+  const srv = await startServer();
+  const warmUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+  const t1 = { ...task, id: "tsk_warm_1" };
+  const t2 = { ...task, id: "tsk_warm_2", instruction: "Tighten the outro too" };
+  srv.queue.splice(0, srv.queue.length, t1, t2);
+  let promptCalls = 0;
+  srv.onPrompt = (id) => {
+    promptCalls++;
+    if (id === t1.id) return { systemPrompt: "SYS", instruction: "First cut", extendedCacheTtl: true };
+    return { systemPrompt: "SYS", instruction: "Follow-up delta", resumeSession: "sess_warm_1", sessionWorkspaceId: t1.id, extendedCacheTtl: true };
+  };
+  srv.onComplete = (id, body) => ({
+    task: {
+      ...(id === t1.id ? t1 : t2),
+      state: body.state ?? "done",
+      ...(id === t1.id && { sessionWarmUntil: warmUntil, sessionWorkspaceId: t1.id }),
+    },
+  });
+  const cwds: string[] = [];
+  const ttls: Array<boolean | undefined> = [];
+  const resumes: Array<string | undefined> = [];
+  const client = new ScarletClient({ baseUrl: srv.server.url, token: "t" });
+  let completed = 0;
+  const bothDone = new Promise<void>((resolve) => {
+    srv.events.on("complete", () => { if (++completed === 2) resolve(); });
+  });
+  const host = new AgentHost({
+    client,
+    config: { server: srv.server.url, token: "t", hostId: "host_1" },
+    workRoot,
+    runner: async (opts) => {
+      cwds.push(opts.cwd);
+      ttls.push(opts.extendedCacheTtl);
+      resumes.push(opts.resumeSession);
+      // Simulate control files inside .scarlet and a warm artifact left in cwd.
+      const ctrlDir = join(opts.cwd, ".scarlet");
+      await mkdir(ctrlDir, { recursive: true });
+      await writeFile(join(ctrlDir, "mcp.json"), "{}");
+      if (cwds.length === 1) {
+        await writeFile(join(opts.cwd, "session-marker.txt"), "kept");
+      } else {
+        // Control files from turn 1 must already have been removed, while session workspace stayed alive.
+        expect(await readFile(join(opts.cwd, "session-marker.txt"), "utf8")).toBe("kept");
+      }
+      return { ok: true, summary: "Done", sessionId: "sess_warm_1" };
+    },
+    detect: async () => [{ id: "claude", installed: true, loggedIn: true }],
+    ws: false,
+    heartbeatMs: 60_000,
+    claimWaitSeconds: 1,
+    idlePollMs: 5,
+    log: () => undefined,
+  });
+  await startHostAndWait(host, Promise.race([bothDone, new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted"))))]));
+  expect(promptCalls).toBe(2);
+  expect(cwds).toHaveLength(2);
+  expect(cwds[1]).toBe(cwds[0]);
+  expect(resumes).toEqual([undefined, "sess_warm_1"]);
+  expect(ttls).toEqual([true, true]);
 });
