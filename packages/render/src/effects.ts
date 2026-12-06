@@ -60,11 +60,15 @@ export function effectKind(type: string): EffectKind | undefined {
 
 /**
  * Whether any enabled effect is one whose sound was wrong in sections cached before it was fixed: a limiter held its
- * sound back by its attack, and a pan left the right side of a one-channel sound silent. Cache keys say so, which
- * sets those sections apart from the ones cached then.
+ * sound back by its attack, a pan left the right side of a one-channel sound silent, standalone highpass/lowpass
+ * filters were ignored, and a compressor ignored `attackMs`/`releaseMs`. Cache keys say so, which sets those sections
+ * apart from the ones cached then.
  */
 export function hasRevisedSound(effects: readonly Effect[] | undefined): boolean {
-  return (effects ?? []).some(e => e.enabled !== false && (e.type === "limiter" || e.type === "pan"));
+  return (effects ?? []).some(e => e.enabled !== false && (
+    e.type === "limiter" || e.type === "pan" || e.type === "highpass" || e.type === "lowpass" ||
+    ((e.type === "compressor" || e.type === "expander") && (e.params?.attackMs !== undefined || e.params?.releaseMs !== undefined))
+  ));
 }
 
 /** Picture effects measured in the pixels of the picture they are given: a blur's reach, a block's size, a grain's dot. */
@@ -132,11 +136,11 @@ const PEAK_LIMIT = { attack: 5, release: 100 };
  * there (`renderSectionSound`).
  */
 const AUDIO_REACH: Record<string, { memory: (p: Record<string, unknown>) => number; ahead?: (p: Record<string, unknown>) => number }> = {
-  compressor: { memory: p => 3 * Math.max(clamp(pick(p, ["attack"], 20), 0.01, 2000), clamp(pick(p, ["release"], 250), 0.01, 9000)) / 1000 },
-  expander: { memory: p => 3 * Math.max(clamp(pick(p, ["attack"], 5), 0.01, 9000), clamp(pick(p, ["release"], 150), 0.01, 9000)) / 1000 },
+  compressor: { memory: p => 3 * Math.max(clamp(pick(p, ["attack", "attackMs"], 20), 0.01, 2000), clamp(pick(p, ["release", "releaseMs"], 250), 0.01, 9000)) / 1000 },
+  expander: { memory: p => 3 * Math.max(clamp(pick(p, ["attack", "attackMs"], 5), 0.01, 9000), clamp(pick(p, ["release", "releaseMs"], 150), 0.01, 9000)) / 1000 },
   limiter: {
-    memory: p => (clamp(pick(p, ["attack"], 5), 0.1, 80) + 3 * clamp(pick(p, ["release"], 50), 1, 8000)) / 1000,
-    ahead: p => clamp(pick(p, ["attack"], 5), 0.1, 80) / 1000,
+    memory: p => (clamp(pick(p, ["attack", "attackMs"], 5), 0.1, 80) + 3 * clamp(pick(p, ["release", "releaseMs"], 50), 1, 8000)) / 1000,
+    ahead: p => clamp(pick(p, ["attack", "attackMs"], 5), 0.1, 80) / 1000,
   },
   // Measured, its gain holds still and only its limit, oversampled, remembers. (FFmpeg's single pass, unmeasured,
   // hears seconds back and nothing matches it.)
@@ -147,6 +151,8 @@ const AUDIO_REACH: Record<string, { memory: (p: Record<string, unknown>) => numb
   denoise: { memory: () => 1 },
   voiceCleanup: { memory: () => Infinity, ahead: () => 480 / 48000 },
   eq: { memory: () => 0.05 },
+  highpass: { memory: () => 0.05 },
+  lowpass: { memory: () => 0.05 },
 };
 
 /** Seconds of earlier sound, and of later sound, a chain of enabled audio effects hears, together (`AUDIO_REACH`). */
@@ -584,8 +590,8 @@ registerEffect("expander", "audio", (p) => {
     `threshold=${fnum(threshold)}`,
     `range=${fnum(range)}`,
     `ratio=${fnum(clamp(pick(p, ["ratio"], 2), 1, 20))}`,
-    `attack=${fnum(clamp(pick(p, ["attack"], 5), 0.01, 9000))}`,
-    `release=${fnum(clamp(pick(p, ["release"], 150), 0.01, 9000))}`,
+    `attack=${fnum(clamp(pick(p, ["attack", "attackMs"], 5), 0.01, 9000))}`,
+    `release=${fnum(clamp(pick(p, ["release", "releaseMs"], 150), 0.01, 9000))}`,
   ].join(":");
 });
 
@@ -610,8 +616,28 @@ registerEffect("eq", "audio", (p, ctx) => {
 });
 
 /**
+ * highpass { frequency | freq | f (Hz, default 80), poles | p (1 or 2, default 2), width | q (Q, optional) }
+ */
+registerEffect("highpass", "audio", (p) => {
+  const f = clamp(pick(p, ["frequency", "freq", "f"], 80), 1, 20000);
+  const poles = pick(p, ["poles", "p"], 2) === 1 ? 1 : 2;
+  const w = p.width !== undefined || p.q !== undefined ? `:t=q:w=${fnum(clamp(pick(p, ["width", "q"], 0.707), 0.1, 100))}` : "";
+  return `highpass=f=${fnum(f)}:p=${poles}${w}`;
+});
+
+/**
+ * lowpass { frequency | freq | f (Hz, default 12000), poles | p (1 or 2, default 2), width | q (Q, optional) }
+ */
+registerEffect("lowpass", "audio", (p) => {
+  const f = clamp(pick(p, ["frequency", "freq", "f"], 12000), 1, 20000);
+  const poles = pick(p, ["poles", "p"], 2) === 1 ? 1 : 2;
+  const w = p.width !== undefined || p.q !== undefined ? `:t=q:w=${fnum(clamp(pick(p, ["width", "q"], 0.707), 0.1, 100))}` : "";
+  return `lowpass=f=${fnum(f)}:p=${poles}${w}`;
+});
+
+/**
  * compressor { thresholdDb (default -18) | threshold (linear), ratio (default 3),
- *              attack ms (default 20), release ms (default 250), makeupDb (default 0), knee (default 2.8) }
+ *              attack | attackMs (default 20), release | releaseMs (default 250), makeupDb (default 0), knee (default 2.8) }
  */
 registerEffect("compressor", "audio", (p) => {
   const threshold =
@@ -620,8 +646,8 @@ registerEffect("compressor", "audio", (p) => {
   return [
     `acompressor=threshold=${fnum(threshold)}`,
     `ratio=${fnum(clamp(pick(p, ["ratio"], 3), 1, 20))}`,
-    `attack=${fnum(clamp(pick(p, ["attack"], 20), 0.01, 2000))}`,
-    `release=${fnum(clamp(pick(p, ["release"], 250), 0.01, 9000))}`,
+    `attack=${fnum(clamp(pick(p, ["attack", "attackMs"], 20), 0.01, 2000))}`,
+    `release=${fnum(clamp(pick(p, ["release", "releaseMs"], 250), 0.01, 9000))}`,
     `makeup=${fnum(makeup)}`,
     `knee=${fnum(clamp(pick(p, ["knee"], 2.8), 1, 8))}`,
   ].join(":");
@@ -637,7 +663,7 @@ registerEffect("compressor", "audio", (p) => {
 registerEffect("limiter", "audio", (p) => {
   const limit = p.limit !== undefined ? clamp(num(p.limit, 0.89), 0.0625, 1) : clamp(dbToLinear(pick(p, ["limitDb"], -1)), 0.0625, 1);
   return [
-    `alimiter=limit=${fnum(limit)}:attack=${fnum(clamp(pick(p, ["attack"], 5), 0.1, 80))}:release=${fnum(clamp(pick(p, ["release"], 50), 1, 8000))}:level=false:latency=true`,
+    `alimiter=limit=${fnum(limit)}:attack=${fnum(clamp(pick(p, ["attack", "attackMs"], 5), 0.1, 80))}:release=${fnum(clamp(pick(p, ["release", "releaseMs"], 50), 1, 8000))}:level=false:latency=true`,
     "asetpts=STARTPTS+N/SR/TB",
   ];
 });

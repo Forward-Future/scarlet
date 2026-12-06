@@ -20,6 +20,20 @@ interface CachePoll {
   files?: Set<string>;
 }
 
+/** A moving graphic larger than the editing preview gets a small preview copy (ProRes 4444 when transparent, H.264 when solid). */
+function isCacheableGraphic(media: Pick<MediaWithStatus, "kind" | "duration" | "fps" | "width" | "height"> | undefined, previewHeight: number): boolean {
+  return media?.kind === "graphic" && !!media.duration && !!media.fps && !!media.height &&
+    media.height > previewPixelHeight(media, previewHeight);
+}
+
+function isCacheableSource(media: SourceMedia | null | undefined, previewHeight: number): media is SourceMedia {
+  return !!media && media.status === "ready" && (media.kind === "video" ? !!media.duration : isCacheableGraphic(media, previewHeight));
+}
+
+function proxyExtOf(media: Pick<MediaWithStatus, "kind" | "hasAlpha">): ".mp4" | ".mov" {
+  return media.kind === "graphic" && media.hasAlpha ? ".mov" : ".mp4";
+}
+
 /**
  * About how long a cache still needs, in seconds, from the pace of this run. A resumed cache reports the parts it kept
  * from an earlier run in its first moments, so the pace is measured from where its own encoding began.
@@ -47,12 +61,13 @@ class SourcePreviews {
     const dir = ctx.paths.proxies(media.projectId);
     const identity = await previewIdentity(ctx.paths.media(media.projectId), media);
     const { local, shared } = identity;
-    const variants = fullProxyVariants(dir, shared ? [shared, local] : [local], media.height, media.width);
+    const ext = proxyExtOf(media);
+    const variants = fullProxyVariants(dir, shared ? [shared, local] : [local], media.height, media.width, ext);
     const minimum = Math.min(previewPixelHeight(media, poll?.previewHeight ?? ctx.settings().render.previewHeight), variants.at(-1)!.height);
     const candidates = variants.filter(v => v.height >= minimum);
     // Pin range requests to the published file even if the editor changes preview height mid-playback.
     const files = (fileKey === undefined ? candidates : variants).map(v => v.file);
-    if (!media.previewMode && !media.color?.hdr && minimum <= 720 && (!media.fingerprintStamp || shared) && isPlayableMedia(media)) {
+    if (ext === ".mp4" && !media.previewMode && !media.color?.hdr && minimum <= 720 && (!media.fingerprintStamp || shared) && isPlayableMedia(media)) {
       files.unshift(join(dir, media.id + ".mp4"));
     }
     let readyFile: string | undefined;
@@ -61,13 +76,13 @@ class SourcePreviews {
       if (poll?.files && !poll.files.has(basename(file))) continue;
       if ((await stat(file).catch(() => null))?.size) { readyFile = file; break; }
     }
-    if (!readyFile && identity.present && (!media.fingerprintStamp || shared)) {
+    if (!readyFile && ext === ".mp4" && identity.present && (!media.fingerprintStamp || shared)) {
       const legacy = await legacyFullPicture(ctx.paths.media(media.projectId), media, identity.legacyKeys,
         fileKey === undefined ? minimum : 0, undefined, fileKey, poll?.files);
       readyFile = legacy?.file;
     }
     const target = candidates.find(v => this.fullJobs.get(v.file)?.state === "caching") ?? candidates[0]!;
-    return { identity, target, readyFile };
+    return { identity, target, readyFile, ext };
   }
 
   async fullFile(ctx: Ctx, media: SourceMedia, fileKey?: string) {
@@ -75,9 +90,9 @@ class SourcePreviews {
   }
 
   async full(ctx: Ctx, media: SourceMedia, prepare: boolean, poll?: CachePoll): Promise<{ status: SourcePlaybackCache; run?: Promise<void> }> {
-    if (media.kind !== "video") throw badRequest("not_video", "Choose a video to cache.");
+    if (media.kind !== "video" && !(media.kind === "graphic" && media.duration && media.fps)) throw badRequest("not_video", "Choose a video to cache.");
     const signal = prepare ? ctx.mediaSignal(media.projectId) : undefined;
-    const { identity, target: { file, height, suffix }, readyFile } = await this.fullTarget(ctx, media, undefined, poll);
+    const { identity, target: { file, height, suffix }, readyFile, ext } = await this.fullTarget(ctx, media, undefined, poll);
     const request = poll ? poll.requests.get(media.id) :
       ctx.db.prepare("SELECT worker_pid FROM source_cache_requests WHERE media_id = ?").get(media.id) as CacheRequest | undefined;
     const active = request?.worker_pid && engineIsAlive(ctx, request.worker_pid);
@@ -100,8 +115,8 @@ class SourcePreviews {
     const job: SourcePlaybackCache = { state: "caching", progress: 0 };
     this.fullJobs.set(file, job);
     const run = ctx.track((async () => {
-      const temp = file + "." + randomUUID() + ".part.mp4";
-      const checkpointDir = sourceCheckpointDir(ctx.paths.proxies(media.projectId), identity.local, suffix);
+      const temp = file + "." + randomUUID() + ".part" + ext;
+      const checkpointDir = ext === ".mp4" ? sourceCheckpointDir(ctx.paths.proxies(media.projectId), identity.local, suffix) : undefined;
       const timeLeft = cacheTimeLeft();
       const started = performance.now();
       const target = `media=${logId(media.id)} project=${logId(media.projectId)} height=${height}`;
@@ -115,7 +130,9 @@ class SourcePreviews {
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
         await ctx.render.makeProxy(identity.file, temp, {
-          height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal, checkpointDir,
+          height, audioTrack: media.audioTrack, hwaccel: ctx.settings().render.hwaccel, signal,
+          ...(checkpointDir ? { checkpointDir } : {}),
+          ...(ext === ".mov" ? { preserveAlpha: true } : {}),
           takePriorityTime: () => takePriorityTime(ctx, media.id),
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
           onProgress: p => { job.progress = p; job.remainingSeconds = timeLeft(p); },
@@ -126,7 +143,9 @@ class SourcePreviews {
         ctx.bus.publish({ type: "media.previewReady", projectId: media.projectId, mediaId: media.id });
         result("done");
         // A scrub may still have a finished checkpoint open on Windows.
-        await rm(checkpointDir, { recursive: true, force: true, maxRetries: 5 }).catch(error => ctx.log(`[media] ${media.id} couldn’t remove its source checkpoints: ${error}`));
+        if (checkpointDir) {
+          await rm(checkpointDir, { recursive: true, force: true, maxRetries: 5 }).catch(error => ctx.log(`[media] ${media.id} couldn’t remove its source checkpoints: ${error}`));
+        }
         this.fullJobs.delete(file);
       } catch (error) {
         interrupted = signal.aborted;
@@ -163,7 +182,7 @@ class SourcePreviews {
     const root = ctx.paths.proxies(media.projectId);
     const { local } = await previewIdentity(ctx.paths.media(media.projectId), media);
     return [join(root, media.id + ".mp4"), join(root, "audio-" + local + ".mp4"), join(root, "source-" + local),
-      ...fullProxyVariants(root, [local], media.height, media.width).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
+      ...fullProxyVariants(root, [local], media.height, media.width, proxyExtOf(media)).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
   }
 
   /**
@@ -300,33 +319,46 @@ const proxyFallbacks = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
  * Cut previews then decode small pictures with frequent keyframes instead of the originals.
  */
 export function prepareSourceProxies(ctx: Ctx, mediaIds: Iterable<string>, requested = false): void {
-  if (ctx.shutdown.aborted || (!requested && (!ctx.options.prepareSourceProxies || !ctx.render.hardwareProxies))) return;
+  if (ctx.shutdown.aborted || (!requested && !ctx.options.prepareSourceProxies)) return;
   const ids = [...new Set(mediaIds)].filter(id => !proxyQueue.get(ctx)?.queued.has(id));
   if (requested) return queueSourceProxies(ctx, ids);
   if (!ids.length) return;
+  const previewHeight = ctx.settings().render.previewHeight;
+  const videos: string[] = [];
+  const graphics: string[] = [];
+  for (const id of ids) {
+    const media = ctx.repos.projects.getMedia(id);
+    if (!media || media.status !== "ready") continue;
+    if (media.kind === "video" && media.duration) videos.push(id);
+    else if (isCacheableGraphic(media, previewHeight)) graphics.push(id);
+  }
+  const enqueueMissing = async (batch: string[]) => {
+    // A playback section asks again as it starts. Check the same track, source stamp, size and
+    // on-disk file as the player before writing a durable request. Limit parallel reads on linked media.
+    for (let i = 0; i < batch.length && !ctx.shutdown.aborted; i += 8) {
+      const missing = await Promise.all(batch.slice(i, i + 8).map(async id => {
+        if (proxyQueue.get(ctx)?.queued.has(id)) return;
+        try {
+          const media = ctx.repos.projects.getMedia(id);
+          if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return;
+          if (ctx.mediaSignal(media.projectId).aborted || !await sourcePreviews.fullFile(ctx, media)) return id;
+        } catch {
+          // Let the normal worker retry and report this file without dropping the others in its batch.
+          return id;
+        }
+      }));
+      const pending = missing.filter((id): id is string => id !== undefined);
+      if (pending.length) queueSourceProxies(ctx, pending);
+    }
+  };
+  // Moving graphics taller than the editing preview are always worth shrinking once (even without a GPU encoder).
+  if (graphics.length) void ctx.track(enqueueMissing(graphics));
   // The GPU answers before a video joins the queue, so only one that will be cached is written down as waiting.
-  void ctx.track(ctx.render.hardwareProxies!(ctx.settings().render.hwaccel)
-    .then(async gpu => {
-      if (!gpu) return;
-      // A playback section asks again as it starts. Check the same track, source stamp, size and
-      // on-disk file as the player before writing a durable request. Limit parallel reads on linked media.
-      for (let i = 0; i < ids.length && !ctx.shutdown.aborted; i += 8) {
-        const missing = await Promise.all(ids.slice(i, i + 8).map(async id => {
-          if (proxyQueue.get(ctx)?.queued.has(id)) return;
-          try {
-            const media = ctx.repos.projects.getMedia(id);
-            if (media?.kind !== "video" || media.status !== "ready" || !media.duration) return;
-            if (ctx.mediaSignal(media.projectId).aborted || !await sourcePreviews.fullFile(ctx, media)) return id;
-          } catch {
-            // Let the normal worker retry and report this file without dropping the others in its batch.
-            return id;
-          }
-        }));
-        const pending = missing.filter((id): id is string => id !== undefined);
-        if (pending.length) queueSourceProxies(ctx, pending);
-      }
-    })
-    .catch(error => { if (!ctx.shutdown.aborted) ctx.log(`[media] couldn’t check for a GPU to prepare ${ids.length} source ${ids.length === 1 ? "proxy" : "proxies"}: ${error}`); }));
+  if (videos.length && ctx.render.hardwareProxies) {
+    void ctx.track(ctx.render.hardwareProxies(ctx.settings().render.hwaccel)
+      .then(gpu => gpu ? enqueueMissing(videos) : undefined)
+      .catch(error => { if (!ctx.shutdown.aborted) ctx.log(`[media] couldn’t check for a GPU to prepare ${videos.length} source ${videos.length === 1 ? "proxy" : "proxies"}: ${error}`); }));
+  }
 }
 
 /**
@@ -404,7 +436,7 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean> {
   // A quit or a pause keeps the request for the next launch or resume.
   if (ctx.shutdown.aborted) return true;
   const media = ctx.repos.projects.getMedia(id);
-  if (!media || media.kind !== "video" || media.status !== "ready" || !media.duration) return false;
+  if (!isCacheableSource(media, ctx.settings().render.previewHeight)) return false;
   while (!ctx.mediaSignal(media.projectId).aborted) {
     const { status, run } = await sourcePreviews.full(ctx, media, true);
     await run;

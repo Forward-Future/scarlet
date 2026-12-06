@@ -314,3 +314,26 @@ it("caches portrait video at the same short-edge resolution as landscape and reo
     await engine.reopen();
     expect(await engine.states()).toEqual({ first: "ready", second: "uncached" });
   }));
+
+it("automatically prepares lightweight .mov preview copies for large transparent graphics even without a GPU encoder", () =>
+  withVideos({ hardwareProxies: async () => false }, { prepareSourceProxies: true }, async engine => {
+    const ctx = engine.app().ctx;
+    ctx.repos.projects.putMedia(engine.projectId, {
+      id: "gfx4k", name: "Card.mov", path: "gfx4k.mov", kind: "graphic", duration: 8, fps: 30, width: 3840, height: 2160, hasAlpha: true,
+    }, "ready");
+    writeFileSync(join(ctx.paths.media(engine.projectId), "gfx4k.mov"), "prores-4k");
+    // A still graphic (no duration/fps) is never queued for a proxy.
+    ctx.repos.projects.putMedia(engine.projectId, {
+      id: "gfxpng", name: "Still.png", path: "gfxpng.png", kind: "graphic", width: 3840, height: 2160, hasAlpha: true,
+    }, "ready");
+    writeFileSync(join(ctx.paths.media(engine.projectId), "gfxpng.png"), "png");
+    engine.finish();
+    prepareSourceProxies(ctx, ["first", "gfx4k", "gfxpng"]);
+    await engine.settle();
+    expect(engine.encode).toHaveBeenCalledTimes(1);
+    expect(engine.encode.mock.calls[0]![0]).toMatch(/gfx4k\.mov$/);
+    expect(engine.encode.mock.calls[0]![1]).toMatch(/\.part\.mov$/);
+    expect(engine.encode.mock.calls[0]![2]).toMatchObject({ preserveAlpha: true, height: ctx.settings().render.previewHeight });
+    // Graphic proxies stay out of the Raw files Media cache status list.
+    expect(await engine.states()).toEqual({ first: "uncached", second: "uncached" });
+  }));
