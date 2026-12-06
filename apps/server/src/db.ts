@@ -10,6 +10,7 @@ import {
   ensureProjectRowRevision,
   ensureReadIndexes,
   migrate,
+  retireDefaultCuttingTask,
 } from "./dbMigrations.js";
 
 export { ensureColumn, ensureGraphics, ensureLearnSessions, migrate } from "./dbMigrations.js";
@@ -204,6 +205,7 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
   db.exec("CREATE TABLE IF NOT EXISTS kit_imports (id TEXT PRIMARY KEY, json TEXT NOT NULL);");
   ensureProjectRowRevision(db);
   ensureBranchSettings(db);
+  retireDefaultCuttingTask(db);
   ensureColumn(db, "projects", "editing_paused", "ALTER TABLE projects ADD COLUMN editing_paused INTEGER NOT NULL DEFAULT 0;");
   return db;
 }

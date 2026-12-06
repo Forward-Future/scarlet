@@ -50,8 +50,8 @@ const byLabel = (label: string) => container.querySelector<HTMLElement>(`[aria-l
 
 it("names the chosen model on its button, with its provider", async () => {
   await show();
-  expect(trigger().getAttribute("aria-label")).toBe("Model for Motion graphics: Same as chat");
-  expect(trigger().title).toBe("Same as chat");
+  expect(trigger().getAttribute("aria-label")).toBe("Model for Motion graphics: Main model");
+  expect(trigger().title).toBe("Main model");
   expect(trigger().getAttribute("aria-expanded")).toBe("false");
   await show({ value: "gemini:gemini-3-pro" });
   expect(trigger().textContent).toBe("Gemini 3 Pro");
@@ -65,7 +65,7 @@ it("names the chosen model on its button, with its provider", async () => {
   expect(trigger().title).toBe("…");
 });
 
-it("opens on every model with Same as chat first, and on the chosen model's provider", async () => {
+it("opens on every model with Main model first, and on the chosen model's provider", async () => {
   await show();
   await open();
   expect(trigger().getAttribute("aria-expanded")).toBe("true");
@@ -73,19 +73,19 @@ it("opens on every model with Same as chat first, and on the chosen model's prov
   // Only providers with models get a button.
   expect([...container.querySelectorAll('[aria-label="Providers"] button')].map(b => b.textContent || b.getAttribute("aria-label"))).toEqual(["All", "Favorites", "Claude Code", "Gemini"]);
   expect(pressed()).toEqual(["All"]);
-  expect(rows()).toEqual(["Same as chatThe chat’s model does it", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5", "Gemini · Gemini 3 Pro"]);
-  expect(container.querySelector('[aria-label="Models"] [aria-checked="true"]')!.textContent).toContain("Same as chat");
+  expect(rows()).toEqual(["Main modelYour main model does it", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5", "Gemini · Gemini 3 Pro"]);
+  expect(container.querySelector('[aria-label="Models"] [aria-checked="true"]')!.textContent).toContain("Main model");
   await act(async () => trigger().click());
   expect(panel()).toBeNull();
 
   await show({ value: "claude:sonnet" });
   await open();
   expect(pressed()).toEqual(["Claude Code"]);
-  expect(rows()).toEqual(["Same as chatThe chat’s model does it", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5"]);
+  expect(rows()).toEqual(["Main modelYour main model does it", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5"]);
   expect(container.querySelector('[aria-label="Models"] [aria-checked="true"]')!.getAttribute("aria-label")).toBe("Claude Code · Sonnet 5");
 });
 
-it("saves a model picked while staying open to tune effort, closes on Same as chat, and ignores picking the current model", async () => {
+it("saves a model picked while staying open to tune effort, closes on Main model, and ignores picking the current model", async () => {
   const onChange = vi.fn();
   await show({ onChange });
   await open();
@@ -93,8 +93,8 @@ it("saves a model picked while staying open to tune effort, closes on Same as ch
   expect(onChange).toHaveBeenLastCalledWith({ model: "gemini:gemini-3-pro" });
   // Stays open on model selection so thinking effort/speed can be adjusted right away, matching the main page's selector.
   expect(panel()).not.toBeNull();
-  // Picking what's already chosen for Same as chat closes the selector without a save.
-  const same = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(r => r.textContent?.startsWith("Same as chat"))!;
+  // Picking what's already chosen for Main model closes the selector without a save.
+  const same = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(r => r.textContent?.startsWith("Main model"))!;
   await act(async () => same.click());
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(panel()).toBeNull();
@@ -103,7 +103,7 @@ it("saves a model picked while staying open to tune effort, closes on Same as ch
   await open();
   await act(async () => byLabel("Claude Code · Opus 5.5").click());
   expect(onChange).toHaveBeenCalledTimes(1);
-  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(r => r.textContent?.startsWith("Same as chat"))!.click());
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(r => r.textContent?.startsWith("Main model"))!.click());
   expect(onChange).toHaveBeenLastCalledWith({ model: "same" });
   expect(panel()).toBeNull();
 });
@@ -166,11 +166,11 @@ it("lets the editor select thinking effort and speed with the same tuning dock a
   expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("Fast");
 });
 
-it("keeps a saved model that isn't signed in chosen, right under Same as chat", async () => {
+it("keeps a saved model that isn't signed in chosen, right under Main model", async () => {
   const onChange = vi.fn();
   await show({ value: "codex:gpt-6", missing: { agent: "codex", model: "gpt-6", name: "GPT-6" }, onChange });
   await open();
-  expect(rows().slice(0, 2)).toEqual(["Same as chatThe chat’s model does it", "Codex · GPT-6 (not signed in)"]);
+  expect(rows().slice(0, 2)).toEqual(["Main modelYour main model does it", "Codex · GPT-6 (not signed in)"]);
   const missing = byLabel("Codex · GPT-6 (not signed in)");
   expect(missing.getAttribute("aria-checked")).toBe("true");
   // It has no star.
@@ -185,16 +185,16 @@ it("shows one provider's models, or the favorites, and says when there are none 
   await show();
   await open();
   // Favorites lead the list.
-  expect(rows()).toEqual(["Same as chatThe chat’s model does it", "Gemini · Gemini 3 Pro", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5"]);
+  expect(rows()).toEqual(["Main modelYour main model does it", "Gemini · Gemini 3 Pro", "Claude Code · Opus 5.5", "Claude Code · Sonnet 5"]);
   await act(async () => byLabel("Gemini").click());
   expect(pressed()).toEqual(["Gemini"]);
   // Within one provider the rows don't repeat its mark (ability icons still appear beside capable models).
   const nonAbilitySvgs = [...container.querySelectorAll('[aria-label="Models"] [role="radio"] svg')].filter(s => !s.closest("[data-model-abilities]"));
   expect(nonAbilitySvgs.length).toBe(1);
   await act(async () => byLabel("Favorites").click());
-  expect(rows()).toEqual(["Same as chatThe chat’s model does it", "Gemini · Gemini 3 Pro"]);
+  expect(rows()).toEqual(["Main modelYour main model does it", "Gemini · Gemini 3 Pro"]);
   await act(async () => byLabel("Favorite Gemini · Gemini 3 Pro").click());
-  expect(rows()).toEqual(["Same as chatThe chat’s model does it"]);
+  expect(rows()).toEqual(["Main modelYour main model does it"]);
   expect(container.textContent).toContain("Star a model to find it here.");
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Providers"] button')].find(b => b.textContent === "All")!.click());
   expect(rows()).toHaveLength(4);
@@ -245,7 +245,7 @@ it("leaves modified keys, Space and other keys to the selector's own handling", 
   expect(container.querySelector('input[aria-label="Search models"]')).toBeNull();
   // ↓ from the selector steps into the model list.
   await key(panel()!, { key: "ArrowDown" });
-  expect(document.activeElement?.textContent).toContain("Same as chat");
+  expect(document.activeElement?.textContent).toContain("Main model");
   await key(document.activeElement!, { key: "ArrowDown" });
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Claude Code · Opus 5.5");
   // A letter typed on a row also opens the search.
@@ -278,11 +278,11 @@ it("closes on a press outside it, but not on one inside", async () => {
   }
 });
 
-it("offers only Same as chat when no model is signed in, and typing searches nothing", async () => {
+it("offers only Main model when no model is signed in, and typing searches nothing", async () => {
   await show({ choices: [] });
   await open();
   expect(container.querySelector('[aria-label="Providers"]')).toBeNull();
-  expect(rows()).toEqual(["Same as chatThe chat’s model does it"]);
+  expect(rows()).toEqual(["Main modelYour main model does it"]);
   await key(panel()!, { key: "o" });
   expect(container.querySelector('input[aria-label="Search models"]')).toBeNull();
 });

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { TASK_MODELS_MAX, taskModelChoice, taskModelId, type AgentHost, type AgentId, type TaskModelType } from "@scarlet/shared";
 import { AGENT_LABEL, onlineAgents, useHostsStore, type OnlineAgent } from "../../stores/hosts";
 import { isChoiceHidden, modelChoices, useModelPreferences, type ModelChoice } from "../../stores/modelPicker";
 import { TaskModelPicker } from "../agent/TaskModelPicker";
 import { isComposing } from "../../lib/hotkeys";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
+import { MediaModelRows } from "./ListeningSettings";
 import { useServerSetting } from "./useServerSetting";
 
 /** A model's plain name, as the hosts signed in to it call it: its label, else its id, else its agent's name. */
@@ -14,13 +15,15 @@ export function taskModelName(hosts: readonly AgentHost[], by: { agent: string; 
 }
 
 /**
- * Which model does each kind of work (Settings → Models). Every row is a kind of work the editor named, one sentence on
- * what counts as it, which the model running a request reads, and the model that does it: Same as chat, or one of the
- * models signed in. Cutting and Motion graphics come first; the editor adds, renames and deletes their own.
+ * Which models handle specialized work (Settings → Models): built-in Hearing and Vision helpers for models that can't
+ * hear audio or watch video, plus editable editing tasks (Motion graphics, and any the editor adds) whose work the
+ * main model hands off.
  */
-export function TaskModelsSettings() {
+export function TaskModelsSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status } = useHostsStore();
   const prefs = useModelPreferences();
+  const listening = useServerSetting("listening");
+  const watching = useServerSetting("watching");
   const { value, error, choose } = useServerSetting("taskModels");
   const [focusId, setFocusId] = useState<string>();
   // Delete asks first, as every press that deletes does.
@@ -51,29 +54,38 @@ export function TaskModelsSettings() {
     return saved && { ...saved, name: taskModelName(hosts, saved) };
   };
   return (
-    <section className="card transcription-preferences check-in-preferences task-models-preferences" aria-labelledby="task-models-heading">
-      <div className="transcription-header">
-        <div className="transcription-heading">
-          <span className="transcription-glyph"><Icon name="stack" size={22} /></span>
-          <div>
-            <h2 id="task-models-heading">Task models</h2>
-            <p>Choose which model does each kind of work. The chat’s model hands that work to it.</p>
-          </div>
-        </div>
+    <section className="card task-models-card" aria-labelledby="task-models-heading">
+      <div className="task-models-head">
+        <h2 id="task-models-heading">Task models</h2>
+        <p>Choose which models hear audio, watch video, or take over specific kinds of edits.</p>
       </div>
-      <ul className="task-models" aria-label="Task models">
-        {value.map(type => (
-          <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
-            onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
-            onDelete={() => setDeleting(type)} />
-        ))}
-      </ul>
-      {value.length < TASK_MODELS_MAX && <div className="task-models-add">
-        <button type="button" className="btn-quiet" onClick={add}><Icon name="plus" size={12} />Add task</button>
-      </div>}
-      {error && <InlineError>{error}</InlineError>}
+
+      <div className="task-models-group">
+        <h3 className="eyebrow task-models-group-head">Audio &amp; video</h3>
+        <ul className="task-models-list" aria-label="Audio and video models">
+          <MediaModelRows listening={listening} watching={watching} onSignIn={onSignIn} />
+        </ul>
+      </div>
+
+      <div className="task-models-group">
+        <h3 className="eyebrow task-models-group-head">Editing tasks</h3>
+        <ul className="task-models-list" aria-label="Task models">
+          {value.map(type => (
+            <TaskModelRow key={type.id} type={type} choices={choicesFor(type)} agents={agents} missing={missingFor(type)} focus={focusId === type.id}
+              onFocused={() => setFocusId(undefined)} onChange={patch => update(type.id, patch)}
+              onDelete={() => setDeleting(type)} />
+          ))}
+        </ul>
+        {value.length < TASK_MODELS_MAX && (
+          <div className="task-models-add">
+            <button type="button" className="btn-quiet" onClick={add}><Icon name="plus" size={12} />Add task</button>
+          </div>
+        )}
+      </div>
+
+      {error && <div className="mt-2"><InlineError>{error}</InlineError></div>}
       {deleting && <ConfirmDialog open danger onClose={() => setDeleting(undefined)} title={`Delete “${deleting.name}”?`} confirmLabel="Delete"
-        body="Scarlet stops handing this kind of work to a model of its own. The chat’s model does it instead."
+        body="Scarlet stops handing this kind of work to a separate model. Your main model handles it instead."
         onConfirm={() => save(value.filter(t => t.id !== deleting.id))} />}
     </section>
   );
@@ -93,6 +105,7 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   const [name, setName] = useState(type.name);
   const [description, setDescription] = useState(type.description);
   const nameField = useRef<HTMLInputElement>(null);
+  const descriptionField = useRef<HTMLTextAreaElement>(null);
   useEffect(() => setName(type.name), [type.name]);
   useEffect(() => setDescription(type.description), [type.description]);
   useEffect(() => {
@@ -101,6 +114,21 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
     nameField.current?.select();
     onFocused();
   }, [focus, onFocused]);
+
+  useLayoutEffect(() => {
+    const el = descriptionField.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.height = "0px";
+      el.style.height = el.scrollHeight > 0 ? `${el.scrollHeight}px` : "";
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [description]);
+
   const saveName = () => {
     const next = name.trim();
     // A name can't be empty: an emptied one goes back to what it was.
@@ -109,15 +137,17 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
     if (next !== type.name) onChange({ name: next });
   };
   const saveDescription = () => {
-    const next = description.trim();
+    const next = description.replace(/\s+/g, " ").trim();
     setDescription(next);
     if (next !== type.description) onChange({ description: next });
   };
-  const onEnter = (e: KeyboardEvent<HTMLInputElement>) => {
+  const onFieldKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     // While an input method composes, Enter and Esc are its own.
     if (isComposing(e)) return;
-    if (e.key === "Enter") e.currentTarget.blur();
-    else if (e.key === "Escape") {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.currentTarget.blur();
+    } else if (e.key === "Escape") {
       // Esc puts the field back as it was saved, and stops there instead of leaving Settings.
       e.preventDefault();
       e.stopPropagation();
@@ -127,13 +157,13 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
   };
   const shownName = type.name;
   return (
-    <li className="task-model">
+    <li className="task-model-row">
       <div className="task-model-text">
         <input ref={nameField} className="task-model-name" aria-label="Task name" value={name} maxLength={40}
-          onChange={e => setName(e.target.value)} onBlur={saveName} onKeyDown={onEnter} />
-        <input className="task-model-description" aria-label={`What counts as ${shownName}`} placeholder="What counts as this work"
-          value={description} maxLength={300} title={description || undefined}
-          onChange={e => setDescription(e.target.value)} onBlur={saveDescription} onKeyDown={onEnter} />
+          onChange={e => setName(e.target.value)} onBlur={saveName} onKeyDown={onFieldKeyDown} />
+        <textarea ref={descriptionField} rows={1} className="task-model-description" aria-label={`What counts as ${shownName}`} placeholder="What counts as this work"
+          value={description} maxLength={300}
+          onChange={e => setDescription(e.target.value)} onBlur={saveDescription} onKeyDown={onFieldKeyDown} />
       </div>
       <div className="task-model-pick">
         <TaskModelPicker id={`task-model-${type.id}`} label={`Model for ${shownName}`} value={type.model}
