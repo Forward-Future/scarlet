@@ -1,6 +1,6 @@
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
-import { makeTimeMap, mergeRanges, newId, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
+import { CLEAR_HEARD_MOST, editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { clipEnd, makeTimeMap, mergeRanges, newId, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
@@ -8,7 +8,7 @@ import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { flagEdit } from "./changes/editReviews.js";
 import { persistProposal } from "./changes/propose.js";
 import { heardAnswer, reviewerFor } from "./listening.js";
-import { versionJoins } from "./joinsHeard.js";
+import { HEARD_AROUND, versionJoins } from "./joinsHeard.js";
 import { taskSkills } from "./skills.js";
 import { resolvePromptStyleGuides } from "./styleGuides.js";
 import { runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
@@ -36,14 +36,62 @@ export function editWatchIdsFor(ctx: Ctx, task: Task): string[] {
     .map(w => w.id);
 }
 
-/** The ids of every attempt of the request's run and of the hand-offs it made. */
-function runTaskIds(ctx: Ctx, task: Task): string[] {
+/** The hand-offs the request's run made. */
+function runHandOffs(ctx: Ctx, task: Task): Task[] {
   const attempts = runAttemptIds(task.projectId, runRoot(task));
-  const handOffs = ctx.repos.tasks.select(
+  return ctx.repos.tasks.select(
     `project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
     [task.projectId, ...attempts.params],
   );
-  return [...ctx.repos.tasks.select(runAttempts(task.projectId, runRoot(task)).where, runAttempts(task.projectId, runRoot(task)).params).map(t => t.id), ...handOffs.map(h => h.id)];
+}
+
+/** The ids of every attempt of the request's run and of the hand-offs it made. */
+function runTaskIds(ctx: Ctx, task: Task): string[] {
+  return [...ctx.repos.tasks.select(runAttempts(task.projectId, runRoot(task)).where, runAttempts(task.projectId, runRoot(task)).params).map(t => t.id),
+    ...runHandOffs(ctx, task).map(h => h.id)];
+}
+
+/**
+ * Where the request's hand-off briefs ask for a graphic by an id none of its styles has, in the brief's own words. A
+ * brief asked for `gfx_mb_split`, a layout the style ruled out, half the graphics were made in it, and the final
+ * review passed them (2026-12-05).
+ */
+function askedOffStyle(ctx: Ctx, task: Task, known: ReadonlySet<string>): Array<{ graphic: string; asked: string[] }> {
+  const asks = new Map<string, string[]>();
+  for (const handOff of runHandOffs(ctx, task)) {
+    const sentences = handOff.instruction.split(/(?<=[.;!?])\s+|\n+/).map(s => s.trim()).filter(Boolean);
+    for (const id of new Set(handOff.instruction.match(/\bgfx_[A-Za-z0-9_-]+/g) ?? [])) {
+      if (known.has(id)) continue;
+      const said = asks.get(id) ?? [];
+      for (const s of sentences) if (s.includes(id) && said.length < 4 && !said.includes(s)) said.push(s.length > 240 ? `${s.slice(0, 239)}…` : s);
+      asks.set(id, said);
+    }
+  }
+  return [...asks].map(([graphic, asked]) => ({ graphic, asked }));
+}
+
+/** Stretches of `version` the review heard as the viewer will, each at most `CLEAR_HEARD_MOST` seconds long. */
+function closeListens(ctx: Ctx, check: Task, version: string): Array<{ from: number; to: number }> {
+  const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
+    WHERE task_id = ? AND json_extract(json,'$.data.kind') = 'edit_heard'`).all(check.id) as { data: string }[];
+  return rows.flatMap(row => {
+    const data = JSON.parse(row.data) as { version?: unknown; from?: unknown; to?: unknown };
+    const from = Number(data.from), to = Number(data.to);
+    return data.version === version && Number.isFinite(from) && Number.isFinite(to) && to > from && to - from <= CLEAR_HEARD_MOST + 0.01
+      ? [{ from, to }] : [];
+  });
+}
+
+/** Whether close listens hold a stretch with a little sound either side, read together. */
+export function heardClose(listens: ReadonlyArray<{ from: number; to: number }>, at: { start: number; end: number }, duration: number) {
+  let from = Math.max(0, at.start - HEARD_AROUND);
+  const to = Math.min(duration, at.end + HEARD_AROUND);
+  for (const l of [...listens].sort((a, b) => a.from - b.from)) {
+    if (l.from > from) break;
+    if (l.to > from) from = l.to;
+    if (from >= to) return true;
+  }
+  return from >= to;
 }
 
 /** The changes the request's run saved, its hand-offs' included. */
@@ -218,6 +266,18 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
   const inScope = (t: number) => reviewed.some(r => r.start <= t && t <= r.end);
   const skills = final ? taskSkills(ctx, root) : [];
   const usedMedia = new Set(head.tracks.flatMap(t => t.clips.flatMap(c => c.kind === "media" ? [c.mediaId] : [])));
+  const styles = final ? resolvePromptStyleGuides(ctx, root, skills) : [];
+  const mediaById = new Map(project.media.map(m => [m.id, m]));
+  // Each graphic the review watches, as it plays: the review sets its layout beside the style's.
+  const graphics = final ? head.tracks.filter(t => !t.hidden).flatMap(t => t.clips.flatMap(c => {
+    const media = c.kind === "media" ? mediaById.get(c.mediaId) : undefined;
+    if (c.kind !== "media" || media?.kind !== "graphic") return [];
+    const start = c.timelineIn, end = clipEnd(c);
+    if (!reviewed.some(r => r.start < end && start < r.end)) return [];
+    return [{ start: seconds(start), end: seconds(end), name: media.name.replace(/\.(mov|mp4|webm|png)$/i, ""),
+      ...(media.graphic?.graphicId && { fromStyle: media.graphic.graphicId }) }];
+  })).sort((a, b) => a.start - b.start) : [];
+  const offStyle = final ? askedOffStyle(ctx, task, new Set(styles.flatMap(g => g.graphics.map(gr => gr.id)))) : [];
   return {
     asked: requestText(root),
     version: head.version,
@@ -232,7 +292,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
         closingCheckLeft: closingLeftOn(ctx, task, head, project.settings.fps).filter(l => inScope(l.start) || inScope(l.end)),
         skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
-        styles: resolvePromptStyleGuides(ctx, root, skills).map(g => ({
+        styles: styles.map(g => ({
           name: g.name,
           instructions: g.instructions,
           graphics: g.graphics.map(gr => ({ id: gr.id, name: gr.name, kind: gr.kind, ...(gr.placement && { placement: gr.placement }), ...(gr.usageRule && { use: gr.usageRule }) })),
@@ -240,8 +300,12 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
         })),
         editorNotes: ctx.repos.notes.select("project_id = ? AND state = 'open' AND json_extract(json, '$.mediaId') IS NOT NULL", [task.projectId])
           .map(n => ({ mediaId: n.mediaId!, time: seconds(n.time), text: n.text })),
-        recordings: project.media.filter(m => usedMedia.has(m.id) && (m.kind === "video" || m.kind === "audio"))
-          .map(m => ({ mediaId: m.id, name: m.name, kind: m.kind, ...(m.duration && { duration: seconds(m.duration) }) })),
+        graphics,
+        ...(offStyle.length && { askedOffStyle: offStyle }),
+        // Every recording the editor added, played or not: a screen recording the edit only took captures from can
+        // still carry the editor's outline.
+        recordings: project.media.filter(m => m.kind === "video" || m.kind === "audio")
+          .map(m => ({ mediaId: m.id, name: m.name, kind: m.kind, ...(m.duration && { duration: seconds(m.duration) }), plays: usedMedia.has(m.id) })),
       },
     }),
   };
@@ -383,10 +447,18 @@ function finish(ctx: Ctx, check: Task) {
     return retry();
   }
   // Each finding of the closing check is heard: reported, cleared with what plays there, or, left unsaid, flagged as it is.
+  // A finding is cleared only once the review heard it close up: a long passage of the edit reads as the transcript does.
   const left = leftNow();
-  const accounted = new Set([...read.findings.flatMap(f => f.left ? [f.left] : []), ...read.cleared.map(c => c.left)]);
+  const listens = closeListens(ctx, check, project.head);
+  const duration = timelineDuration(resolveTimeline(ctx, project, project.head));
+  const cleared = read.cleared.filter(c => {
+    const item = left.find(l => l.id === c.left);
+    return !!item && heardClose(listens, item, duration);
+  });
+  const accounted = new Set([...read.findings.flatMap(f => f.left ? [f.left] : []), ...cleared.map(c => c.left)]);
   const unsaid = left.filter(l => !accounted.has(l.id)).map(l => ({ start: l.start, end: l.end, check: l.what }));
-  if (read.cleared.length) ctx.log(`[watch-review] ${task.id}: heard ${read.cleared.length} closing-check finding${read.cleared.length === 1 ? "" : "s"} play right`);
+  if (cleared.length) ctx.log(`[watch-review] ${task.id}: heard ${cleared.length} closing-check finding${cleared.length === 1 ? "" : "s"} play right`);
+  if (read.cleared.length > cleared.length) ctx.log(`[watch-review] ${task.id}: ${read.cleared.length - cleared.length} cleared without a close listen, flagged as found`);
   const items: Flaggable[] = [...read.findings, ...unsaid];
   if (!items.length) return;
   const { flagged, todos } = bringToEditor(ctx, task, check, branch, items, final ? "Flagged what the final review found" : "Flagged unfixed watch-through findings", retry);

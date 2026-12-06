@@ -14,6 +14,7 @@ import { OTHER_INPUT, pct1 } from "./analysis.js";
 import { screenReadings, type ScreenLine } from "./screen-reading.js";
 import { motionSpans, type DetailFrame, type MotionSecond } from "./screen-motion.js";
 import type { RecordingCut } from "./brief-pictures.js";
+import { standingText } from "./screenStanding.js";
 
 interface PerceptionDeps {
   tool: ToolRegistrar;
@@ -410,12 +411,13 @@ export function registerPerception(deps: PerceptionDeps) {
     });
 
   tool("screen_text",
-    "The words shown on screen in a video, read from its picture: one line per line of text, `start-end` in SOURCE seconds while it stays on screen, its box as percent of the frame from the left and from the top, and the words. Frames are looked at once a second and read again only when the picture changes, so text shown for under a second can be missed; the words are read by a text recognizer and can be misspelt, but the box and the times are where it is. With `query`, only lines holding those words (case, punctuation and spacing ignored), across the whole video unless from/to narrow it. A video is read once and kept: a range not read yet is read now, and the answer says how much was read when it returns; call again for the rest. timeline_at maps source seconds to the edit. Lines are listed in time order, 200 at a time; `offset` pages on." +
+    "The words shown on screen in a video, read from its picture: one line per line of text, `start-end` in SOURCE seconds while it stays on screen, its box as percent of the frame from the left and from the top, and the words. Frames are looked at once a second and read again only when the picture changes, so text shown for under a second can be missed; the words are read by a text recognizer and can be misspelt, but the box and the times are where it is. With `query`, only lines holding those words (case, punctuation and spacing ignored), across the whole video unless from/to narrow it. With `standing`, only the lines it keeps on screen, a minute or more in all, such as an outline or notes beside what is shown, each once with its first second and seconds held. A video is read once and kept: a range not read yet is read now, and the answer says how much was read when it returns; call again for the rest. timeline_at maps source seconds to the edit. Lines are listed in time order, 200 at a time; `offset` pages on." +
       (deps.seesFrames ? " The reading says where; the picture says what it looks like: media_frame at a line's start second shows that frame, and frame_contact_sheet the window around it, so a search leads to the one or two frames worth looking at." : ""),
     { mediaId: z.string(), from: z.number().min(0).optional(), to: z.number().min(0).optional(),
       query: z.string().min(1).max(200).optional().describe("Words to find on screen"),
+      standing: z.boolean().optional().describe("Only the text kept on screen"),
       offset: z.number().int().min(0).default(0) },
-    async ({ mediaId, from, to, query, offset }) => {
+    async ({ mediaId, from, to, query, standing, offset }) => {
       const { project } = await deps.getProject();
       const asset = requireMediaAsset(project, mediaId);
       if (asset.kind !== "video") throw new Error(`Media ${mediaId} is ${asset.kind}: only a video has a picture to read.`);
@@ -424,6 +426,15 @@ export function registerPerception(deps: PerceptionDeps) {
         spans: Array<{ start: number; end: number; text: string; box: [number, number, number, number] }> }>(
         `/projects/${encodeURIComponent(deps.projectId)}/media/${encodeURIComponent(mediaId)}/screen-text${qs ? `?${qs}` : ""}`);
       const pct = (n: number) => Math.round(n * 100);
+      if (standing) {
+        const kept = standingText(read.spans, read.to - read.from);
+        const shown = kept.slice(offset, offset + 200);
+        const head = `${mediaId} ${read.from.toFixed(1)}-${read.to.toFixed(1)} s, text kept on screen: ${kept.length} line${kept.length === 1 ? "" : "s"}` +
+          (read.done ? "." : `; ${read.readSeconds.toFixed(0)} of ${(read.to - read.from).toFixed(0)} s read so far${read.error ? `, stopped: ${read.error}` : ", still reading: call again for the rest"}.`);
+        const lines = shown.map(l => `from ${l.first.toFixed(0)}, ${l.seconds.toFixed(0)} s [${pct(l.box[0])}% x, ${pct(l.box[1])}% y] ${l.text}`);
+        const more = offset + shown.length < kept.length ? [`offset ${offset + shown.length} for the next ${Math.min(200, kept.length - offset - shown.length)}.`] : [];
+        return text([head, ...lines, ...more].join("\n"));
+      }
       const page = read.spans.slice(offset, offset + 200);
       const range = `${read.from.toFixed(1)}-${read.to.toFixed(1)} s`;
       const head = `${mediaId} ${range}${query ? `, lines with “${query}”` : ""}: ${read.spans.length} line${read.spans.length === 1 ? "" : "s"}` +
