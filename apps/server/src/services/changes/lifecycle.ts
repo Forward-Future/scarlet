@@ -28,6 +28,7 @@ import { proposalAfterRevisions, resumeReviewState } from "../revisionState.js";
 import { reviewedCutsOnHead } from "../stagedCutRecovery.js";
 import { createTask } from "../tasks.js";
 import { startDecisionCheck } from "../learnings.js";
+import { reviewAppliedPass } from "../watchReviewCheck.js";
 import { ensureBranchHead, publishBranches, resolveBranchProject, updateBranchHead } from "../branches.js";
 import { resolveTimeline, storeVersion } from "../timeline.js";
 import { ACTIVE_TASK, authorsAgent, latestAttempt, saveChange, STALE_SAVE, threadOfChange } from "./common.js";
@@ -358,6 +359,8 @@ export function approveChange(ctx: Ctx, user: User, change: Change,
     ctx.db.afterCommit(() => ctx.log(`[edit] ${saved.id} went in ${outcome === "rebased" ? "merged onto" : `with ${spots?.length ?? 0} of ${change.ranges.length} spots onto`} ${head}, which had moved from ${change.fromVersion}, as ${target}`));
   // A pass whose calls the editor made went in: their decisions are read for a rule once nothing else of it waits.
   if (saved.cutChoices?.length) startDecisionCheck(ctx, saved.projectId, saved.threadId);
+  // A pass that waited on the editor is in the video now: its request's final review watches and hears it.
+  if (change.state === "ready") ctx.db.afterCommit(() => reviewAppliedPass(ctx, saved));
   return { change: saved, project: updated, outcome };
 }
 

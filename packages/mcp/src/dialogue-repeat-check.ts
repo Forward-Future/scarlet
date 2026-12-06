@@ -22,6 +22,8 @@ export interface DialogueRepeatCheckDeps {
   errors: SessionErrorHelpers;
   proposePipeline: ProposePipeline;
   getPerception(): PerceptionApi;
+  /** The longest passage of the edit this run hears at once, when it hears at all: the check then lists the joins not heard. */
+  listenSeconds?: number;
 }
 
 export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
@@ -108,7 +110,7 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
     // The check reads the edit as it is now unless it keeps something heard on the version named: the picture too.
     const pictures = await checkPictures(keep?.length ? version : "head", smallTextUnder, returnFramingUnder);
     const found = await client.checkDialogueRepeats(projectId, taskId, { version: !keep?.length && pictures ? pictures.version : version,
-      keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) });
+      keep, offset, silencesFrom, piecesUnder, startedAt: task?.startedAt, ...(deps.listenSeconds && { listenSeconds: deps.listenSeconds }), ...(pictures && { pictures: { version: pictures.version, findings: pictures.findings } }) });
     const sync = offset ? undefined : await checkSync(found.version);
     const result = { ...found, ...(sync && { sync }), ...(pictures?.unread?.length && { pictureUnread: pictures.unread }),
       ...(found.pictures?.some(p => p.kind === "offPicture") && { offPictureNext: OFF_PICTURE_NEXT }) };

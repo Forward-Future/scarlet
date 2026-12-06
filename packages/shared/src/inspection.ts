@@ -164,6 +164,12 @@ export interface RepeatAuditResult {
    * join for a closer look. Once the run ends each is the editor's call. They don't count in `remaining`.
    */
   unrecommended?: { changeId: string; index: number; summary?: string; held?: true; start?: number; end?: number }[];
+  /**
+   * For a run that hears: how many joins the check read that this run hasn't heard the edit play, on this version or
+   * an earlier one that played the same join, how many it has, and passages that hold the rest, up to 12. They don't
+   * count in `remaining`.
+   */
+  notHeard?: { joins: number; heard: number; listen: Array<{ from: number; to: number; joins: number }> };
   /** Doubts this run raised with edit_flag that still hold their edits in Needs review. They don't count in `remaining`. */
   openFlags?: { changeId: string; spot: number; check: string; label?: string; location?: { version: string; range: TimeRange } }[];
 }
@@ -198,6 +204,11 @@ export const RepeatAuditRequest = z.object({
   offset: z.number().int().nonnegative().default(0),
   silencesFrom: z.number().finite().min(0.3).max(30).default(SILENCE_LEFT_SECONDS),
   piecesUnder: z.number().finite().min(0.1).max(10).default(SHORT_PIECE_SECONDS),
+  /**
+   * The longest passage of the edit this run hears at once, itself or through a model that listens for it; omitted
+   * when it can't hear. The check then lists the joins it hasn't heard the edit play (`notHeard`).
+   */
+  listenSeconds: z.number().finite().positive().max(600).optional(),
   /** What the picture does on `version`, read beside the dialogue: the check counts what isn't kept. */
   pictures: z.object({ version: z.string().min(1), findings: z.array(PictureCheckFinding).max(500) }).optional(),
 });
