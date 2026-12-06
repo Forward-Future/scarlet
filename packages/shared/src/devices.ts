@@ -46,6 +46,20 @@ export type SharedLibraryKind = typeof sharedLibraryKinds[number];
 /** Live sync state between this computer and a linked computer (or across all linked computers). */
 export type LibrarySyncState = "synced" | "syncing" | "out_of_sync" | "offline";
 
+const syncRank: Record<LibrarySyncState, number> = {
+  synced: 0,
+  offline: 1,
+  syncing: 2,
+  out_of_sync: 3,
+};
+
+/** A pending change or a sync in progress takes precedence over an idle offline computer. */
+export function worstLibrarySyncState(states: readonly LibrarySyncState[]): LibrarySyncState {
+  let worst: LibrarySyncState = "synced";
+  for (const state of states) if (syncRank[state] > syncRank[worst]) worst = state;
+  return worst;
+}
+
 export interface PeerLibrarySync {
   id: string;
   name: string;

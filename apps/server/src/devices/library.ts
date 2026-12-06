@@ -5,7 +5,7 @@ import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { lutProblem } from "@scarlet/render";
 import {
-  SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack, sharedLibraryKinds,
+  SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack, sharedLibraryKinds, worstLibrarySyncState,
   type LibrarySyncState, type LibrarySyncView, type PeerLibrarySync, type SharedLibraryKind, type WsEvent,
 } from "@scarlet/shared";
 import { z } from "zod/v3";
@@ -47,12 +47,6 @@ const Descriptor = z.object({revision:Revision, item:z.unknown(), versions:z.arr
 const itemKey = (kind:Kind,id:string) => kind + "/" + id;
 const newer = (a:Revision,b:Revision|undefined) => !b || a.time > b.time || a.time === b.time && a.origin > b.origin;
 
-const STATE_RANK: Record<LibrarySyncState, number> = { synced: 0, offline: 1, syncing: 2, out_of_sync: 3 };
-function worstState(states: readonly LibrarySyncState[]): LibrarySyncState {
-  let worst: LibrarySyncState = "synced";
-  for (const s of states) if (STATE_RANK[s] > STATE_RANK[worst]) worst = s;
-  return worst;
-}
 function revisionsMatch(a: Revision | undefined, b: Revision | undefined): boolean {
   if (!a && !b) return true;
   if (a?.deleted && !b) return true;
@@ -226,7 +220,7 @@ export class SharedLibrary {
         return {
           id: peer.id,
           name: peer.name,
-          state: worstState(Object.values(kinds)),
+          state: worstLibrarySyncState(Object.values(kinds)),
           kinds,
           pending,
           ...(track && track.verifiedAt > 0 && { lastSyncedAt: new Date(track.verifiedAt).toISOString() }),
@@ -292,7 +286,7 @@ export class SharedLibrary {
       return {
         id: peer.id,
         name: peer.name,
-        state: worstState(Object.values(kinds)),
+        state: worstLibrarySyncState(Object.values(kinds)),
         kinds,
         pending,
         lastSyncedAt: new Date(track.verifiedAt).toISOString(),
@@ -302,9 +296,9 @@ export class SharedLibrary {
 
     const aggKinds = emptyKinds("synced");
     for (const kind of sharedLibraryKinds) {
-      aggKinds[kind] = worstState(peerViews.map(p => p.kinds[kind]));
+      aggKinds[kind] = worstLibrarySyncState(peerViews.map(p => p.kinds[kind]));
     }
-    const aggState = worstState(Object.values(aggKinds));
+    const aggState = worstLibrarySyncState(Object.values(aggKinds));
     return {
       state: aggState,
       kinds: aggKinds,
