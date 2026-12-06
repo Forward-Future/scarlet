@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -26,6 +26,7 @@ import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 import { editorFirst } from "../services/editorFirst.js";
 import { FFMPEG } from "../render/ffmpeg.js";
+import { defaultVideoFolder, resolveHomeDir } from "../services/videoFolders.js";
 import { installRows, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
@@ -437,6 +438,8 @@ it("moves project records and linked footage, retains a recoverable original, an
   await vi.waitFor(()=>expect(laptop.ctx.projectWorkPending(project.id)).toBe(false),{timeout:10000});
   const back=laptop.links.moves.start(project.id,studio.links.id);
   await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:10000});
+  expect(back.reusedFiles).toBeGreaterThanOrEqual(1);
+  expect(back.reusedBytes).toBeGreaterThanOrEqual(bytes.length);
   expect(studio.ctx.repos.projects.summaries().map(p=>p.name)).toEqual(["Documentary"]);
   expect(studio.ctx.repos.projects.listDeleted()).toHaveLength(1);
   // The copy that came back and the one in Trash each keep their own versions.
@@ -1364,7 +1367,9 @@ it("sends files to a project on another computer with progress, and pauses, resu
   expect(await arrived()).toEqual(["a.png", "b.png"]);
 
   // Cancelled: what arrived stays, and nothing half-sent is left on the other computer.
-  const again = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: files });
+  const freshFile = join(laptop.root, "c.png");
+  await writeFile(freshFile, Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), Buffer.alloc(40e6, "c")]));
+  const again = await call("POST", "", { destination: studio.links.id, projectId: project.id, sources: [freshFile] });
   await call("PUT", "/" + again.sends[0]!.id, { paused: true });
   expect((await call("DELETE", "/" + again.sends[0]!.id)).sends).toEqual([]);
   await vi.waitFor(async () => expect(await partial()).toEqual([]), { timeout: 5000 });
@@ -1626,3 +1631,170 @@ it("serves cached local preview thumbnails for visual items while a file send is
   });
   expect((await fetch(frameUrl(0))).status).toBe(404);
 }, 30_000);
+
+it("reuses existing raw video files on the destination when moving a project, without uploading them", async () => {
+  const { studio, laptop } = await paired();
+  const sampleVideo = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  const altVideo = Buffer.from(sampleVideo);
+  // Same byte length as sampleVideo, different interior payload -> must NOT be reused!
+  altVideo[Math.floor(altVideo.length / 2)] ^= 0xff;
+
+  // Destination (laptop) already has sampleVideo inside an unrelated project under a different filename,
+  // and has altVideo's filename with different bytes in ~/Movies.
+  const { project: existingProject } = await laptop.client.createProject({ name: "Existing on Laptop" });
+  laptop.ctx.paths.ensureProject(existingProject.id);
+  const existingOnLaptop = join(laptop.ctx.paths.media(existingProject.id), "med_existing.mp4");
+  await writeFile(existingOnLaptop, sampleVideo);
+  laptop.ctx.repos.projects.putMedia(existingProject.id, {
+    id: "med_existing", kind: "video", name: "already-there-different-name.mp4",
+    path: "med_existing.mp4", duration: 2,
+  }, "ready");
+
+  const laptopMovies = join(resolveHomeDir(laptop.ctx), process.platform === "darwin" ? "Movies" : "Videos");
+  await mkdir(laptopMovies, { recursive: true });
+  await writeFile(join(laptopMovies, "different-content.mp4"), sampleVideo); // same filename as altVideo below, wrong bytes!
+
+  // Source (studio) project contains both the matching video and a same-size non-matching video.
+  const { project } = await studio.client.createProject({ name: "Reimann Move" });
+  const srcMatch = join(studio.root, "2026-12-03 10-20-30.mp4");
+  const srcDiff = join(studio.root, "different-content.mp4");
+  await writeFile(srcMatch, sampleVideo);
+  await writeFile(srcDiff, altVideo);
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "med_match", kind: "video", name: "2026-12-03 10-20-30.mp4",
+    path: srcMatch, storage: "linked", duration: 2,
+  }, "ready");
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "med_diff", kind: "video", name: "different-content.mp4",
+    path: srcDiff, storage: "linked", duration: 2,
+  }, "ready");
+
+  const uploadedPaths: string[] = [];
+  const origRequest = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation((peer, path, init, opts) => {
+    if (init?.method === "PUT" && /^\/move\/[^/]+\/file\/\d+$/.test(path)) uploadedPaths.push(path);
+    return origRequest(peer, path, init, opts);
+  });
+
+  const job = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 15_000 });
+
+  // Only the non-matching file (and any non-media files) were uploaded; the matching raw video was reused locally!
+  expect(job.reusedFiles).toBe(1);
+  expect(job.reusedBytes).toBe(sampleVideo.length);
+  expect(uploadedPaths).toHaveLength(1);
+
+  // Moved project has exact bytes for both media files and stays intact even if the earlier project is deleted.
+  const moved = laptop.ctx.repos.projects.get(project.id)!;
+  const movedMatch = moved.media.find(m => m.name === "2026-12-03 10-20-30.mp4")!;
+  const movedDiff = moved.media.find(m => m.name === "different-content.mp4")!;
+  await rm(existingOnLaptop, { force: true });
+  expect(await readFile(join(laptop.ctx.paths.media(project.id), movedMatch.path))).toEqual(sampleVideo);
+  expect(await readFile(join(laptop.ctx.paths.media(project.id), movedDiff.path))).toEqual(altVideo);
+}, 30_000);
+
+it("falls back to normal upload when moving a project to an older peer that rejects /move/:id/reuse", async () => {
+  const { studio, laptop } = await paired();
+  const sampleVideo = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  const { project } = await studio.client.createProject({ name: "Legacy Peer Move" });
+  const src = join(studio.root, "clip.mp4");
+  await writeFile(src, sampleVideo);
+  studio.ctx.repos.projects.putMedia(project.id, {
+    id: "med_legacy", kind: "video", name: "clip.mp4", path: src, storage: "linked", duration: 2,
+  }, "ready");
+
+  const origRequest = studio.links.request.bind(studio.links);
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init, opts) => {
+    if (/^\/move\/[^/]+\/reuse$/.test(path)) {
+      return Response.json({ error: { code: "move_state", message: "This step of the move is already complete or unavailable." } }, { status: 409 });
+    }
+    return origRequest(peer, path, init, opts);
+  });
+
+  const job = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(job.state, job.error).toBe("done"), { timeout: 15_000 });
+  expect(job.reusedFiles).toBeUndefined();
+  const moved = laptop.ctx.repos.projects.get(project.id)!;
+  expect(await readFile(join(laptop.ctx.paths.media(project.id), moved.media[0]!.path))).toEqual(sampleVideo);
+}, 30_000);
+
+it("reuses existing raw videos on the destination during FileSends and direct remote imports without uploading bytes", async () => {
+  const { studio, laptop } = await paired();
+  const sampleVideo = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  const pngBytes = Buffer.concat([
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+    Buffer.alloc(300_000, "z"),
+  ]);
+
+  // Put sampleVideo in studio's default Scarlet video folder under a different name so content-based reuse finds it.
+  const studioDef = defaultVideoFolder(studio.ctx);
+  await mkdir(studioDef, { recursive: true });
+  await writeFile(join(studioDef, "previously-transferred.mp4"), sampleVideo);
+
+  // Put a copy on laptop to send to a new project on studio, along with a brand-new file.
+  const existingOnLaptop = join(laptop.root, "2026-12-03 10-20-30.mp4");
+  const brandNewOnLaptop = join(laptop.root, "fresh-still.png");
+  await writeFile(existingOnLaptop, sampleVideo);
+  await writeFile(brandNewOnLaptop, pngBytes);
+
+  const { project } = await studio.client.createProject({ name: "Reimann MBS" });
+
+  const uploadedUrls: string[] = [];
+  const reuseUrls: string[] = [];
+  const origRequest = laptop.links.request.bind(laptop.links);
+  const requestSpy = vi.spyOn(laptop.links, "request").mockImplementation((peer, path, init, opts) => {
+    if (init?.method === "POST" && /^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path)) uploadedUrls.push(path);
+    if (init?.method === "POST" && path === "/media/reuse") reuseUrls.push(path);
+    return origRequest(peer, path, init, opts);
+  });
+
+  // 1. Mixed FileSends batch: existing video is reused locally; new file uploads normally.
+  const startRes = await fetch(laptop.baseUrl + "/api/devices/sends", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources: [existingOnLaptop, brandNewOnLaptop] }),
+  });
+  expect(startRes.status).toBe(202);
+  await vi.waitFor(async () => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends", { headers: { authorization: "Bearer " + laptop.token } });
+    expect((await res.json() as { sends: FileSend[] }).sends).toEqual([]);
+  }, { timeout: 20_000 });
+
+  expect(reuseUrls.length).toBeGreaterThanOrEqual(2);
+  // Only the brand-new PNG was uploaded; the existing MP4 sent 0 upload bytes!
+  expect(uploadedUrls).toHaveLength(1);
+  const mediaList = (await studio.client.media(project.id)).media;
+  expect(mediaList.map(m => m.name).sort()).toEqual(["2026-12-03 10-20-30.mp4", "fresh-still.png"]);
+
+  // 2. Direct remote import proxy (/api/devices/to/:peer/api/projects/:id/media/import) also reuses without uploading.
+  uploadedUrls.length = 0;
+  const { project: project2 } = await studio.client.createProject({ name: "Direct Import Reuse" });
+  const directRes = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${project2.id}/media/import`, {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ path: existingOnLaptop, name: "2026-12-03 10-20-30.mp4" }),
+  });
+  expect(directRes.status).toBe(201);
+  expect(uploadedUrls).toEqual([]);
+  expect((await studio.client.media(project2.id)).media.map(m => m.name)).toEqual(["2026-12-03 10-20-30.mp4"]);
+
+  // 3. Older peer rejecting /media/reuse with 403 falls back cleanly to normal upload.
+  uploadedUrls.length = 0;
+  requestSpy.mockImplementation(async (peer, path, init, opts) => {
+    if (path === "/media/reuse") return Response.json({ error: { code: "forbidden", message: "Do this on Studio." } }, { status: 403 });
+    if (init?.method === "POST" && /^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path)) uploadedUrls.push(path);
+    return origRequest(peer, path, init, opts);
+  });
+  const { project: project3 } = await studio.client.createProject({ name: "Legacy Peer Send" });
+  await fetch(laptop.baseUrl + "/api/devices/sends", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ destination: studio.links.id, projectId: project3.id, sources: [existingOnLaptop] }),
+  });
+  await vi.waitFor(async () => {
+    const res = await fetch(laptop.baseUrl + "/api/devices/sends", { headers: { authorization: "Bearer " + laptop.token } });
+    expect((await res.json() as { sends: FileSend[] }).sends).toEqual([]);
+  }, { timeout: 20_000 });
+  expect(uploadedUrls).toHaveLength(1);
+  expect((await studio.client.media(project3.id)).media.map(m => m.name)).toEqual(["2026-12-03 10-20-30.mp4"]);
+}, 60_000);

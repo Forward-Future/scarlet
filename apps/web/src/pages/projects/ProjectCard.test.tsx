@@ -226,3 +226,22 @@ it("keeps the placeholder when a transfer contains only audio files or links", a
   expect(el.querySelector(".project-still img")).toBeNull();
   expect(el.querySelector(".project-placeholder")).not.toBeNull();
 });
+
+it("shows checking and reused file status while moving a project to another computer", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null };
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard
+      p={project} here={here} homes={[here, studio]} notice="" selected={false} selecting={false} onSelect={() => {}}
+      move={{ id: "m1", projectId: PRJ, destination: studio.id, source: here.id, state: "copying", phase: "checking", copied: 0, total: 100 }}
+    />
+  </MemoryRouter>));
+  expect(el.querySelector(".project-move-text")!.textContent).toBe("Moving to Mac Studio · Checking existing files…");
+
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard
+      p={project} here={here} homes={[here, studio]} notice="" selected={false} selecting={false} onSelect={() => {}}
+      move={{ id: "m1", projectId: PRJ, destination: studio.id, source: here.id, state: "copying", phase: "copying", copied: 80, total: 100, reusedFiles: 2, reusedBytes: 80 }}
+    />
+  </MemoryRouter>));
+  expect(el.querySelector(".project-move-text")!.textContent).toBe("Moving to Mac Studio · 80% · 2 files already there");
+});

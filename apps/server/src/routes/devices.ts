@@ -7,10 +7,11 @@ import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { AppUpdateReport } from "../devices/appUpdates.js";
 import { devices, jsonRequest } from "../devices/links.js";
+import { tryReuseRemoteMedia } from "../devices/mediaReuse.js";
 import { fileUpload } from "../devices/sends.js";
 import { DeviceId } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest, HttpError, notFound } from "../errors.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { jsonBody, optionalNumberParam } from "./util.js";
 
@@ -124,6 +125,23 @@ export function deviceRoutes(ctx:Ctx) {
         return response;
       }
       const { importId } = input;
+      if (media) {
+        const links = devices(ctx);
+        const reused = await tryReuseRemoteMedia(links, peer, media[1]!, input.path, {
+          name: input.name || undefined,
+          importId,
+          deferFormat: input.deferFormat,
+          signal: c.req.raw.signal,
+        }).catch(error => {
+          if (c.req.raw.signal.aborted) throw error;
+          if (error instanceof HttpError && (error.code === "file_changed" || error.status === 404)) throw error;
+          return { reused: false as const };
+        });
+        if (reused.reused) {
+          links.invalidateCatalog(peer);
+          return c.json({ media: reused.media }, 201);
+        }
+      }
       let uploaded = 0;
       const upload = await fileUpload(input.path, { name: input.name || undefined, signal: c.req.raw.signal, onChunk: (bytes, size) => {
         uploaded += bytes;

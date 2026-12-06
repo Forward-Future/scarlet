@@ -278,7 +278,15 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
       {drop && <small role="status" className="block px-3 pb-2 text-[12px] text-muted [overflow-wrap:anywhere]">{drop}</small>}
       {moving && move && (() => {
         const destName = homes?.find(d => d.id === move.destination)?.name ?? "device";
-        const moveText = `Moving to ${destName} · ${move.state === "finishing" ? "Finishing…" : move.total ? Math.floor(100 * move.copied / move.total) + "%" : "Preparing…"}`;
+        const step = move.state === "finishing"
+          ? "Finishing…"
+          : move.phase === "checking"
+            ? "Checking existing files…"
+            : move.total
+              ? Math.floor(100 * move.copied / move.total) + "%"
+              : "Preparing…";
+        const reused = move.reusedFiles ? `${plural(move.reusedFiles, "file")} already there` : "";
+        const moveText = [`Moving to ${destName}`, step, reused].filter(Boolean).join(" · ");
         return <div className="project-move" role="status">
           <span className="project-move-text" title={moveText}>{moveText}</span>
           {move.state === "copying" && <button className="btn-quiet shrink-0" onClick={() => void deviceCall("/moves/" + move.source + "/" + move.id, "DELETE").then(() => onMove?.()).catch(e => setDrop(errorMessage(e)))}>Cancel</button>}

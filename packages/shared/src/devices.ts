@@ -141,7 +141,7 @@ export interface ComputerUpdate extends DeviceIdentity {
 }
 
 /** What step the active file in a FileSend is on while sending. */
-export type FileSendPhase = "connecting" | "sending" | "finishing" | "downloading" | "stalled";
+export type FileSendPhase = "connecting" | "checking" | "sending" | "finishing" | "downloading" | "stalled";
 
 /** How this computer is currently reaching the destination computer over the link. */
 export type FileSendRoute = "local" | "direct" | "relay";
@@ -152,6 +152,8 @@ export interface FileSendItem {
   size: number;
   sent: number;
   state: "queued" | "sending" | "finishing" | "downloading" | "paused" | "waiting" | "done" | "failed";
+  /** True when this file was already on the destination computer and reused locally without uploading. */
+  reused?: boolean;
   error?: string;
 }
 
@@ -178,6 +180,10 @@ export interface FileSend {
   relay?: string;
   /** Every file in this send, in order, with its own progress and state. */
   items?: FileSendItem[];
+  /** Number of files in this batch reused directly on the destination without uploading. */
+  reusedFiles?: number;
+  /** Total bytes saved by reusing files already present on the destination. */
+  reusedBytes?: number;
   /** Automatic retries on the current file after a dropped connection. */
   retries?: number;
   error?: string;
@@ -191,12 +197,20 @@ export interface FilesOnTheWay {
   total: number;
 }
 
+export type ProjectMovePhase = "preparing" | "checking" | "copying" | "finishing";
+
 export interface ProjectMove {
   id: string;
   projectId: string;
   destination: string;
   state: "copying" | "finishing" | "done" | "failed" | "cancelled";
+  /** Sub-step while `state === "copying"`. */
+  phase?: ProjectMovePhase;
   copied: number;
   total: number;
+  /** Number of files reused directly from the destination computer without transferring. */
+  reusedFiles?: number;
+  /** Total bytes saved by reusing files already present on the destination. */
+  reusedBytes?: number;
   error?: string;
 }

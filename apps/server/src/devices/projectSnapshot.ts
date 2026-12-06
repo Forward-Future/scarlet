@@ -38,22 +38,61 @@ export function projectRows(ctx: Ctx, id: string) {
     rows[table] = ctx.db.prepare("SELECT " + columns(ctx, table).join(",") + " FROM " + table + " WHERE " + where).all(id) as Row[];
   return rows;
 }
+export type SnapshotFile = LocalFile & {
+  /** Original human filename (basename) for matching against existing files on the destination computer. */
+  mediaName?: string;
+  /** Already-verified SHA-256 hex digest when the asset's fingerprintStamp matches disk. */
+  knownHash?: string;
+  isMedia?: boolean;
+};
+
+function verifiedAssetHash(
+  asset: { hash?: unknown; fingerprintStamp?: { size: number; mtimeMs: number; ctimeMs: number } },
+  info: { size: number; mtimeMs: number; ctimeMs: number },
+): string | undefined {
+  if (typeof asset.hash !== "string" || !/^[a-f0-9]{64}$/.test(asset.hash) || !asset.fingerprintStamp) return undefined;
+  const s = asset.fingerprintStamp;
+  if (s.size === info.size && Math.abs(s.mtimeMs - info.mtimeMs) <= 1 && Math.abs(s.ctimeMs - info.ctimeMs) <= 1) {
+    return asset.hash;
+  }
+  return undefined;
+}
+
 export async function snapshot(ctx: Ctx, project: string) {
   Id.parse(project);
   const rows = ctx.db.transaction(() => projectRows(ctx, project))();
-  const files = await listFiles(checkedProjectDir(ctx, project), new Set(["proxies","segments","renders","waveforms"]));
+  const files: SnapshotFile[] = (await listFiles(checkedProjectDir(ctx, project), new Set(["proxies","segments","renders","waveforms"])))
+    .map(f => ({ ...f, ...(f.name.startsWith("media/") && { isMedia: true }) }));
+  const byName = new Map(files.map(f => [f.name, f]));
   const external: Record<string,string> = {};
   for (const row of rows.media!) {
     const asset = JSON.parse(String(row.json));
     const source = await resolveMediaFileAsync(ctx.paths.media(project), asset);
     if (!source) throw new Error("Locate the missing footage before moving this project: " + asset.name);
-    if (asset.storage !== "linked") continue;
+    const info = await stat(source);
+    const knownHash = verifiedAssetHash(asset, info);
+    if (asset.storage !== "linked") {
+      const existing = byName.get("media/" + relativeFile(asset.path));
+      if (existing) {
+        existing.isMedia = true;
+        existing.mediaName = basename(asset.name || source);
+        if (knownHash) existing.knownHash = knownHash;
+      }
+      continue;
+    }
     const name = Id.parse(asset.id) + extname(basename(source));
     relativeFile(name);
     external[asset.path] = name;
     if (files.some(f => f.name === "media/" + name)) throw new Error("Two media files have the same destination.");
-    const info = await stat(source);
-    files.push({ name:"media/" + name, file:source, size:info.size, stamp:info.mtimeMs });
+    files.push({
+      name: "media/" + name,
+      file: source,
+      size: info.size,
+      stamp: info.mtimeMs,
+      isMedia: true,
+      mediaName: basename(source),
+      ...(knownHash && { knownHash }),
+    });
   }
   const manifest: Manifest = { version:1, project, sourceRoot:ctx.paths.root, rows,
     files: files.map(({name,size}) => ({name,size})), external };
