@@ -394,7 +394,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // held before the player is: the player's pause reaches the clip too, and would leave it stopped.
   const scrubStart = useCallback((gesture: AbortSignal) => {
     const held = beforeShown.current ? beforeClip.current?.scrub() : undefined;
-    const release = pauseForScrub(gesture);
+    const release = pauseForScrub(gesture, fps);
     if (!held) return release;
     return (how?: ScrubRelease) => {
       release(how);
@@ -403,7 +403,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
       if (beforeShown.current) held.carryOn();
       else if (held.playing) player.play();
     };
-  }, []);
+  }, [fps]);
   const [selectedTime, setSelectedTime] = useState<number>();
   const atSelectedFrame = usePlayerStore(s => selectedTime !== undefined && Math.abs(selectedTime - s.time) < 0.5 / fps);
   useLayoutEffect(() => { setSelectedTime(undefined); }, [cacheVersion, source?.id, shownCut.branch]);

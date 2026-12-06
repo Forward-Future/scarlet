@@ -28,12 +28,48 @@ interface StreamControls {
 let stream: StreamControls | undefined;
 /** First seek after attaching a parked decoder can use its already decoded starting frame. */
 let parkedFrame: number | undefined;
-// While the decoder is busy, keep the latest drag position. Release commits it even if the old seek hasn't landed.
+// A file can finish seeking before it presents the picture. Sending another seek in
+// that gap can leave WebKit showing the earlier frame indefinitely, even after seeked.
+// Keep just the latest drag position until the previous picture lands. Never wait on
+// a missing callback for more than a couple of frames, or hold up Play.
 let queuedScrub: number | undefined;
-function flushScrub() {
+let scrubFps = 30;
+let fileFrame: { el: HTMLVideoElement; presented: number | null; cancel?: () => void } | undefined;
+function forgetFileFrame() {
+  fileFrame?.cancel?.();
+  fileFrame = undefined;
+}
+function seekFileFrame(el: HTMLVideoElement, time: number) {
+  forgetFileFrame();
+  const frame: NonNullable<typeof fileFrame> = { el, presented: null };
+  fileFrame = frame;
+  const done = () => {
+    if (fileFrame !== frame) return;
+    frame.cancel?.();
+    frame.cancel = undefined;
+    flushScrub();
+  };
+  const fps = scrubFps;
+  const wanted = Math.floor(time * fps + 1e-7);
+  const presented: VideoFrameRequestCallback = (_, info) => {
+    if (fileFrame !== frame || !frame.cancel) return;
+    frame.presented = info.mediaTime;
+    // A callback already on its way when we sought can still describe the old picture.
+    if (Math.round(info.mediaTime * fps) === wanted) done();
+    else id = el.requestVideoFrameCallback(presented);
+  };
+  let id = el.requestVideoFrameCallback(presented);
+  const timer = setTimeout(done, 80);
+  frame.cancel = () => { clearTimeout(timer); el.cancelVideoFrameCallback(id); };
+  el.currentTime = time;
+}
+function flushScrub(force = false) {
+  if (fileFrame?.cancel && !force) return;
   const at = queuedScrub;
   queuedScrub = undefined;
-  if (at !== undefined && video && video.readyState >= 1 && video.currentTime !== at) video.currentTime = at;
+  if (at === undefined || !video || video.readyState < 1 || video.currentTime === at || isFastStreamSwapping(video)) return;
+  if (fileFrame && !force) seekFileFrame(video, at);
+  else video.currentTime = at;
 }
 /** The attached media plays a version with footage removed while the transport shows the version before it. */
 let clock: JoinClock | undefined;
@@ -282,7 +318,8 @@ export interface ScrubRelease { marked?: boolean }
  * played to its end and stopped there was still being played: the editor didn't pause it, so it plays from the
  * point they pick. A listen plays on from that point until the editor pauses it, past its own end.
  */
-export function pauseForScrub(gesture: AbortSignal) {
+export function pauseForScrub(gesture: AbortSignal, fps = frameRate()) {
+  scrubFps = fps;
   // Another click can arrive before the previous play or pause event reaches the store.
   // Read this transport directly. A Before clip handles its own pause and resume.
   const playing = isPlaying();
@@ -386,7 +423,7 @@ export const player = {
       ["seeked", refreshReadiness],
       ["seeking", clearReadiness],
       ["waiting", clearReadiness],
-      ["emptied", clearReadiness],
+      ["emptied", () => { forgetFileFrame(); queuedScrub = undefined; clearReadiness(); }],
       ["play", onPlay],
       // A quick resume can overtake a queued pause. It must not cancel playback or the shuttle speed.
       ["pause", () => { if (el.paused) onPause(); }],
@@ -422,6 +459,7 @@ export const player = {
     if (raf !== null) cancelAnimationFrame(raf);
     raf = null;
     queuedScrub = undefined;
+    forgetFileFrame();
     video = null;
     stream = undefined;
     clock = undefined;
@@ -524,14 +562,19 @@ export const player = {
       && video.readyState >= 2 && Math.abs(video.currentTime + streamOffset() - media) < halfFrame;
     parkedFrame = undefined;
     queuedScrub = undefined;
+    if (!st.scrubGesture) forgetFileFrame();
     if (!prepared) {
       const handled = stream?.seek(media, previewFrame);
       if (!handled && video) {
         const elementAt = media - streamOffset();
         notifyFastStreamSeek(video, elementAt);
         if (video.readyState >= 1 && !isFastStreamSwapping(video)) {
-          // The streaming and comparison players own their own clocks and seek scheduling.
-          if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
+          // Only local file seeks share the decoder's presentation queue. Streams manage their own buffers.
+          if (st.scrubGesture && !borrower && video.paused && (!stream || stream.offset !== undefined) &&
+              video.getAttribute("src") && !video.currentSrc.startsWith("blob:") && typeof video.requestVideoFrameCallback === "function") {
+            if (fileFrame?.cancel) queuedScrub = elementAt;
+            else seekFileFrame(video, elementAt);
+          } else if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
           else video.currentTime = elementAt;
         }
       }
@@ -547,6 +590,8 @@ export const player = {
   prepare() { stream?.prepare(); },
   stillReady(time: number) { stream?.stillReady?.(this.mediaTime(time)); },
   play() {
+    flushScrub(true);
+    forgetFileFrame();
     suppressPauseClock = null;
     // A passage played to the end of the video plays again from its top. Anywhere else, Play carries on.
     if (passage) {
@@ -673,6 +718,8 @@ export const player = {
    * outgoing element's `currentTime` back over `time`.
    */
   pauseAndReset(time: number) {
+    forgetFileFrame();
+    queuedScrub = undefined;
     const outgoing = video;
     const wasMediaPlaying = !!outgoing && !outgoing.paused && !outgoing.ended;
     suppressPauseClock = wasMediaPlaying ? outgoing : null;
@@ -695,6 +742,8 @@ export const player = {
    */
   lendPlayhead(to: { pause(): void; playing?(): boolean }) {
     this.pause();
+    forgetFileFrame();
+    queuedScrub = undefined;
     borrower = to;
     return () => {
       if (borrower !== to) return;
@@ -797,6 +846,10 @@ export const player = {
   },
   element() {
     return video;
+  },
+  /** Undefined for other playback paths. Null means the file has not shown a frame for this seek yet. */
+  scrubPresentation(el: HTMLVideoElement) {
+    return fileFrame?.el === el ? fileFrame.presented : undefined;
   },
   ownsPlayhead(el: HTMLVideoElement) { return el === video && !borrower; },
   /** Only the same paused file on the timeline's own clock can supply its exact drag picture. */
