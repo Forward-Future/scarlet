@@ -28,7 +28,7 @@ import { promptTimeLimit, stalledReason, timedOutReason } from "./runLimits.js";
 import { claudeConfigDir, pruneTaskDirs, removeClaudeSessions, removeControlFiles, removeTokenFiles } from "./taskDirs.js";
 import { createEventForwarder, createLiveUsageReporter } from "./taskReports.js";
 import { clip, humanDuration, throttledLog } from "./logText.js";
-import { workspaceTools } from "./workspaceTools.js";
+import { withWorkspaceTools } from "./workspaceTools.js";
 
 /** The most requests a runtime may run at once (`MAX_PARALLEL_LIMIT` in the desktop host, apps/desktop/src-tauri/src/host/mod.rs). */
 export const MAX_PARALLEL_LIMIT = 12;
@@ -93,7 +93,7 @@ interface Prepared {
   /** The engine's words for the turn after a refused tool (`refusedTool`). */
   refusedTool?: string;
   /** The harness's own shell, file and web tools, for a request (`workspace` on the engine's prompt). */
-  workspace?: Workspace;
+  workspace: boolean;
   /** The same prompt for the run relaunched without its harness's shell. */
   promptWithoutShell: () => Promise<{ systemPrompt: string; instruction: string }>;
   cwd: string;
@@ -761,7 +761,7 @@ export class AgentHost {
     let reconnectLogged = false;
     // A runner that returns says whether its run ended on a question. Only one that threw leaves the question it saw.
     let runnerThrew = false;
-    const run = (p: Prepared, priorUsage?: AgentUsage) => runner({
+    const launch = (p: Prepared, priorUsage: AgentUsage | undefined, env: NodeJS.ProcessEnv, workspace?: Workspace) => runner({
       agent: task.agent,
       model: task.model ?? this.config.models?.[task.agent],
       effort: task.effort,
@@ -773,14 +773,14 @@ export class AgentHost {
       extendedCacheTtl: p.extendedCacheTtl,
       plan: p.plan,
       refusedTool: p.refusedTool,
-      workspace: p.workspace,
+      workspace,
       promptWithoutShell: p.promptWithoutShell,
       cwd: p.cwd,
       mcp: p.mcp,
       signal,
       timeoutMs,
       stallMs,
-      env: runnerEnv(task.agent, this.agents, this.env),
+      env,
       providers: this.config.providers,
       onUsage: snapshot => liveUsage.update(snapshot, priorUsage),
       onQuota: quota => this.applyLiveQuota(task.agent, quota),
@@ -802,7 +802,10 @@ export class AgentHost {
         if (ev.type === "result") return; // summary goes in complete()
         void events.post({ type: ev.type, text: ev.text, data: ev.data });
       },
-    }).catch((err): RunAgentResult => {
+    });
+    const run = (p: Prepared, priorUsage?: AgentUsage) => withWorkspaceTools(
+      p.cwd, p.workspace, runnerEnv(task.agent, this.agents, this.env), (env, workspace) => launch(p, priorUsage, env, workspace),
+    ).catch((err): RunAgentResult => {
       runnerThrew = true;
       this.log(`task ${task.id}: the ${task.agent} runner failed: ${clip(errMsg(err))}`);
       return { ok: false, summary: "", error: errMsg(err) };
@@ -1047,7 +1050,7 @@ export class AgentHost {
     const refused = (prompt as { refusedTool?: unknown }).refusedTool;
     const refusedTool = typeof refused === "string" && refused.trim() ? refused : undefined;
     // An engine from before the full toolset leaves it out: the run then has Scarlet's tools only, as it did.
-    const workspace = (prompt as { workspace?: unknown }).workspace === true ? await workspaceTools(cwd, this.env) : undefined;
+    const workspace = (prompt as { workspace?: unknown }).workspace === true;
 
     const mcp: McpSpec = {
       command: nodeExecutable(),

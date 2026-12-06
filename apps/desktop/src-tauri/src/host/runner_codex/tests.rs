@@ -574,7 +574,7 @@ esac
 
 #[test]
 fn gives_a_request_its_shell_a_look_at_pictures_the_live_web_and_reads_of_its_programs_folders() {
-    let ws = Workspace { bin_dir: Some("/w/.tools".into()), read_dirs: vec!["/Applications/Google Chrome.app".into(), "/opt/ff/bin".into()] };
+    let ws = Workspace { bin_dir: None, read_dirs: vec!["/Applications/Google Chrome.app".into(), "/opt/ff/bin".into()] };
     let cmd = build_codex_command(None, None, None, "SYS", "x", false, Some(&ws), &mcp(), Path::new("/w"), "codex", Path::new("/w/.scarlet")).cmd;
     let disabled = |args: &[String]| args.windows(2).filter(|p| p[0] == "--disable").map(|p| p[1].clone()).collect::<Vec<_>>();
     assert_eq!(disabled(&cmd.args), ["computer_use", "multi_agent", "plugins", "apps", "hooks"]);

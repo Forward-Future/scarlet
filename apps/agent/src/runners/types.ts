@@ -24,7 +24,7 @@ export type CodexFallbackReason = "api_key" | "project_config" | "home_unavailab
  * request (2026-11-21).
  */
 export interface Workspace {
-  /** Links to ffmpeg, ffprobe and a headless Chrome, put first on the shell's PATH. Absent when the host has none. */
+  /** Host-owned ffmpeg and ffprobe launchers, first on the shell's PATH and read-only to the task. */
   binDir?: string;
   /** Folders outside the task folder the shell must read to run those programs. */
   readDirs: string[];

@@ -743,8 +743,9 @@ async fn a_request_gets_the_media_tools_setup_installed_off_the_apps_path() {
     }
     let prepared = rt.prepare(&task("tsk_tools"), false).await.unwrap();
     let ws = prepared.workspace.unwrap();
-    let tools = prepared.cwd.join(super::workspace::TOOLS_DIR);
-    assert_eq!(ws.bin_dir.as_deref(), Some(tools.as_path()));
+    let tools = ws.bin_dir.as_ref().unwrap().path();
+    assert_eq!(tools.parent(), prepared.cwd.parent());
+    assert!(ws.read_dirs.iter().any(|dir| dir == tools));
     for tool in ["ffmpeg", "ffprobe"] {
         assert_eq!(std::fs::read_to_string(tools.join(tool)).unwrap(), super::workspace::launcher(&installed.join(tool).to_string_lossy()));
     }

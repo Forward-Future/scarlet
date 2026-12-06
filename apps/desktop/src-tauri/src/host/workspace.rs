@@ -1,9 +1,10 @@
 //! Per-task workspace cleanup, token-file removal, Claude Code session cleanup,
 //! and aged task directory pruning.
 //! The programs a request's shell is given (workspaceTools.ts in apps/agent): ffmpeg and ffprobe,
-//! as launchers in the task folder put first on its PATH.
+//! as read-only launchers outside the task folder.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -167,9 +168,6 @@ pub fn prune_task_dirs(tasks_root: &Path, now: std::time::SystemTime, claude_dir
     }
 }
 
-/// Where a request's shell finds its programs, in the task folder.
-pub const TOOLS_DIR: &str = ".tools";
-
 fn exe(name: &str) -> String {
     if cfg!(windows) { format!("{name}.exe") } else { name.to_string() }
 }
@@ -182,9 +180,27 @@ fn env_path(env: &HashMap<String, String>, key: &str) -> Option<PathBuf> {
     env.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| PathBuf::from(v.trim())).filter(|p| p.is_absolute() && runnable(p))
 }
 
-fn on_path(env: &HashMap<String, String>, name: &str) -> Option<PathBuf> {
-    let path = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH"))?.1;
-    std::env::split_paths(path).map(|dir| dir.join(exe(name))).find(|p| runnable(p))
+/// Relative and empty entries become task-controlled when the CLI changes directory. Also
+/// exclude paths into any task, checking both the original path and where symlinks lead.
+pub(super) fn launch_env(cwd: &Path, env: &HashMap<String, String>) -> std::io::Result<HashMap<String, String>> {
+    let tasks = cwd.parent().ok_or_else(|| std::io::Error::other("missing task parent"))?;
+    let root = std::fs::canonicalize(tasks)?;
+    let trusted = |p: &Path| p.is_absolute() && !p.starts_with(tasks)
+        && std::fs::canonicalize(p).is_ok_and(|real| !real.starts_with(&root));
+    let dirs = std::env::split_paths(crate::util::env_get(env, "PATH").unwrap_or_default()).filter(|dir| trusted(dir));
+    let path = std::env::join_paths(dirs).map_err(std::io::Error::other)?;
+    let mut out = env.clone();
+    crate::util::env_remove_ci(&mut out, &["PATH"]);
+    out.retain(|k, v| match k.to_ascii_uppercase().as_str() {
+        "FFMPEG_PATH" | "FFPROBE_PATH" => trusted(Path::new(v.trim())),
+        _ => true,
+    });
+    if !path.is_empty() {
+        out.insert("PATH".into(), path.to_string_lossy().into_owned());
+    }
+    #[cfg(windows)]
+    out.insert("NoDefaultCurrentDirectoryInExePath".into(), "1".into());
+    Ok(out)
 }
 
 /// A launcher for one program, by its full path.
@@ -207,35 +223,40 @@ fn bundled_tool(resources: Option<&Path>, name: &str) -> Option<PathBuf> {
     resources.map(|r| r.join("bin").join(exe(name))).into_iter().chain(beside).find(|p| runnable(p))
 }
 
-/// The programs a request's shell is given, as launchers in the task folder: the app's own ffmpeg and ffprobe (else
+/// The programs a request's shell is given: the app's own ffmpeg and ffprobe (else
 /// FFMPEG_PATH and FFPROBE_PATH, else the PATH's). Pages are drawn and captured in Scarlet's own Chrome (`graphic_render`,
 /// `web_capture`): in every harness's sandbox Chrome either crashed at start or couldn't reach the web (2026-11-21).
-/// What the host lacks is left out; the shell keeps its PATH as it was.
+/// What the host lacks is left out.
 pub fn workspace_tools(cwd: &Path, resources: Option<&Path>, env: &HashMap<String, String>) -> std::io::Result<Workspace> {
+    let env = &launch_env(cwd, env)?;
+    let on_path = |name: &str| std::env::split_paths(env.get("PATH")?).map(|dir| dir.join(exe(name))).find(|p| runnable(p));
     let programs: Vec<(&str, PathBuf)> = [
-        ("ffmpeg", bundled_tool(resources, "ffmpeg").or_else(|| env_path(env, "FFMPEG_PATH")).or_else(|| on_path(env, "ffmpeg"))),
-        ("ffprobe", bundled_tool(resources, "ffprobe").or_else(|| env_path(env, "FFPROBE_PATH")).or_else(|| on_path(env, "ffprobe"))),
+        ("ffmpeg", bundled_tool(resources, "ffmpeg").or_else(|| env_path(env, "FFMPEG_PATH")).or_else(|| on_path("ffmpeg"))),
+        ("ffprobe", bundled_tool(resources, "ffprobe").or_else(|| env_path(env, "FFPROBE_PATH")).or_else(|| on_path("ffprobe"))),
     ].into_iter().filter_map(|(name, path)| path.map(|p| (name, p))).collect();
     if programs.is_empty() {
         return Ok(Workspace { bin_dir: None, read_dirs: certificate_folders(env) });
     }
-    let bin_dir = cwd.join(TOOLS_DIR);
-    std::fs::create_dir_all(&bin_dir)?;
+    // Even on a resume, never search or write through files a previous attempt could have left.
+    let parent = cwd.parent().ok_or_else(|| std::io::Error::other("missing task parent"))?;
+    let bin_dir = tempfile::Builder::new().prefix(".scarlet-tools-").tempdir_in(parent)?;
+    crate::config::private_directory(bin_dir.path()).map_err(std::io::Error::other)?;
     for (name, target) in &programs {
         let target = target.to_string_lossy();
         if cfg!(windows) {
-            std::fs::write(bin_dir.join(format!("{name}.cmd")), format!("@\"{target}\" %*\r\n"))?;
+            let mut file = std::fs::File::create_new(bin_dir.path().join(format!("{name}.cmd")))?;
+            write!(file, "@\"{target}\" %*\r\n")?;
         } else {
-            let file = bin_dir.join(name);
-            std::fs::write(&file, launcher(&target))?;
+            let mut file = std::fs::File::create_new(bin_dir.path().join(name))?;
+            file.write_all(launcher(&target).as_bytes())?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+                file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
             }
         }
     }
-    let mut read_dirs: Vec<PathBuf> = Vec::new();
+    let mut read_dirs = vec![bin_dir.path().to_path_buf()];
     for (_, target) in &programs {
         let folder = program_folder(target);
         if !read_dirs.contains(&folder) {
@@ -266,6 +287,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_resumed_task_cannot_supply_the_host_cli() {
+        use crate::host::runner::testing::{options, shadowed_cli};
+        use crate::host::spawn::resolve_cli;
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join(TASKS_DIR).join("task");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (mut env, trusted) = shadowed_cli(dir.path(), "codex");
+        env.insert("FFMPEG_PATH".into(), trusted.to_string_lossy().into_owned());
+        let lookup = || {
+            let (mut opts, _) = options("codex", &cwd, None);
+            opts.env = env.clone();
+            opts.workspace = Some(workspace_tools(&cwd, None, &env).unwrap());
+            let bin = opts.prepare_cli("codex").unwrap();
+            let tools = opts.workspace.as_ref().unwrap().bin_dir.as_ref().unwrap().path();
+            assert_eq!(std::env::split_paths(&opts.env["PATH"]).next().unwrap(), tools);
+            assert!(tools.join(if cfg!(windows) { "ffmpeg.cmd" } else { "ffmpeg" }).is_file());
+            assert_eq!(resolve_cli("codex", &opts.env).unwrap(), bin);
+            bin
+        };
+        assert_eq!(lookup(), trusted.to_string_lossy());
+        // A previous attempt left a same-named program among the old launchers. Only look it up.
+        let old = cwd.join(".tools");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::copy(&trusted, old.join(exe("codex"))).unwrap();
+        assert_eq!(lookup(), trusted.to_string_lossy());
+    }
+
+    #[test]
+    fn program_search_excludes_relative_entries_other_tasks_and_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join(TASKS_DIR).join("task");
+        let other = cwd.parent().unwrap().join("other");
+        let trusted = dir.path().join("bin");
+        for folder in [&cwd, &other, &trusted] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let alias = dir.path().join("alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&cwd, &alias).unwrap();
+        let path = std::env::join_paths([Path::new(""), Path::new("."), Path::new(".tools"), &cwd, &other, &alias, &trusted]).unwrap();
+        let env = HashMap::from([
+            ("PATH".into(), path.into_string().unwrap()),
+            ("FFPROBE_PATH".into(), other.to_string_lossy().into_owned()),
+        ]);
+        let clean = launch_env(&cwd, &env).unwrap();
+        assert_eq!(std::env::split_paths(&clean["PATH"]).collect::<Vec<_>>(), [trusted]);
+        assert!(!clean.contains_key("FFPROBE_PATH"));
+        let unsafe_only = HashMap::from([("PATH".into(), ".".into())]);
+        assert!(!launch_env(&cwd, &unsafe_only).unwrap().contains_key("PATH"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resumed_task_cannot_redirect_launcher_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join(TASKS_DIR).join("task");
+        let old = cwd.join(".tools");
+        std::fs::create_dir_all(&old).unwrap();
+        let marker = dir.path().join("marker");
+        std::fs::write(&marker, "unchanged").unwrap();
+        std::os::unix::fs::symlink(&marker, old.join("ffmpeg")).unwrap();
+        let env = HashMap::from([("FFMPEG_PATH".into(), marker.to_string_lossy().into_owned())]);
+        let _ws = workspace_tools(&cwd, None, &env).unwrap();
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "unchanged");
+    }
+
+    #[test]
     fn reads_a_mac_app_whole_and_any_other_program_by_its_folder() {
         assert_eq!(program_folder(Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")), PathBuf::from("/Applications/Google Chrome.app"));
         assert_eq!(program_folder(Path::new("/opt/ff/bin/ffmpeg")), PathBuf::from("/opt/ff/bin"));
@@ -279,13 +367,16 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("ffmpeg"), "#!/bin/sh\n").unwrap();
         let env = HashMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]);
-        let cwd = dir.path().join("task");
+        let cwd = dir.path().join(TASKS_DIR).join("task");
+        std::fs::create_dir_all(&cwd).unwrap();
         let ws = workspace_tools(&cwd, Some(&dir.path().join("no-resources")), &env).unwrap();
-        let tools = cwd.join(TOOLS_DIR);
-        assert_eq!(ws.bin_dir.as_deref(), Some(tools.as_path()));
+        let tools = ws.bin_dir.as_ref().unwrap().path().to_path_buf();
+        assert_eq!(tools.parent(), cwd.parent());
         assert_eq!(std::fs::read_to_string(tools.join("ffmpeg")).unwrap(), launcher(&bin.join("ffmpeg").to_string_lossy()));
         assert!(launcher("/a/it's/ffmpeg").contains(r"exec '/a/it'\''s/ffmpeg' "));
         assert!(!tools.join("ffprobe").exists());
-        assert_eq!(ws.read_dirs, vec![bin]);
+        assert_eq!(ws.read_dirs, vec![tools.clone(), bin]);
+        drop(ws);
+        assert!(!tools.exists());
     }
 }

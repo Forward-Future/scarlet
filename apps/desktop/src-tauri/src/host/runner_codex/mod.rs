@@ -271,7 +271,7 @@ fn log_fallback(opts: &RunOptions, reason: &str) {
 
 pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     opts.env.extend(opts.mcp.env.clone());
-    let bin = match opts.resolve_bin("codex") {
+    let bin = match opts.prepare_cli("codex") {
         Ok(b) => b,
         Err(e) => return RunResult::failed(format!("{e:#}")),
     };

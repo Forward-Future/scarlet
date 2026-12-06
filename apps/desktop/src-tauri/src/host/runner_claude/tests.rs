@@ -582,6 +582,10 @@ printf '%s\n' '{done}'
         let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"Done without shell."}"#;
         let script = format!(
             r#"#!/bin/sh
+# A retry must never inherit a deleted directory on PATH.
+case "$PATH" in
+  "$MEDIA_DIR":*|"$MEDIA_DIR") test -d "$MEDIA_DIR" || exit 2 ;;
+esac
 for arg in "$@"; do
   case "$arg" in
     *Bash*)
@@ -598,7 +602,10 @@ printf '%s\n' '{done}'
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let (mut opts, _) = options("claude", dir.path(), Some(bin.to_string_lossy().into_owned()));
-        opts.workspace = Some(crate::host::types::Workspace { bin_dir: None, read_dirs: vec![] });
+        let tools = tempfile::tempdir().unwrap();
+        let media_dir = tools.path().to_path_buf();
+        opts.env.insert("MEDIA_DIR".into(), media_dir.to_string_lossy().into_owned());
+        opts.workspace = Some(crate::host::types::Workspace { bin_dir: Some(tools), read_dirs: vec![media_dir.clone()] });
         let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let called2 = called.clone();
         opts.prompt_without_shell = Some(std::sync::Arc::new(move || {
@@ -608,6 +615,7 @@ printf '%s\n' '{done}'
         let res = run_claude(opts).await;
         assert!(res.ok, "{res:?}");
         assert_eq!(res.summary, "Done without shell.");
+        assert!(!media_dir.exists());
         assert!(called.load(std::sync::atomic::Ordering::SeqCst));
     }
 }
@@ -615,7 +623,7 @@ printf '%s\n' '{done}'
 #[test]
 fn gives_a_request_its_own_tools_with_the_shell_sandboxed_and_the_control_files_closed() {
     let mcp = McpSpec { command: "node".into(), args: vec![], env: BTreeMap::new() };
-    let ws = Workspace { bin_dir: Some("/w/.tools".into()), read_dirs: vec!["/Applications/Google Chrome.app".into()] };
+    let ws = Workspace { bin_dir: None, read_dirs: vec!["/Applications/Google Chrome.app".into()] };
     let cmd = build_claude_command(None, None, None, "SYS", "x", None, false, false, Some(&ws), &mcp, "claude", Path::new("/w/.scarlet"));
     let after = |flag: &str| cmd.args[cmd.args.iter().position(|a| a == flag).unwrap() + 1].clone();
     assert_eq!(after("--tools"), "ToolSearch,Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch");
