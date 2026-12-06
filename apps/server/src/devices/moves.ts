@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statfsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, statfsSync } from "node:fs";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ProjectMove } from "@scarlet/shared";
@@ -18,12 +18,23 @@ import {
   inspectLocalFile,
   type LocalFileInspection,
 } from "./existingMedia.js";
-import { digest, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
+import { digest, hashFileOnDisk, Id, inside, receiveFile, relativeFile, streamFile } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
 import { checkFiles, importNames, installRows, Manifest, mappedTokens, projectRows, snapshot, type SnapshotFile } from "./projectSnapshot.js";
 import { DeviceId, readBoundedJson, readBoundedText, readReply } from "./transport.js";
 
 type Incoming = {id:string; peer:string; project:string; target:string; state:string; names:string};
+interface SavedOutgoingSnapshot {
+  manifest: Manifest;
+  files: SnapshotFile[];
+  revision: string;
+}
+interface MoveStatusReply {
+  state: string;
+  hash: string;
+  parts: Array<{ part: number; hash: string }>;
+  partials?: Record<string, number>;
+}
 const transferId = z.string().uuid();
 const filesLimit = 500000;
 const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
@@ -46,8 +57,23 @@ type ReuseReply = {
   >;
 };
 
+function isTransientMoveError(error: unknown): boolean {
+  if (error instanceof HttpError) return error.status >= 500 || error.status === 408 || error.status === 429;
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError") return false;
+  const code = (error as NodeJS.ErrnoException & { cause?: { code?: string } }).code
+    ?? (error as { cause?: { code?: string } }).cause?.code
+    ?? "";
+  if (["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "ECONNABORTED", "UND_ERR_SOCKET"].includes(code)) {
+    return true;
+  }
+  return /offline|unreachable|isn[’']t reachable|not reachable|couldn[’']t reach|timed out|socket|network|econnreset|closed|disconnected|hang up|fetch failed/i.test(error.message);
+}
+
 export class ProjectMoves {
   private jobs = new Map<string, { state: ProjectMove; controller: AbortController }>();
+  private copying = new Set<string>();
+  private explicitCancel = new Set<string>();
   private writing = new Set<string>();
   private finishing = new Set<string>();
   constructor(private links: DeviceLinks) {
@@ -59,14 +85,20 @@ export class ProjectMoves {
       CREATE TABLE IF NOT EXISTS linked_parts (transfer TEXT NOT NULL, part INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(transfer,part))`);
     ensureColumn(db,"linked_outgoing","worker","ALTER TABLE linked_outgoing ADD COLUMN worker INTEGER");
     ensureColumn(db,"linked_incoming","bytes","ALTER TABLE linked_incoming ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0");
+    if (links.ctx.inheritedEnginePid) {
+      db.prepare("UPDATE linked_outgoing SET worker=NULL WHERE worker=?").run(process.pid);
+    }
     const timer = setInterval(() => { void this.recover().catch(() => {}); }, 15_000);
     timer.unref(); shutdown.addEventListener("abort", () => {
       clearInterval(timer);
       for (const job of this.jobs.values()) job.controller.abort();
+      // Release copying moves so the next engine resumes them immediately from where they stopped.
+      try { db.prepare("UPDATE linked_outgoing SET worker=NULL WHERE worker=? AND state='copying'").run(process.pid); } catch { /* closing */ }
     });
   }
   private get ctx() { return this.links.ctx; }
   private stage(id: string) { return join(this.ctx.paths.root, "device-transfers", transferId.parse(id)); }
+  private outgoingMetaPath(id: string) { return join(this.ctx.paths.root, "device-transfers", `outgoing-${transferId.parse(id)}.json`); }
   list(): ProjectMove[] {
     return [...this.jobs.values()].map(j => ({...j.state}));
   }
@@ -87,7 +119,16 @@ export class ProjectMoves {
   cancel(id: string, onlyDestination?: string) {
     const job = this.jobs.get(id);
     if (onlyDestination && job && job.state.destination !== onlyDestination) throw forbidden("That move belongs to another computer.");
-    if (job?.state.state === "copying") job.controller.abort();
+    this.explicitCancel.add(id);
+    if (job?.state.state === "copying") {
+      job.controller.abort();
+      if (!this.copying.has(id)) {
+        job.state.state = "cancelled";
+        this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(id);
+        void rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
+        void this.discardRemote(id, job.state.destination);
+      }
+    }
     return {ok:true};
   }
   private async reuseExisting(
@@ -95,10 +136,13 @@ export class ProjectMoves {
     files: readonly SnapshotFile[],
     call: <T>(action: string, init?: RequestInit) => Promise<T>,
     signal: AbortSignal,
+    skipIndices?: ReadonlySet<number>,
+    partials?: Record<string, number>,
   ): Promise<Map<number, string>> {
     const reused = new Map<number, string>();
     const candidates: Array<{ index: number; file: SnapshotFile; fp: LocalFileInspection }> = [];
     for (const [index, file] of files.entries()) {
+      if (skipIndices?.has(index)) continue;
       if (file.size <= 0 || (!file.isMedia && file.size < REUSE_MIN_NON_MEDIA_BYTES)) continue;
       signal.throwIfAborted();
       const fp = await inspectLocalFile(this.ctx, file.file, { knownSha256: file.knownHash, signal });
@@ -130,7 +174,8 @@ export class ProjectMoves {
         if (!entry) continue;
         if (item.status === "reused" && !reused.has(item.index)) {
           reused.set(item.index, item.hash);
-          job.copied += entry.file.size;
+          const alreadyCounted = Math.min(entry.file.size, Math.max(0, partials?.[String(item.index)] ?? 0));
+          job.copied += Math.max(0, entry.file.size - alreadyCounted);
           job.reusedFiles = (job.reusedFiles ?? 0) + 1;
           job.reusedBytes = (job.reusedBytes ?? 0) + entry.file.size;
         } else if (item.status === "need_hash") {
@@ -174,53 +219,141 @@ export class ProjectMoves {
     return reused;
   }
 
+  private loadOutgoingSnapshot(id: string): SavedOutgoingSnapshot | null {
+    const file = this.outgoingMetaPath(id);
+    if (!existsSync(file)) return null;
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as SavedOutgoingSnapshot;
+    } catch {
+      return null;
+    }
+  }
+  private async saveOutgoingSnapshot(id: string, snap: SavedOutgoingSnapshot) {
+    const dir = join(this.ctx.paths.root, "device-transfers");
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(this.outgoingMetaPath(id), JSON.stringify(snap), { mode: 0o600 });
+  }
   private async copy(job: ProjectMove, signal: AbortSignal) {
+    if (this.copying.has(job.id)) return;
+    this.copying.add(job.id);
     const { id, destination, projectId } = job;
     const call = async <T>(action:string, init:RequestInit = {method:"POST"}) =>
       readReply<T>(await this.links.request(destination, "/move/" + id + "/" + action, {...init,signal}));
     try {
       job.phase = "preparing";
-      const {manifest, files, revision} = await snapshot(this.ctx, projectId);
-      job.total = files.reduce((sum,f) => sum + f.size, 0);
-      const serialized = JSON.stringify(manifest);
-      const accepted = await call<{hash:string}>("begin", {method:"POST",body:serialized});
-      if (accepted.hash !== digest(serialized)) throw new Error("The project records could not be verified.");
-      const reused = await this.reuseExisting(job, files, call, signal);
-      job.phase = "copying";
-      const sums: string[] = [];
-      for (const [index, f] of files.entries()) {
-        signal.throwIfAborted();
-        const reusedHash = reused.get(index);
-        if (reusedHash) {
-          sums.push(reusedHash);
-          continue;
-        }
-        const {body,hash} = streamFile(f, n => { job.copied += n; });
-        try {
-          const stored = await call<{hash:string}>("file/" + index, {method:"PUT",body,headers:{"content-length":String(f.size)}});
-          const sum = hash.digest("hex");
-          if (stored.hash !== sum) throw new Error("A transferred file did not match its original.");
-          sums.push(sum);
-        } finally { if (!body.locked) await body.cancel().catch(() => {}); }
+      let snap = this.loadOutgoingSnapshot(id);
+      if (!snap) {
+        snap = await snapshot(this.ctx, projectId);
+        await this.saveOutgoingSnapshot(id, snap);
       }
-      await call("seal",jsonRequest(sums));
+      const { manifest, files, revision } = snap;
+      job.total = files.reduce((sum, f) => sum + f.size, 0);
+      const serialized = JSON.stringify(manifest);
+      const expectedHash = digest(serialized);
+
+      // Probe receiver status first so an interrupted move skips already-transferred files and resumes partial bytes.
+      let status: MoveStatusReply | null = null;
+      const statusRes = await this.links.request(destination, "/move/" + id + "/status", { method: "GET", signal });
+      if (statusRes.ok) {
+        status = await statusRes.json() as MoveStatusReply;
+      } else {
+        await statusRes.body?.cancel();
+        if (statusRes.status !== 404) {
+          throw new HttpError(statusRes.status, "move_status", `Destination returned ${statusRes.status}`);
+        }
+      }
+
+      if (status?.state === "done") {
+        this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=?").run(id);
+        await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
+        job.copied = job.total;
+        job.state = "done";
+        return;
+      }
+
+      if (!status) {
+        const accepted = await call<{ hash: string }>("begin", { method: "POST", body: serialized });
+        if (accepted.hash !== expectedHash) throw new Error("The project records could not be verified.");
+      } else if (status.hash && status.hash !== expectedHash) {
+        throw new Error("The project records could not be verified.");
+      }
+
+      if (status?.state !== "sealed") {
+        const doneParts = new Map((status?.parts ?? []).map(p => [p.part, p.hash]));
+        const partials = status?.partials ?? {};
+        let copiedSoFar = 0;
+        for (const [index, f] of files.entries()) {
+          if (doneParts.has(index)) copiedSoFar += f.size;
+          else copiedSoFar += Math.min(f.size, Math.max(0, partials[String(index)] ?? 0));
+        }
+        job.copied = copiedSoFar;
+
+        const reused = await this.reuseExisting(job, files, call, signal, new Set(doneParts.keys()), partials);
+        job.phase = "copying";
+        const sums: string[] = [];
+        for (const [index, f] of files.entries()) {
+          signal.throwIfAborted();
+          const already = doneParts.get(index) ?? reused.get(index);
+          if (already) {
+            sums.push(already);
+            continue;
+          }
+          const rawOffset = Math.max(0, partials[String(index)] ?? 0);
+          const offset = rawOffset < f.size ? rawOffset : 0;
+          const remaining = f.size - offset;
+          const { body, hash } = streamFile(f, n => { job.copied += n; }, offset);
+          try {
+            const stored = await call<{ hash: string }>("file/" + index, {
+              method: "PUT",
+              body,
+              headers: {
+                "content-length": String(remaining),
+                ...(offset > 0 ? { "x-scarlet-offset": String(offset) } : {}),
+              },
+            });
+            const sum = hash ? hash.digest("hex") : await hashFileOnDisk(f.file, signal);
+            if (stored.hash !== sum) throw new Error("A transferred file did not match its original.");
+            sums.push(sum);
+          } finally { if (!body.locked) await body.cancel().catch(() => {}); }
+        }
+        await call("seal", jsonRequest(sums));
+      } else {
+        job.copied = job.total;
+      }
+
       await checkFiles(files);
       signal.throwIfAborted();
       this.ctx.db.transaction(() => {
-        if (digest(JSON.stringify(projectRows(this.ctx,projectId))) !== revision) throw new Error("The project changed during the move. Try again.");
+        if (digest(JSON.stringify(projectRows(this.ctx, projectId))) !== revision) throw new Error("The project changed during the move. Try again.");
         this.ctx.repos.projects.softDelete(projectId);
         this.ctx.db.prepare("UPDATE linked_outgoing SET state='finishing' WHERE id=?").run(id);
       }, "immediate")();
+      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
       job.state = "finishing";
       job.phase = "finishing";
-      this.ctx.stopMedia(projectId,true);
+      this.ctx.stopMedia(projectId, true);
       await this.finish(job);
     } catch (error) {
       if (job.state === "finishing") return; // Durable handoff. Reconnect completes it.
-      job.state = signal.aborted ? "cancelled" : "failed";
-      if (!signal.aborted) job.error = error instanceof Error ? error.message : "The project could not be moved.";
+      const cancelled = this.explicitCancel.has(id);
+      if (this.ctx.shutdown.aborted && !cancelled) {
+        // Leave state='copying' and outgoing snapshot on disk so next startup resumes seamlessly.
+        this.ctx.db.prepare("UPDATE linked_outgoing SET worker=NULL WHERE id=? AND state='copying'").run(id);
+        return;
+      }
+      if (!cancelled && !signal.aborted && isTransientMoveError(error)) {
+        // Peer disconnected or temporarily unreachable: keep state='copying' so reconnect resumes from where it stopped.
+        this.ctx.db.prepare("UPDATE linked_outgoing SET worker=NULL WHERE id=? AND state='copying'").run(id);
+        return;
+      }
+      this.explicitCancel.delete(id);
+      job.state = cancelled || signal.aborted ? "cancelled" : "failed";
+      if (!cancelled && !signal.aborted) job.error = error instanceof Error ? error.message : "The project could not be moved.";
       this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(id);
-      await this.discardRemote(id,destination);
+      await rm(this.outgoingMetaPath(id), { force: true }).catch(() => {});
+      await this.discardRemote(id, destination);
+    } finally {
+      this.copying.delete(job.id);
     }
   }
   private async discardRemote(id:string, peer:string) {
@@ -236,23 +369,43 @@ export class ProjectMoves {
     try {
       await readReply(await this.links.request(job.destination, "/move/" + job.id + "/commit",{method:"POST",signal:AbortSignal.timeout(60000)}));
       this.ctx.db.prepare("DELETE FROM linked_outgoing WHERE id=?").run(job.id);
+      await rm(this.outgoingMetaPath(job.id), { force: true }).catch(() => {});
       job.state = "done";
     } finally { this.finishing.delete(job.id); }
   }
-  private async recover() {
-    if (!this.links.enabled()) return;
+  async recover() {
+    if (!this.links.enabled() || this.ctx.shutdown.aborted) return;
     const rows = this.ctx.db.prepare("SELECT * FROM linked_outgoing").all() as {id:string;peer:string;state:string;project:string;worker:number|null}[];
     for (const r of rows) {
       if (r.state === "finishing") {
         const job = this.jobs.get(r.id)?.state ?? { id:r.id, projectId:r.project, destination:r.peer, state:"finishing",copied:0,total:0 };
         if (!this.jobs.has(r.id)) this.jobs.set(r.id,{state:job,controller:new AbortController()});
         await this.finish(job).catch(() => {});
-      } else if (r.state === "discard" || (!this.jobs.has(r.id) && (!r.worker || !engineIsAlive(this.ctx,r.worker)))) {
-        this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(r.id);
+      } else if (r.state === "discard") {
+        await rm(this.outgoingMetaPath(r.id), { force: true }).catch(() => {});
         await this.discardRemote(r.id,r.peer);
+      } else if (r.state === "copying") {
+        if (this.copying.has(r.id)) continue;
+        if (r.worker && engineIsAlive(this.ctx, r.worker)) continue;
+        if (!this.ctx.repos.projects.header(r.project)) {
+          this.ctx.db.prepare("UPDATE linked_outgoing SET state='discard' WHERE id=?").run(r.id);
+          await rm(this.outgoingMetaPath(r.id), { force: true }).catch(() => {});
+          await this.discardRemote(r.id, r.peer);
+          continue;
+        }
+        const claimed = this.ctx.db.prepare("UPDATE linked_outgoing SET worker=? WHERE id=? AND state='copying' AND worker IS ?")
+          .run(process.pid, r.id, r.worker);
+        if (!claimed.changes) continue;
+        const existing = this.jobs.get(r.id);
+        const state: ProjectMove = existing?.state ?? { id: r.id, projectId: r.project, destination: r.peer, state: "copying", phase: "preparing", copied: 0, total: 0 };
+        state.state = "copying";
+        state.phase = "preparing";
+        const controller = new AbortController();
+        this.jobs.set(r.id, { state, controller });
+        void this.copy(state, controller.signal);
       }
     }
-    for (const {id} of this.ctx.db.prepare("SELECT id FROM linked_incoming WHERE state='copying' AND updated<?").all(Date.now()-86400000) as {id:string}[])
+    for (const {id} of this.ctx.db.prepare("SELECT id FROM linked_incoming WHERE state IN ('copying','sealed') AND updated<?").all(Date.now()-86400000) as {id:string}[])
       if (!this.writing.has(id)) await this.drop(id);
   }
   private async drop(id:string) {
@@ -315,13 +468,48 @@ export class ProjectMoves {
     const id = transferId.parse(raw);
     const db = this.ctx.db;
     const record = db.prepare("SELECT * FROM linked_incoming WHERE id=? AND peer=?").get(id,peer) as Incoming | undefined;
+    if (action === "status" && req.method === "GET") {
+      if (!record) throw notFound("Transfer");
+      const dir = this.stage(id);
+      let hash = "";
+      const partials: Record<string, number> = {};
+      if (record.state !== "done" && existsSync(join(dir, "manifest.json"))) {
+        const text = readFileSync(join(dir, "manifest.json"), "utf8");
+        hash = digest(text);
+        if (record.state === "copying") {
+          const m = JSON.parse(text) as Manifest;
+          const names = JSON.parse(record.names) as Record<string, string>;
+          const doneSet = new Set((db.prepare("SELECT part FROM linked_parts WHERE transfer=?").all(id) as { part: number }[]).map(p => p.part));
+          for (const [i, f] of m.files.entries()) {
+            if (doneSet.has(i)) continue;
+            try {
+              const partPath = `${inside(join(dir, "files"), mappedTokens(f.name, names))}.part`;
+              const st = statSync(partPath, { throwIfNoEntry: false });
+              if (st?.isFile() && st.size > 0 && st.size < f.size) partials[String(i)] = st.size;
+            } catch { /* ignore unreadable */ }
+          }
+        }
+      }
+      const parts = db.prepare("SELECT part, hash FROM linked_parts WHERE transfer=? ORDER BY part").all(id) as { part: number; hash: string }[];
+      return Response.json({ state: record.state, hash, parts, partials } satisfies MoveStatusReply);
+    }
     if (this.writing.has(id)) throw conflict("move_busy","The transfer is still writing.");
     this.writing.add(id);
     try {
-      if (action === "begin" && req.method === "POST" && !record) {
+      if (action === "begin" && req.method === "POST") {
+        const text = await readBoundedText(req, MAX_MANIFEST_BYTES);
+        if (record) {
+          if (record.state === "copying") {
+            const existingText = readFileSync(join(this.stage(id), "manifest.json"), "utf8");
+            if (digest(existingText) === digest(text)) {
+              db.prepare("UPDATE linked_incoming SET updated=? WHERE id=?").run(Date.now(), id);
+              return Response.json({ hash: digest(existingText) });
+            }
+          }
+          throw conflict("move_state", "This step of the move is already complete or unavailable.");
+        }
         const active = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(bytes), 0) reserved FROM linked_incoming WHERE state<>'done'").get() as { n: number; reserved: number };
         if (active.n >= MAX_CONCURRENT_INCOMING) throw conflict("move_busy", "Too many project transfers are already in progress.");
-        const text = await readBoundedText(req, MAX_MANIFEST_BYTES);
         const m = Manifest.parse(JSON.parse(text));
         if (m.files.length > filesLimit || new Set(m.files.map(f => relativeFile(f.name))).size !== m.files.length) throw new Error("Invalid list of project files.");
         const rawNeededBytes = m.files.reduce((sum,f)=>sum+f.size,Buffer.byteLength(text)*3);
@@ -418,11 +606,13 @@ export class ProjectMoves {
       if (action === "file" && req.method === "PUT" && record.state === "copying" && /^\d+$/.test(index ?? "")) {
         const n = Number(index), f = m.files[n];
         if (!f) throw notFound("File");
+        const rawOffset = Number(req.headers.get("x-scarlet-offset") ?? "0");
+        const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
         const space = statfsSync(this.ctx.paths.root);
-        if (f.size + 32*1024*1024 > space.bavail*space.bsize)
+        if (Math.max(0, f.size - offset) + 32*1024*1024 > space.bavail*space.bsize)
           throw conflict("disk_space","There is not enough space on the destination device.");
-        const hash = await receiveFile(join(dir,"files"),{...f,name:mappedTokens(f.name,names)},req.body,req.signal);
-        db.prepare("INSERT INTO linked_parts VALUES(?,?,?)").run(id,n,hash);
+        const hash = await receiveFile(join(dir,"files"),{...f,name:mappedTokens(f.name,names)},req.body,req.signal,offset);
+        db.prepare("INSERT OR REPLACE INTO linked_parts VALUES(?,?,?)").run(id,n,hash);
         db.prepare("UPDATE linked_incoming SET updated=? WHERE id=?").run(Date.now(),id);
         return Response.json({hash});
       }
@@ -433,7 +623,7 @@ export class ProjectMoves {
         // Exercise the real schema and constraints before the source can go to Trash.
         const validated = new Error("validated");
         try { db.transaction(() => { installRows(this.ctx,m,names); throw validated; }, "immediate")(); } catch(e) { if (e !== validated) throw e; }
-        db.prepare("UPDATE linked_incoming SET state='sealed' WHERE id=?").run(id);
+        db.prepare("UPDATE linked_incoming SET state='sealed', updated=? WHERE id=?").run(Date.now(), id);
         return Response.json({ok:true});
       }
       if (action === "commit" && req.method === "POST" && record.state === "sealed") {

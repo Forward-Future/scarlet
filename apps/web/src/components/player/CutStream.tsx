@@ -136,6 +136,19 @@ export function CutStream({ project, timeline, version, onStart, draft = false, 
   }, [project.id, ranges, plan.error, version, formatKey, onStart, draft, proposed, parkedAt]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, project.id, ranges, version, formatKey, onStart, draft, parkedAt]);
 
+  // Recover automatically once Scarlet reconnects if the stream failed during an outage.
+  useEffect(() => {
+    if (!error || plan.error || parkedAt !== undefined) return;
+    const onReconnected = () => {
+      const el = video.current;
+      if (!el || player.element() !== el) return;
+      setError(undefined);
+      player.prepare();
+    };
+    window.addEventListener("scarlet:reconnected", onReconnected);
+    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
+  }, [error, plan.error, parkedAt]);
+
   // A section on its way is marked on the video. The monitor's load overlay reads stage and live progress from here.
   const waiting = (status === "waiting" || !!preroll) && !error;
   const [, setProgressTick] = useState(0);

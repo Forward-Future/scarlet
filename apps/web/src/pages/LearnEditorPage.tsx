@@ -206,11 +206,13 @@ function LearnEditorView() {
   useEffect(() => {
     if (!working || !editId || !activeLearnId) return;
     let gone = false;
+    let refreshMisses = 0;
     const timer = window.setInterval(() => {
       void computerApi().task(editId, "all").then(async ({ task, events }) => {
         if (gone) return;
         setActiveEvents(events);
         if (isActiveTask(task.state)) {
+          refreshMisses = 0;
           setEdit(task);
           return;
         }
@@ -225,6 +227,9 @@ function LearnEditorView() {
             setSkillInstructions(refreshed.learnSession.skillDraft.instructions);
           }
           if (refreshed.learnSession.name) setName(refreshed.learnSession.name);
+        } else if (++refreshMisses < 15) {
+          // Keep polling if the session refresh hit a brief engine restart right as the task finished.
+          return;
         } else {
           setEdit(task);
         }
@@ -234,6 +239,13 @@ function LearnEditorView() {
     }, 1000);
     return () => { gone = true; window.clearInterval(timer); };
   }, [working, editId, activeLearnId, skillDirty]);
+
+  useEffect(() => {
+    if (!loadError || isNew) return;
+    const onReconnected = () => setLoadAttempt(n => n + 1);
+    window.addEventListener("scarlet:reconnected", onReconnected);
+    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
+  }, [loadError, isNew]);
 
   // Poll while any reference video is still preparing (in case WS reconnects).
   const hasPreparingVideo = Boolean(session?.videos.some(v => v.status === "preparing"));

@@ -26,6 +26,7 @@ let confirmedProjectId: string | null = null;
  */
 let pendingSubscription: { id: string; done: Promise<void>; finish(): void; sent: boolean; wait(): void } | undefined;
 let attempts = 0;
+let connectedBefore = false;
 let reconnectTimer: number | null = null;
 let pingTimer: number | null = null;
 let stopped = true;
@@ -180,6 +181,8 @@ function connect() {
   };
   ws.onopen = () => {
     if (socket !== ws || stopped) return;
+    const reconnected = connectedBefore || attempts > 0;
+    connectedBefore = true;
     appLog("realtime", "connected", { after: attempts ? `${attempts} tries` : undefined, project: currentProjectId ?? undefined });
     attempts = 0;
     useUiStore.getState().setWsStatus("open");
@@ -194,6 +197,7 @@ function connect() {
     } else if (currentProjectId) void useProjectStore.getState().load(currentProjectId);
     if (pingTimer !== null) window.clearInterval(pingTimer);
     pingTimer = window.setInterval(() => send({ type: "ping" }), 25_000);
+    if (reconnected) window.dispatchEvent(new Event("scarlet:reconnected"));
   };
   ws.onmessage = (e) => {
     let raw: unknown;
@@ -249,10 +253,23 @@ function scheduleReconnect() {
 
 /**
  * The engine says it is ready again: connect now instead of waiting out a backoff that can be half a minute long. A
- * restart on the same address looks like no change to everything else, so nothing but this asks.
+ * restart on the same address looks like no change to everything else, so `force` drops any stale socket still marked
+ * open before opening a fresh one.
  */
-export function reconnectRealtime() {
-  if (stopped || IS_MOCK || (socket && socket.readyState <= WebSocket.OPEN)) return;
+export function reconnectRealtime(force = false) {
+  if (stopped || IS_MOCK) return;
+  if (!force && socket && socket.readyState <= WebSocket.OPEN) return;
+  if (force && socket) {
+    const stale = socket;
+    socket = null;
+    confirmedProjectId = null;
+    pendingSubscription?.finish();
+    if (pingTimer !== null) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    stale.close();
+  }
   if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
   reconnectTimer = null;
   attempts = 0;
@@ -271,8 +288,14 @@ export function followThisComputer(): () => void {
   let ws: WebSocket | undefined;
   let retry: number | undefined;
   let left = false;
+  let openedOnce = false;
   const follow = () => {
     ws = new WebSocket(localApi().wsUrl());
+    ws.onopen = () => {
+      if (left) return;
+      if (openedOnce) window.dispatchEvent(new Event("scarlet:reconnected"));
+      openedOnce = true;
+    };
     ws.onmessage = e => {
       let raw: unknown;
       try { raw = JSON.parse(String(e.data)); } catch { return; }
@@ -294,6 +317,7 @@ export function startRealtime(): () => void {
   stopped = false;
   // Tries counted against a connection that was stopped say nothing about this one.
   attempts = 0;
+  connectedBefore = false;
   if (IS_MOCK) {
     const mock = mockClient();
     const off = mock?.events.on(dispatchWsEvent);

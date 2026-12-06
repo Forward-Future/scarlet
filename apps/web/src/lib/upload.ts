@@ -38,6 +38,7 @@ export function uploadMedia(
   file: File,
   onProgress: (fraction: number) => void,
   deferFormat = false,
+  importId?: string,
 ): { promise: Promise<MediaAsset>; abort: () => void } {
   if (IS_MOCK) {
     let cancelled = false;
@@ -57,7 +58,11 @@ export function uploadMedia(
   const promise = new Promise<MediaAsset>((resolve, reject) => {
     const fd = new FormData();
     fd.append("file", file, file.name);
-    const url = api.url(`/projects/${projectId}/media${deferFormat ? "?deferFormat=true" : ""}`);
+    const query = new URLSearchParams();
+    if (deferFormat) query.set("deferFormat", "true");
+    if (importId) query.set("importId", importId);
+    const qs = query.toString();
+    const url = api.url(`/projects/${projectId}/media${qs ? `?${qs}` : ""}`);
     // This request goes round the client, so it writes the client's `[api]` lines itself.
     const path = logPath(url), started = performance.now(), request = newRequestId();
     const log = (event: string, fields?: Record<string, unknown>, level?: "warn") =>

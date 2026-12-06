@@ -718,3 +718,44 @@ export function skillEditEnded(ctx: Ctx, task: Task): void {
   }
   startNextSave(ctx, task.context.skillId);
 }
+
+/**
+ * Reconcile approved learnings stuck in `saving` after a crash or restart:
+ * if their skill_edit chain already finished without settling them, settle them now;
+ * if no edit task was started yet (or it disappeared), kick off the next save for that skill.
+ */
+export function recoverOrphanedLearnings(ctx: Ctx): void {
+  const saving = ctx.repos.learnings.select("state = 'saving'", [], "created_at ASC, rowid ASC");
+  if (!saving.length) return;
+  const kickSkills = new Set<string>();
+  const endedTasks = new Map<string, Task>();
+  for (const learning of saving) {
+    if (!learning.editTaskId) {
+      kickSkills.add(learning.skillId);
+      continue;
+    }
+    let current = ctx.repos.tasks.get(learning.editTaskId);
+    if (!current) {
+      save(ctx, { ...learning, editTaskId: undefined });
+      kickSkills.add(learning.skillId);
+      continue;
+    }
+    // Follow any resumed retry chain to the latest attempt.
+    const seen = new Set<string>([current.id]);
+    while (current.retryTaskId && !seen.has(current.retryTaskId)) {
+      seen.add(current.retryTaskId);
+      const next = ctx.repos.tasks.get(current.retryTaskId);
+      if (!next) break;
+      current = next;
+    }
+    if (FINISHED_TASK.has(current.state)) {
+      endedTasks.set(current.id, current);
+    }
+  }
+  for (const task of endedTasks.values()) {
+    skillEditEnded(ctx, task);
+  }
+  for (const skillId of kickSkills) {
+    startNextSave(ctx, skillId);
+  }
+}

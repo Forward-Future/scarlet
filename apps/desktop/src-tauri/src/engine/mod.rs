@@ -585,7 +585,9 @@ impl EngineManager {
         if !self.stopped.load(Ordering::SeqCst) {
             if let Some(state) = self.app.try_state::<crate::AppState>() {
                 let host = state.host.clone();
-                tauri::async_runtime::spawn(async move { if asked { host.stop().await } else { host.stop_for_lost_engine().await } });
+                let engine_lost = !asked;
+                let generation = host.prepare_stop(engine_lost).await;
+                tauri::async_runtime::spawn(async move { host.finish_stop(generation, engine_lost).await });
             }
         }
         Ok(RunOutcome::Continue)

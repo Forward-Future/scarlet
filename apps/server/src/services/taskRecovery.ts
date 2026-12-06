@@ -12,7 +12,7 @@ import { latestTranscription, startTranscription, transcribeForDialogue } from "
 import { checkSpokenInstructions } from "./instructionCheck.js";
 import { checkWatchReviews } from "./watchReviewCheck.js";
 import { saveLayers } from "./layerCheck.js";
-import { skillEditEnded, startLearningCheck } from "./learnings.js";
+import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
 import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropWaitingLooks, editsDialogue, FINISHED_TASK, hasTranscript, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask } from "./tasks.js";
@@ -25,6 +25,66 @@ const LOST_WORKER_ATTEMPTS = 3;
  */
 const READY_RESUME_ATTEMPTS = 3;
 const readyResumeFailures = new WeakMap<Ctx, Map<string, number>>();
+const wakeupTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
+
+/** Wake waiting claim polls right when a queued task's `retryAfter` or `rewordingUntil` window expires. */
+export function scheduleTaskWakeup(ctx: Ctx, taskId: string, projectId: string, untilIso: string): void {
+  if (ctx.shutdown.aborted) return;
+  const at = Date.parse(untilIso);
+  if (!Number.isFinite(at)) return;
+  const delay = at - Date.now();
+  if (delay <= 0) return;
+  let map = wakeupTimers.get(ctx);
+  if (!map) {
+    map = new Map();
+    wakeupTimers.set(ctx, map);
+    ctx.shutdown.addEventListener("abort", () => {
+      for (const entry of map!.values()) clearTimeout(entry.timer);
+      map!.clear();
+    }, { once: true });
+  }
+  const existing = map.get(taskId);
+  if (existing && existing.at === at) return;
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    map!.delete(taskId);
+    if (!ctx.shutdown.aborted) ctx.bus.taskQueued({ taskId, projectId });
+  }, Math.min(delay + 25, 2_147_483_647));
+  timer.unref();
+  map.set(taskId, { at, timer });
+}
+
+function schedulePendingTaskWakeups(ctx: Ctx): void {
+  const current = now();
+  const delayed = ctx.db.prepare(`SELECT id, project_id,
+      json_extract(json, '$.retryAfter') AS retryAfter,
+      json_extract(json, '$.rewordingUntil') AS rewordingUntil
+    FROM tasks
+    WHERE state = 'queued'
+      AND (json_extract(json, '$.retryAfter') > ? OR json_extract(json, '$.rewordingUntil') > ?)`)
+    .all(current, current) as Array<{ id: string; project_id: string; retryAfter: string | null; rewordingUntil: string | null }>;
+  for (const row of delayed) {
+    const target = [row.retryAfter, row.rewordingUntil].filter((v): v is string => !!v && v > current).sort().at(-1);
+    if (target) scheduleTaskWakeup(ctx, row.id, row.project_id, target);
+  }
+}
+
+/** Whether a hand-off's parent request is still active so an interrupted or dropped hand-off can resume automatically. */
+function handOffParentActive(ctx: Ctx, task: Task): boolean {
+  if (task.kind !== "hand_off" || !task.context.checksTaskId) return false;
+  const parent = ctx.repos.tasks.get(task.context.checksTaskId);
+  return !!parent && (parent.state === "claimed" || parent.state === "running");
+}
+
+const AUTO_RETRY_DROP_KINDS: ReadonlySet<Task["kind"]> = new Set([
+  "edit",
+  "note",
+  "revise",
+  "skill_edit",
+  "skill_from_change",
+  "style_guide_edit",
+  "learn_from_video",
+]);
 
 /** How long a run whose connection to its model dropped waits before each try of its own. After the last, the editor has Retry. */
 const CONNECTION_RETRY_MS = [10_000, 60_000, 180_000];
@@ -77,7 +137,8 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
   const again = quit || lost < LOST_WORKER_ATTEMPTS;
   let carriesOn = false;
   // A learning check cut short isn't run again: its request has moved on, and the next message is read anyway.
-  if (again && saved.state === "failed" && saved.interrupted && saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off") {
+  const resumableHandOff = saved.kind === "hand_off" && handOffParentActive(ctx, saved);
+  if (again && saved.state === "failed" && saved.interrupted && (resumableHandOff || (saved.kind !== "transcribe" && saved.kind !== "learning_check" && saved.kind !== "area_check" && saved.kind !== "listen_check" && saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && saved.kind !== "layer_check" && saved.kind !== "batch_summary" && saved.kind !== "hand_off"))) {
     try {
       // All of the next attempt or none of it: one left half made would run beside a run that still offers Resume.
       ctx.db.savepoint(() => resumeTask(ctx, saved, {}));
@@ -117,11 +178,17 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again.
  */
 export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
+  if (body.sessionId && !task.session && harnessResumes(task.agent)) {
+    task = saveTask(ctx, { ...task, session: { agent: task.agent, id: body.sessionId } });
+  }
   const notice = agyDropped(task, body);
   if (notice && body.state === "done") body = { ...body, state: "failed", error: notice, summary: undefined };
-  const dropped = body.state === "failed" && !body.interrupted
-    && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error })));
-  if (!dropped || !editsDialogue(task.kind) || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
+  const stalled = body.state === "failed" && !!body.interrupted && /^stalled\b/i.test(body.error ?? "");
+  const dropped = (body.state === "failed" && !body.interrupted
+    && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
+    || stalled;
+  const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
+  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
   const drops = task.reconnects ?? 0;
   const wait = CONNECTION_RETRY_MS[drops];
@@ -129,12 +196,17 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task
     try {
       return ctx.db.savepoint(() => {
         const settled = settleTask(ctx, task, false, true);
-        // It had already asked the editor something, or holds an answer to carry on with.
-        if (settled.state !== "failed") return settled;
+        // It had already asked the editor something, saved its skill/style, or holds an answer to carry on with.
+        if (settled.state !== "failed") {
+          if (settled.state === "done") skillEditEnded(ctx, settled);
+          return settled;
+        }
         dropWaitingLooks(ctx, settled);
-        const next = resumeTask(ctx, saveTask(ctx, { ...settled, connectionLost: true, error: body.error }), {});
-        saveTask(ctx, { ...next, retryAfter: new Date(Date.now() + wait).toISOString(), reconnects: drops + 1 });
-        ctx.log(`[task] ${task.id} lost its connection; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(!stalled && { connectionLost: true }), error: body.error }), {});
+        const retryAfter = new Date(Date.now() + wait).toISOString();
+        saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
+        ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
+        ctx.log(`[task] ${task.id} ${stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
         return ctx.repos.tasks.get(task.id)!;
       });
@@ -142,7 +214,8 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task
       ctx.log(`[task] ${task.id} couldn’t try again by itself: ${errorMessage(err)}`);
     }
   }
-  return saveTask(ctx, { ...completeTask(ctx, task, body), connectionLost: true });
+  const ended = completeTask(ctx, task, body);
+  return stalled ? ended : saveTask(ctx, { ...ended, connectionLost: true });
 }
 
 function restartDecisionCheck(ctx: Ctx, check: Task, asked: Task): Task | undefined {
@@ -292,7 +365,7 @@ export function interruptTask(ctx: Ctx, taskId: string, ifStartedAt?: string, qu
 }
 
 /** Native workers have a local PID. Standalone hosts confirm individual tasks in their 30 s heartbeat. */
-export function recoverTasks(ctx: Ctx, starting = false): void {
+export function recoverTasks(ctx: Ctx, starting = false, inherited = false): void {
   const cutoff = new Date(Date.now() - 90_000).toISOString();
   // A minute's margin for a clock set since.
   const booted = new Date(Date.now() - os.uptime() * 1000 - 60_000).toISOString();
@@ -304,8 +377,8 @@ export function recoverTasks(ctx: Ctx, starting = false): void {
       AND (worker_pid IS NOT NULL OR worker_seen_at IS NULL OR worker_seen_at <= ?)`)
       .all(cutoff) as Array<{ id: string; worker_pid: number | null; worker_seen_at: string | null }>;
     for (const { id, worker_pid: pid, worker_seen_at: seen } of workers) {
-      // A worker last heard from before the computer started can't be the process that has its id now.
-      const alive = pid !== null && processIsAlive(pid) && !(seen && seen < booted);
+      // A worker last heard from before the computer started, or whose PID was reused by this engine after a crash, is gone.
+      const alive = pid !== null && !(inherited && pid === process.pid) && processIsAlive(pid) && !(seen && seen < booted);
       if (starting && (alive || (pid === null && seen))) {
         // A surviving worker gets a heartbeat window after restart or system sleep.
         // Even a reused PID will expire if no worker actually confirms this job.
@@ -337,8 +410,18 @@ export function recoverTasks(ctx: Ctx, starting = false): void {
       } catch (err) {
         ctx.log(`[task] couldn’t put away the checks left waiting for runs that are over: ${errorMessage(err)}`);
       }
+      try {
+        ctx.db.savepoint(() => recoverOrphanedLearnings(ctx));
+      } catch (err) {
+        ctx.log(`[task] couldn’t resume approved rules waiting to save: ${errorMessage(err)}`);
+      }
     }
   }, "immediate")();
+  try {
+    schedulePendingTaskWakeups(ctx);
+  } catch (err) {
+    ctx.log(`[task] couldn’t schedule wakeups for delayed runs: ${errorMessage(err)}`);
+  }
   try {
     resumeTranscriptions(ctx);
   } catch (err) {
@@ -367,6 +450,41 @@ export function resumeProjectTranscriptions(ctx: Ctx, projectId: string): void {
  * when the engine is back, or when the project's media processing resumes. Only an interruption restarts:
  * a transcription that failed by itself waits for the editor.
  */
+const transcriptionRetryTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
+
+function scheduleTranscriptionWakeup(ctx: Ctx, projectId: string, mediaId: string, untilIso: string): void {
+  if (ctx.shutdown.aborted) return;
+  const at = Date.parse(untilIso);
+  if (!Number.isFinite(at)) return;
+  const delay = at - Date.now();
+  if (delay <= 0) return;
+  let map = transcriptionRetryTimers.get(ctx);
+  if (!map) {
+    map = new Map();
+    transcriptionRetryTimers.set(ctx, map);
+    ctx.shutdown.addEventListener("abort", () => {
+      for (const entry of map!.values()) clearTimeout(entry.timer);
+      map!.clear();
+    }, { once: true });
+  }
+  const key = `${projectId}:${mediaId}`;
+  const existing = map.get(key);
+  if (existing && existing.at === at) return;
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    map!.delete(key);
+    if (!ctx.shutdown.aborted) {
+      try {
+        resumeTranscriptions(ctx, projectId, mediaId);
+      } catch (err) {
+        ctx.log(`[task] couldn’t continue transcription of ${mediaId}: ${errorMessage(err)}`);
+      }
+    }
+  }, Math.min(delay + 25, 2_147_483_647));
+  timer.unref();
+  map.set(key, { at, timer });
+}
+
 function resumeTranscriptions(ctx: Ctx, projectId?: string, mediaId?: string): void {
   const interrupted = ctx.repos.tasks.select(`kind = 'transcribe' AND state = 'failed' AND json_extract(json, '$.interrupted') = 1
     AND (? IS NULL OR project_id = ?) AND (? IS NULL OR json_extract(json, '$.context.mediaId') = ?)
@@ -380,6 +498,10 @@ function resumeTranscriptions(ctx: Ctx, projectId?: string, mediaId?: string): v
       if (!media || media.projectId !== task.projectId || media.status !== "ready" || !header) continue;
       // An archived project is put away. Its cut-off transcriptions wait until a launch after it is taken out again.
       if (media.kind === "image" || media.hasAudio === false || header.mediaPaused || header.archived) continue;
+      if (task.retryAfter && Date.parse(task.retryAfter) > Date.now()) {
+        scheduleTranscriptionWakeup(ctx, task.projectId, media.id, task.retryAfter);
+        continue;
+      }
       // The interrupted run may have been a second transcript the editor asked for, with a provider chosen for it.
       // It starts again as it was asked, unless its transcript was saved just before the interruption. A transcript the
       // recording already had doesn't count, even one saved in the millisecond the run was created, and neither does the
@@ -578,6 +700,9 @@ export function continueReadyRuns(ctx: Ctx, projectId?: string): Task[] {
 export function wireContinueWhenReady(ctx: Ctx) {
   ctx.bus.on("ws", event => {
     if (event.type !== "task.updated" || event.task.kind !== "transcribe" || !FINISHED_TASK.has(event.task.state)) return;
+    if (event.task.state === "failed" && event.task.interrupted && event.task.retryAfter && event.task.context.mediaId) {
+      scheduleTranscriptionWakeup(ctx, event.projectId, event.task.context.mediaId, event.task.retryAfter);
+    }
     try {
       continueReadyRuns(ctx, event.projectId);
     } catch (err) {

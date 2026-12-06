@@ -9,6 +9,7 @@ import { persistProposal } from "./changes/propose.js";
 import { runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 
 function start(ctx: Ctx, task: Task, instructionChanges: string[], again = false) {
   if (task.agent === "api" || task.createdBy.type !== "human" || task.needsTranscripts?.length || !instructionChanges.length) return;
@@ -151,8 +152,12 @@ function finish(ctx: Ctx, check: Task) {
 /** The review is separate from the cutting run. A failure must never roll back the editor's work. */
 export function checkSpokenInstructions(ctx: Ctx, task: Task, changes: string[] = []) {
   try {
-    if (task.kind === "instruction_check" && task.state === "failed" && task.interrupted && !task.context.recheckingInstructions)
-      return start(ctx, request(ctx, task), task.context.instructionChanges ?? [], true);
+    if (task.kind === "instruction_check" && task.state === "failed" && !task.context.recheckingInstructions) {
+      const reason = taskFailureReason(task);
+      if (task.interrupted || reason === "network" || reason === "provider_error") {
+        return start(ctx, request(ctx, task), task.context.instructionChanges ?? [], true);
+      }
+    }
     if (task.state !== "done") return;
     if (isProjectEditTask(task)) start(ctx, task, changes);
     else if (task.kind === "instruction_check") finish(ctx, task);

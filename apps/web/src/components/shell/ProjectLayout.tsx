@@ -325,6 +325,7 @@ export function ProjectLayout() {
     void navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash }, { replace: true });
   };
   const setup = useUiStore((s) => s.agentSetupOpen);
+  const wsStatus = useUiStore((s) => s.wsStatus);
   const closeSetup = () => {
     const ui = useUiStore.getState();
     ui.setAgentSetupOpen(false);
@@ -332,6 +333,24 @@ export function ProjectLayout() {
   };
   const showingSending = opened && sends.length > 0 && fresh;
   useEffect(() => { if (setup || creatingSkill || showingSending) player.pause(); }, [setup, creatingSkill, showingSending]);
+
+  // If an already-opened remote project loses its live socket (e.g. peer slept/restarted), gently nudge reconnectDevice
+  // so Scarlet clears any 30 s offline cooldown and re-establishes the live socket automatically.
+  useEffect(() => {
+    if (!opened || !remoteDevice || !devicesAvailable || wsStatus !== "closed") return;
+    let live = true;
+    const nudge = async () => {
+      try {
+        const view = await reconnectDevice(remoteDevice);
+        if (!live) return;
+        if (view.peers.some(p => p.id === remoteDevice && p.online)) {
+          reconnectRealtime();
+        }
+      } catch { /* retry on next tick */ }
+    };
+    const timer = window.setInterval(() => void nudge(), 15_000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [opened, remoteDevice, wsStatus]);
 
   useEffect(() => {
     if (id) void load(id);

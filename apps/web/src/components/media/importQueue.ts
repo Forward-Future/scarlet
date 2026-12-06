@@ -95,6 +95,7 @@ function reportErrors(projectId: string, entries: Array<{ name: string; error: s
 async function sendRemotePaths(projectId: string, destination: string, paths: string[]) {
   const unique = [...new Set(paths)];
   if (!unique.length) return;
+  addPendingImports(projectId, unique, false, destination);
   appLog("import", "remote-send", { project: projectId, count: unique.length, links: unique.filter(isLink).length });
   update(projectId, state => ({ pending: state.pending + unique.length }));
   try {
@@ -103,8 +104,8 @@ async function sendRemotePaths(projectId: string, destination: string, paths: st
   } catch (error) {
     if (!engineUnavailable(error)) {
       for (const source of unique) removePendingImport(projectId, source);
+      reportErrors(projectId, [{ name: unique.length === 1 ? filename(unique[0]!) : `${unique.length} files`, error: errorMessage(error) }]);
     }
-    reportErrors(projectId, [{ name: unique.length === 1 ? filename(unique[0]!) : `${unique.length} files`, error: errorMessage(error) }]);
   } finally {
     update(projectId, state => ({ pending: Math.max(0, state.pending - unique.length) }));
   }
@@ -172,7 +173,8 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
             ...state.localImport, checked: 1, cancelDownload: undefined,
           } }));
         } else {
-          const upload = uploadMedia(projectId, source, progress => patch({ progress, state: progress === 1 ? "preparing" : "uploading" }), deferFormat);
+          const uploadId = crypto.randomUUID();
+          const upload = uploadMedia(projectId, source, progress => patch({ progress, state: progress === 1 ? "preparing" : "uploading" }), deferFormat, uploadId);
           update(projectId, state => ({ items: [...state.items, { id, name, size: source.size, progress: 0, state: "uploading", abort: upload.abort }] }));
           media = await upload.promise;
         }
@@ -240,12 +242,19 @@ export function enqueueImports(projectId: string, sources: ImportSource[], match
       }
     }
     if (!matchFormat || retrying.length) return;
+    let keepArrived = false;
     try {
       await matchFormat.settle();
     } catch (error) {
-      update(projectId, state => ({ items: [...state.items, { id: seq++, name: "Project format", progress: 0, state: "error", error: errorMessage(error) }] }));
+      if (engineUnavailable(error) || pendingImports(projectId).some(i => i.setsFormat)) {
+        keepArrived = true;
+      } else {
+        update(projectId, state => ({ items: [...state.items, { id: seq++, name: "Project format", progress: 0, state: "error", error: errorMessage(error) }] }));
+      }
     } finally {
-      for (const source of arrived) removePendingImport(projectId, source);
+      if (!keepArrived) {
+        for (const source of arrived) removePendingImport(projectId, source);
+      }
     }
   }).finally(() => {
     if (queues.get(projectId) === job) queues.delete(projectId);
@@ -321,6 +330,22 @@ export function resumeImports(projectId: string, media: readonly MediaAsset[]) {
  */
 export async function resumeAllImports() {
   for (const projectId of projectsWithPendingImports()) {
+    const entries = pendingImports(projectId);
+    const byDest = new Map<string, string[]>();
+    let hasLocal = false;
+    for (const entry of entries) {
+      if (entry.destination) {
+        const list = byDest.get(entry.destination) ?? [];
+        list.push(entry.source);
+        byDest.set(entry.destination, list);
+      } else {
+        hasLocal = true;
+      }
+    }
+    for (const [destination, sources] of byDest) {
+      void sendRemotePaths(projectId, destination, sources);
+    }
+    if (!hasLocal) continue;
     // A project in the Trash can't be read. Its files wait, still saved, for it to be put back and opened.
     const read = await api.media(projectId).catch(() => undefined);
     if (read) void resumeImports(projectId, read.media);

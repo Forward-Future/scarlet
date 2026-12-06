@@ -32,6 +32,10 @@ export class FileArrivals {
       .run(id, projectId, peer, now(), total, JSON.stringify(imports));
   }
 
+  checkNow() {
+    this.check();
+  }
+
   private check() {
     if (this.links.ctx.shutdown.aborted) return;
     const known = new Set(this.links.peers().map(p => p.id));

@@ -6,7 +6,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 // Names written by the speech route, cut review, recording analysis, and the two transcription providers.
 function temporaryMedia(name: string) {
-  return /^(?:recording|chunk)_[a-z0-9]{12}\.wav$/.test(name) ||
+  return /^(?:recording|chunk|said)_[a-z0-9]{12}\.wav$/.test(name) ||
     /^wcpp_[a-z0-9]{12}\.(?:wav|json)$/.test(name) || /^speech_[a-z0-9]{12}\.[^./\\]*$/.test(name) ||
     /^(?:recording-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.wav$/.test(name) ||
     /^review-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|pcm)$/.test(name) ||
@@ -14,7 +14,9 @@ function temporaryMedia(name: string) {
     /^(?:screen-text|faces)-[0-9a-f-]{36}\.rgb$/.test(name) ||
     // The sound a hole reread cut out, and a word alignment's answer written beside its audio.
     /^holes_[A-Za-z0-9_-]+\.wav$/.test(name) ||
-    /\.wav\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.align\.json$/.test(name);
+    /\.wav\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.align\.json$/.test(name) ||
+    // Temporary copies staged for linked assets, style media/SFX, backdrops, or Learn clips.
+    /^(?:linked-asset|sfx|sgmedia|sg-backdrop|learn-clip)-[A-Za-z0-9_-]+/.test(name);
 }
 
 /**
@@ -68,10 +70,11 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     }
   };
   sweep(ctx.paths.tmp, temporaryMedia);
-  // A crash can interrupt a graphic draw or preview remux before its private directory is removed.
-  sweepDirs(ctx.paths.tmp, name => /^(?:graphic|preview-stream)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
-  // A model whose download was cut off starts again under a new name. The old part is hundreds of megabytes.
+  // A crash can interrupt a graphic draw, watch-edit clip, or preview remux before its private directory is removed.
+  sweepDirs(ctx.paths.tmp, name => /^(?:graphic|preview-stream|watch-edit)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
+  // A model or downloaded tool whose download was cut off starts again under a new name.
   sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
+  sweep(join(ctx.paths.root, "tools"), name => name.endsWith(".part"));
   const projects = join(ctx.paths.root, "projects");
   if (!lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()) return removed;
   const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");
@@ -88,17 +91,25 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     // A voice note's recording is saved before its words are read and its note written. One no note names never became one.
     sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
     sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov"));
+    sweepDirs(ctx.paths.proxies(id), name => name.startsWith(".clearing-"));
     // A full source cache keeps its parts in a folder of its own.
     try {
       for (const cache of readdirSync(ctx.paths.proxies(id), { withFileTypes: true })) {
-        if (cache.isDirectory() && cache.name.startsWith("source-")) sweep(join(ctx.paths.proxies(id), cache.name), name => name.endsWith(".part.mp4"));
+        if (!cache.isDirectory()) continue;
+        if (cache.name.startsWith("source-")) sweep(join(ctx.paths.proxies(id), cache.name), name => name.endsWith(".part.mp4"));
+        else if (cache.name.startsWith("parts-v1-")) sweep(join(ctx.paths.proxies(id), cache.name), name => /\.(?:part\.mp4|sound\.m4a|ffconcat)$/.test(name));
       }
     } catch { /* The project has no caches. */ }
     // An export or a full preview cut off while its parts were joined: a whole video under a name nothing uses again.
     sweep(ctx.paths.renders(id), name => name.endsWith(".assembly.mp4"));
+    sweepDirs(ctx.paths.renders(id), name => name.startsWith(".clearing-"));
     // A section, a mix, or a loudness measurement (`.part.json`) cut off while it was written.
     sweep(ctx.paths.segments(id), name => /\.part\.(mp4|m4a|json)$/.test(name));
-    sweep(ctx.paths.waveforms(id), name => name.endsWith(".part") || /^speakers-.*\.tmp$/.test(name) || /\.(?:screen-text|faces)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
+    sweepDirs(ctx.paths.segments(id), name => name.startsWith(".clearing-"));
+    sweep(ctx.paths.waveforms(id), name =>
+      name.endsWith(".part")
+      || /^(?:speakers|loudness|sound-levels)-.*\.tmp$/.test(name)
+      || /\.(?:screen-text|faces|picture-cuts|screen-motion)\.json\.[0-9a-f-]{36}\.tmp$/.test(name));
   }
   if (removed) ctx.log(`[storage] removed ${removed} leftover working ${removed === 1 ? "file" : "files"} from an earlier session`);
   return removed;

@@ -6,8 +6,8 @@
  *    streamed directly from disk, reporting live progress and supporting cancellation & retry.
  * 3. Maps quota, expired/revoked auth, missing channel, and offline errors into plain English.
  */
-import { randomUUID } from "node:crypto";
 import { open, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   fullRenderContext,
@@ -18,7 +18,7 @@ import {
   type YouTubeUploadJob,
 } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
-import type { Ctx } from "../context.js";
+import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
@@ -31,14 +31,24 @@ const DEFAULT_UPLOAD_BASE = "https://www.googleapis.com";
 const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 200;
 const MAX_CHUNK_RETRIES = 3;
+const MAX_UPLOAD_RECORDS = 40;
 // How long a stopped upload waits for YouTube to say whether its last chunk made the video.
 const FINAL_CHECK_MS = 5000;
 
-interface ActiveUpload {
+interface StoredYouTubeUpload {
   job: YouTubeUploadJob;
+  req: YouTubePublishRequest;
+  user: User;
   channelId?: string;
+  renderOwner: string;
+  sessionUri?: string;
+  finalSent?: boolean;
+}
+
+interface ActiveUpload extends StoredYouTubeUpload {
   controller: AbortController;
-  renderOwner?: string;
+  explicitCancel?: boolean;
+  pausedForShutdown?: boolean;
 }
 
 interface UploadStore {
@@ -65,6 +75,59 @@ function uploadStore(ctx: Ctx): UploadStore {
   return store;
 }
 
+function toStored(entry: StoredYouTubeUpload): StoredYouTubeUpload {
+  return {
+    job: entry.job,
+    req: entry.req,
+    user: entry.user,
+    ...(entry.channelId !== undefined ? { channelId: entry.channelId } : {}),
+    renderOwner: entry.renderOwner,
+    ...(entry.sessionUri ? { sessionUri: entry.sessionUri } : {}),
+    ...(entry.finalSent ? { finalSent: true } : {}),
+  };
+}
+
+function parseStored(raw: string): StoredYouTubeUpload | null {
+  try {
+    return JSON.parse(raw) as StoredYouTubeUpload;
+  } catch {
+    return null;
+  }
+}
+
+function persistUpload(ctx: Ctx, entry: StoredYouTubeUpload, workerPid: number | null): void {
+  const payload = JSON.stringify(toStored(entry));
+  ctx.db.prepare(
+    `INSERT OR REPLACE INTO youtube_uploads (id, project_id, state, worker_pid, json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(entry.job.id, entry.job.projectId, entry.job.phase, workerPid, payload, entry.job.createdAt);
+  pruneUploadRecords(ctx);
+}
+
+function pruneUploadRecords(ctx: Ctx): void {
+  const { total } = ctx.db.prepare("SELECT count(*) AS total FROM youtube_uploads").get() as { total: number };
+  const excess = total - MAX_UPLOAD_RECORDS;
+  if (excess <= 0) return;
+  const old = ctx.db.prepare(
+    `SELECT id FROM youtube_uploads
+     WHERE state NOT IN ('queued', 'rendering', 'uploading')
+     ORDER BY created_at ASC, rowid ASC
+     LIMIT ?`,
+  ).all(excess) as Array<{ id: string }>;
+  if (!old.length) return;
+  const del = ctx.db.prepare("DELETE FROM youtube_uploads WHERE id = ?");
+  const store = stores.get(ctx);
+  for (const { id } of old) {
+    del.run(id);
+    store?.byId.delete(id);
+  }
+}
+
+function readStoredUpload(ctx: Ctx, uploadId: string): StoredYouTubeUpload | null {
+  const row = ctx.db.prepare("SELECT json FROM youtube_uploads WHERE id = ?").get(uploadId) as { json: string } | undefined;
+  return row ? parseStored(row.json) : null;
+}
+
 export function isUploadActive(phase: YouTubeUploadJob["phase"]): boolean {
   return phase === "queued" || phase === "rendering" || phase === "uploading";
 }
@@ -73,6 +136,12 @@ export function activeProjectUpload(ctx: Ctx, projectId: string): Readonly<YouTu
   for (const { job } of stores.get(ctx)?.byId.values() ?? []) {
     if (job.projectId === projectId && isUploadActive(job.phase)) return job;
   }
+  const row = ctx.db.prepare(
+    `SELECT json FROM youtube_uploads
+     WHERE project_id = ? AND state IN ('queued', 'rendering', 'uploading')
+     ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+  ).get(projectId) as { json: string } | undefined;
+  return row ? parseStored(row.json)?.job : undefined;
 }
 
 function fetchImpl(ctx: Ctx): typeof fetch {
@@ -183,22 +252,50 @@ function parseCommittedOffset(rangeHeader: string | null): number | null {
 
 export function getYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJob | null {
   const entry = uploadStore(ctx).byId.get(uploadId);
-  return entry ? { ...entry.job } : null;
+  if (entry) return { ...entry.job };
+  const stored = readStoredUpload(ctx, uploadId);
+  return stored ? { ...stored.job } : null;
 }
 
 export function listProjectYouTubeUploads(ctx: Ctx, projectId: string): YouTubeUploadJob[] {
-  return [...uploadStore(ctx).byId.values()]
-    .filter(e => e.job.projectId === projectId)
-    .map(e => ({ ...e.job }))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const byId = new Map<string, YouTubeUploadJob>();
+  const rows = ctx.db.prepare(
+    `SELECT json FROM youtube_uploads WHERE project_id = ? ORDER BY created_at DESC, rowid DESC`,
+  ).all(projectId) as Array<{ json: string }>;
+  for (const row of rows) {
+    const stored = parseStored(row.json);
+    if (stored) byId.set(stored.job.id, { ...stored.job });
+  }
+  for (const entry of uploadStore(ctx).byId.values()) {
+    if (entry.job.projectId === projectId) byId.set(entry.job.id, { ...entry.job });
+  }
+  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJob {
-  const entry = uploadStore(ctx).byId.get(uploadId);
-  if (!entry) throw notFound(`YouTube upload ${uploadId}`);
+  const store = uploadStore(ctx);
+  const entry = store.byId.get(uploadId);
+  if (!entry) {
+    const stored = readStoredUpload(ctx, uploadId);
+    if (!stored) throw notFound(`YouTube upload ${uploadId}`);
+    if (!isUploadActive(stored.job.phase)) return { ...stored.job };
+    const wasRendering = stored.job.phase === "rendering";
+    if (stored.job.renderId && stored.renderOwner) {
+      ctx.renders.release(stored.job.renderId, stored.renderOwner);
+    }
+    stored.job = { ...stored.job, phase: "cancelled", finishedAt: now() };
+    persistUpload(ctx, stored, null);
+    if (wasRendering && ctx.repos.projects.header(stored.job.projectId)?.mediaPaused) {
+      ctx.renders.stopProject(stored.job.projectId, true);
+    }
+    emitUpload(ctx, stored.job);
+    ctx.log(`[youtube] upload cancelled id=${uploadId}`);
+    return { ...stored.job };
+  }
   if (!isUploadActive(entry.job.phase)) return { ...entry.job };
 
   const wasRendering = entry.job.phase === "rendering";
+  entry.explicitCancel = true;
   entry.controller.abort();
   if (entry.job.renderId && entry.renderOwner) {
     ctx.renders.release(entry.job.renderId, entry.renderOwner);
@@ -208,12 +305,48 @@ export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJo
     phase: "cancelled",
     finishedAt: now(),
   };
+  persistUpload(ctx, entry, null);
   if (wasRendering && ctx.repos.projects.header(entry.job.projectId)?.mediaPaused) {
     ctx.renders.stopProject(entry.job.projectId, true);
   }
   emitUpload(ctx, entry.job);
   ctx.log(`[youtube] upload cancelled id=${uploadId}`);
   return { ...entry.job };
+}
+
+function requestUploadRender(
+  ctx: Ctx,
+  projectId: string,
+  version: string,
+  req: YouTubePublishRequest,
+  uploadId: string,
+): Render {
+  const customExport = !!req.height || !!req.bestQuality;
+  const exportOptions = customExport
+    ? { ...(req.height ? { height: req.height } : {}), ...(req.bestQuality ? { bestQuality: true } : {}) }
+    : undefined;
+  return ctx.renders.request(
+    {
+      projectId,
+      version,
+      kind: customExport ? "export" : "full",
+      range: null,
+      quality: req.bestQuality ? "delivery" : req.quality,
+      exportOptions,
+    },
+    uploadId,
+    { youtubeUploadId: uploadId },
+  );
+}
+
+function launchUploadPipeline(ctx: Ctx, entry: ActiveUpload, render: Render): void {
+  const signal = AbortSignal.any([entry.controller.signal, ctx.projectSignal(entry.job.projectId), ctx.shutdown]);
+  const pipeline = runPublishPipeline(ctx, entry.user, entry, render, entry.req, signal).finally(() => {
+    if (!entry.pausedForShutdown && entry.job.renderId) {
+      ctx.renders.release(entry.job.renderId, entry.renderOwner);
+    }
+  });
+  void ctx.track(pipeline, entry.job.projectId);
 }
 
 export function startYouTubePublish(
@@ -250,27 +383,12 @@ export function startYouTubePublish(
     throw new HttpError(409, "youtube_upload_in_progress", "A YouTube upload is already running for this project.");
   }
 
-  const customExport = !!req.height || !!req.bestQuality;
-  const exportOptions = customExport
-    ? { ...(req.height ? { height: req.height } : {}), ...(req.bestQuality ? { bestQuality: true } : {}) }
-    : undefined;
-  const renderOwner = randomUUID();
-  const render = ctx.renders.request(
-    {
-      projectId,
-      version,
-      kind: customExport ? "export" : "full",
-      range: null,
-      quality: req.bestQuality ? "delivery" : req.quality,
-      exportOptions,
-    },
-    renderOwner,
-    "youtube",
-  );
+  const uploadId = newId("ytup");
+  const render = requestUploadRender(ctx, projectId, version, req, uploadId);
   const reusedRender = render.state === "done";
   const context = fullRenderContext({ ...project, head: version });
   const job: YouTubeUploadJob = {
-    id: newId("ytup"),
+    id: uploadId,
     projectId,
     version,
     context,
@@ -286,27 +404,117 @@ export function startYouTubePublish(
 
   const entry: ActiveUpload = {
     job,
+    req,
+    user,
     channelId: authStatus.channel?.id,
     controller: new AbortController(),
-    renderOwner,
+    renderOwner: uploadId,
   };
   store.byId.set(job.id, entry);
-  // Keep at most 40 recent upload records in memory.
-  while (store.byId.size > 40) {
-    const oldestKey = [...store.byId.entries()].find(([, v]) => !isUploadActive(v.job.phase))?.[0];
-    if (!oldestKey) break;
-    store.byId.delete(oldestKey);
-  }
+  persistUpload(ctx, entry, process.pid);
 
   emitUpload(ctx, entry.job);
   ctx.log(`[youtube] upload started id=${job.id} project=${logId(projectId)} render=${logId(render.id)} visibility=${req.visibility}${reusedRender ? " reusedRender=true" : ""}`);
-  const signal = AbortSignal.any([entry.controller.signal, ctx.projectSignal(projectId), ctx.shutdown]);
-
-  const pipeline = runPublishPipeline(ctx, user, entry, render, req, signal).finally(() => {
-    ctx.renders.release(render.id, renderOwner);
-  });
-  void ctx.track(pipeline, projectId);
+  launchUploadPipeline(ctx, entry, render);
   return { ...entry.job };
+}
+
+/**
+ * Resume persisted YouTube uploads interrupted by a quit, restart, or crash.
+ * Runs after `ctx.renders.recover(inherited)` so durable YouTube renders are already back in the queue.
+ */
+export function recoverYouTubeUploads(ctx: Ctx, inherited = false): void {
+  if (ctx.shutdown.aborted) return;
+  const store = uploadStore(ctx);
+  const rows = ctx.db.prepare(
+    `SELECT id, project_id, worker_pid, json FROM youtube_uploads
+     WHERE state IN ('queued', 'rendering', 'uploading')
+     ORDER BY created_at ASC, rowid ASC`,
+  ).all() as Array<{ id: string; project_id: string; worker_pid: number | null; json: string }>;
+
+  for (const row of rows) {
+    const existing = store.byId.get(row.id);
+    if (existing && isUploadActive(existing.job.phase)) continue;
+    const workerAlive = row.worker_pid !== null
+      && !(inherited && row.worker_pid === process.pid)
+      && engineIsAlive(ctx, row.worker_pid);
+    if (workerAlive) continue;
+
+    const claimed = ctx.db.transaction(() => {
+      const current = ctx.db.prepare(
+        `SELECT state, worker_pid, json FROM youtube_uploads WHERE id = ?`,
+      ).get(row.id) as { state: string; worker_pid: number | null; json: string } | undefined;
+      if (!current || !isUploadActive(current.state as YouTubeUploadJob["phase"])) return null;
+      const alive = current.worker_pid !== null
+        && !(inherited && current.worker_pid === process.pid)
+        && engineIsAlive(ctx, current.worker_pid);
+      if (alive) return null;
+      const parsed = parseStored(current.json);
+      if (!parsed) {
+        ctx.db.prepare("DELETE FROM youtube_uploads WHERE id = ?").run(row.id);
+        return null;
+      }
+      const project = ctx.repos.projects.header(parsed.job.projectId);
+      if (!project) {
+        parsed.job = { ...parsed.job, phase: "cancelled", finishedAt: now() };
+        persistUpload(ctx, parsed, null);
+        return { parsed, deleted: true as const };
+      }
+      ctx.db.prepare("UPDATE youtube_uploads SET worker_pid = ? WHERE id = ?").run(process.pid, row.id);
+      return { parsed, deleted: false as const };
+    }, "immediate")();
+
+    if (!claimed) continue;
+    if (claimed.deleted) {
+      if (claimed.parsed.job.renderId && claimed.parsed.renderOwner) {
+        ctx.renders.release(claimed.parsed.job.renderId, claimed.parsed.renderOwner);
+      }
+      emitUpload(ctx, claimed.parsed.job);
+      ctx.log(`[youtube] upload cancelled on recovery id=${row.id} reason=project_unavailable`);
+      continue;
+    }
+
+    const stored = claimed.parsed;
+    let render: Render | null = stored.job.renderId ? ctx.repos.renders.get(stored.job.renderId) : null;
+    if (render?.state === "done") {
+      const file = render.path ? join(ctx.paths.renders(stored.job.projectId), render.path) : "";
+      if (!file || !existsSync(file)) render = null;
+    } else if (render && (render.state === "cancelled" || render.state === "failed")) {
+      render = null;
+    }
+
+    if (!render) {
+      try {
+        render = requestUploadRender(ctx, stored.job.projectId, stored.job.version, stored.req, stored.job.id);
+        stored.job = {
+          ...stored.job,
+          renderId: render.id,
+          reusedRender: render.state === "done" ? true : stored.job.reusedRender,
+          phase: render.state === "done" ? "uploading" : "rendering",
+          progress: render.state === "done" ? (stored.sessionUri ? stored.job.progress : 0) : render.progress,
+        };
+      } catch (err) {
+        const message = err instanceof HttpError ? err.message : "Couldn’t resume rendering for YouTube.";
+        const code = err instanceof HttpError ? err.code : "render_failed";
+        stored.job = { ...stored.job, phase: "failed", error: message, errorCode: code, finishedAt: now() };
+        persistUpload(ctx, stored, null);
+        emitUpload(ctx, stored.job);
+        ctx.log(`[youtube] upload recovery failed id=${stored.job.id} code=${code}`);
+        continue;
+      }
+    }
+
+    const entry: ActiveUpload = {
+      ...stored,
+      renderOwner: stored.renderOwner || stored.job.id,
+      controller: new AbortController(),
+    };
+    store.byId.set(entry.job.id, entry);
+    persistUpload(ctx, entry, process.pid);
+    emitUpload(ctx, entry.job);
+    ctx.log(`[youtube] resuming interrupted upload id=${entry.job.id} project=${logId(entry.job.projectId)} phase=${entry.job.phase}${entry.sessionUri ? " resumableSession=true" : ""}`);
+    launchUploadPipeline(ctx, entry, render);
+  }
 }
 
 async function waitForRenderReady(
@@ -369,6 +577,7 @@ async function runPublishPipeline(
     // A video YouTube has made is on the channel, however the upload was stopped: it ends done, with its link.
     if (entry.job.phase === "done" || (entry.job.phase === "cancelled" && patch.phase !== "done")) return;
     entry.job = { ...entry.job, ...patch };
+    persistUpload(ctx, entry, isUploadActive(entry.job.phase) ? process.pid : null);
     emitUpload(ctx, entry.job);
   };
 
@@ -395,7 +604,14 @@ async function runPublishPipeline(
 
     if (!entry.job.reusedRender) ctx.log(`[youtube] upload id=${entry.job.id} render ready after ${humanDuration(Date.now() - started)}`);
     const uploadStarted = Date.now();
-    update({ phase: "uploading", progress: 0, remainingSeconds: undefined, bytesUploaded: 0, bytesTotal: info.size });
+    const resumedBytes = entry.sessionUri ? Math.min(entry.job.bytesUploaded ?? 0, info.size) : 0;
+    update({
+      phase: "uploading",
+      progress: info.size > 0 ? Math.min(1, resumedBytes / info.size) : 0,
+      remainingSeconds: undefined,
+      bytesUploaded: resumedBytes,
+      bytesTotal: info.size,
+    });
 
     // Marked done the moment YouTube names the video, before anything else can stop the upload.
     const finish = (videoId: string) => {
@@ -435,7 +651,19 @@ async function runPublishPipeline(
       title: req.title,
       description: req.description,
       visibility: req.visibility,
+      sessionUri: entry.sessionUri,
+      finalSent: entry.finalSent,
       signal,
+      onSessionUri: uri => {
+        entry.sessionUri = uri;
+        if (!uri) entry.finalSent = false;
+        persistUpload(ctx, entry, process.pid);
+      },
+      onFinalSent: () => {
+        if (entry.finalSent) return;
+        entry.finalSent = true;
+        persistUpload(ctx, entry, process.pid);
+      },
       onVideo: finish,
       onRetry: () => { retries++; },
       onProgress: (uploaded, total) => {
@@ -452,11 +680,25 @@ async function runPublishPipeline(
     });
   } catch (err) {
     if (entry.job.phase === "done") return;
+    const projectExists = (() => {
+      try { return Boolean(ctx.repos.projects.header(entry.job.projectId)); } catch { return true; }
+    })();
+    const pausedForShutdown = ctx.shutdown.aborted
+      && !entry.explicitCancel
+      && entry.job.phase !== "cancelled"
+      && projectExists;
+    if (pausedForShutdown) {
+      entry.pausedForShutdown = true;
+      persistUpload(ctx, entry, null);
+      ctx.log(`[youtube] upload paused for restart id=${entry.job.id} phase=${entry.job.phase} after ${humanDuration(Date.now() - started)}`);
+      return;
+    }
     if (signal.aborted || entry.job.phase === "cancelled" || (err instanceof Error && err.name === "AbortError")) {
       if (entry.job.phase !== "cancelled") {
-        // The editor's own cancel logs itself; this is the project closing or Scarlet quitting.
-        ctx.log(`[youtube] upload stopped id=${entry.job.id} reason=${ctx.shutdown.aborted ? "shutdown" : ctx.projectSignal(entry.job.projectId).aborted ? "project_closed" : "aborted"} after ${humanDuration(Date.now() - started)}`);
+        // The editor's own cancel logs itself; this is the project closing or an abort.
+        ctx.log(`[youtube] upload stopped id=${entry.job.id} reason=${ctx.projectSignal(entry.job.projectId).aborted ? "project_closed" : "aborted"} after ${humanDuration(Date.now() - started)}`);
         entry.job = { ...entry.job, phase: "cancelled", finishedAt: now() };
+        persistUpload(ctx, entry, null);
         emitUpload(ctx, entry.job);
       }
       recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: req.visibility, reusedRender: !!entry.job.reusedRender });
@@ -495,7 +737,11 @@ async function uploadVideoResumable(
     title: string;
     description: string;
     visibility: YouTubePublishRequest["visibility"];
+    sessionUri?: string;
+    finalSent?: boolean;
     signal: AbortSignal;
+    onSessionUri?: (sessionUri: string | undefined) => void;
+    onFinalSent?: () => void;
     onProgress: (uploaded: number, total: number) => void;
     /** YouTube has made the video. Called before the file closes, so nothing in between can stop the upload. */
     onVideo: (videoId: string) => void;
@@ -522,54 +768,90 @@ async function uploadVideoResumable(
     },
   });
 
-  // 1. Initiate resumable session (refresh token once if 401).
+  // Always verify the connected account and channel before sending or resuming bytes.
   let accessToken = await getYouTubeUploadToken(ctx, opts.channelId);
-  let initRes: Response | undefined;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      initRes = await fetchImpl(ctx)(initUrl, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json; charset=UTF-8",
-          "X-Upload-Content-Length": String(opts.fileSize),
-          "X-Upload-Content-Type": "video/mp4",
-        },
-        body: metadata,
-        signal: opts.signal,
-      });
-    } catch (err) {
-      if (opts.signal.aborted) throw err;
-      throw new HttpError(503, "youtube_offline", "Couldn’t reach YouTube. Check your internet connection and try again.");
+  let sessionUri = opts.sessionUri;
+  let offset = 0;
+
+  if (sessionUri) {
+    let probed: SessionProbe | null = null;
+    for (let retry = 0; retry <= MAX_CHUNK_RETRIES; retry++) {
+      opts.signal.throwIfAborted();
+      probed = await probeUploadSession(ctx, sessionUri, opts.fileSize, opts.signal);
+      if (probed.kind !== "unreachable" || retry === MAX_CHUNK_RETRIES) break;
+      opts.onRetry?.();
+      await sleepWithSignal(400 * (retry + 1), opts.signal);
     }
-    if (initRes.status === 401 && attempt === 0) {
-      ctx.log("[youtube] upload session refused the access token: refreshing it once");
-      accessToken = await getYouTubeUploadToken(ctx, opts.channelId, true);
-      continue;
+    if (probed?.kind === "done") return made(probed.videoId);
+    if (probed?.kind === "offset") {
+      offset = Math.min(probed.bytes, opts.fileSize);
+      opts.onProgress(offset, opts.fileSize);
+    } else if (probed?.kind === "expired") {
+      if (opts.finalSent) {
+        throw new HttpError(
+          410,
+          "youtube_session_expired",
+          "Your previous YouTube upload session expired before Scarlet could confirm whether the video finished. Check YouTube Studio before uploading again.",
+        );
+      }
+      ctx.log("[youtube] saved upload session expired: starting a fresh upload session");
+      sessionUri = undefined;
+      opts.onSessionUri?.(undefined);
+    } else {
+      throw new HttpError(503, "youtube_offline", "Couldn’t reach YouTube to resume the upload. Check your internet connection and try again.");
     }
-    break;
   }
 
-  if (!initRes || !initRes.ok) {
-    const status = initRes?.status ?? 502;
-    const parsed = initRes ? await parseGoogleError(initRes) : {};
-    if (status === 401) markYouTubeNeedsReconnect(ctx, accessToken);
-    const mapped = mapYouTubeApiError(status, parsed);
-    throw new HttpError(status >= 400 && status < 600 ? status : 502, mapped.code, mapped.message);
-  }
-
-  const sessionUri = initRes.headers.get("location");
+  // 1. Initiate resumable session when starting fresh or after an unfinalized session expired.
   if (!sessionUri) {
-    throw new HttpError(502, "youtube_missing_session", "YouTube didn’t return an upload session address. Try again.");
+    let initRes: Response | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        initRes = await fetchImpl(ctx)(initUrl, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Length": String(opts.fileSize),
+            "X-Upload-Content-Type": "video/mp4",
+          },
+          body: metadata,
+          signal: opts.signal,
+        });
+      } catch (err) {
+        if (opts.signal.aborted) throw err;
+        throw new HttpError(503, "youtube_offline", "Couldn’t reach YouTube. Check your internet connection and try again.");
+      }
+      if (initRes.status === 401 && attempt === 0) {
+        ctx.log("[youtube] upload session refused the access token: refreshing it once");
+        accessToken = await getYouTubeUploadToken(ctx, opts.channelId, true);
+        continue;
+      }
+      break;
+    }
+
+    if (!initRes || !initRes.ok) {
+      const status = initRes?.status ?? 502;
+      const parsed = initRes ? await parseGoogleError(initRes) : {};
+      if (status === 401) markYouTubeNeedsReconnect(ctx, accessToken);
+      const mapped = mapYouTubeApiError(status, parsed);
+      throw new HttpError(status >= 400 && status < 600 ? status : 502, mapped.code, mapped.message);
+    }
+
+    const location = initRes.headers.get("location");
+    if (!location) {
+      throw new HttpError(502, "youtube_missing_session", "YouTube didn’t return an upload session address. Try again.");
+    }
+    sessionUri = location;
+    opts.onSessionUri?.(sessionUri);
   }
 
   // 2. Stream file in resumable chunks.
   const chunkBytes = Math.max(256 * 1024, ctx.options.youtube?.uploadChunkBytes ?? DEFAULT_CHUNK_BYTES);
   const fh = await open(opts.filePath, "r");
   const buffer = Buffer.allocUnsafe(Math.min(chunkBytes, opts.fileSize));
-  let offset = 0;
   // A server that repeatedly drops the same bytes must not keep an upload running forever.
-  let furthest = 0;
+  let furthest = offset;
   let stalls = 0;
   const resumeAt = (reported: number) => {
     const committed = Math.min(reported, opts.fileSize);
@@ -583,7 +865,7 @@ async function uploadVideoResumable(
     opts.onProgress(offset, opts.fileSize);
   };
   // The last chunk has gone out, whole or in part: YouTube may make the video however the upload is stopped now.
-  let finalSent = false;
+  let finalSent = Boolean(opts.finalSent);
 
   try {
     while (offset < opts.fileSize) {
@@ -598,7 +880,10 @@ async function uploadVideoResumable(
       let putRes: Response | undefined;
       for (let retry = 0; retry <= MAX_CHUNK_RETRIES; retry++) {
         opts.signal.throwIfAborted();
-        if (endByte === opts.fileSize - 1) finalSent = true;
+        if (endByte === opts.fileSize - 1) {
+          finalSent = true;
+          opts.onFinalSent?.();
+        }
         try {
           putRes = await fetchImpl(ctx)(sessionUri, {
             method: "PUT",
@@ -657,8 +942,9 @@ async function uploadVideoResumable(
     throw new HttpError(502, "youtube_upload_incomplete", "The upload ended before YouTube confirmed the video.");
   } catch (err) {
     // A lost final reply can leave a video on the channel even after the last retry or a cancellation.
+    // On Scarlet shutdown, leave the session intact for startup recovery to probe and finish.
     const uncertain = err instanceof HttpError && ["youtube_offline", "youtube_server_error", "youtube_missing_video_id", "youtube_upload_incomplete"].includes(err.code);
-    if ((finalSent || offset === opts.fileSize) && (opts.signal.aborted || uncertain)) {
+    if ((finalSent || offset === opts.fileSize) && ((opts.signal.aborted && !ctx.shutdown.aborted) || uncertain)) {
       const found = await queryUploadOffset(ctx, sessionUri, opts.fileSize, AbortSignal.timeout(FINAL_CHECK_MS));
       if (found && typeof found === "object") return made(found.videoId);
     }
@@ -666,6 +952,34 @@ async function uploadVideoResumable(
   } finally {
     await fh.close();
   }
+}
+
+type SessionProbe =
+  | { kind: "offset"; bytes: number }
+  | { kind: "done"; videoId: string }
+  | { kind: "expired" }
+  | { kind: "unreachable" };
+
+async function probeUploadSession(ctx: Ctx, sessionUri: string, totalSize: number, signal: AbortSignal): Promise<SessionProbe> {
+  try {
+    const res = await fetchImpl(ctx)(sessionUri, {
+      method: "PUT",
+      headers: {
+        "Content-Length": "0",
+        "Content-Range": `bytes */${totalSize}`,
+      },
+      signal,
+    });
+    if (res.status === 308) return { kind: "offset", bytes: parseCommittedOffset(res.headers.get("range")) ?? 0 };
+    if (res.status === 200 || res.status === 201) {
+      const json = (await res.json().catch(() => ({}))) as { id?: string } | null;
+      if (json?.id) return { kind: "done", videoId: json.id };
+    }
+    if (res.status === 404 || res.status === 410) return { kind: "expired" };
+  } catch {
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  }
+  return { kind: "unreachable" };
 }
 
 /**

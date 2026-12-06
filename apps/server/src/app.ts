@@ -44,11 +44,14 @@ import { continueReadyRuns, recoverTasks, wireContinueWhenReady } from "./servic
 import { sweepLeftovers } from "./services/leftovers.js";
 import { syncLinkedMediaAllowlist } from "./services/mediaPath.js";
 import { recoverSourcePreviews } from "./services/sourcePreviews.js";
-import { recoverIngestInBackground, resumeImportsInBackground } from "./services/ingest.js";
+import { recoverIngestInBackground, recoverUrlImports, resumeImportsInBackground } from "./services/ingest.js";
 import { holdTranscriptions } from "./services/transcription.js";
+import { recoverLearnVideos } from "./services/learn.js";
+import { recoverYouTubeUploads } from "./services/youtubePublish.js";
 import { timelineRoutes } from "./routes/timeline.js";
 import { perceptionRoutes } from "./routes/perception.js";
-import { foldStrandedPasses, recordLeftOutFootage, retireLeftoverPasses, wireChangeRenderCompletion } from "./services/changes.js";
+import { foldStrandedPasses, reconcileRenderingChanges, recordLeftOutFootage, retireLeftoverPasses, wireChangeRenderCompletion } from "./services/changes.js";
+import { wireHostExportCompletion } from "./devices/export.js";
 import { RenderQueue } from "./services/renderQueue.js";
 import { migrateQuickActions } from "./services/migrateQuickActions.js";
 import { addCommandHeaders, retireMergedSkills, migrateGlobalSkills, seedSkillList, seedSkills } from "./services/skills.js";
@@ -89,13 +92,30 @@ export function createApp(options: ServerOptions): ScarletApp {
   migrateGlobalSkills(ctx);
   ctx.renders = new RenderQueue(ctx);
   wireChangeRenderCompletion(ctx);
+  wireHostExportCompletion(ctx);
   // Before anything is recovered or claimed: an engine that was killed may have had the process id this one was given.
-  ctx.renders.recover(noteEngineStart(ctx));
+  const inheritedPid = noteEngineStart(ctx);
+  ctx.renders.recover(inheritedPid);
+  try {
+    reconcileRenderingChanges(ctx);
+  } catch (err) {
+    ctx.log(`[review] settling rendering changes failed and will run again: ${(err as Error).message}`);
+  }
+  try {
+    recoverYouTubeUploads(ctx, inheritedPid);
+  } catch (err) {
+    ctx.log(`[youtube] recovering interrupted uploads failed and will run again: ${(err as Error).message}`);
+  }
   // Never keeps Scarlet from starting: what it couldn't recover is tried again in half a minute.
   try {
-    recoverTasks(ctx, true);
+    recoverTasks(ctx, true, inheritedPid);
   } catch (err) {
     ctx.log(`[task] recovering interrupted runs failed and will run again: ${(err as Error).message}`);
+  }
+  try {
+    recoverLearnVideos(ctx);
+  } catch (err) {
+    ctx.log(`[learn] recovering reference videos failed and will run again: ${(err as Error).message}`);
   }
   // The project worked on last reads its dialogue pages ahead of a pass, once startup's own work has had its turn.
   const latest = projects.find(p => !p.media_paused);
@@ -188,7 +208,11 @@ export function createApp(options: ServerOptions): ScarletApp {
     step("task", "recovering interrupted runs", () => recoverTasks(ctx, wokeFromSleep));
     step("task", "continuing waiting runs", () => continueReadyRuns(ctx));
     step("render", "recovering interrupted renders", () => ctx.renders.recover());
+    step("review", "settling rendering changes", () => reconcileRenderingChanges(ctx));
+    step("youtube", "recovering interrupted uploads", () => recoverYouTubeUploads(ctx));
+    step("learn", "recovering reference videos", () => recoverLearnVideos(ctx));
     recoverIngestInBackground(ctx);
+    void ctx.track(recoverUrlImports(ctx).catch(() => undefined));
     step("media", "resuming source previews", () => recoverSourcePreviews(ctx));
   }, 30_000);
   taskRecovery.unref();
