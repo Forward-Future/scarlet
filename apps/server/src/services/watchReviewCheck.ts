@@ -229,7 +229,7 @@ export function watchReviewCheckContext(ctx: Ctx, check: Task): WatchReviewCheck
       final: {
         scope: reviewed,
         joins: [...new Set(versionJoins(head).filter(j => inScope(j.at)).map(j => seconds(j.at)))].sort((a, b) => a - b),
-        madeByRequest: appliedEdits.filter(e => made.has(e.changeId)).map(e => `${e.changeId}:${e.spot}`),
+        madeByRequest: [...new Set(appliedEdits.filter(e => made.has(e.changeId)).map(e => e.changeId))],
         closingCheckLeft: closingLeftOn(ctx, task, head, project.settings.fps).filter(l => inScope(l.start) || inScope(l.end)),
         skills: skills.map(skill => ({ name: skill.name, text: stripFrontmatter(skill.content).trim() })),
         styles: resolvePromptStyleGuides(ctx, root, skills).map(g => ({

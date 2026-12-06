@@ -458,7 +458,7 @@ describe("saying each thing once", () => {
 
   it("gives a final review what the edit was asked to be and what the closing check left, and asks it to hear every join", () => {
     const final = {
-      scope: [{ start: 0, end: 60 }], joins: [12.5, 30], madeByRequest: ["chg_1:0"],
+      scope: [{ start: 0, end: 60 }], joins: [12.5, 30], madeByRequest: ["chg_1"],
       closingCheckLeft: [{ id: "rp1", kind: "repeat", start: 30, end: 33, what: "Plays twice: “we strongly support”" }],
       skills: [{ name: "talking-head", text: "Punch in on every key point." }],
       styles: [{ name: "brand", instructions: "Never use a split box.", graphics: [{ id: "gfx_float", name: "Float", kind: "graphic" }], transitions: [] }],
