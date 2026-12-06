@@ -475,8 +475,11 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
 }
 
-/** Reject bare transparent text, detached unbacked screenshot strips, skinny headline-only ribbons, invisible highlights, and low-craft custom bare-arrow / flat unseparated dark cards before adding the graphic. */
-function checkGraphicLegibility(sample: GraphicLegibilitySample, opts?: { isCustom?: boolean }) {
+/** Reject bare transparent text, detached unbacked screenshot strips, skinny headline-only ribbons, invisible highlights, and low-craft custom bare-arrow / flat unseparated dark cards before adding the graphic; warn on other custom plain text-only floating boxes so real high-resolution screenshots or pictures are preferred without blocking valid text overlays. */
+function checkGraphicLegibility(
+  sample: GraphicLegibilitySample,
+  opts?: { isCustom?: boolean; warnPlainText?: (reason: GraphicLegibilitySample["plainTextCards"][number]["reason"], message: string) => void },
+) {
   const issues: string[] = [];
   let code = "";
   if (sample.unbackedText.length) {
@@ -495,6 +498,26 @@ function checkGraphicLegibility(sample: GraphicLegibilitySample, opts?: { isCust
     const first = sample.skinnyImageCrops[0]!;
     const name = basename(picturePath(first.path)) || "the screenshot";
     issues.push(`${name} is cropped into a thin horizontal strip (${first.width}×${first.height} px, ${first.aspect}:1) from a much taller page. A narrow headline-only ribbon reads too small and loses article context. Frame a fuller article card (publication masthead/header, headline, and opening lines) and for web articles recapture with web_capture at a narrower width (480–560 CSS px, leaving scale omitted for 4× sharpness) so the text renders large and easy to read.`);
+  }
+  if (opts?.isCustom && sample.plainTextCards?.length && opts?.warnPlainText) {
+    const first = sample.plainTextCards[0]!;
+    const snippet = quote(first.text.slice(0, 80));
+    if (first.reason === "quote-box") {
+      opts.warnPlainText(
+        first.reason,
+        `This floating card (${snippet}) only displays typed-out quoted text in a plain box with no real screenshot or picture. Always prefer a high-resolution, easy-to-read screenshot of the actual tweet, post, or article (search project screen recordings with screen_text and pull a full-res frame with media_frame, or capture the live page at narrow readable width via web_capture) or a real photo/portrait — or leave the beat on clean camera if it doesn't need a graphic. Keep this only if floating text is genuinely the right choice here.`,
+      );
+    } else if (first.reason === "arrow-box") {
+      opts.warnPlainText(
+        first.reason,
+        `This floating card (${snippet}) is a plain text-and-arrow box with no real chart or visual. Prefer a high-resolution, easy-to-read screenshot of the real chart (media_frame or web_capture) or a drawn vector chart/sparkline (<svg>/<canvas>), or leave the beat on clean camera. Keep this only if a simple text callout is genuinely the right choice here.`,
+      );
+    } else {
+      opts.warnPlainText(
+        first.reason,
+        `This floating card (${snippet}) only shows plain text in a box with no real screenshot, photo, or drawn visual. Prefer a high-resolution, easy-to-read screenshot of the article, tweet, post, or chart (screen_text + media_frame, or web_capture at 480–560 CSS px), a real picture/portrait/logo, or a drawn SVG/canvas diagram — or leave the beat on clean camera if it doesn't need a graphic. Keep this only when floating text is genuinely the right choice for the moment.`,
+      );
+    }
   }
   if (sample.invisibleHighlights.length) {
     code ||= "graphic_invisible_highlight";
@@ -752,10 +775,18 @@ function executePreparedGraphic(
         ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures } : undefined)
         : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
 
+      let plainTextNotice: { priority: number; message: string } | undefined;
+      const plainTextPriority = { "text-only-card": 1, "arrow-box": 2, "quote-box": 3 } as const;
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
-        checkLegibility: sample => checkGraphicLegibility(sample, { isCustom: !design }),
+        checkLegibility: sample => checkGraphicLegibility(sample, {
+          isCustom: !design,
+          warnPlainText: (reason, message) => {
+            const priority = plainTextPriority[reason];
+            if (!plainTextNotice || priority > plainTextNotice.priority) plainTextNotice = { priority, message };
+          },
+        }),
         onProgress: hooks?.onProgress,
       });
       if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
@@ -764,6 +795,7 @@ function executePreparedGraphic(
           `This custom graphic defines animation (window.scarletSeek or CSS/Web Animations), but every frame across its ${duration.toFixed(1)} s duration rendered identically. Fix its selectors and cue timings so the graphic actually enters and animates within 0–${duration.toFixed(1)} s (avoid querying missing elements or scheduling cues past ${duration.toFixed(1)} s).`,
         );
       }
+      if (plainTextNotice) notices.push(plainTextNotice.message);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
