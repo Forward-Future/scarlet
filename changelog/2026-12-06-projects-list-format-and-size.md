@@ -1,0 +1,1 @@
+- Show each project's video format and total size on disk (with a cache breakdown on list rows and hover) on the Projects page, across local and linked computers.
