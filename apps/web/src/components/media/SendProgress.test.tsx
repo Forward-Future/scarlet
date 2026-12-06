@@ -99,6 +99,20 @@ it("shows destination, per-file progress, phases, and relay details in detailed 
   expect(el.querySelector('[role="status"]')!.textContent).toBe("Connecting to Mac Studio… · 0% · 0 B of 4.00 GB");
   expect(el.querySelector("progress")!.hasAttribute("value")).toBe(false);
 
+  // Reconnecting / waiting after a restart preserves and displays already-transferred bytes.
+  await show({ phase: "connecting", sent: 1024 ** 3, rate: undefined, route: undefined, items: [
+    { name: "a.mp4", size: 2 * 1024 ** 3, sent: 1024 ** 3, state: "sending" },
+    { name: "b.mp4", size: 2 * 1024 ** 3, sent: 0, state: "queued" },
+  ] }, true);
+  expect(el.querySelector("progress")!.getAttribute("value")).toBe("0.25");
+  expect(rows()[0]).toEqual(["a.mp4", "Connecting… · 1.00 GB of 2.00 GB"]);
+
+  await show({ state: "waiting", phase: undefined, sent: 1024 ** 3, rate: undefined, route: undefined, retries: 1, items: [
+    { name: "a.mp4", size: 2 * 1024 ** 3, sent: 1024 ** 3, state: "waiting" },
+    { name: "b.mp4", size: 2 * 1024 ** 3, sent: 0, state: "queued" },
+  ] }, true);
+  expect(rows()[0]).toEqual(["a.mp4", "Waiting · 1.00 GB of 2.00 GB"]);
+
   // Finishing the last file shows indeterminate bar and Saving on Mac Studio.
   await show({
     phase: "finishing", name: "b.mp4", file: 2, sent: 4 * 1024 ** 3, rate: undefined, route: "local",
