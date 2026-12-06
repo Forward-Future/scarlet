@@ -124,7 +124,7 @@ it("shows the project name without device chrome on a single computer, opens the
 
   const menu = el.querySelector<HTMLElement>('.project-info-menu[role="menu"]')!;
   expect(menu).not.toBeNull();
-  expect(menu.querySelector(".project-info-menu-title")?.textContent).toBe("Cryptography Emergency");
+  expect(menu.querySelector(".project-info-menu-title")).toBeNull();
   expect(menu.querySelector(".project-info-menu-device")?.textContent).toBe("This computer");
   expect(menu.querySelector(".project-info-dot")).toBeNull();
 
@@ -133,6 +133,7 @@ it("shows the project name without device chrome on a single computer, opens the
     r.querySelector("dd")?.textContent,
   ]);
   expect(rows).toEqual([
+    ["Computer", "This computer"],
     ["Format", "1080p · 30 fps"],
     ["Media", "2 files · 3.50 GB"],
     ["Style", "@matt-talking-head"],
@@ -144,6 +145,25 @@ it("shows the project name without device chrome on a single computer, opens the
 
   expect(useUiStore.getState().projectSettingsOpen).toBe(true);
   expect(el.querySelector(".project-info-menu")).toBeNull();
+});
+
+it("shows the full project title at the top of the menu only when the bar title is truncated", async () => {
+  seedProject({ name: "Very Long Project Name That Overflows The Header Bar" });
+  await act(async () => { root.render(<ProjectInfoPill />); });
+
+  const nameEl = el.querySelector<HTMLElement>(".project-info-name")!;
+  Object.defineProperty(nameEl, "clientWidth", { configurable: true, value: 120 });
+  Object.defineProperty(nameEl, "scrollWidth", { configurable: true, value: 260 });
+
+  await click(el.querySelector(".project-info-trigger")!);
+  expect(el.querySelector(".project-info-menu-title")?.textContent).toBe(
+    "Very Long Project Name That Overflows The Header Bar",
+  );
+
+  // Widening the bar so the title fits removes the repeated header on resize.
+  Object.defineProperty(nameEl, "clientWidth", { configurable: true, value: 260 });
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(el.querySelector(".project-info-menu-title")).toBeNull();
 });
 
 it("closes on Escape (restoring trigger focus) and on outside mousedown", async () => {
@@ -158,6 +178,7 @@ it("closes on Escape (restoring trigger focus) and on outside mousedown", async 
     r.querySelector("dd")?.textContent,
   ]);
   expect(rows).toEqual([
+    ["Computer", "This computer"],
     ["Format", "4K · 23.976 fps"],
     ["Media", "No files"],
   ]);
@@ -260,6 +281,7 @@ it("prefers the project's own style over the default style and formats custom as
     r.querySelector("dd")?.textContent,
   ]);
   expect(rows).toEqual([
+    ["Computer", "This computer"],
     ["Format", "1440×1080 · 25 fps"],
     ["Media", "3 files"],
     ["Style", "Brand guide.pdf"],
