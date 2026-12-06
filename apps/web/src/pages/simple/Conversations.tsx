@@ -22,8 +22,6 @@ export type ConversationRow = {
   answer?: string;
   answerTime?: string;
   answerRun?: string;
-  /** Whether the result has words of Scarlet's, or is only an edit it saved. */
-  replied?: boolean;
   /** A request that stopped and waits on nothing Scarlet can do: Done moves it out of Needs review until it changes. */
   setback?: string;
 };
@@ -39,8 +37,9 @@ export function editConversation(thread: Thread, request?: Task): Thread {
   return title && title !== thread.title ? { ...thread, title } : thread;
 }
 
-// Keep one conversation in review until the editor files it. The individual edits
-// have their own decisions, even when they came with a reply to the same message.
+// A completed request with no edits is a text reply. Requests that saved edits
+// already have their own rows in the edit list, so only questions, failures,
+// unreviewed proposals and edit-free replies stay in Needs review.
 export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall = false): ConversationRow | undefined {
   if (thread.question) return { thread: editConversation(thread), section: "you", status: "Needs your answer" };
   if (thread.active && !requestTargetKey(thread.active, thread.changes)) return;
@@ -55,12 +54,12 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
   // separate proposal that still needs its own review.
   const covered = hasReviewCall && thread.needs === "decision" && thread.latest && isDialoguePass(thread.latest)
     && !thread.changes.some(c => !isDialoguePass(c) && waitsToPlay(c, thread));
-  if (thread.needs === "decision" && !covered) return { thread, section: "you", status: "Review request" };
+  if (thread.needs === "decision" && !covered) return { thread, section: "you", status: "Suggested edit" };
   // A newer request supersedes earlier ones about the same cut. Different cuts
-  // can finish out of order, so use the last result to arrive for the receipt.
+  // can finish out of order, so use the last edit-free reply to arrive for the receipt.
   const targets = new Set<string>();
   const runs = threadRuns(thread);
-  let latest: { run: Run; at: number; saved?: string; replied: boolean } | undefined;
+  let latest: { run: Run; at: number } | undefined;
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i]!;
     const task = run.task;
@@ -70,29 +69,25 @@ export function conversationRow(thread: Thread, receipt?: Receipt, hasReviewCall
     if (target && targets.has(target)) continue;
     if (target) targets.add(target);
     if (typedRequest(request) && isProjectEditTask(task) && !task.retryTaskId && task.state === "done") {
-      const saved = run.attempts.findLast(t => t.changeIds.length)?.changeIds.at(-1)
-        ?? thread.changes.findLast(c => run.attempts.some(t => t.id === c.taskId))?.id;
+      const saved = run.attempts.some(t => t.changeIds.length || thread.changes.some(c => c.taskId === t.id));
       const replied = !!(task.reply?.trim() || task.summary?.trim());
-      const at = parseTimestamp(task.finishedAt);
-      // With no completion times to distinguish parallel edits, keep a written
-      // answer visible ahead of a silent save on a different edit.
-      const preferReply = target && latest?.at === at && replied && !latest.replied;
-      if ((saved ? !covered : replied) && (!latest || at > latest.at || preferReply)) {
-        latest = { run, at, saved, replied };
+      if (!saved && replied) {
+        const at = parseTimestamp(task.finishedAt);
+        if (!latest || at > latest.at) latest = { run, at };
       }
     }
     if (!target) break;
   }
   if (!latest) return;
-  const { run, saved, replied } = latest;
+  const { run } = latest;
   const { task } = run;
   const request = aimOf(run);
-  const answer = JSON.stringify(saved ? [task.id, task.finishedAt, saved] : [task.id, task.finishedAt]);
+  const answer = JSON.stringify([task.id, task.finishedAt]);
   const seen = receipt?.answer === answer;
   const time = aboutOne(run) ? request.context.time : taskSpotRange(request)?.start;
-  return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root, replied,
+  return { thread: editConversation(thread, aboutOne(run) ? request : undefined), answer, answerRun: run.root,
     answerTime: time === undefined ? undefined : clock(time), section: seen && receipt.done ? "done" : "you",
-    status: seen ? undefined : replied ? "New answer" : "Edit updated" };
+    status: seen ? undefined : "New reply" };
 }
 
 function loadReceipts(key: string): Receipts {
@@ -308,8 +303,11 @@ export function WorkingStep({ task, thread, callTime }: {
   return <>{words}</>;
 }
 
-export function ConversationButton({ thread, status, answer, replied, answerTime, work, selected, open }: {
-  thread: Thread; status?: string; answer?: string; replied?: boolean; answerTime?: string;
+/** Only rows that genuinely require the editor to respond or recover wear the amber attention color. */
+const NEEDS_ATTENTION = new Set(["Needs your answer", "Interrupted", "Couldn’t finish"]);
+
+export function ConversationButton({ thread, status, answer, answerTime, work, selected, open }: {
+  thread: Thread; status?: string; answer?: string; answerTime?: string;
   /** In Working: what Scarlet is on, under the title, as the edit rows there say it. */
   work?: ReactNode;
   selected?: string; open(id: string, button: HTMLButtonElement): void;
@@ -321,10 +319,10 @@ export function ConversationButton({ thread, status, answer, replied, answerTime
     <span className="conversation-label">
       <span>{thread.title}</span>
       {work && <small className="review-work-line">{work}</small>}
-      {/* An answer already read says so, with or without a time, so a row left in Needs review says why it's there. */}
-      {!work && (status || answer || answerTime) && <small className={status && status !== "Review request" ? "is-need" : undefined}>
+      {/* A reply already read says so, with or without a time, so a row left in Needs review says why it's there. */}
+      {!work && (status || answer || answerTime) && <small className={status && NEEDS_ATTENTION.has(status) ? "is-need" : undefined}>
         {thread.question && <span className="composer-ask-dot" aria-hidden="true" />}
-        {answerTime && `${answerTime} · `}{status ?? (replied === false ? "Edit updated" : "Answered")}
+        {answerTime && `${answerTime} · `}{status ?? "Replied"}
       </small>}
     </span>
     <Icon name="chevron" size={12} />

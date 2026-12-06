@@ -172,7 +172,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
           ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</span>
       </> : undefined;
-      return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answer={section === "you" ? r.answer : undefined} replied={r.replied} answerTime={r.answerTime}
+      return <ConversationButton key={r.thread.id} thread={r.thread} status={r.status} answer={section === "you" ? r.answer : undefined} answerTime={r.answerTime}
         work={work} selected={conversations.selectedRow ? undefined : conversations.selected} open={openConversation} />;
     }) ?? [];
   const reviewQuestions = conversationRows("you"), doneQuestions = conversationRows("done");

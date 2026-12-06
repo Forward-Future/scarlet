@@ -12,6 +12,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Edit thumbnails in the edits list and revising bar now show the entire video frame, including the video behind transparent graphics and overlays.
 - Scarlet compares B-roll timing with the words around each insert and points out when a review covered an earlier cut.
 - Removed the “Project info” tooltip when hovering over the project title above the video.
+- Finished edit requests no longer add a separate conversation row in Needs review, text-only replies use neutral “New reply” / “Replied” labels instead of amber “New answer” / “Answered”, and unapplied proposals say “Suggested edit” instead of “Review request”.
 - The update progress indicator in the header now has a space between “Updating” and its percentage.
 - On a computer set to send its web traffic through a proxy, exports and edits now reach Scarlet directly instead of failing.
 - On Windows, a graphic that stops because one of its pictures is too low-resolution now says so, instead of showing a “resource busy” error.

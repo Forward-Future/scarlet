@@ -247,7 +247,7 @@ describe("the workspace and its column of edits", () => {
     await act(async () => useProjectStore.setState({ current: {
       ...current, tasks: [{ ...task, changeIds: [proposal.id, pass.id] }], changes: [proposal, pass],
     } }));
-    expect(list.querySelector(".conversation-row")?.textContent).toContain("Review request");
+    expect(list.querySelector(".conversation-row")?.textContent).toContain("Suggested edit");
     expect(count()).toBe("2");
   });
 
@@ -421,9 +421,10 @@ describe("the workspace and its column of edits", () => {
     const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
     const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
     expect(row.title).toBe(question.context.message);
-    expect(row.textContent).toContain("7:30 · New answer");
+    expect(row.textContent).toContain("7:30 · New reply");
+    expect(row.querySelector(".is-need")).toBeNull();
     await act(async () => row.click());
-    expect(row.textContent).toContain("7:30 · Answered");
+    expect(row.textContent).toContain("7:30 · Replied");
     expect(panel.querySelector(".composer-ask-text")).toBeNull();
     expect(panel.querySelector(".composer-destination")?.textContent).toContain(question.context.message);
     const order = () => [...panel.querySelectorAll(".unit[data-run]")].map(el => el.getAttribute("data-run"));
@@ -585,9 +586,10 @@ describe("the workspace and its column of edits", () => {
       });
       await scroll(30);
       await update([answer, follow]);
-      expect(container.querySelector(row)?.textContent).toContain("New answer");
+      expect(container.querySelector(row)?.textContent).toContain("New reply");
+      expect(container.querySelector(row + " .is-need")).toBeNull();
       await scroll(1200);
-      expect(container.querySelector(row)?.textContent).not.toContain("New answer");
+      expect(container.querySelector(row)?.textContent).not.toContain("New reply");
     });
 
     it("places a late follow-up after an intervening conversation in classic chat", async () => {
@@ -635,7 +637,8 @@ describe("the workspace and its column of edits", () => {
       await toggle(true);
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       expect(panel().hidden).toBe(true);
-      expect(container.querySelector(review)?.textContent).toBe(question + "New answer");
+      expect(container.querySelector(review)?.textContent).toBe(question + "New reply");
+      expect(container.querySelector(review + " .is-need")).toBeNull();
       const heading = edits().querySelector("h2.review-sec")!;
       expect(heading.textContent).toBe("Needs review1");
       expect(heading.classList.contains("is-none")).toBe(false);
@@ -646,7 +649,7 @@ describe("the workspace and its column of edits", () => {
       expect(panel().parentElement).toBe(edits().parentElement);
       expect(edits().hidden).toBe(true);
       expect(panel().textContent).toContain(first.summary);
-      expect(container.querySelector(review)?.textContent).toBe(question + "Answered");
+      expect(container.querySelector(review)?.textContent).toBe(question + "Replied");
       expect(container.querySelectorAll(".composer-input textarea").length).toBe(1);
       await type(next.instruction);
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
@@ -694,13 +697,14 @@ describe("the workspace and its column of edits", () => {
       tasks[1] = { ...next, state: "done", summary: "Predicting the next word.", finishedAt: "2026-11-24T10:03:00.000Z" };
       await act(async () => update());
       expect(container.querySelectorAll(".conversation-row")).toHaveLength(1);
-      expect(container.querySelector(review)?.textContent).toBe(question + "New answer");
+      expect(container.querySelector(review)?.textContent).toBe(question + "New reply");
+      expect(container.querySelector(review + " .is-need")).toBeNull();
       expect(panel().hidden).toBe(true);
       expect(useUiStore.getState().agentDraft).toBe("An unfinished new request");
       await click(review);
       expect(panel().textContent).toContain(first.summary);
       expect(panel().textContent).toContain(tasks[1].summary);
-      expect(container.querySelector(review)?.textContent).toBe(question + "Answered");
+      expect(container.querySelector(review)?.textContent).toBe(question + "Replied");
     } finally {
       useHostsStore.setState(oldHosts, true);
     }
@@ -846,7 +850,7 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelector("#conversation-panel .req-now-text")?.textContent).toBe(step());
   });
 
-  it("shows one review conversation alongside its edits and keeps both edit shortcuts connected", async () => {
+  it("opens the original discussion from either edit without adding a duplicate conversation row in Needs review", async () => {
     const { db, data } = setupReview();
     const oldHosts = useHostsStore.getState();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;
@@ -865,16 +869,9 @@ describe("the workspace and its column of edits", () => {
       await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
       const buttons = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .edit-conversation button");
       expect(buttons).toHaveLength(2);
-      const review = container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row");
-      expect(review).toHaveLength(1);
-      expect(review[0]!.title).toBe(first.instruction);
-      expect(container.querySelector("h2.review-sec .review-sec-count")?.textContent).toBe("3");
-      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
-      await act(async () => review[0]!.click());
-      expect(panel.textContent).toContain(first.summary);
-      await act(async () => panel.querySelector<HTMLButtonElement>('[title="Move this conversation to Done"]')!.click());
       expect(container.querySelector(".review-rail-list .conversation-row")).toBeNull();
       expect(container.querySelector("h2.review-sec .review-sec-count")?.textContent).toBe("2");
+      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
       await act(async () => buttons[1]!.click());
       expect(panel.textContent).toContain(first.summary);
       expect(container.querySelector(".edit-card")).toBeNull();
@@ -932,7 +929,8 @@ describe("the workspace and its column of edits", () => {
       expect([...buttons].map(b => b.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
       await act(async () => useUiStore.getState().setAgentDraft("Make the music quieter"));
       await back();
-      expect(container.querySelector(".conversation-row")?.textContent).toContain("New answer");
+      expect(container.querySelector(".conversation-row")?.textContent).toContain("New reply");
+      expect(container.querySelector(".conversation-row .is-need")).toBeNull();
       await act(async () => buttons[1]!.click());
       expect(panel.querySelector("h2")?.textContent).toBe("0:04 · Captions");
       expect(panel.textContent).toContain(first.summary);
@@ -1052,7 +1050,7 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
-  it("keeps a completed request with no visible edit in review until filed and restores its Done row", async () => {
+  it("opens completed edit requests without a visible edit from Done and returns directly to the same row", async () => {
     const { data } = setupReview();
     const task = Task.parse({ id: "older", projectId: PRJ, kind: "edit", agent: "claude",
       instruction: "Tighten the intro", createdBy: { type: "human", name: "Editor" }, state: "done",
@@ -1066,12 +1064,8 @@ describe("the workspace and its column of edits", () => {
     expect(edits.querySelector(".conversation-heading")).toBeNull();
     expect([...edits.querySelectorAll(".review-sec > span")].map(el => el.textContent))
       .toEqual(["Needs review", "Working", "Done"]);
+    expect(edits.querySelector(".review-rail-list .conversation-row")).toBeNull();
     const done = edits.querySelector<HTMLButtonElement>(".review-rail-foot .review-sec:last-of-type")!;
-    expect(done.textContent).toBe("Done1");
-    const review = edits.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
-    expect(review.title).toBe(task.instruction);
-    await act(async () => review.click());
-    await act(async () => container.querySelector<HTMLButtonElement>('[title="Move this conversation to Done"]')!.click());
     expect(done.textContent).toBe("Done2");
     await act(async () => done.click());
     const items = edits.querySelectorAll<HTMLButtonElement>('[aria-label="Done"] .conversation-row');
