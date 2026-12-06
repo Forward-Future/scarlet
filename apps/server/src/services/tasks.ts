@@ -60,12 +60,13 @@ function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
   if (!isProjectEditTask(task) || !task.session?.id || task.session.agent !== task.agent || !harnessResumes(task.agent)) return false;
   const workspaceId = task.sessionWorkspaceId ?? runRoot(task);
   if (!loadPromptSnapshot(ctx, workspaceId)) return false;
+  const attempts = runAttemptIds(task.projectId, runRoot(task));
   const compacted = ctx.db.prepare(
-    `SELECT 1 FROM task_events WHERE task_id = ?
+    `SELECT 1 FROM task_events WHERE task_id IN (${attempts.sql})
        AND json_extract(json, '$.type') = 'log'
        AND json_extract(json, '$.data.kind') = 'compaction'
        AND json_extract(json, '$.data.active') IS NULL LIMIT 1`,
-  ).get(task.id);
+  ).get(...attempts.params);
   if (compacted) return false;
   const steps = ctx.db.prepare(
     `SELECT json_extract(json, '$.data.peakContext') AS peak FROM task_events

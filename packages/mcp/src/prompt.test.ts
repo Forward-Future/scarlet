@@ -229,6 +229,87 @@ describe("an editing prompt", () => {
       expect(buildSystemPrompt({ ...base, task: task(context) })).not.toContain("For repeats dialogue_check_repeats lists");
   });
 
+  it("never tells a multi-pass workflow skill or a delegated hand-off that the request is a dialogue-only first cut", () => {
+    const dialogueGuide: Skill = {
+      id: "skl_dp", name: "dialogue-pass", description: "Dialogue pass", scope: "team", ownerId: null, projectId: null,
+      content: "---\nname: dialogue-pass\nruns: dialogue-pass, tighten-pauses-here\n---\nCut pauses and retakes.",
+      agents: [], enabled: true, version: 1,
+    };
+    const visualsGuide: Skill = {
+      id: "skl_vis", name: "add-visuals", description: "Add visuals", scope: "team", ownerId: null, projectId: null,
+      content: "---\nname: add-visuals\n---\nAdd visuals over key moments.",
+      agents: [], enabled: true, version: 1,
+    };
+    const fullWorkflow: Skill = {
+      id: "skl_full", name: "full-edit", description: "Full edit", scope: "team", ownerId: null, projectId: null,
+      content: "---\nname: full-edit\n---\n1. Run /dialogue-pass.\n2. Run /add-visuals.",
+      agents: [], enabled: true, version: 1,
+    };
+
+    const full = buildPromptParts({
+      ...base,
+      skills: [dialogueGuide, visualsGuide, fullWorkflow],
+      task: {
+        kind: "edit", instruction: "/full-edit", agent: "codex",
+        context: { dialogueOperation: "first-cut", skillIds: [fullWorkflow.id] },
+      },
+    });
+    expect(full.contextMessage).not.toContain("The editor chose a dialogue first cut.");
+    expect(full.contextMessage).toContain("This request uses /full-edit, which includes a dialogue first cut alongside other work.");
+    expect(full.contextMessage).toContain("do not stop after the dialogue pass when they ask for more");
+    expect(full.contextMessage).toContain("When this request runs a dialogue first cut, that dialogue pass is done when dialogue_check_repeats");
+    expect(full.contextMessage).toContain("Before the dialogue pass is done");
+
+    // Pairing /dialogue-pass with another skill is also treated as a broader request.
+    const paired = buildPromptParts({
+      ...base,
+      skills: [dialogueGuide, visualsGuide],
+      task: {
+        kind: "edit", instruction: "/dialogue-pass /add-visuals", agent: "codex",
+        context: { dialogueOperation: "first-cut", skillIds: [dialogueGuide.id, visualsGuide.id] },
+      },
+    });
+    expect(paired.contextMessage).not.toContain("The editor chose a dialogue first cut.");
+    expect(paired.contextMessage).toContain("This request uses /add-visuals");
+
+    // A standalone dialogue pass still identifies itself clearly while honoring any extra edits in the same request.
+    const standalone = buildPromptParts({
+      ...base,
+      skills: [dialogueGuide],
+      task: {
+        kind: "edit", instruction: "/dialogue-pass", agent: "codex",
+        context: { dialogueOperation: "first-cut", skillIds: [dialogueGuide.id] },
+      },
+    });
+    expect(standalone.contextMessage).toContain("The editor chose a dialogue first cut. The dialogue pass is done when dialogue_check_repeats");
+    expect(standalone.contextMessage).toContain("If the editor also asked for other edits in the same request, carry those out as well.");
+
+    // A bare /dialogue-pass with no skillIds (when the library has other stubs) stays a standalone dialogue pass.
+    const noIds = buildPromptParts({
+      ...base,
+      skills: [dialogueGuide, visualsGuide, fullWorkflow],
+      task: {
+        kind: "edit", instruction: "/dialogue-pass", agent: "codex",
+        context: { dialogueOperation: "first-cut" },
+      },
+    });
+    expect(noIds.contextMessage).toContain("The editor chose a dialogue first cut.");
+
+    // A delegated hand-off that inherited dialogueOperation from its parent never gets first-cut dialogue instructions.
+    const handOff = buildPromptParts({
+      ...base,
+      skills: [dialogueGuide, visualsGuide, fullWorkflow],
+      handOff: { name: "Motion graphics", request: "/full-edit" },
+      task: {
+        kind: "hand_off", instruction: "Build the opening graphic.", agent: "gemini",
+        context: { dialogueOperation: "first-cut", skillIds: [fullWorkflow.id] },
+      },
+    });
+    expect(handOff.contextMessage).not.toContain("dialogue first cut");
+    expect(handOff.contextMessage).not.toContain("dialogue_check_repeats");
+    expect(handOff.contextMessage).not.toContain("Before the dialogue pass is done");
+  });
+
   it("names where the editor was looking: a source passage in the source's own frames, or a place on the timeline", () => {
     const source = buildSystemPrompt({ ...base, task: task({ mediaId: "m1", time: 77, end: 80.5, version: "v4" }) });
     expect(source).toContain("## Instruction\nTighten this.");
