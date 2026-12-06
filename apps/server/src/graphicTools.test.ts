@@ -215,6 +215,37 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(said).toEqual(["Screenshot 1.png", "Café capture.png", "small.png"].map(name => `${name} has 60×30 source pixels in view for 240×120 video pixels`));
   });
 
+  it("checks visible screenshots on custom HTML pages while ignoring small icons and faint overlays", async () => {
+    const work = await mkdtemp(join(dir, "custom-check-"));
+    const small = join(work, "866.png");
+    const sharp = join(work, "sharp.png");
+    const icon = join(work, "icon.png");
+    await Promise.all([
+      runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=60x30", "-frames:v", "1", small]),
+      runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180", "-frames:v", "1", sharp]),
+      runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=12x8", "-frames:v", "1", icon]),
+    ]);
+    await writeFile(join(work, "blurry.html"), `<!doctype html><body style="margin:0">
+      <img src="866.png" style="width:240px;height:120px">
+    </body>`);
+    await writeFile(join(work, "good.html"), `<!doctype html><body style="margin:0">
+      <img src="sharp.png" style="width:240px;height:120px">
+      <img src="icon.png" style="position:absolute;left:4px;top:4px;width:24px;height:16px">
+      <img src="866.png" style="position:absolute;inset:0;width:320px;height:180px;opacity:0.1">
+    </body>`);
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
+    const blurry = await call("graphic_render", { path: "blurry.html", width: 320, height: 180, duration: 0.4, fps: 2 });
+    expect(blurry.isError, textOf(blurry)).toBe(true);
+    expect(textOf(blurry)).toContain("866.png has 60×30 source pixels in view for 240×120 video pixels");
+    expect(textOf(blurry)).toContain("media_frame");
+    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
+
+    const good = await call("graphic_render", { path: "good.html", width: 320, height: 180, duration: 0.4, fps: 2 });
+    expect(good.isError, textOf(good)).toBeFalsy();
+    await rm(work, { recursive: true });
+  });
+
   it("instantiates a saved style-guide HTML graphic via fields without sending html, reuses identical renders, revises via basedOn + fields, and imports static HTML graphics directly", async () => {
     const STEPPED_CLIP = "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);";
     const ARTICLE_TEMPLATE = `<!doctype html><html><head><title>Article</title><style>

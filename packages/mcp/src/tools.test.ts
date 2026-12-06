@@ -958,6 +958,17 @@ describe("media_frame", () => {
       const meta = JSON.parse(textOf(saved));
       expect(meta).toMatchObject({ mediaId: "m1", t: 8.5, width: 3840, height: 2160, format: "png", native: true, area: [10, 15, 70, 85] });
       expect(readFileSync(meta.path)).toEqual(pngHeader);
+
+      // Passing a small `width` alongside `path` sizes only the inline preview; the saved file stays full native resolution.
+      mock.requests.length = 0;
+      const savedWithSmallPreview = await ok(c, "media_frame", { mediaId: "m1", t: 866, path: "866.png", width: 200 });
+      const savedReq = mock.requests.find(r => r.path.endsWith("/media/m1/frame") && r.query.get("format") === "png")!;
+      const previewReq = mock.requests.find(r => r.path.endsWith("/media/m1/frame") && !r.query.get("format"))!;
+      expect(Object.fromEntries(savedReq.query)).toMatchObject({ t: "866", w: "source", format: "png" });
+      expect(Object.fromEntries(previewReq.query)).toMatchObject({ t: "866", w: "200" });
+      const smallMeta = JSON.parse(textOf(savedWithSmallPreview));
+      expect(smallMeta).toMatchObject({ mediaId: "m1", t: 866, width: 3840, height: 2160, format: "png", native: true });
+      expect(readFileSync(smallMeta.path)).toEqual(pngHeader);
     } finally {
       await c.close();
       rmSync(dir, { recursive: true, force: true });

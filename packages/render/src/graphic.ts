@@ -514,6 +514,7 @@ export interface GraphicImageSample {
   sourceHeight: number;
   width: number;
   height: number;
+  opacity?: number;
 }
 
 // Read the image after the page has positioned it. In particular, an overflow-hidden tile can
@@ -525,18 +526,22 @@ const IMAGE_SAMPLES = String.raw`(() => {
     if (!url || url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(url)) continue;
     const style = getComputedStyle(img);
     if (style.visibility !== "visible" || style.imageRendering === "pixelated" || !img.naturalWidth || !img.naturalHeight) continue;
+    let opacity = parseFloat(style.opacity);
+    if (!(opacity > 0)) continue;
     const box = img.getBoundingClientRect();
     let left = Math.max(0, box.left), top = Math.max(0, box.top);
     let right = Math.min(innerWidth, box.right), bottom = Math.min(innerHeight, box.bottom);
     for (let p = img.parentElement; p; p = p.parentElement) {
       const s = getComputedStyle(p);
-      if (s.opacity === "0") { right = left; break; }
+      const pop = parseFloat(s.opacity);
+      if (Number.isFinite(pop)) opacity *= pop;
+      if (!(opacity > 0)) { right = left; break; }
       if (s.overflowX === "visible" && s.overflowY === "visible") continue;
       const clip = p.getBoundingClientRect();
       if (s.overflowX !== "visible") { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
       if (s.overflowY !== "visible") { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
     }
-    if (style.opacity === "0" || right <= left || bottom <= top) continue;
+    if (right <= left || bottom <= top) continue;
     let x = box.width / img.naturalWidth, y = box.height / img.naturalHeight;
     if (style.objectFit === "contain") x = y = Math.min(x, y);
     if (style.objectFit === "cover") x = y = Math.max(x, y);
@@ -544,7 +549,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
     if (style.objectFit === "scale-down") x = y = Math.min(1, x, y);
     const width = Math.min(right - left, img.naturalWidth * x);
     const height = Math.min(bottom - top, img.naturalHeight * y);
-    samples.push({ path: new URL(url).pathname, width, height, sourceWidth: width / x, sourceHeight: height / y });
+    samples.push({ path: new URL(url).pathname, width, height, sourceWidth: width / x, sourceHeight: height / y, opacity });
   }
   return samples;
 })()`;
