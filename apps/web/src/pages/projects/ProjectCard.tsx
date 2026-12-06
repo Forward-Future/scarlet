@@ -3,12 +3,13 @@ import { projectAddress } from "../../lib/deviceScope";
 import { seedRemoteProjectHint } from "../../lib/remoteSnapshot";
 import { addDeviceFiles, libraryKey, type LibraryProject } from "./deviceProjects";
 import type { ImportSource } from "../../components/media/importQueue";
-import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
 import { absTime, clock, plural, relTime } from "../../lib/format";
 import { useHoverFrames } from "../../lib/hoverFrames";
+import { sendPosterUrls } from "../../lib/sendThumbnails";
 import { useProjectStore } from "../../stores/project";
 import { interactiveFrameUrl } from "../../components/review/thumbs";
 import { SendProgress } from "../../components/media/SendProgress";
@@ -187,7 +188,8 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
   const { items, start, startPaths, dismiss } = useUploader(p.id, p);
   const pending = useImportCount(p.id);
   const unavailable = !!p.offline || !!p.reconnecting;
-  const poster = usePoster(p.id, unavailable ? 0 : p.mediaCount, unavailable ? null : p.poster,p.device?.id);
+  const projectPoster = usePoster(p.id, unavailable ? 0 : p.mediaCount, unavailable ? null : p.poster, p.device?.id);
+  const sendPosters = useMemo(() => sendPosterUrls(sends, 480), [sends]);
   const [drop,setDrop]=useState("");
   async function addRemote(sources:ImportSource[]) {
     if (!p.device || unavailable) return;
@@ -195,10 +197,15 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
     catch(e) { setDrop(errorMessage(e)); }
   }
   const moving=move?.state==="copying"||move?.state==="finishing";
-  const [failedPoster, setFailedPoster] = useState<string>();
-  const showsPoster = !!poster && poster !== failedPoster;
-  const { frame, ...flip } = useHoverFrames(p.id, p.poster, showsPoster,p.device?.id);
-  const portrait = p.settings.height > p.settings.width;
+  const [failedPosters, setFailedPosters] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => { setFailedPosters(new Set()); }, [p.id, p.device?.id]);
+  const hasProjectPoster = !!projectPoster && !failedPosters.has(projectPoster);
+  const poster = hasProjectPoster ? projectPoster : sendPosters.find(url => !failedPosters.has(url));
+  const showsPoster = !!poster;
+  const { frame, ...flip } = useHoverFrames(p.id, p.poster, hasProjectPoster, p.device?.id);
+  const [sendPosterPortrait, setSendPosterPortrait] = useState(false);
+  useEffect(() => { setSendPosterPortrait(false); }, [poster]);
+  const portrait = p.settings.height > p.settings.width || (!hasProjectPoster && sendPosterPortrait);
   const checkbox = useRef<HTMLInputElement>(null);
   const checkboxId = `project-select-${p.device ? libraryKey(p) : p.id}`;
   function onRowClick(e: ReactMouseEvent) {
@@ -215,7 +222,13 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
   const contents = <>
     <div className="project-still">
       {showsPoster ? <>
-        <img src={poster} loading="lazy" decoding="async" alt="" className={portrait ? "portrait" : ""} onError={() => setFailedPoster(poster)} />
+        <img src={poster} loading="lazy" decoding="async" alt="" className={portrait ? "portrait" : ""}
+          onLoad={e => {
+            if (!hasProjectPoster) setSendPosterPortrait(e.currentTarget.naturalHeight > e.currentTarget.naturalWidth);
+          }}
+          onError={() => {
+            if (poster) setFailedPosters(prev => prev.has(poster) ? prev : new Set(prev).add(poster));
+          }} />
         {/* While the pointer rests on the card, a few frames of the footage play over the poster. */}
         {frame && <img src={frame} alt="" className={portrait ? "project-flip portrait" : "project-flip"} />}
       </> : (

@@ -1,10 +1,11 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import type { FileSend, FileSendItem } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { clock } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
 import { changeFileSend } from "../../lib/linkedDevices";
+import { sendItemCanPreview, sendItemFrameUrl } from "../../lib/sendThumbnails";
 import { itemMeta, sendStatus } from "../media/SendProgress";
 import { DotList, Icon, InlineError, Spinner, type IconName } from "../ui/primitives";
 import "./sending-project.css";
@@ -16,6 +17,12 @@ function glyphFor(name: string): IconName {
   if (AUDIO.test(name)) return "audio";
   if (IMAGE.test(name)) return "image";
   return "film";
+}
+
+interface SendEntry {
+  sendId: string;
+  index: number;
+  item: FileSendItem;
 }
 
 /** Several sends to one project read as one: their bytes, speed and files together. */
@@ -34,17 +41,31 @@ function combine(sends: FileSend[]): FileSend {
   };
 }
 
-function itemsOf(send: FileSend): FileSendItem[] {
-  if (send.items?.length) return send.items;
-  const state = send.state === "failed" ? "failed" : send.state === "paused" ? "paused" : send.state === "waiting" ? "waiting" : "sending";
-  return [{ name: send.name, size: send.total, sent: send.sent, state }];
+function entriesOf(sends: FileSend[]): SendEntry[] {
+  return sends.flatMap(send => {
+    if (send.items?.length) {
+      return send.items.map((item, index) => ({ sendId: send.id, index, item }));
+    }
+    const state: FileSendItem["state"] = send.state === "failed" ? "failed" : send.state === "paused" ? "paused" : send.state === "waiting" ? "waiting" : "sending";
+    return [{
+      sendId: send.id,
+      index: Math.max(0, (send.file || 1) - 1),
+      item: { name: send.name, size: send.total, sent: send.sent, state },
+    }];
+  });
 }
 
-function Poster({ item, media }: { item: FileSendItem; media?: MediaAsset }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [media?.id, media?.status]);
+function Poster({ sendId, index, item, media }: { sendId: string; index: number; item: FileSendItem; media?: MediaAsset }) {
   const arrived = item.state === "done";
-  const picture = arrived && media && media.kind !== "audio" && !failed;
+  const remoteSrc = arrived && media && media.kind !== "audio"
+    ? api.frameUrl(media.id, media.duration ? Math.min(1, media.duration / 2) : 0, 640)
+    : undefined;
+  const localSrc = !remoteSrc && media?.kind !== "audio" && sendItemCanPreview(item.name)
+    ? sendItemFrameUrl(sendId, index, 640)
+    : undefined;
+  const src = remoteSrc ?? localSrc;
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const picture = !!src && src !== failedSrc;
   const share = item.size > 0 ? Math.min(item.sent / item.size, 1) : 0;
   const busy = item.state === "finishing" || item.state === "downloading";
   const tag = item.state === "sending" ? `${Math.floor(share * 100)}%`
@@ -54,9 +75,9 @@ function Poster({ item, media }: { item: FileSendItem; media?: MediaAsset }) {
           : item.state === "failed" ? "Failed"
             : busy ? "Saving…" : "";
   return (
-    <div className={`sending-poster is-${item.state}`}>
+    <div className={`sending-poster is-${item.state}${picture ? " has-picture" : ""}`}>
       {picture
-        ? <img src={api.frameUrl(media.id, media.duration ? Math.min(1, media.duration / 2) : 0, 640)} alt="" draggable={false} onError={() => setFailed(true)} />
+        ? <img src={src} alt="" draggable={false} onError={() => setFailedSrc(src)} />
         : <span className="sending-poster-glyph" aria-hidden="true"><Icon name={glyphFor(item.name)} size={22} /></span>}
       {item.state === "sending" && <span className="sending-poster-fill" style={{ "--share": share } as CSSProperties} aria-hidden="true" />}
       {arrived && <span className="sending-poster-chip is-ready"><Icon name="check" size={10} /> Ready</span>}
@@ -81,7 +102,7 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
   const send = combine(sends);
   const { state } = send;
   const { statusParts, route, barValue, phase } = sendStatus(send, computer);
-  const items = itemsOf(send);
+  const entries = entriesOf(sends);
   // Once one failed, Retry and Dismiss are about that one: the others carry on, or stay paused, as they were.
   const about = state === "failed" ? sends.filter(s => s.state === "failed") : sends;
   const change = (method: "PUT" | "DELETE", body?: unknown) => {
@@ -89,9 +110,9 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
     void Promise.all(about.map(s => changeFileSend(method, s.id, body))).catch(e => setError(errorMessage(e)));
   };
   const heading = state === "failed"
-    ? (items.length === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
+    ? (entries.length === 1 ? `Couldn’t send ${send.name}` : "Some files weren’t sent")
     : `Sending to ${computer}`;
-  const columns = Math.min(items.length, 3);
+  const columns = Math.min(entries.length, 3);
 
   return (
     <div className="sending-project">
@@ -128,9 +149,9 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
           </p>
           <InlineError>{error || send.error}</InlineError>
           <ul className={`sending-project-grid${columns === 1 ? " is-single" : ""}`} style={{ "--columns": columns } as CSSProperties}>
-            {items.map((item, i) => (
-              <li key={`${i}-${item.name}`} className="sending-card">
-                <Poster item={item} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
+            {entries.map(({ sendId, index, item }) => (
+              <li key={`${sendId}-${index}-${item.name}`} className="sending-card">
+                <Poster sendId={sendId} index={index} item={item} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
                 <span className="sending-card-name" title={item.name}>{item.name}</span>
                 <span className="sending-card-meta tnum" title={item.error}>{itemMeta(item, phase, computer)}</span>
               </li>
