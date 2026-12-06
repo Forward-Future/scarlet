@@ -2,6 +2,7 @@
 name: product-demo
 description: "End-to-end edit for tight, benefit-first product demos and launch videos: sharp pacing, hero UI framing, beat-aligned music and reveals, crisp feature callouts, and a clean closing call to action."
 category: Getting started
+suggested: 3
 ---
 
 # Product demo and launch video edit

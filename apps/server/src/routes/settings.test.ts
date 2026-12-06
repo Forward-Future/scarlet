@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { ServerSettings } from "@scarlet/shared";
+import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, localUser } from "../auth.js";
+import { createTask } from "../services/tasks.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
 
 let dataDir: string;
@@ -184,4 +186,32 @@ it("defaults to combined review and Learn from videos off, preserving choices ac
     unifiedReview: true,
     learnFromVideos: false,
   });
+});
+
+it("counts real human editing requests across projects, excluding pre-seeded sample and background tasks", async () => {
+  const getSettings = async () =>
+    (await (await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } })).json()) as {
+      editorRequests?: number;
+      sampleThreadId?: string;
+    };
+  expect(await getSettings()).toMatchObject({ editorRequests: 0 });
+
+  const project = app.ctx.repos.projects.insert(createProject("Demo"), true);
+  const user = localUser(app.ctx);
+  const human = { type: "human" as const, id: user.id, name: user.name };
+  const scarlet = { type: "scarlet" as const, name: "Scarlet" };
+
+  // Pre-seeded sample task (both context.sample and legacy sample-project.json threadId) and non-edit tasks don't count.
+  createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Sample cut", context: { message: "Sample cut", sample: true }, createdBy: human, skipTelemetry: true });
+  const legacySample = createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Legacy sample", context: { message: "Legacy sample" }, createdBy: human, skipTelemetry: true });
+  await writeFile(app.ctx.paths.sampleProject, JSON.stringify({ projectId: project.id, threadId: legacySample.id }));
+  createTask(app.ctx, { projectId: project.id, kind: "transcribe", agent: "claude", instruction: "Transcribe", context: {}, createdBy: scarlet, skipTelemetry: true });
+  createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "System check", context: {}, createdBy: scarlet, skipTelemetry: true });
+  expect(await getSettings()).toMatchObject({ editorRequests: 0, sampleThreadId: legacySample.id });
+
+  // Real human editing requests increment up to the cap of 3.
+  for (let i = 1; i <= 4; i++) {
+    createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: `Edit ${i}`, context: { message: `Edit ${i}` }, createdBy: human, skipTelemetry: true });
+    expect((await getSettings()).editorRequests).toBe(Math.min(i, 3));
+  }
 });

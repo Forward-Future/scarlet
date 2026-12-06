@@ -97,6 +97,11 @@ const AGENT_KEY = "scarlet.agent";
 const RUN_TOKENS_KEY = "scarlet.runTokens";
 const FIRST_EDIT_HINT_KEY = "scarlet.firstEditHint";
 const SIGN_IN_LATER_KEY = "scarlet.signInLater";
+const SKILL_SUGGESTIONS_DISMISSED_KEY = "scarlet.skillSuggestionsDismissed";
+
+function loadSkillSuggestionsDismissed() {
+  try { return localStorage.getItem(SKILL_SUGGESTIONS_DISMISSED_KEY) === "1"; } catch { return false; }
+}
 
 function loadFirstEditHint() {
   try { return localStorage.getItem(FIRST_EDIT_HINT_KEY); } catch { return null; }
@@ -178,6 +183,16 @@ interface UiState {
   setSignInLater(later: boolean): void;
   offerFirstEditHint(projectId: string): void;
   dismissFirstEditHint(): void;
+
+  /** Real human editing requests across the library (from GET /settings), null until read or on older engines. */
+  editorRequests: number | null;
+  editorUsageLoaded: boolean;
+  /** Pre-seeded demo thread ID for the built-in sample project, excluded when deciding if the editor has used Scarlet. */
+  sampleThreadId: string | null;
+  setEditorUsage(editorRequests: number | undefined, sampleThreadId?: string): void;
+  recordEditorRequest(): void;
+  skillSuggestionsDismissed: boolean;
+  dismissSkillSuggestions(): void;
 
   shortcutsOpen: boolean;
   setShortcutsOpen(v: boolean): void;
@@ -293,6 +308,25 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   dismissFirstEditHint: () => {
     if (get().firstEditHint !== "dismissed") set(saveFirstEditHint("dismissed"));
+  },
+
+  editorRequests: null,
+  editorUsageLoaded: false,
+  sampleThreadId: null,
+  setEditorUsage: (editorRequests, sampleThreadId) => {
+    set({
+      editorRequests: typeof editorRequests === "number" ? editorRequests : null,
+      editorUsageLoaded: true,
+      sampleThreadId: sampleThreadId ?? null,
+    });
+  },
+  recordEditorRequest: () => {
+    set(s => ({ editorRequests: (s.editorRequests ?? 0) + 1, editorUsageLoaded: true }));
+  },
+  skillSuggestionsDismissed: loadSkillSuggestionsDismissed(),
+  dismissSkillSuggestions: () => {
+    try { localStorage.setItem(SKILL_SUGGESTIONS_DISMISSED_KEY, "1"); } catch { /* Keep it for this session. */ }
+    set({ skillSuggestionsDismissed: true });
   },
 
   shortcutsOpen: false,

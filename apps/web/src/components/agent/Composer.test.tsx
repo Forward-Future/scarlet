@@ -2438,3 +2438,96 @@ it("pauses playback, warms speech, locks send while recording, and supports canc
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Keep the intro and add a gentle zoom");
   expect(container.querySelector("button.composer-retry")).toBeNull();
 });
+
+it("suggests skills above the empty box for first-time editors, fills /skill on click, opens all skills, and remembers dismissal", async () => {
+  const load = vi.fn().mockResolvedValue(undefined);
+  useSkillsStore.setState({ status: "idle", skills: [], load });
+  await show({ suggestSkills: true });
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(container.querySelector(".composer-suggestions")).toBeNull();
+
+  const starterA = {
+    ...db.skills[0]!,
+    id: "skl_starter_a",
+    name: "starter-cut",
+    description: "Trim dead air and mistakes automatically.",
+    content: "---\nname: starter-cut\ncategory: Getting started\ndescription: Trim dead air and mistakes automatically.\n---\n\n# Starter cut\n",
+    enabled: true,
+  };
+  const starterB = {
+    ...db.skills[0]!,
+    id: "skl_starter_b",
+    name: "starter-audio",
+    description: "Clean up room noise and balance voices.",
+    content: "---\nname: starter-audio\ncategory: Getting started\ndescription: Clean up room noise and balance voices.\n---\n\n# Starter audio\n",
+    enabled: true,
+  };
+  const extraSkill = {
+    ...db.skills[0]!,
+    id: "skl_extra",
+    name: "extra-captions",
+    description: "Add captions to spoken dialogue.",
+    content: "---\nname: extra-captions\ncategory: Picture and graphics\ndescription: Add captions to spoken dialogue.\n---\n\n# Captions\n",
+    enabled: true,
+  };
+  await act(async () => useSkillsStore.setState({ status: "ready", skills: [starterA, starterB, extraSkill] }));
+
+  const suggestions = () => container.querySelector(".composer-suggestions");
+  expect(suggestions()).not.toBeNull();
+  const buttons = () => Array.from(container.querySelectorAll<HTMLButtonElement>(".composer-suggestion"));
+  expect(buttons().map(b => b.textContent)).toEqual([
+    "Starter audio",
+    "Starter cut",
+    "Extra captions",
+  ]);
+  expect(buttons()[0]!.title).toBe("/starter-audio — Clean up room noise and balance voices.");
+
+  // Clicking a suggested skill puts `/name ` into the box, focuses it, and hides suggestions while typing.
+  const field = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+  await act(async () => buttons()[0]!.click());
+  expect(field().value).toBe("/starter-audio ");
+  expect(document.activeElement).toBe(field());
+  expect(field().selectionStart).toBe("/starter-audio ".length);
+  expect(suggestions()).toBeNull();
+
+  // Clearing the box brings suggestions back until the editor sends or dismisses them.
+  await type("");
+  expect(suggestions()).not.toBeNull();
+
+  // Clicking "All skills" inserts `/` and opens the native `/` skill picker.
+  await act(async () => container.querySelector<HTMLButtonElement>(".composer-suggestions-all")!.click());
+  expect(field().value).toBe("/");
+  expect(suggestions()).toBeNull();
+  expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+
+  // Clearing back and dismissing hides suggestions permanently.
+  await type("");
+  expect(suggestions()).not.toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>(".composer-suggestions-dismiss")!.click());
+  expect(suggestions()).toBeNull();
+  expect(localStorage.getItem("scarlet.skillSuggestionsDismissed")).toBe("1");
+});
+
+it("hides skill suggestions in Notes mode, while answering a question, or when files are attached", async () => {
+  const starter = {
+    ...db.skills[0]!,
+    id: "skl_starter",
+    name: "starter-cut",
+    description: "Trim pauses.",
+    content: "---\nname: starter-cut\ncategory: Getting started\n---\n\n# Starter\n",
+    enabled: true,
+  };
+  useSkillsStore.setState({ status: "ready", skills: [starter] });
+  const source = project.media.find(m => m.kind === "video")!;
+
+  await show({ suggestSkills: true, notes: { mediaId: source.id, name: source.name, onEditInstead: () => {} } });
+  expect(container.querySelector(".composer-suggestions")).toBeNull();
+
+  const asking = buildThreads(current).find(t => t.question)!;
+  await show({ suggestSkills: true, thread: asking, targetTag: "Answer", askedTask: asking.question });
+  expect(container.querySelector(".composer-suggestions")).toBeNull();
+
+  useAttachmentsStore.getState().addMedia(PRJ, source.id);
+  await show({ suggestSkills: true });
+  expect(container.querySelector(".composer-suggestions")).toBeNull();
+});

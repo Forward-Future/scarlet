@@ -1225,7 +1225,16 @@ export class ScarletClient extends ClientTransport {
     return this.get<VideoFoldersResponse>("/settings/video-folders");
   }
   settings() {
-    return this.get<{ settings: ServerSettings; transcriptionAvailable?: boolean; transcriptionIssue?: string; telemetryUnavailable?: TelemetryUnavailable }>("/settings");
+    return this.get<{
+      settings: ServerSettings;
+      transcriptionAvailable?: boolean;
+      transcriptionIssue?: string;
+      telemetryUnavailable?: TelemetryUnavailable;
+      /** Count of real human editing requests across the library (capped at 3), excluding the pre-seeded sample task. */
+      editorRequests?: number;
+      /** Pre-seeded sample thread ID, when the built-in sample project exists in this library. */
+      sampleThreadId?: string;
+    }>("/settings");
   }
   updateSettings(body: Partial<ServerSettings>) {
     return this.patch<{ settings: ServerSettings }>("/settings", body);

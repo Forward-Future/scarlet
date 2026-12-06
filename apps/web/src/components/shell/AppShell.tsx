@@ -93,8 +93,11 @@ export function AppShell() {
   useEffect(() => {
     if (status !== "ready") return;
     let active = true;
-    void computerApi().settings().then(({ settings }) => {
-      if (active) useUiStore.getState().setAlphaFeatures(settings.alphaFeatures ?? {});
+    void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
+      if (!active) return;
+      const ui = useUiStore.getState();
+      ui.setAlphaFeatures(settings.alphaFeatures ?? {});
+      ui.setEditorUsage(editorRequests, sampleThreadId);
     }).catch(() => {
       if (active) useUiStore.setState({ alphaFeaturesLoaded: true });
     });

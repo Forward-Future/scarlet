@@ -105,6 +105,7 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 
 | Skill | What it does |
 | --- | --- |
+| `/talking-head` | End-to-end talking-head video edit: tight dialogue cuts, clean balanced voice audio, purposeful camera punch-ins, framed screen demos when present, supporting B-roll and motion graphics, and cohesive color. |
 | `/podcast` | End-to-end podcast or interview edit: syncs cameras and mics, keeps conversational pacing, balances every speaker, switches angles with J and L cuts, adds speaker lower thirds, and matches camera color. |
 | `/tutorial` | End-to-end screen-recording tutorial or coding walkthrough: cleans narration while letting steps land, speeds through waits, frames active panes and code, and adds lightweight step callouts. |
 | `/product-demo` | End-to-end product demo or launch video: sharp benefit-first pacing, hero UI framing, beat-aligned music and reveals, crisp feature callouts, and a clean closing end card. |
