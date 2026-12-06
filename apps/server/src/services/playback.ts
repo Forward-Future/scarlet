@@ -24,8 +24,11 @@ export async function waitForPlayback(ctx: Ctx, render: Render, signal: AbortSig
 /**
  * Both the published call and its player acquire the same immutable, self-contained MP4. It covers the whole playback
  * sections around the window, so it is assembled from the section cache and fills it for the full preview.
+ * `urgent`: the card the editor has open, which goes ahead of guesses at the next one and isn't background work. Every
+ * card's file was a guess until 2026-12-05, and so it ran on the efficiency cores while the editor waited for it.
  */
-export function requestCutPlaybackFile(ctx: Ctx, project: Pick<Project, "id" | "settings">, version: string, range: TimeRange, owner: string, temporaryLevels?: true) {
+export function requestCutPlaybackFile(ctx: Ctx, project: Pick<Project, "id" | "settings">, version: string, range: TimeRange, owner: string,
+  temporaryLevels?: true, urgent = false) {
   return ctx.renders.fullPreview(project, version) ?? ctx.renders.request({ projectId: project.id, version,
-    kind: "segment", range: ctx.renders.sectionWindow(project, version, range), quality: "preview", speculative: true, temporaryLevels }, owner);
+    kind: "segment", range: ctx.renders.sectionWindow(project, version, range), quality: "preview", speculative: !urgent, temporaryLevels }, owner);
 }

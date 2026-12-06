@@ -11,6 +11,7 @@ import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmp
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
+import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
 import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
 import { toneMapFilters } from "./hdr.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
@@ -80,7 +81,7 @@ function proxySize(probe: ProbeResult, height: number) {
   return { width: even((probe.width * h) / probe.height), height: h };
 }
 
-function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, opts: ProxyOptions, hardwareDecode: boolean, toneMap: string[]): {
+function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, opts: ProxyOptions, hardwareDecode: boolean, toneMap: string[], chip?: PlatformDecoder): {
   input: string[]; output: string[];
   /** Input arguments for a second, hardware-decoded lane beside the CPU's, when parts can be made side by side. */
   hardwareLane?: string[];
@@ -116,7 +117,8 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   const threaded = opts.hwaccel === "auto" && threadedAvcPreview && probe.videoCodec === "h264";
   const appleDecode = hardwareDecode && encoder === "h264_videotoolbox" && nativeCodec;
   return {
-    input: appleDecode && !threaded ? ["-hwaccel", "videotoolbox"] : [],
+    // Windows and Linux read an HEVC original with the graphics chip's decoder beside their hardware encoder.
+    input: appleDecode && !threaded ? ["-hwaccel", "videotoolbox"] : hardwareDecode && chip && probe.videoCodec === "hevc" ? platformDecodeArgs(chip) : [],
     output: ["-vf", picture, ...encode, "-pix_fmt", "yuv420p"],
     // The CPU decodes AVC fastest here, and VideoToolbox's decoder is otherwise idle: it makes parts of its own at
     // the same time, the same pictures, while costing the CPU's lane little. A 30 s 4K part took 2.0 s on the CPU
@@ -139,8 +141,10 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
       "preview", reason => warnings.push(reason))
     : softwareEncoder("preview");
   const encoder = encoding.name;
+  const chip = hasVideo && hardwareDecode && encoder !== "libx264" && probe.videoCodec === "hevc" && opts.hwaccel !== "none"
+    ? await platformDecoder(opts.ffmpegPath) : undefined;
   const video = hasVideo
-    ? videoArgs(probe, height, encoding, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath)) : undefined;
+    ? videoArgs(probe, height, encoding, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath), chip) : undefined;
 
   async function retry(error: unknown): Promise<ProxyResult> {
     if (encoder === "libx264" || !(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
@@ -153,6 +157,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         warnings.push(`The accelerated input failed (${failureReason(error)}); decoded on the CPU and encoded with ${encoder}.`);
         // The same encoder worked once the CPU decoded: CUDA can't read this format, so its other reads skip it too.
         if (video.input.includes("cuda")) cudaFailedOn(probe, error);
+        else if (chip && video.input.some(arg => arg === "d3d11va" || arg === "vaapi")) platformDecoderFailed(chip, error);
       }
       return { ...result, warnings: [...warnings, ...result.warnings] };
     }

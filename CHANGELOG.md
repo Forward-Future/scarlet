@@ -11,6 +11,14 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Screenshots pulled from recordings for motion graphics now always stay at full resolution, and custom graphics check screenshot sharpness before rendering.
 - Edit thumbnails in the edits list and revising bar now show the entire video frame, including the video behind transparent graphics and overlays.
 - Scarlet compares B-roll timing with the words around each insert and points out when a review covered an earlier cut.
+- Moving split-screen and window shots now prepare for playback about three times faster: their outline is drawn frame by frame only while it moves.
+- Scarlet now uses more of your computer's power to prepare video, sized to its processor and memory, instead of two jobs at a time on every computer.
+- Playing a section no longer stops other video preparation and starts it over; the section starts beside it.
+- The card you open now prepares its video first and at full speed, ahead of guesses at the next one.
+- Paused, the player now prepares the next few seconds after the playhead, so pressing Play starts sooner.
+- Zoomed and cropped shots now play from their smaller preview copy instead of the full camera file.
+- After Keep, Reject or undo, video already being prepared finishes and is reused instead of being thrown away.
+- On Windows and Linux, previews now read HEVC camera files with the graphics chip where it can.
 - Removed the “Project info” tooltip when hovering over the project title above the video.
 - Finished edit requests no longer add a separate conversation row in Needs review, text-only replies use neutral “New reply” / “Replied” labels instead of amber “New answer” / “Answered”, and unapplied proposals say “Suggested edit” instead of “Review request”.
 - The update progress indicator in the header now has a space between “Updating” and its percentage.

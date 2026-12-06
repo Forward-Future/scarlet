@@ -1,0 +1,24 @@
+import { afterEach, expect, it } from "vitest";
+import { platformDecodeArgs, platformDecoder, platformDecoderFailed, resetPlatformDecoder } from "./platformDecode.js";
+
+afterEach(() => resetPlatformDecoder());
+
+const offers = (...names: string[]) => async () => new Set(names);
+
+it("reads HEVC with the graphics chip on Windows and Linux when FFmpeg offers its decoder", async () => {
+  expect(await platformDecoder(undefined, "win32", () => false, offers("cuda", "d3d11va"))).toBe("d3d11va-hevc");
+  expect(await platformDecoder(undefined, "linux", () => true, offers("vaapi"))).toBe("vaapi-hevc");
+  expect(platformDecodeArgs("d3d11va-hevc")).toEqual(["-hwaccel", "d3d11va"]);
+  expect(platformDecodeArgs("vaapi-hevc")).toEqual(["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128"]);
+});
+
+it("leaves the CPU to decode where there's no chip to open, no decoder in the build, or on a Mac", async () => {
+  expect(await platformDecoder(undefined, "linux", () => false, offers("vaapi"))).toBeUndefined();
+  expect(await platformDecoder(undefined, "win32", () => true, offers("dxva2"))).toBeUndefined();
+  expect(await platformDecoder(undefined, "darwin", () => true, offers("videotoolbox"))).toBeUndefined();
+});
+
+it("stops asking the chip once a render with it failed", async () => {
+  platformDecoderFailed("d3d11va-hevc", new Error("Device creation failed"));
+  expect(await platformDecoder(undefined, "win32", () => true, offers("d3d11va"))).toBeUndefined();
+});

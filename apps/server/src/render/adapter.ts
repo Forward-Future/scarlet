@@ -90,7 +90,7 @@ export interface RenderOptions {
    * For a preview: where a recording's pictures are read from instead of its original. Default: its preview copy, when
    * its clock matches the original's frame for frame.
    */
-  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number) => Promise<{ file: string; start: number } | undefined>;
+  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number, stretched?: boolean) => Promise<{ file: string; start: number } | undefined>;
 }
 
 /** How the completed render produced its video. A zero count means the picture was copied or cached. */
@@ -122,6 +122,7 @@ export interface RenderAdapter {
     opts: RenderOptions & {
       shortPreviewRuns?: boolean;
       beforePictureBatch?(signal: AbortSignal): void | Promise<void>;
+      stopBeforeBatch?: AbortSignal;
       onAssembling?(): void;
       onCachedRanges?(ranges: TimeRange[]): void;
       onReused?(reused: { seconds: number; progress: number }): void;

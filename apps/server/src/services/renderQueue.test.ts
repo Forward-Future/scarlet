@@ -10,6 +10,7 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { editorFirst } from "./editorFirst.js";
+import { renderConcurrency } from "./machine.js";
 import { computeRenderContentKey } from "./renderKeys.js";
 import * as renderKeys from "./renderKeys.js";
 import { isLibraryDiskCritical, relieveDiskSpaceIfLow } from "./storage.js";
@@ -180,6 +181,55 @@ it("plays cold fragments and review windows independently of measurement, pins a
   }
 });
 
+it("starts the playhead's section beside a full set of guesses instead of killing one, when the computer sizes the queue", async () => {
+  const { ctx } = workspace;
+  const slots = renderConcurrency(ctx.settings());
+  const releases: Array<() => void> = [];
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment").mockImplementation(async (_p, _t, range, _c, out, opts) => {
+    if (range.start < 20) await new Promise<void>(resolve => {
+      releases.push(resolve);
+      opts.signal!.addEventListener("abort", () => resolve(), { once: true });
+    });
+    writeFileSync(out, "fragment");
+  });
+  const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const, quality: "preview" as const, range: { start, end: start + 1 } });
+  const guesses = Array.from({ length: slots }, (_, i) => ctx.renders.request({ ...input(i * 2), speculative: true }, `guess-${i}`));
+  await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(slots));
+  const playing = ctx.renders.request(input(24), "viewer");
+  await vi.waitFor(() => expect(ctx.repos.renders.get(playing.id)?.state).toBe("done"));
+  // None of the guesses was killed to make room.
+  expect(lines.some(line => line.includes("preempted"))).toBe(false);
+  for (const [i, guess] of guesses.entries()) expect(draw.mock.calls[i]![5].signal!.aborted, guess.id).toBe(false);
+  for (const go of releases.splice(0)) go();
+  await settle();
+  for (const guess of guesses) expect(ctx.repos.renders.get(guess.id)?.state).toBe("done");
+});
+
+it("lets a whole-video cache that's let go of finish the batches it's encoding instead of killing them", async () => {
+  const { ctx } = workspace;
+  let stopped: AbortSignal | undefined, killed: AbortSignal | undefined;
+  let saw!: () => void;
+  const seen = new Promise<void>(resolve => { saw = resolve; });
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, _file, opts) => {
+    stopped = opts.stopBeforeBatch;
+    killed = opts.signal;
+    // The batch under way finishes, then the cache stops before the next.
+    await new Promise<void>(resolve => opts.stopBeforeBatch!.addEventListener("abort", () => resolve(), { once: true }));
+    saw();
+    opts.stopBeforeBatch!.throwIfAborted();
+  });
+  const full = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null }, "player");
+  await vi.waitFor(() => expect(stopped).toBeDefined());
+  ctx.renders.release(full.id, "player");
+  expect(ctx.repos.renders.get(full.id)?.state).toBe("cancelled");
+  await seen;
+  expect(killed!.aborted).toBe(false);
+  await settle();
+  expect(ctx.repos.renders.get(full.id)?.state).toBe("cancelled");
+  expect(lines.some(line => line.includes("winding down"))).toBe(true);
+  expect(lines.some(line => line.includes(`${full.id} failed`))).toBe(false);
+});
+
 it("yields a speculative fragment to playback, then finishes it before resuming the full cache", async () => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });
@@ -251,7 +301,7 @@ it("lets Play interrupt a long inspection preview and resumes it under the same 
 
 it("keeps the next section in flight when an inspection can yield to the playhead instead", async () => {
   const { ctx } = workspace;
-  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   let finish!: () => void;
   const ready = new Promise<void>(resolve => { finish = resolve; });
   const inspect = vi.spyOn(ctx.render, "renderRange").mockImplementationOnce(async (_p, _t, _r, _file, opts) => {
@@ -381,7 +431,7 @@ it.each(["ahead", "next"] as const)("keeps passive reads behind a full cache and
 
 it.each(["played", "demoted", "exported", "cancelled", "shared"])("pauses new batches of an active cache during playback until %s", async action => {
   const { ctx } = workspace;
-  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const input = { projectId: project.id, version, quality: "preview" } as const;
   let next!: () => void, finish!: () => void;
   const firstBatch = new Promise<void>(resolve => { next = resolve; });
@@ -456,7 +506,7 @@ it("keeps the final copy and lends at most one extra slot to the playhead during
 
 it("lets the playhead pass a pending neighbor, keeps the neighbor when another slot is freeing and resumes it at normal priority", async () => {
   const { ctx } = workspace;
-  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
     quality: "preview" as const, range: { start, end: start + 4 } });
   let releaseAhead!: () => void, releasePlay!: () => void, releaseStandby!: () => void;
@@ -496,7 +546,7 @@ it("lets the playhead pass a pending neighbor, keeps the neighbor when another s
 
 it("keeps lookahead when the next play request arrives in the completion notification", async () => {
   const { ctx } = workspace;
-  ctx.repos.settings.update({ render: { concurrency: 2 } });
+  ctx.repos.settings.update({ render: { concurrency: 2, concurrencyChosen: true } });
   const input = (start: number) => ({ projectId: project.id, version, kind: "playback" as const,
     quality: "preview" as const, range: { start, end: start + 4 } });
   let finish!: () => void;

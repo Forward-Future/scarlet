@@ -160,6 +160,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       previewSound: previewSound(opts.mediaRoot),
       shortPreviewRuns: opts.shortPreviewRuns,
       beforePictureBatch: opts.beforePictureBatch,
+      stopBeforeBatch: opts.stopBeforeBatch,
       onAssembling: opts.onAssembling,
       onCachedRanges: opts.onCachedRanges,
       onReused: opts.onReused,
