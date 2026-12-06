@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { buildThreads, type ThreadEdit } from "@scarlet/shared";
+import { buildThreads, Task, type ThreadEdit } from "@scarlet/shared";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { RailStore, type RailRow } from "./railStore";
@@ -510,5 +510,156 @@ it("keeps a loaded poster mounted across version updates and recovers after a fa
       .toBe("/projects/p/versions/v3/frame?frame=300");
   } finally {
     store.dispose();
+  }
+});
+
+it("shows live elapsed time on working edits in combined and classic layouts, sums resumed attempts, freezes when paused, and updates the hover tooltip", async () => {
+  const { readFileSync } = await import("node:fs");
+  const conversationsCss = readFileSync(`${import.meta.dirname}/conversations.css`, "utf8");
+  const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
+  const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
+  const styleEl = document.createElement("style");
+  styleEl.textContent = `:root { --color-fg: rgb(241, 241, 241); --color-muted: rgb(178, 178, 178); --color-dim: rgb(146, 146, 146); --color-warn: rgb(237, 194, 133); --color-line: rgb(50, 50, 50); --color-raised: rgb(36, 36, 36); }\n${conversationsCss}\n${simpleCss}\n${workspaceCss}`;
+  document.head.appendChild(styleEl);
+
+  const now = Date.parse("2026-12-05T15:20:00.000Z");
+  vi.setSystemTime(now);
+  const makeTask = (id: string, over: Partial<Task> = {}) => Task.parse({
+    id, projectId: PRJ, kind: "edit", agent: "claude", instruction: "Polish edit",
+    createdBy: { type: "human", name: "Editor" }, state: "running", changeIds: [],
+    createdAt: new Date(now - 60_000).toISOString(), ...over,
+  });
+  // Run 1: resumed attempt (worked 9s earlier + 3s running now = 12s) + unrelated finished run in same thread (must not be summed).
+  const unrelated = makeTask("task_old", { state: "done", workedMs: 120_000, startedAt: new Date(now - 180_000).toISOString(), finishedAt: new Date(now - 60_000).toISOString() });
+  const prevAttempt = makeTask("task_run1_a", { state: "cancelled", workedMs: 9000, startedAt: new Date(now - 30_000).toISOString(), finishedAt: new Date(now - 21_000).toISOString(), retryTaskId: "task_run1_b" });
+  const activeAttempt = makeTask("task_run1_b", { state: "running", resumeRootId: "task_run1_a", workedMs: 0, startedAt: new Date(now - 3000).toISOString() });
+  // Run 2: paused/re-queued after working 45s -> shows frozen 45s, does not tick.
+  const pausedTask = makeTask("task_paused", { state: "queued", workedMs: 45_000, startedAt: new Date(now - 50_000).toISOString() });
+  // Run 3: freshly queued, waiting since 10s ago -> ticks wait time since createdAt.
+  const queuedTask = makeTask("task_queued", { state: "queued", createdAt: new Date(now - 10_000).toISOString() });
+  // Run 4: working conversation without an edit row (ConversationButton) with an active task.
+  const convTask = makeTask("task_conv", { instruction: "Trim the outro", state: "running", workedMs: 0, startedAt: new Date(now - 75_000).toISOString() });
+  const current = useProjectStore.getState().current!;
+  // Run 5: working conversation with a proposed/rendering change and no active task (e.g. demo proposed change).
+  const proposedChange = {
+    ...current.changes[0]!,
+    id: "chg_working_only",
+    taskId: undefined,
+    description: "Alternate: open on the hook",
+    state: "proposed" as const,
+    createdAt: new Date(now - 110 * 60_000).toISOString(),
+    updatedAt: new Date(now - 110 * 60_000).toISOString(),
+  };
+  // Run 6: working change rendering after its agent task finished (30s task work + 4s rendering = 34s).
+  const finishedTask = makeTask("task_render_src", { instruction: "Render lower-third", state: "done", workedMs: 30_000, startedAt: new Date(now - 34_000).toISOString(), finishedAt: new Date(now - 4000).toISOString() });
+  const renderingChange = {
+    ...current.changes[0]!,
+    id: "chg_rendering_after",
+    taskId: finishedTask.id,
+    description: "Render lower-third",
+    state: "rendering" as const,
+    createdAt: new Date(now - 5000).toISOString(),
+    updatedAt: new Date(now - 4000).toISOString(),
+  };
+
+  useProjectStore.setState({
+    current: { ...current, tasks: [unrelated, prevAttempt, activeAttempt, pausedTask, queuedTask, convTask, finishedTask], taskEvents: {} },
+  });
+  const thread = { ...buildThreads({ changes: [], tasks: [unrelated, prevAttempt, activeAttempt], notes: [] })[0]!, id: "t_run1" };
+  const convThread = { ...buildThreads({ changes: [], tasks: [convTask], notes: [] })[0]!, id: "t_conv", active: convTask, status: "working" as const };
+  const proposedThread = { ...buildThreads({ changes: [proposedChange], tasks: [], notes: [] })[0]!, id: "t_proposed", status: "working" as const };
+  const renderingThread = { ...buildThreads({ changes: [renderingChange], tasks: [finishedTask], notes: [] })[0]!, id: "t_rendering", status: "working" as const };
+
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 0, working: 3, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 10, "/matt-talking-head", {
+          place: "working", pending: true, busy: true, word: "Working…", workingStatus: "Working…",
+          workingTaskIds: [activeAttempt.id], workingRunId: prevAttempt.id, open: undefined, tipMeta: "Whole video",
+        }),
+        graphic(1, 25, "Paused zoom", {
+          place: "working", pending: true, busy: false, word: "Paused", workingStatus: "Paused",
+          workingTaskIds: [pausedTask.id], workingRunId: pausedTask.id,
+        }),
+        graphic(2, 40, "Queued caption", {
+          place: "working", pending: true, busy: false, word: "Up next", workingStatus: "Up next",
+          workingTaskIds: [queuedTask.id], workingRunId: queuedTask.id,
+        }),
+      ],
+    });
+
+    const conversations = {
+      rows: [
+        { thread: convThread, section: "working" as const },
+        { thread: proposedThread, section: "working" as const },
+        { thread: renderingThread, section: "working" as const },
+      ],
+      open: vi.fn(), close: vi.fn(), thumbnail: () => undefined,
+      threadForRow: (row: { workingRunId?: string }) => row.workingRunId === prevAttempt.id ? thread : undefined,
+    };
+
+    // Collapsed Working section does not tick until opened.
+    await act(async () => root.render(
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} conversations={conversations} />
+      </div>,
+    ));
+    const elapsedText = (selector: string) => container.querySelector(`${selector} .review-work-elapsed-time`)?.textContent ?? null;
+    const convElapsed = (title: string) => [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")]
+      .find(b => b.title === title)?.querySelector(".review-work-elapsed-time")?.textContent ?? null;
+    expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("12s");
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("12s");
+
+    // Expanding Working syncs immediately and ticks live every second across every Working row type.
+    await act(async () => root.render(
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} conversations={conversations} />
+      </div>,
+    ));
+    expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("17s");
+    expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
+    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("15s");
+    expect(convElapsed("Trim the outro")).toBe("1m 20s");
+    expect(convElapsed("Alternate: open on the hook")).toBe("1h 50m");
+    expect(convElapsed("Render lower-third")).toBe("39s");
+
+    // Elapsed time sits in the status line directly after the spinner and before the live step, leaving Stop in its own column.
+    const activeLi = container.querySelector<HTMLLIElement>(`li[data-run="${prevAttempt.id}"]`)!;
+    const workLineChildren = [...activeLi.querySelector(".review-work-line")!.children].map(el => el.className);
+    expect(workLineChildren).toEqual(["review-work-spin", "review-work-elapsed", "review-work-step"]);
+    expect(getComputedStyle(activeLi.querySelector(".simple-row-stop")!).gridColumn).toBe("-3 / -2");
+
+    // Hover tooltip includes elapsed time in its meta line and updates live as seconds tick.
+    const activeBtn = activeLi.querySelector<HTMLButtonElement>("button.simple-edit")!;
+    await act(async () => {
+      activeBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      vi.advanceTimersByTime(220);
+    });
+    expect(container.querySelector(".review-rail-tip-meta")?.textContent).toBe("Whole video · 17s");
+
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("20s");
+    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("18s");
+    expect(convElapsed("Trim the outro")).toBe("1m 23s");
+    expect(convElapsed("Render lower-third")).toBe("42s");
+    expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
+    expect(container.querySelector(".review-rail-tip-meta")?.textContent).toBe("Whole video · 20s");
+
+    // Classic 3-column layout also shows elapsed time on every Working row beside its status.
+    await act(async () => root.render(
+      <div data-workspace="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} />
+      </div>,
+    ));
+    expect(container.querySelector(`li[data-run="${prevAttempt.id}"] .simple-edit-check .working-text`)?.textContent).toBe("Working…");
+    expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("20s");
+    expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
+    expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("18s");
+  } finally {
+    store.dispose();
+    styleEl.remove();
   }
 });

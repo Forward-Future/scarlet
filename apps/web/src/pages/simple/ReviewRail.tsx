@@ -16,6 +16,7 @@ import { useArrivingRows, useLeavingRows } from "./lowRiskFold";
 import { useProjectStore } from "../../stores/project";
 import { doneInTimelineOrder, type RailSection, type RailStore, type SafeEditsSort, type UnifiedRailRow } from "./railStore";
 import { letGo, type HoveredReviewRow, type Nest } from "./types";
+import { WorkingElapsed } from "./WorkingElapsed";
 import { WorkSpin } from "./WorkSpin";
 
 /**
@@ -59,7 +60,9 @@ function tooltipFor(row: HTMLButtonElement): RowTooltip | null {
   const words = row.querySelector<HTMLElement>(".simple-edit-words, .simple-pass-words");
   const text = (row.dataset.rowTip ?? words?.textContent ?? "").trim();
   if (!text) return null;
-  const meta = row.dataset.rowMeta?.trim() || undefined;
+  const baseMeta = row.dataset.rowMeta?.trim() || undefined;
+  const elapsed = row.querySelector(".review-work-elapsed-time")?.textContent?.trim() || undefined;
+  const meta = [baseMeta, elapsed].filter(Boolean).join(" · ") || undefined;
   const detail = row.querySelector(".review-work-step")?.textContent?.trim() || row.dataset.rowDetail?.trim() || undefined;
   const rowRect = row.getBoundingClientRect();
   const anchorRect = (words ?? row).getBoundingClientRect();
@@ -168,6 +171,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       const busy = section === "working" && (!active || isWorkingTask(active.state));
       const work = section === "working" ? <>
         {busy && <WorkSpin className="review-work-spin" />}
+        <WorkingElapsed taskIds={active ? [active.id] : undefined} tasks={r.thread.tasks}
+          change={active ? undefined : r.thread.latest} since={active ? undefined : (r.thread.updatedAt || r.thread.createdAt)}
+          paused={paused} active={open.working && !hidden} trailingDot />
         <span className="review-work-step">{active && busy
           ? <WorkingStep task={active} thread={r.thread} callTime={conversations.callTime} />
           : busy ? "Working…" : paused ? "Paused" : "Queued"}</span>
@@ -346,13 +352,15 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     setTip(cur => (cur && (nothing || !cur.row.isConnected) ? null : cur));
   }, [nothing, need, optional, working, done, open.working, open.done, open.low]);
 
-  // A long step may be clipped in the list. Keep its full text current while the pointer stays put.
+  // A long step or elapsed time may be clipped or faded while hovering Stop. Keep the tooltip current while the pointer stays put.
   const tipRow = tip?.row;
   useEffect(() => {
+    const workingRow = tipRow?.closest('.review-sec-body[aria-label="Working"]') ? tipRow : null;
     const step = tipRow?.querySelector(".review-work-step");
-    if (!tipRow || !step) return;
+    const target = workingRow ?? step;
+    if (!tipRow || !target) return;
     const watch = new MutationObserver(() => setTip(cur => cur?.row === tipRow ? tooltipFor(tipRow) : cur));
-    watch.observe(step, { childList: true, characterData: true, subtree: true });
+    watch.observe(target, { childList: true, characterData: true, subtree: true });
     return () => watch.disconnect();
   }, [tipRow]);
 
@@ -492,6 +500,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
                 {inlineWork ? <small className="review-work-line">
                   {!request && <span className="review-poster-time">{rowTime}</span>}
                   {row.busy && <WorkSpin className="review-work-spin" />}
+                  <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} tasks={thread?.tasks}
+                    change={!row.workingTaskIds?.length ? thread?.latest : undefined} since={row.workingSince}
+                    paused={paused} active={expanded && !hidden} trailingDot />
                   <span className="review-work-step">{activeTask && thread
                     ? <WorkingStep task={activeTask} thread={thread} callTime={conversations.callTime} />
                     : row.decision ?? statusWord ?? (row.busy ? "Working…" : paused ? "Paused" : "Queued")}</span>
@@ -507,14 +518,17 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             </span>
             {!poster && !statusWord && value && <span className={`simple-edit-value simple-pass-value${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
+              {key === "working" && <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} since={row.workingSince} paused={paused} active={expanded && !hidden} trailingDot />}
               {row.busy && key === "working" ? <span className="working-text">{value}</span> : value}
             </span>}
             {!poster && !statusWord && !value && key === "working" && row.busy && <span className="simple-edit-check simple-pass-check is-kept has-spin" title={row.spent}>
               <WorkSpin className="review-work-spin" />
+              <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} since={row.workingSince} paused={paused} active={expanded && !hidden} />
             </span>}
             {!poster && statusWord && <span className={`simple-edit-check simple-pass-check${row.revised || row.asks ? "" : " is-kept"}${row.busy && key !== "working" ? " working-text" : ""}${key === "working" && row.busy ? " has-spin" : ""}`} title={row.spent}>
               {key === "working" && row.busy && <WorkSpin className="review-work-spin" />}
-              {key === "working" && row.busy ? <span className="working-text">{statusWord}</span> : statusWord}
+              {key === "working" && <WorkingElapsed taskIds={row.workingTaskIds} runId={row.workingRunId} since={row.workingSince} paused={paused} active={expanded && !hidden} trailingDot />}
+              {key === "working" ? <span className={row.busy ? "working-text" : "review-work-status"}>{statusWord}</span> : statusWord}
             </span>}
             {poster && (request || !thread) && <Icon name="chevron" size={12} />}
           </button>

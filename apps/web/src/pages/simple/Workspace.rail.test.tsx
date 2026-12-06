@@ -3641,12 +3641,13 @@ describe("the workspace and its column of edits", () => {
         li.dataset.run,
         li.querySelector(".simple-pass-time")?.textContent,
         li.querySelector(".simple-pass-words")?.textContent,
-        li.querySelector(".simple-edit-check")?.textContent,
+        li.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent,
         !!li.querySelector(".review-work-spin"),
+        !!li.querySelector(".review-work-elapsed-time")?.textContent,
       ])).toEqual([
-        [add0.id, "0:01", "Online payment checkout", "Adding…", true],
-        [add1.id, "0:06", "A plain message and its scrambled text", "Opus 5.5", true],
-        [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false],
+        [add0.id, "0:01", "Online payment checkout", "Adding…", true, true],
+        [add1.id, "0:06", "A plain message and its scrambled text", "Opus 5.5", true, true],
+        [add2.id, "0:11", "Public key exchange diagram", "Waiting for an agent", false, true],
       ]);
       expect(workingRows[0]!.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Looking through your edits");
 
@@ -4175,7 +4176,7 @@ describe("the workspace and its column of edits", () => {
       });
       // In Working, a row names the time it starts after, and its tip says why.
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
-      const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".simple-edit-check")?.textContent;
+      const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent;
       expect(word("Make that bigger")).toBe("After 0:07");
       expect(word("The graphic says")).toBe("Starting…");
       expect(rows.find(li => li.textContent?.includes("Make that bigger"))?.querySelector("button.simple-edit")?.getAttribute("data-row-detail"))
@@ -4231,9 +4232,9 @@ describe("the workspace and its column of edits", () => {
       // In Working, the next one says it waits for the answer, and nothing says Scarlet is working on either.
       const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
       const row = (text: string) => rows.find(li => li.textContent?.includes(text));
-      expect(row("Add captions")?.querySelector(".simple-edit-check")?.textContent).toBe("Answer Scarlet first");
+      expect(row("Add captions")?.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent).toBe("Answer Scarlet first");
       expect(row("Add captions")?.querySelector("button.simple-edit")?.getAttribute("data-row-detail")).toBe("Starts once you’ve answered Scarlet");
-      expect(row("Brighten the whole video")?.querySelector(".simple-edit-check")?.textContent).toBe("Queued");
+      expect(row("Brighten the whole video")?.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent).toBe("Queued");
       expect(container.querySelector(".queue-chat")?.innerHTML).not.toContain("which is working");
       expect(rows.map(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-detail") ?? "").join("|")).not.toContain("which is working");
     } finally {

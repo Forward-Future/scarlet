@@ -426,7 +426,7 @@
 [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button > .simple-pass-label {
   grid-column: auto; justify-self: auto; padding-right: 0; contain: none;
 }
-[data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working="busy"] > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) {
+[data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li[data-working] > button > :is(.simple-edit-check, .simple-pass-value, .simple-pass-check) {
   display: inline-flex; align-items: center; gap: 5px;
 }
 [data-workspace] .review-sec-body[aria-label="Working"] :is(.simple-edits, .simple-pass-list) > li.has-stop > .subunit > .subunit-msg {
@@ -439,6 +439,13 @@
   display: inline-block; flex: none; width: 11px; height: 11px; border-radius: 50%; transform-origin: center;
   border: 1.5px solid #4c4c4c; border-top-color: var(--color-fg); border-right-color: var(--color-fg);
 }
+[data-workspace] .review-work-elapsed {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  font-family: var(--font-time); font-variant-numeric: tabular-nums;
+  font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-dim);
+  white-space: nowrap;
+}
+[data-workspace] .review-work-dot { color: var(--color-dim); opacity: .65; }
 /* Hovering or focusing a Working row reveals Stop / Remove in place of the trailing status in the row's right column.
    Placing .simple-row-stop in the trailing subgrid track reserves its width so it never overlaps the row title. */
 [data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop { position: relative; }
