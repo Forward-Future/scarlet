@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { player } from "../../lib/player";
-import { isFastStreamSwapping } from "../../lib/fastFileStream";
+import { isFastStreamSwapping, isPreparedPreview } from "../../lib/fastFileStream";
 import { logId, logPlayRefusal, playbackLog } from "../../lib/playbackLog";
 import { usePlayerStore } from "../../stores/player";
 import type { JoinClock } from "../../lib/joinClock";
@@ -46,7 +46,8 @@ function watchFileStart(el: HTMLVideoElement) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retriedSeek: number | undefined;
   const cancel = () => clearTimeout(timer);
-  const ready = () => player.ownsPlayhead(el) && !isFastStreamSwapping(el) && !el.currentSrc.startsWith("blob:") &&
+  const ready = () => player.ownsPlayhead(el) && !isFastStreamSwapping(el) &&
+    (!el.currentSrc.startsWith("blob:") || isPreparedPreview(el)) &&
     !document.hidden && !el.paused && !el.ended &&
     !el.seeking && !el.error && el.readyState >= 3 && el.playbackRate > 0 && el.currentTime < el.duration;
   const check = () => {
@@ -84,7 +85,7 @@ function watchFileStart(el: HTMLVideoElement) {
 }
 
 /** The completed preview uses one seekable local file and the same timeline clock. */
-export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect, onHdrFallback }: { onHdrFallback?: (reason: "slow" | "error") => void; url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
+export function CachedVideo({ url, preview = false, label, hidden, active, autoPlay, joins, parkedAt, fps = 30, windowed, frameAspect, onHdrFallback }: { preview?: boolean; onHdrFallback?: (reason: "slow" | "error") => void; url: string; label: string; hidden: boolean; active: boolean; autoPlay: boolean; joins?: JoinClock; parkedAt?: number; fps?: number; frameAspect?: number;
   windowed?: { file: CutPlaybackWindow; duration: number; outOfRange(time: number, playing: boolean): void } }) {
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -171,7 +172,7 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
   }, [active, hidden, parkedAt, url]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, parkedAt]);
   return <div hidden={hidden} className="absolute inset-0">
-    <FramedVideo ref={video} src={url} parked={parkedAt !== undefined} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
+    <FramedVideo ref={video} src={url} preview={preview} parked={parkedAt !== undefined} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
       onClick={() => player.toggle()} onError={e => recover(e.currentTarget)} onPause={() => { resume.current = false; }}
       onEnded={e => {
         if (parkedAt === undefined && end !== undefined && duration !== undefined && player.endOfWindow(e.currentTarget, end) && end < duration - 0.5 / fps)

@@ -282,7 +282,9 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // Before the first call opens the queued preview can warm its decoder without taking the working transport.
   const canWarmNext = allowStandby && !source && (!playing || (!!reviewCut && playbackReady));
   const nextCut = canWarmNext ? simple.nextCutPlayback : undefined;
-  useCutAudio(allowStandby && !!(reviewCut || nextCut), allowStandby);
+  // Pausing background media preparation must not put the audio device to sleep
+  // while the editor is seeking or playing an already prepared video.
+  useCutAudio(allowStandby && !!(reviewCut || nextCut), active && visible);
   const pairKey = reviewCut?.key ?? nextCut?.key;
   const revision = current.renderSettingsRevision;
   const upcoming = useRef<{ revision?: number; plan: PreparedCut }>(undefined);
@@ -789,7 +791,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
             {draftFailed ? <>Couldn’t open this version.<button className="btn-ghost" onClick={onRetryDraft}>Retry</button></>
               : !openingJoin && "Opening the suggestion…"}
           </div> : fullVideoUrl ? <CachedVideo key={`${fullVideoUrl}:${formatKey}`} url={fullVideoUrl} frameAspect={mockCanvasAspect} label={source?.name ?? (draftVersion ? "Suggested video" : "The video")}
-            hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
+            preview={!source && !showingHdr} hidden={false} active={active} autoPlay={!!source && autoPlaySource} joins={joined?.clock} onHdrFallback={showingHdr ? hdr?.fail : undefined} />
           : joined ? <div className="absolute inset-0">
             <CutStream key={`${joined.version}:${formatKey}`} project={current.project} timeline={joined.timeline} version={joined.version} joins={joined.clock} proposed onStart={noop} />
           </div> : draftVersion && draft ? <div className="absolute inset-0">

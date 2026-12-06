@@ -91,7 +91,7 @@
       }
     }
   }
-  function observeFrames() {
+  function observeFrames(onSample) {
     let el, callback, generation = 0;
     const samples = [];
     function follow() {
@@ -111,6 +111,7 @@
         samples.push({ media: info.mediaTime, display: info.expectedDisplayTime, submitted: info.presentationTime,
           delivered, wall: aligned ? info.expectedDisplayTime : delivered, aligned,
           count: info.presentedFrames, width: info.width, height: info.height, generation });
+        onSample?.(samples.at(-1));
         callback = el.requestVideoFrameCallback(tick);
       };
       callback = el.requestVideoFrameCallback(tick);
@@ -253,13 +254,46 @@
     return { cut, crossed:!!(prev && next), consecutive, gapMs,
       excessMs:gapMs === null ? null : Math.max(0,gapMs-1000/fps), preCutFrame:prev?.media, postCutFrame:next?.media };
   }
+  // Bound missing source frames only between observed presentations on one
+  // uninterrupted constant-rate clock. A missed JS callback can hide a repeat,
+  // so this is a lower bound. Native decoder counters are reported separately.
+  function sourceCadence(samples, fps, continuous) {
+    const unknown = { missingSourceFrames: null, sourceFrameIntervals: null, skippedCallbacks: null };
+    if (!continuous || samples.length < 2) return unknown;
+    let missingSourceFrames = 0, sourceFrameIntervals = 0, skippedCallbacks = 0;
+    const first = samples[0];
+    if (!Number.isSafeInteger(first.count)) return unknown;
+    for (let i = 1; i < samples.length; i++) {
+      const sample = samples[i], presentations = sample.count - samples[i-1].count;
+      const position = (sample.media - first.media) * fps, frame = Math.round(position);
+      // Allow millisecond timestamp rounding, including at high frame rates.
+      if (sample.generation !== first.generation || !Number.isSafeInteger(sample.count) || presentations <= 0 ||
+          !Number.isFinite(position) || Math.abs(position-frame) > Math.max(0.12,fps/1000) || frame < sourceFrameIntervals) return unknown;
+      skippedCallbacks += presentations - 1;
+      missingSourceFrames += Math.max(0, frame - sourceFrameIntervals - presentations);
+      sourceFrameIntervals = frame;
+    }
+    return sourceFrameIntervals ? { missingSourceFrames, sourceFrameIntervals, skippedCallbacks } : unknown;
+  }
   async function playWindow(track, cut, lead, tail, fps, timeoutMs, nativePointer, timelineCuts = []) {
     // Native pointer coordinates can round to CSS pixels on long, zoomed-out
     // timelines. Prime far enough before the join to observe both sides.
     const secondsPerPixel = Number(track.getAttribute("aria-valuemax")) / track.getBoundingClientRect().width;
     const start = Math.max(0, cut - Math.max(lead, secondsPerPixel + 0.2)), end = cut + tail;
     const primer = await scrub(track, start, fps, timeoutMs, nativePointer);
-    const frames = observeFrames(), el = video(), before = quality(el), source = el.currentSrc, waits = [];
+    const el = video(), before = quality(el), source = el.currentSrc, waits = [];
+    let firstMotionMs = null, continuous = true;
+    const afterPlay = sample => sample.wall >= begun && (!sample.aligned || sample.submitted >= begun);
+    const frames = observeFrames(sample => {
+      if (sample.generation !== 1 || el.currentSrc !== source) continuous = false;
+      // This is a presentation estimate. A held seek frame or a video still
+      // covered by the monitor cannot establish that motion has become visible.
+      if (firstMotionMs === null && afterPlay(sample) && sample.media <= end + 0.3 &&
+          Math.round(sample.media * fps) > primer.frame && !coveringPicture()) firstMotionMs = sample.wall - begun;
+    });
+    const interrupt = () => { if (frames.samples.length) continuous = false; };
+    el.addEventListener("seeking", interrupt);
+    el.addEventListener("emptied", interrupt);
     const stalled = e => waits.push({ event: e.type, wall: clock(), media: el.currentTime });
     for (const name of ["waiting", "stalled", "playing"]) el.addEventListener(name, stalled);
     const begun = clock();
@@ -270,8 +304,9 @@
       const played = frames.samples.filter(s => s.delivered >= begun && s.media >= start - 1 / fps && s.media <= end + 0.3);
       const boundary = crossing(played,cut,fps);
       const actualCuts = timelineCuts.filter(t => t > start && t < end).map(t=>crossing(played,t,fps));
-      const after = quality(el), sameSource = video() === el && source === el.currentSrc && after && before && after.total >= before.total && after.dropped >= before.dropped;
-      const total = sameSource ? after.total-before.total : null, dropped = sameSource ? after.dropped-before.dropped : null;
+      const sameSource = video() === el && source === el.currentSrc;
+      const after = quality(el), counters = sameSource && after && before && after.total >= before.total && after.dropped >= before.dropped;
+      const total = counters ? after.total-before.total : null, dropped = counters ? after.dropped-before.dropped : null;
       const gaps = played.slice(1).flatMap((s,i) => s.generation === played[i].generation && s.count === played[i].count + 1 ? [s.display - played[i].display] : []);
       const finished = (played.at(-1)?.media ?? 0) >= end - 1/fps;
       const wallEnd = clock();
@@ -280,10 +315,13 @@
         primerResultEnd: primer.wallEnd, primerMs: primer.latencyMs,
         primerTimedOut: primer.timedOut, observedFrames: played.length, total, dropped,
         trailingGapLowerMs: !finished && last && !el.ended ? Math.max(0,wallEnd-last.wall-1000/fps) : null,
+        ...sourceCadence(played.filter(afterPlay), fps, continuous && sameSource), firstMotionMs,
         firstPlaybackFrameMs: played.length ? played[0].wall-begun : null, worstFrameGapMs: gaps.length ? Math.max(...gaps) : null,
         finished, waits: waits.map(w => ({...w,wall:w.wall-begun})) };
     } finally {
       el.pause(); for (const name of ["waiting", "stalled", "playing"]) el.removeEventListener(name, stalled);
+      el.removeEventListener("seeking", interrupt);
+      el.removeEventListener("emptied", interrupt);
       frames.stop();
     }
   }

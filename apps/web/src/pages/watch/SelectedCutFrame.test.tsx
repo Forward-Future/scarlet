@@ -3,7 +3,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { player } from "../../lib/player";
+import { isPreparedPreview } from "../../lib/fastFileStream";
 import { SelectedCutFrame } from "./SelectedCutFrame";
+
+vi.mock("../../lib/fastFileStream", () => ({ isPreparedPreview: vi.fn(() => false) }));
 
 vi.mock("../../lib/player", () => ({
   player: { element: vi.fn(), elementTime: (time: number) => time, scrubPresentation: vi.fn(), stillReady: vi.fn() },
@@ -109,6 +112,17 @@ it("ignores a late presentation from a previous selection and lets advancing pla
   present(18.1);
   expect(still()).toBeNull();
   expect(callback).toBeUndefined();
+});
+
+it("gives a prepared file time to land without rendering a separate still for each click", () => {
+  vi.mocked(isPreparedPreview).mockReturnValueOnce(true);
+  Object.defineProperty(video, "currentSrc", { value: "blob:prepared" });
+  show();
+  expect(still()).toBeNull();
+  wait();
+  expect(still()).toBeTruthy();
+  present(correct);
+  expect(still()).toBeNull();
 });
 
 it("still requests an unbuffered stream frame immediately and removes it on seeked", () => {
