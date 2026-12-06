@@ -210,6 +210,7 @@ function protectedReason(ctx: Ctx, receipt: Receipt, item: Change, lib: Library,
   const { kind, local, before } = item;
   const edited = "Changed since import.";
   if (kind === "preference") {
+    if (!(local in lib.preferences)) return "No longer a setting.";
     if (digest(lib.preferences[local]) !== item.after) return edited;
     if (local === "defaultStyle" && item.previousSetting && !lib.style.has(String(item.previousSetting))) return "The previous default style is gone.";
     return;

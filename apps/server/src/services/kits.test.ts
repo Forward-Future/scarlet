@@ -193,7 +193,7 @@ it("takes preferences only where asked, and suggests the ones the editor never s
   const matt = await furnished(), there = library("sam");
   matt.ctx.repos.settings.update({ talkingToYou: "Keep it short.", checkIn: "more", learningChecks: false });
   there.ctx.repos.settings.update({ talkingToYou: "Say times as 1:05." });
-  const file = await save(matt, { preferences: ["defaultStyle", "talkingToYou", "checkIn", "learningChecks", "cutsAsItGoes"] });
+  const file = await save(matt, { preferences: ["defaultStyle", "talkingToYou", "checkIn", "learningChecks"] });
   const plan = await inspect(there, file);
   expect(Object.fromEntries(plan.preferences.map(p => [p.key, p.selected]))).toEqual({ defaultStyle: true, talkingToYou: false, checkIn: true, learningChecks: true });
   await bring(there, file, undefined, { defaultStyle: "replace", talkingToYou: "append", checkIn: "replace" });
@@ -491,4 +491,26 @@ it("refuses a kit made to write outside its folder, and one from a newer Scarlet
   await expect(inspect(there, await kit({ ...base, format: 2 }))).rejects.toThrow(/newer version of Scarlet/);
   await mkdir(join(dir, "folder"));
   await expect(inspect(there, join(dir, "folder"))).rejects.toThrow(/not found/);
+});
+
+it("ignores retired settings in older kits and protects them in earlier import history", async () => {
+  const there = library("sam");
+  // Existing settings rows that saved cutsAsItGoes load cleanly and drop the retired key.
+  there.ctx.db.prepare("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify({ cutsAsItGoes: false, checkIn: "more" }));
+  expect(there.ctx.settings()).toMatchObject({ checkIn: "more" });
+  expect("cutsAsItGoes" in there.ctx.settings()).toBe(false);
+  // Older kit files carrying cutsAsItGoes still inspect cleanly without offering the retired preference.
+  const legacyKit = join(dir, "legacy.scarlet-kit");
+  const manifest = { format: 1, name: "Legacy", createdAt: "", skills: [], styles: [], transitions: [], luts: [], settings: { cutsAsItGoes: false, checkIn: "less" } };
+  writeFileSync(legacyKit, Buffer.concat(await Readable.from(writeZip([textEntry("kit.json", JSON.stringify(manifest))])).toArray()));
+  const plan = await inspect(there, legacyKit);
+  expect(plan.preferences.map(p => p.key)).toEqual(["checkIn"]);
+  // Earlier import receipts mentioning a retired preference stay readable and protected in history.
+  const receipt = {
+    id: "imp_legacy", name: "Legacy", createdAt: new Date().toISOString(),
+    items: [{ id: "chg_legacy", kind: "preference", name: "cutsAsItGoes", action: "updated", local: "cutsAsItGoes", previousSetting: true, after: "old" }],
+  };
+  there.ctx.db.prepare("INSERT INTO kit_imports (id, json) VALUES (?, ?)").run(receipt.id, JSON.stringify(receipt));
+  const [entry] = await history(there);
+  expect(item(entry!, "cutsAsItGoes")).toMatchObject({ state: "protected", reason: "No longer a setting." });
 });
