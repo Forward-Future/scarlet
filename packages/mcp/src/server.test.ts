@@ -339,10 +339,11 @@ describe("tools/list", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     // Claude's harness does not deliver audio, so nothing offers WAV. This session has no task, so it isn't launched with
-    // file tools: nothing imports from the artifact directory or captures a page. Only the check that reads a request
-    // offers a rule, only a request with a model that can hear signed in has it listen, only one with a model that watches
-    // signed in has it watch, and only one with work the editor gave another model hands it off.
-    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "hand_off", "learning_suggest", "asset_add", "web_capture", "web_video"].includes(n)).sort());
+    // file tools: nothing imports from the artifact directory or captures a page. Only a request with a model that can
+    // hear signed in has it listen, only one with a model that watches signed in has it watch, and only one with work the
+    // editor gave another model hands it off. A request offers rules for the editor to approve, and changes none of
+    // their skills or what waits in Learnings itself.
+    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "hand_off", "asset_add", "web_capture", "web_video", "skill_manage", "learning_manage"].includes(n)).sort());
     for (const t of tools) expect(Object.keys(t.inputSchema.properties ?? {})).not.toContain("includeAudio");
     expect(JSON.stringify(tools)).not.toMatch(/\bWAV\b|can (hear|play)|accepts audio|consume audio/);
     for (const t of tools) expect(t.description?.length ?? 0).toBeGreaterThan(20);
@@ -2397,16 +2398,33 @@ describe("skills_list and misc", () => {
     } finally { await rule.close(); }
   });
 
-  it("gives the check that reads a request only the skills and the rule to offer, and no other run that tool", async () => {
+  it("gives the check that reads a request only the skills and the rule to offer, and a request that tool beside its own", async () => {
     const task = Task.parse({ id: "tsk_check", projectId: "prj_test", kind: "learning_check", agent: "claude", state: "running",
       instruction: "Keep the breath before the punchline.", context: { checksTaskId: "tsk_asked" }, hostId: "host_a", createdBy: { type: "human", name: "Editor" } });
-    // The run that edits doesn't offer rules as well, and neither does a skill's revision.
-    for (const kind of ["edit", "revise", "skill_edit"] as const) {
-      const other = await connect("tsk_other", undefined, { ...task, id: "tsk_other", kind });
+    // A request offers what the editor asked it to save, and changes none of their skills or Learnings itself. A skill's
+    // revision and a hand-off offer nothing.
+    for (const kind of ["edit", "revise", "note"] as const) {
+      const request = await connect("tsk_other", undefined, { ...task, id: "tsk_other", kind, context: {} });
+      try {
+        const names = (await request.listTools()).tools.map(tool => tool.name);
+        expect(names).toContain("learning_suggest");
+        expect(names).not.toContain("skill_manage");
+        expect(names).not.toContain("learning_manage");
+      } finally { await request.close(); }
+    }
+    for (const kind of ["skill_edit", "hand_off"] as const) {
+      const other = await connect("tsk_other", undefined, { ...task, id: "tsk_other", kind, context: {} });
       try {
         expect((await other.listTools()).tools.map(tool => tool.name)).not.toContain("learning_suggest");
       } finally { await other.close(); }
     }
+    // A session the editor opened themselves, with no task, keeps their controls and has no list to offer to.
+    const own = await connect();
+    try {
+      const names = (await own.listTools()).tools.map(tool => tool.name);
+      expect(names).toEqual(expect.arrayContaining(["skill_manage", "learning_manage"]));
+      expect(names).not.toContain("learning_suggest");
+    } finally { await own.close(); }
     const session = await connect(task.id, undefined, task);
     const endpoint = `/projects/prj_test/tasks/${task.id}/learnings`;
     mock.state.extra = (req, res) => {
@@ -2419,9 +2437,9 @@ describe("skills_list and misc", () => {
       const tools = (await session.listTools()).tools;
       expect(tools.map(t => t.name).sort()).toEqual(["learning_suggest", "skills_list"]);
       const tool = tools.find(t => t.name === "learning_suggest")!;
-      expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(["from", "replaces", "rule", "skill"]);
+      expect(Object.keys(tool.inputSchema.properties ?? {}).sort()).toEqual(["from", "replaces", "rule", "skill", "talkingToYou"]);
       // It only adds to a list the editor reviews, with what the skill says that the rule would replace.
-      expect(tool.description).toContain("nothing in the skill changes unless they approve it");
+      expect(tool.description).toContain("nothing changes unless they approve it");
       expect(tool.description).toContain("quote each passage of that skill the rule contradicts or overrides, word for word");
       const offer = { rule: "Leave the breath before a punchline.", skill: "house-style" };
       const result = await session.callTool({ name: "learning_suggest", arguments: offer }) as CallToolResult;

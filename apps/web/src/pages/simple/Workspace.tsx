@@ -7,7 +7,7 @@ import { scrubFrameUrl } from "../../components/review/thumbs";
 import { UpdatesDialog } from "../../components/shell/UpdateButton";
 import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
-import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit } from "@scarlet/shared";
+import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, heldForFiles, isProjectEditTask, isRejectRequest, mapSpotAcrossTimelines, matchesEdit, queueHolds, queueOrder, queueWaits, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type QueueHold, type Task, type ThreadEdit, type YouTubeDraft } from "@scarlet/shared";
 import { useReviewed, useRevising } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
 import { editReplyTarget, recordEditReview, recordEditReviews } from "../../lib/editReviews";
@@ -190,11 +190,12 @@ export function Workspace() {
   const [search, setSearch] = useSearchParams();
   // The rule a line in the chat opened Learnings at.
   const [learnFocus, setLearnFocus] = useState<string>();
-  // The custom range a chat reply's Open Export pill pre-fills in Export.
+  // The custom range a chat reply's Open Export pill pre-fills in Export, or the YouTube upload Scarlet prepared there.
   const [exportRange, setExportRange] = useState<TimeRange>();
+  const [exportYouTube, setExportYouTube] = useState<YouTubeDraft>();
   const [panel, setPanel] = useState<Panel>(() => (search.get("panel") === "media" ? "media" : null));
   useEffect(() => {
-    if (panel !== "export") setExportRange(undefined);
+    if (panel !== "export") { setExportRange(undefined); setExportYouTube(undefined); }
   }, [panel]);
   // The cut, edit or call that was open when Scarlet last closed arrives the same way, as ?open=, and is read once too.
   const [reopen, setReopen] = useState(() => search.get("open") ?? undefined);
@@ -1279,7 +1280,7 @@ export function Workspace() {
   } : undefined;
   const actions: ChatActions = {
     reviewLearning(id) { setLearnFocus(id); setPanel("learnings"); },
-    openExport(range) { setExportRange(range); setPanel("export"); },
+    openExport(range, youtube) { setExportRange(range); setExportYouTube(youtube); setPanel("export"); },
     atOnce: tasks.filter(t => isWorking(t.state) && t.kind !== "transcribe" && !isAsideTask(t)
       && !!t.context.changeId && (t.context.cutIndex !== undefined || t.context.editIndex !== undefined)).length,
     pass: openPassState,
@@ -4138,7 +4139,8 @@ export function Workspace() {
     {panel === "media" && <MediaDrawer uploads={uploads} notice={local ? undefined : notice} openId={notesMode ? chosenSource!.id : undefined}
       onPlay={id => previewSource(id, true)} onClose={() => setPanel(null)} />}
     {panel === "updates" && <UpdatesDialog onClose={() => setPanel(null)} />}
-    {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} onClose={() => { setPanel(null); setExportRange(undefined); }} />}
+    {panel === "export" && <ExportSheet hasCut={hasCut} initialRange={exportRange} initialYouTube={exportYouTube}
+      onClose={() => { setPanel(null); setExportRange(undefined); setExportYouTube(undefined); }} />}
   </>;
   return <ReviewRailContext.Provider value={rail}><ChatSlotContext.Provider value={chatSlots}><AimHostContext.Provider value={aimHost}><EditHoverContext.Provider value={hoveredEdit}>
       {page}

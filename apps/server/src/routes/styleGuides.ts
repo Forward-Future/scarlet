@@ -54,7 +54,7 @@ import {
   styleGuidePreviewSource,
   updateStyleGuide,
 } from "../services/styleGuides.js";
-import { requestAttempt, requireActiveAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
+import { refuseRunWrite, requestAttempt, requireActiveAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { createTask, FINISHED_TASK, saveTask } from "../services/tasks.js";
 import { jsonBody, multipartError, requireMedia, requireProjectHeader, requireScoped } from "./util.js";
 
@@ -78,13 +78,22 @@ export function styleGuideRoutes(ctx: Ctx) {
     return c.json({ projects: await listStyleGuidePreviewSources(ctx) });
   });
 
+  /**
+   * A request offers a change to a style in Learnings (style_guide_manage), and only the editor changes one
+   * (`refuseRunWrite`). A file a request attaches to a style changes nothing until a change that uses it is approved.
+   */
+  const editorsStyles = (c: { req: { raw: Request } }) =>
+    refuseRunWrite(c.req.raw, "Styles change only with the editor's approval: offer the change with style_guide_manage, and it waits for them in Learnings.");
+
   r.post("/style-guides", async (c) => {
+    editorsStyles(c);
     const body = await jsonBody(c, CreateStyleGuideRequest);
     const styleGuide = ctx.db.transaction(() => createStyleGuide(ctx, c.var.user, body), "immediate")();
     return c.json({ styleGuide }, 201);
   });
 
   r.post("/style-guides/from-graphic", async (c) => {
+    editorsStyles(c);
     const body = await jsonBody(c, StyleGuideFromGraphicRequest);
     requireProjectHeader(ctx, body.projectId);
     const styleGuide = await createStyleGuideFromGraphic(
@@ -99,6 +108,7 @@ export function styleGuideRoutes(ctx: Ctx) {
   // Import a portable JSON file defining a style guide's full settings (graphics, transitions, sounds, color look).
   // Returns `{ imported: false }` if the file isn't a structured style guide definition so callers can pass it to Scarlet in chat.
   r.post("/style-guides/import-file", async (c) => {
+    editorsStyles(c);
     const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
     const tooLarge = () => new HttpError(413, "attachment_too_large", "A style definition file can be up to 5 MB.");
     const queryStyleGuideId = c.req.query("styleGuideId") || undefined;
@@ -200,6 +210,7 @@ export function styleGuideRoutes(ctx: Ctx) {
   });
 
   r.put("/style-guides/:styleGuideId", async (c) => {
+    editorsStyles(c);
     const id = c.req.param("styleGuideId");
     requireStyleGuide(id);
     const body = await jsonBody(c, UpdateStyleGuideRequest);
@@ -211,6 +222,7 @@ export function styleGuideRoutes(ctx: Ctx) {
   });
 
   r.delete("/style-guides/:styleGuideId", (c) => {
+    editorsStyles(c);
     const id = c.req.param("styleGuideId");
     ctx.db.transaction(() => deleteStyleGuide(ctx, requireStyleGuide(id), c.var.user), "immediate")();
     return c.json({});
@@ -219,6 +231,7 @@ export function styleGuideRoutes(ctx: Ctx) {
   // Design or update a style guide in chat. Like skill edits, borrows the most recent live project to run on a host
   // while staying completely out of that project's conversation and queue.
   r.post("/style-guides/:styleGuideId/edit", async (c) => {
+    editorsStyles(c);
     const id = c.req.param("styleGuideId");
     const body = await jsonBody(c, EditStyleGuideRequest);
     const user = c.var.user;
@@ -453,6 +466,7 @@ export function styleGuideRoutes(ctx: Ctx) {
   });
 
   r.delete("/style-guides/:styleGuideId/assets/:assetId", (c) => {
+    editorsStyles(c);
     const id = c.req.param("styleGuideId");
     const assetId = c.req.param("assetId");
     requireStyleGuide(id);

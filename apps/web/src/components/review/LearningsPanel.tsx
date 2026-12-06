@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Learning, LearningDecision } from "@scarlet/shared";
+import { TALKING_TO_YOU, type Learning, type LearningDecision } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { clock } from "../../lib/format";
 import { isComposing } from "../../lib/hotkeys";
@@ -19,6 +19,9 @@ export function learningsToReview(learnings: Learning[] | undefined): number {
   return (learnings ?? []).filter(l => l.state === "suggested").length;
 }
 
+/** Talking to you, as a choice beside the skills: where a rule about how Scarlet writes to the editor goes. */
+export const TALKING_TO_YOU_CHOICE = "talking-to-you";
+
 /** Quotes in a sentence: “a”, “b” and “c”. */
 function quoted(passages: string[]): string {
   const marked = passages.map(p => `“${p}”`);
@@ -27,8 +30,10 @@ function quoted(passages: string[]): string {
 
 /**
  * Learnings: rules Scarlet picked up from what the editor asked for or decided, each waiting for their call. Each row
- * shows the rule itself (clicked directly to reword in place) over one quiet footer with the target skill, a folded
- * details toggle (holding what the editor said or decided and any skill passages the rule replaces), Approve, and ×.
+ * shows the rule itself (clicked directly to reword in place) over one quiet footer with where it goes (a skill, or
+ * Talking to you), a folded details toggle (holding what the editor said or decided and any passages the rule
+ * replaces), Approve, and ×. A change a request offered to one of their styles reads the same, with the style's name
+ * where the picker is and what it changes under Details; it is saved as Scarlet made it, so its words aren't reworded.
  * Nothing is saved without Approve. The list opens wider under the header from the menu and closes on Esc or a press
  * outside it.
  */
@@ -94,7 +99,10 @@ const DECIDED = { kept: "Kept", rejected: "Rejected", revised: "Revised" } as co
 function LearningRow({ learning, rewording, focused, onOpenDecision }: { learning: Learning; rewording: { current: (() => void) | null }; focused?: boolean;
   onOpenDecision?(decision: LearningDecision): void }) {
   const skills = useSkillsStore(s => s.skills);
-  const [skillId, setSkillId] = useState(learning.skillId);
+  const style = learning.style;
+  // Where it was offered for: a skill, or Talking to you. The editor may choose another.
+  const offeredFor = learning.talkingToYou ? TALKING_TO_YOU_CHOICE : learning.skillId ?? "";
+  const [target, setTarget] = useState(offeredFor);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [whyOpen, setWhyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -102,10 +110,11 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   const saving = learning.state === "saving";
   // The rule is saved by the model chosen now, not the one the request it came from ran on.
   const { effective } = useAgentAvailability();
-  // Skills are listed by name, as they are everywhere else. The suggested one stays on offer even if it was switched off since.
-  const options = skills.filter(s => s.enabled || s.id === learning.skillId).sort((a, b) => a.name.localeCompare(b.name))
-    .map(s => ({ value: s.id, label: s.name }));
-  const chosen = options.some(o => o.value === skillId) ? skillId : learning.skillId;
+  // Skills are listed by name, as they are everywhere else, then Talking to you. The suggested skill stays on offer even
+  // if it was switched off since.
+  const options = [...skills.filter(s => s.enabled || s.id === learning.skillId).sort((a, b) => a.name.localeCompare(b.name))
+    .map(s => ({ value: s.id, label: s.name })), { value: TALKING_TO_YOU_CHOICE, label: TALKING_TO_YOU, divider: true }];
+  const chosen = options.some(o => o.value === target) ? target : offeredFor;
 
   // Clicking the rule turns it into a line the editor rewords in place. Enter or a press elsewhere keeps the new
   // wording, Esc puts it back. The new wording shows at once and is saved behind it; Approve and × wait for that save,
@@ -145,7 +154,7 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   }
   cancel.current = () => { returnFocus.current = true; finish(false); };
   function startRewording() {
-    if (saving || busy) return;
+    if (saving || busy || style) return;
     now.current.editing = true;
     rewording.current = takeEsc;
     setDraft(d => error ? d : learning.rule);
@@ -188,18 +197,18 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
   // A short reason stays on its line; a long one folds behind See why.
   const longWhy = !!problem && problem.length > 90;
   const from = learning.learnedFrom?.decisions.length ? learning.learnedFrom : undefined;
-  // What it replaces was quoted from the skill it was offered for. Sent to another skill, it replaces none of that.
-  const replacesList = chosen === learning.skillId && learning.replaces?.length ? learning.replaces : [];
+  // What it replaces was quoted from where it was offered for. Sent elsewhere, it replaces none of that.
+  const replacesList = chosen === offeredFor && learning.replaces?.length ? learning.replaces : [];
   const replaces = replacesList.length ? quoted(replacesList) : "";
   const skillName = options.find(o => o.value === chosen)?.label;
   const hasSaid = !from && learning.said.trim().length > 0;
-  const hasDetails = !!from || hasSaid || replacesList.length > 0;
+  const hasDetails = !!from || hasSaid || replacesList.length > 0 || !!style;
   const detailsLabel = from
     ? `From ${from.decisions.length} ${from.what}`
     : replacesList.length
       ? `Replaces ${replacesList.length === 1 ? "1 line" : `${replacesList.length} lines`}`
       : "Details";
-  const canEdit = !saving && !busy;
+  const canEdit = !saving && !busy && !style;
 
   return <li className="learn-item" data-learning={learning.id} aria-current={focused || undefined} aria-busy={saving || undefined}>
     {editing ? <textarea ref={field} className="learn-rule learn-rule-edit" aria-label="Rule" rows={1} maxLength={280} spellCheck value={draft}
@@ -231,9 +240,10 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
     </div>}
     <div className="learn-actions">
       <div className="learn-meta">
-        {/* A narrow panel cuts the skill's name short, so the whole name is on hover. */}
-        <PreferenceSelect compact label="Skill to save this to" options={options} value={chosen} valueLabel={skillName ?? "Choose a skill"} title={skillName}
-          disabled={saving || busy} onChange={setSkillId} />
+        {/* A narrow panel cuts the skill's name short, so the whole name is on hover. A style's change is that style's. */}
+        {style ? <span className="learn-target" title={`Saves to the style @${style.name}`}>@{style.name}</span>
+          : <PreferenceSelect compact label="Save this to" options={options} value={chosen} valueLabel={skillName ?? "Choose a skill"} title={skillName}
+            disabled={saving || busy} onChange={setTarget} />}
         {hasDetails && (
           <span className="learn-from-item dot-item">
             <span className="dot-sep" aria-hidden="true"> · </span>
@@ -244,10 +254,12 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
         )}
       </div>
       <span className="learn-decide">{saving ? <span className="learn-saving working-text" role="status">Saving…</span> : <>
-        {/* A skill that was deleted since isn't on offer: the dropdown asks for one, and Approve waits for it. */}
-        <button type="button" className="btn-primary" disabled={busy || !options.some(o => o.value === chosen)}
+        {/* A skill that was deleted since isn't on offer: the dropdown asks for one, and Approve waits for it. A style's
+            change goes to its style. */}
+        <button type="button" className="btn-primary" disabled={busy || (!style && !options.some(o => o.value === chosen))}
           onClick={() => void decide(async () => {
-            if (await revised.current) await store().approveLearning(learning.id, chosen, effective ?? undefined);
+            if (await revised.current) await store().approveLearning(learning.id,
+              style ? undefined : chosen === TALKING_TO_YOU_CHOICE ? { talkingToYou: true } : { skillId: chosen }, effective ?? undefined);
           })}>Approve</button>
         <button type="button" className="edit-card-icon" aria-label="Decline" title="Decline" disabled={busy}
           onClick={() => void decide(async () => { await revised.current; await store().declineLearning(learning.id); })}><Icon name="x" size={12} /></button>
@@ -263,6 +275,9 @@ function LearningRow({ learning, rewording, focused, onOpenDecision }: { learnin
           <span className="learn-decision-what">{d.label}{d.note && ` (“${d.note}”)`} · {DECIDED[d.decision]}</span>
         </li>;
       })}</ol>}
+      {style && <ul className="learn-parts" aria-label={`What it changes in @${style.name}`}>{style.parts.map((part, i) => <li key={i} className="learn-part">
+        {part.line}{part.text && <>{" "}<span className="learn-part-text">“{part.text}”</span></>}
+      </li>)}</ul>}
       {hasSaid && <p className="learn-said" title={learning.said}><span className="learn-detail-label">You said:</span> “{learning.said}”</p>}
       {replaces && <p className="learn-replaces" title={`Replaces ${replaces}`}><span className="learn-replaces-label">Replaces:</span> {replaces}</p>}
     </div>}

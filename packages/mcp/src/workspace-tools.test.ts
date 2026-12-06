@@ -7,6 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   exportOfferRange,
+  exportOfferYouTube,
   offersExport,
   ScarletClient,
   type Skill,
@@ -718,6 +719,25 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
     }
   });
 
+  it("prepares a YouTube upload for the editor to publish from Export, and never uploads it", async () => {
+    const c = await connect({ taskId: "tsk_yt", task: makeTask({ id: "tsk_yt" }) });
+    try {
+      const told = textOf(await ok(c, "export_manage", { action: "youtube_prepare", title: "My Episode", description: "0:00 Intro", visibility: "unlisted" }));
+      expect(told).toContain("Nothing is uploaded yet");
+      expect(told).toContain("Review YouTube upload");
+      const event = mock.state.events.find(e => e.taskId === "tsk_yt" && e.data?.offer === "export");
+      expect(event).toMatchObject({ type: "log", data: { kind: "editor_progress", offer: "export" } });
+      expect(exportOfferYouTube(event!)).toEqual({ title: "My Episode", description: "0:00 Intro", visibility: "unlisted" });
+      expect(exportOfferRange(event!)).toBeUndefined();
+      expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/youtube/publish"))).toBe(false);
+      expect((await call(c, "export_manage", { action: "youtube_prepare" })).isError).toBe(true);
+      // There is no way left for a run to publish: the action that did is gone.
+      expect((await call(c, "export_manage", { action: "youtube_publish", title: "My Episode" })).isError).toBe(true);
+    } finally {
+      await c.close();
+    }
+  });
+
   it("handles project_update, media_manage, note_manage, learning_manage, skill_manage, and export_manage", async () => {
     const tmpDir = await mkdtemp(join(tmpdir(), "scarlet-ws-tools-"));
     mock.state.skills = [{
@@ -864,7 +884,9 @@ describe("scarlet_status, project_update, media_manage, note_manage, learning_ma
       expect(await readFile(cap.path, "utf8")).toContain("Hello");
 
       expect(jsonOf(await ok(c, "export_manage", { action: "youtube_chapters" }))).toMatchObject({ valid: true });
-      expect(jsonOf(await ok(c, "export_manage", { action: "youtube_publish", title: "My Episode", visibility: "unlisted" }))).toMatchObject({ upload: { id: "yt_new" } });
+      // A run prepares an upload and never sends one: with no task to end a reply, it names where Export is.
+      expect(textOf(await ok(c, "export_manage", { action: "youtube_prepare", title: "My Episode", visibility: "unlisted" }))).toContain("Nothing was uploaded");
+      expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/youtube/publish"))).toBe(false);
       expect(jsonOf(await ok(c, "export_manage", { action: "youtube_cancel", uploadId: "yt_new" }))).toMatchObject({ upload: { phase: "cancelled" } });
     } finally {
       await c.close();
@@ -1009,7 +1031,40 @@ describe("style_guide_manage & settings_update", () => {
     createdAt: now, updatedAt: now,
   });
 
-  it("saves a transition made in the request into a named style, keeping everything else in it", async () => {
+  it("offers a transition made in a request to a named style in Learnings, and saves nothing to it", async () => {
+    mock.state.extra = (req, res) => {
+      if (req.method === "GET" && req.path === "/style-guides") return reply(res, { styleGuides: [brand()] });
+      if (req.method === "POST" && req.path === "/projects/prj_test/tasks/tsk_self/style-offers") {
+        const body = req.body as { styleGuideId?: string; name?: string };
+        return reply(res, { learning: { id: "lrn_style", state: "suggested", rule: "Add the transition ‘Swipe’",
+          style: { styleGuideId: body.styleGuideId, name: "ff-style", change: {}, parts: [{ line: "Add the transition ‘Swipe’" }] } } }, 201);
+      }
+      return false;
+    };
+    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      const swipe = { id: "tr_swipe", name: "Swipe", type: "wipe", duration: 0.35, direction: "right", soundId: "builtin:airy-slide", usageRule: "Between sections", isDefault: true };
+      const offered = jsonOf<{ action: string; saved: boolean; styleGuide: string; changes: string[]; next: string }>(
+        await ok(c, "style_guide_manage", { action: "update", styleGuideId: "@ff-style", transitions: [swipe] }));
+      expect(offered).toMatchObject({ action: "offered", saved: false, styleGuide: "@ff-style", changes: ["Add the transition ‘Swipe’"] });
+      expect(offered.next).toContain("waits in Learnings until the editor approves it");
+      // The change goes as given, by the style's id, for Scarlet to merge into the style as it is when approved.
+      expect(mock.requests.find(r => r.path === "/projects/prj_test/tasks/tsk_self/style-offers")?.body).toEqual({ styleGuideId: "sg_ff", change: { transitions: [swipe] } });
+      expect(mock.requests.some(r => r.method === "PUT" || (r.method === "POST" && r.path === "/style-guides"))).toBe(false);
+      // A change that couldn't be saved is refused before it is offered, with what to do.
+      expect(textOf(await call(c, "style_guide_manage", { action: "update", styleGuideId: "ff-style", transitions: [{ ...swipe, soundId: "sfx_missing" }] }))).toContain("doesn't have");
+      // A new style is offered by its name, and a request doesn't start a style's own chat.
+      mock.requests.length = 0;
+      await ok(c, "style_guide_manage", { action: "create", name: "shorts-style", description: "For shorts" });
+      expect(mock.requests.find(r => r.path === "/projects/prj_test/tasks/tsk_self/style-offers")?.body).toEqual({ name: "shorts-style", change: { description: "For shorts" } });
+      expect(textOf(await call(c, "style_guide_manage", { action: "edit_with_agent", styleGuideId: "ff-style", prompt: "Bolder" }))).toContain("doesn't start a style's own chat");
+      expect(mock.requests.some(r => r.path === "/style-guides/sg_ff/edit")).toBe(false);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it("saves a transition into a named style at once in a session the editor opened, keeping everything else in it", async () => {
     let guide: Record<string, unknown> = brand();
     mock.state.extra = (req, res) => {
       if (req.method === "GET" && req.path === "/style-guides") return reply(res, { styleGuides: [guide] });
@@ -1019,7 +1074,7 @@ describe("style_guide_manage & settings_update", () => {
       }
       return false;
     };
-    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    const c = await connect();
     try {
       const swipe = { id: "tr_swipe", name: "Swipe", type: "wipe", duration: 0.35, direction: "right", soundId: "builtin:airy-slide", usageRule: "Between sections", isDefault: true };
       const saved = jsonOf<{ saved: string[]; styleGuide: { transitions: Array<{ id: string; isDefault?: boolean }> } }>(
@@ -1088,7 +1143,7 @@ describe("style_guide_manage & settings_update", () => {
     }
   });
 
-  it("creates a style, attaches a project sound or LUT to it and hands a redesign to Scarlet", async () => {
+  it("creates a style, attaches a project sound or LUT to it and hands a redesign to Scarlet in a session the editor opened", async () => {
     const guide = brand();
     mock.state.project.media = [{ id: "m_whoosh", name: "whoosh.wav", kind: "audio", path: "whoosh.wav", duration: 0.8, status: "ready" } as never];
     mock.state.extra = (req, res) => {
@@ -1101,7 +1156,8 @@ describe("style_guide_manage & settings_update", () => {
       if (req.method === "POST" && req.path === "/style-guides/sg_ff/edit") return reply(res, { task: { id: "tsk_sg", state: "queued" } }, 201);
       return false;
     };
-    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    // A file attached to a style in a request changes nothing until a change that uses it is approved.
+    const c = await connect();
     try {
       expect((await call(c, "style_guide_manage", { action: "create", name: "Bad Name" })).isError).toBe(true);
       // create refuses broken references and keeps only one default transition
@@ -1145,7 +1201,19 @@ describe("style_guide_manage & settings_update", () => {
       }
       return false;
     };
-    const c = await connect({ taskId: "tsk_self", task: makeTask() });
+    // A request offers a line for Talking to you in Learnings instead, and changes nothing here.
+    const request = await connect({ taskId: "tsk_self", task: makeTask() });
+    try {
+      expect(textOf(await call(request, "settings_update", { addToTalkingToYou: "Give times as m:ss.", checkIn: "less" }))).toContain("learning_suggest");
+      expect(textOf(await call(request, "settings_update", { talkingToYou: "Be chatty." }))).toContain("Nothing was changed");
+      expect(mock.requests.some(r => r.method === "PATCH")).toBe(false);
+      await ok(request, "settings_update", { checkIn: "more" });
+      expect(mock.requests.find(r => r.method === "PATCH")?.body).toEqual({ checkIn: "more" });
+      mock.requests.length = 0;
+    } finally {
+      await request.close();
+    }
+    const c = await connect();
     try {
       await ok(c, "settings_update", { addToTalkingToYou: "Give times as m:ss.", checkIn: "less" });
       expect(mock.requests.find(r => r.method === "PATCH")?.body).toEqual({ checkIn: "less", talkingToYou: "Be brief.\nGive times as m:ss." });

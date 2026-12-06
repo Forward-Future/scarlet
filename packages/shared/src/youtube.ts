@@ -10,6 +10,18 @@ import { Id, Seconds } from "@scarlet/timeline";
 export const YouTubeVisibility = z.enum(["private", "unlisted", "public"]);
 export type YouTubeVisibility = z.infer<typeof YouTubeVisibility>;
 
+/**
+ * An upload Scarlet prepared in a request (`export_manage` `youtube_prepare`). Scarlet never uploads by itself: the
+ * request's reply ends with Review YouTube upload, which opens Export's YouTube tab with these filled in, and only the
+ * editor's Publish to YouTube sends it.
+ */
+export const YouTubeDraft = z.object({
+  title: z.string().trim().min(1).max(100),
+  description: z.string().max(5000).default(""),
+  visibility: YouTubeVisibility.default("private"),
+});
+export type YouTubeDraft = z.infer<typeof YouTubeDraft>;
+
 export const YouTubeChannel = z.object({
   id: z.string(),
   title: z.string(),

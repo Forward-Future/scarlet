@@ -658,6 +658,20 @@ describe("YouTube Publishing Kit & Direct Connect", () => {
     expect(final2.reusedRender).toBe(true);
   });
 
+  it("refuses an upload a run's tools ask for: Scarlet prepares one, and only the editor publishes it", async () => {
+    const { scarlet, api } = makeApp();
+    await completeMockOAuth(api);
+    const { projectId } = await seedEditedProject(scarlet, api);
+    const res = await scarlet.app.request(`/api/projects/${projectId}/youtube/publish`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken(scarlet.ctx)}`, "Content-Type": "application/json", "X-Scarlet-Task": "tsk_run" },
+      body: JSON.stringify({ title: "My Finished Cut", visibility: "public" }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain("Publish to YouTube");
+    expect((await api<{ uploads: YouTubeUploadJob[] }>("GET", `/projects/${projectId}/youtube/uploads`)).json.uploads).toEqual([]);
+  });
+
   it("handles quota exceeded, revoked auth, and upload cancellation gracefully", async () => {
     const { scarlet, api } = makeApp({ uploadChunkBytes: 256 * 1024 });
     await completeMockOAuth(api);

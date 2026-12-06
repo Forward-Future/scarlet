@@ -6,6 +6,7 @@ import { badRequest } from "../errors.js";
 import { settingsLine } from "../services/machine.js";
 import { availableTranscriptionProvider } from "../transcribe/index.js";
 import { localRuntimeIssue, localRuntimeStatus, resolveLocalRuntime } from "../transcribe/localRuntime.js";
+import { refuseRunWrite } from "../services/taskAttempt.js";
 import { jsonBody } from "./util.js";
 
 /** Why nothing can transcribe, in the editor's words, so Media can say it and offer the fix. */
@@ -30,6 +31,8 @@ export function settingsRoutes(ctx: Ctx) {
 
   r.patch("/settings", async (c) => {
     const patch = await jsonBody(c, z.record(z.unknown()));
+    // Talking to you is said to every later request: a request offers a line for it in Learnings, and only the editor changes it.
+    if ("talkingToYou" in patch) refuseRunWrite(c.req.raw, "Talking to you changes only with the editor's approval: offer the line with learning_suggest (talkingToYou), and it waits for them in Learnings.");
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
     const previous = ctx.settings().render;
     const before = settingsLine(ctx.settings());

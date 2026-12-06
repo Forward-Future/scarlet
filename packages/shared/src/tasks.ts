@@ -4,6 +4,7 @@ import { Author, Id, LocalTranscriptionModel, Seconds, TimeRange } from "@scarle
 import { AgentEffort, AgentId, AgentOptionId } from "./agents.js";
 import { WATCH_SLOWEST } from "./inspection.js";
 import { SkillSlug } from "./skills.js";
+import { YouTubeDraft } from "./youtube.js";
 
 /** A stretch of the timeline the editor marked on its ruler, in seconds on `version`, or of `mediaId`'s own footage. */
 export const MarkedRange = z.object({ version: Id.optional(), mediaId: Id.optional(), start: Seconds, end: Seconds });
@@ -612,6 +613,13 @@ export function exportOfferRange(event: Pick<TaskEvent, "type" | "data">): { sta
   if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) return undefined;
   if (start < 0 || end <= start) return undefined;
   return { start, end };
+}
+
+/** The YouTube upload an `EXPORT_OFFER` event carries when Scarlet prepared one for the editor to check and send. */
+export function exportOfferYouTube(event: Pick<TaskEvent, "type" | "data">): YouTubeDraft | undefined {
+  if (!offersExport(event)) return undefined;
+  const draft = YouTubeDraft.safeParse(event.data?.youtube);
+  return draft.success ? draft.data : undefined;
 }
 
 /**

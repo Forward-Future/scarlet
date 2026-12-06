@@ -1,4 +1,4 @@
-import { ADD_MESSAGE, isLearningCheck, isSkillEdit, namedTimelineEdits, REJECT_MESSAGE, sameRun, savedLearningIds, type ApproveLearningRequest, type Learning, type LearningDecision, type ReviseLearningRequest, type RunChoice, type Skill, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
+import { ADD_MESSAGE, describeStyleChange, isLearningCheck, isProjectEditTask, isSkillEdit, namedTimelineEdits, newStyleBody, REJECT_MESSAGE, sameRun, savedLearningIds, styleChangeBody, styleChangeSentence, TALKING_TO_YOU, TALKING_TO_YOU_MAX, type ApproveLearningRequest, type Learning, type LearningDecision, type OfferStyleChangeRequest, type ReviseLearningRequest, type RunChoice, type Skill, type StyleChangePart, type StyleGuideRecord, type SuggestLearningRequest, type TaskSkillDraft, type Task, type User } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { stripFrontmatter, type LearningCheckContext } from "@scarlet/mcp/prompt";
 import { clock, newId } from "@scarlet/timeline";
@@ -9,6 +9,7 @@ import { badRequest, conflict, notFound } from "../errors.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { flaggedCheckOf } from "./changes/editReviews.js";
 import { latestSkillEdit } from "./skills.js";
+import { createStyleGuide, findDuplicateStyleGuide, listStyleGuides, updateStyleGuide } from "./styleGuides.js";
 import { createTask, editsDialogue, FINISHED_TASK } from "./tasks.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
 
@@ -21,6 +22,11 @@ import { taskFailureReason } from "../telemetry/failureReason.js";
  * approves or declines it. Approving one has an agent revise the skill around it, as a skill edit, on the model the
  * editor has chosen when they approve it; a skill's edits run one at a time, so a second approval for the same skill
  * starts when the first has saved.
+ *
+ * A request never changes the editor's skills, styles or Talking to you itself (2026-12-05): asked to save something
+ * there, it offers it here. A rule for a skill or for Talking to you is offered as a check's is, and a change to a style
+ * is offered whole, as the style tool would have saved it, with what it does read from the change. Approving a rule for
+ * Talking to you puts it there as it reads, and approving a style's change saves it into the style as it is then.
  */
 
 function save(ctx: Ctx, learning: Learning): Learning {
@@ -244,9 +250,10 @@ export function learningCheckContext(ctx: Ctx, check: Task): LearningCheckContex
     });
   // A rule the editor declined is listed too, so it isn't offered again in other words.
   // One the editor approved whose save failed before they dismissed it wasn't declined on its merits.
-  const rules = ctx.repos.learnings.select("1=1", [], `created_at DESC, rowid DESC LIMIT ${KNOWN_RULES}`).reverse()
+  // A style's change a request offered isn't a rule, and isn't listed.
+  const rules = ctx.repos.learnings.select("json_extract(json, '$.style') IS NULL", [], `created_at DESC, rowid DESC LIMIT ${KNOWN_RULES}`).reverse()
     .filter(l => !(l.state === "declined" && l.approvedBy))
-    .map(l => ({ rule: l.rule, skill: named(l.skillId), state: l.state === "saved" ? "saved" as const : l.state === "declined" ? "declined" as const : "offered" as const }));
+    .map(l => ({ rule: l.rule, skill: l.talkingToYou ? TALKING_TO_YOU : l.skillId ? named(l.skillId) : "a skill since deleted", state: l.state === "saved" ? "saved" as const : l.state === "declined" ? "declined" as const : "offered" as const }));
   const offered = rulesFromDecisions(ctx);
   const decided = recentDecisions(ctx, RECENT_DECISIONS).reverse().map(d => {
     const madeBy = d.changeId ? skillsBehind(ctx, d.changeId).map(named) : [];
@@ -435,29 +442,40 @@ export interface LearningOverlap { rule: string; state: Learning["state"]; share
 
 /**
  * A learning check offers a rule from the request it reads; the rule is that request's, with the editor's words and
- * what the skill already says that it would change. Offering the same rule again returns the first offer. How many
- * rules the request already offered, and which rules for the skill come from some of the same decisions, are reported
- * with the offer: whether it says something new is the model's call, and the editor's when they review it.
+ * what the skill already says that it would change. A request offers one too, for a skill or for Talking to you, when
+ * the editor asked it to save something there: a check leaves that to the request, which saw what it made, and since
+ * 2026-12-05 the request offers it rather than saving it. Offering the same rule again returns the first offer. How
+ * many rules the request already offered, and which rules for the skill come from some of the same decisions, are
+ * reported with the offer: whether it says something new is the model's call, and the editor's when they review it.
  */
 export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningRequest):
-  { learning: Learning; skill: Skill; alsoOffered?: number; overlaps?: LearningOverlap[] } {
-  if (!isLearningCheck(from)) throw conflict("not_a_check", "Rules are offered by the check that reads each request, not by the run that edits.");
+  { learning: Learning; skill?: Skill; alsoOffered?: number; overlaps?: LearningOverlap[] } {
+  const check = isLearningCheck(from);
+  if (!check && !isProjectEditTask(from))
+    throw conflict("not_a_check", "Rules are offered by the check that reads each request, or by the request the editor asked to save one.");
   if (FINISHED_TASK.has(from.state)) throw conflict("task_finished", `task is already ${from.state}`);
-  const task = from.context.checksTaskId ? ctx.repos.tasks.get(from.context.checksTaskId) : null;
+  const task = check ? from.context.checksTaskId ? ctx.repos.tasks.get(from.context.checksTaskId) : null : from;
   if (!task || task.projectId !== from.projectId) throw notFound("the request this check reads");
+  if (body.talkingToYou && body.skill) throw badRequest("two_targets", "Offer the rule for a skill or for Talking to you, not both.");
+  if (body.talkingToYou) {
+    if (check) throw badRequest("skills_only", "A check offers rules for skills. Talking to you is offered by the request the editor asked to change it.");
+    return suggestForTalkingToYou(ctx, task, body);
+  }
+  if (!body.skill) throw badRequest("no_skill", "Name the skill the rule belongs in, or give talkingToYou for how Scarlet writes to the editor.");
   const skills = enabledSkills(ctx);
   const skill = skills.find(s => s.id === body.skill) ?? skills.find(s => s.name === body.skill);
   if (!skill) throw notFound(`a skill named "${body.skill}". Use skills_list to find the editor's skills`);
   const replaces = quotedFrom(skill, body.replaces);
-  // The editor's decline stands: the same rule isn't put to them again for the same skill.
-  // If they had approved it and dismissed it only after saving failed, allow offering it again.
+  // The editor's decline stands: a check doesn't put the same rule to them again for the same skill. They may ask a
+  // request for it again themselves. If they had approved it and dismissed it only after saving failed, a check may
+  // offer it again.
   const rule = ruleKey(body.rule);
   const forSkill = ctx.repos.learnings.select("json_extract(json, '$.skillId') = ?", [skill.id]);
-  if (forSkill.some(l => l.state === "declined" && !l.approvedBy && ruleKey(l.rule) === rule))
+  if (check && forSkill.some(l => l.state === "declined" && !l.approvedBy && ruleKey(l.rule) === rule))
     throw conflict("declined", `The editor declined this rule for ${skill.name}. Don’t offer it again.`);
   const same = ctx.repos.learnings.select("project_id = ? AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id])
     .find(l => ruleKey(l.rule) === rule && !(l.state === "declined" && l.approvedBy));
-  if (same) return { learning: same, skill: ctx.repos.skills.get(same.skillId) ?? skill };
+  if (same) return { learning: same, ...(same.skillId && { skill: ctx.repos.skills.get(same.skillId) ?? skill }) };
   const duplicate = forSkill.find(l => l.state !== "declined" && ruleKey(l.rule) === rule);
   if (duplicate)
     throw conflict("already_offered", `This rule is already ${duplicate.state === "saved" ? "saved in" : "offered for"} ${skill.name}. Don’t offer it again.`);
@@ -477,6 +495,90 @@ export function suggestLearning(ctx: Ctx, from: Task, body: SuggestLearningReque
     `${learnedFrom ? `, from ${learnedFrom.decisions.length} decision${learnedFrom.decisions.length === 1 ? "" : "s"}` : ""}` +
     `${overlaps.length ? `, sharing decisions with ${overlaps.length} earlier rule${overlaps.length === 1 ? "" : "s"}` : ""}`);
   return { learning, skill, ...(alsoOffered && { alsoOffered }), ...(overlaps.length && { overlaps }) };
+}
+
+/** Talking to you as the editor wrote it. */
+const talkingToYou = (ctx: Ctx) => ctx.settings().talkingToYou ?? "";
+
+/**
+ * What Talking to you already says that a line would change, as the request quoted it. Approving the line puts it in
+ * place of these, word for word, so each must be there as written; one that isn't is sent back to be quoted.
+ */
+function quotedFromTalkingToYou(words: string, quotes: string[] | undefined): string[] | undefined {
+  const kept: string[] = [];
+  for (const quote of quotes ?? []) {
+    const at = quote.trim();
+    if (!at) continue;
+    if (!words.includes(at)) throw badRequest("not_in_talking_to_you", `“${clip(quote, 100)}” isn’t in Talking to you word for word. Quote each passage as it is written, one stretch of text each, or leave it out.`);
+    if (!kept.some(k => k.includes(at))) kept.push(at);
+  }
+  return kept.length ? kept : undefined;
+}
+
+/** A request offers a line for Talking to you, with what it already says that the line would replace. */
+function suggestForTalkingToYou(ctx: Ctx, task: Task, body: SuggestLearningRequest): { learning: Learning; alsoOffered?: number } {
+  const words = talkingToYou(ctx);
+  const replaces = quotedFromTalkingToYou(words, body.replaces);
+  const rule = ruleKey(body.rule);
+  const forIt = ctx.repos.learnings.select("json_extract(json, '$.talkingToYou') = 1", []);
+  const same = forIt.find(l => l.taskId === task.id && ruleKey(l.rule) === rule && !(l.state === "declined" && l.approvedBy));
+  if (same) return { learning: same };
+  if (!replaces && plain(words).includes(rule)) throw conflict("already_said", "Talking to you already says this. Don’t offer it again.");
+  if (forIt.some(l => (l.state === "suggested" || l.state === "saving") && ruleKey(l.rule) === rule))
+    throw conflict("already_offered", "This line already waits for the editor in Learnings. Don’t offer it again.");
+  const alsoOffered = ctx.repos.learnings.count("project_id = ? AND state = 'suggested' AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id]);
+  const learning = save(ctx, {
+    id: newId("lrn"), projectId: task.projectId, rule: body.rule, said: wordsOf(task), taskId: task.id, talkingToYou: true,
+    ...(replaces && { replaces }), state: "suggested", createdAt: now(),
+  });
+  ctx.log(`[learning] ${learning.id} suggested by ${task.id} for Talking to you${replaces ? `, replacing ${replaces.length} passage${replaces.length === 1 ? "" : "s"}` : ""}`);
+  return { learning, ...(alsoOffered && { alsoOffered }) };
+}
+
+/** A style by id, or by its name with or without @. */
+function findStyle(ctx: Ctx, idOrName: string): StyleGuideRecord | undefined {
+  const token = idOrName.trim().replace(/^@+/, "");
+  return ctx.repos.styleGuides.get(token) ?? listStyleGuides(ctx).find(g => g.name.toLowerCase() === token.toLowerCase());
+}
+
+/**
+ * A request offers a change to one of the editor's styles, or a new style, as the style tool would have saved it. It
+ * waits in Learnings with what it does, one part each, read from the change itself, and a sentence of those parts as
+ * its rule. The same change offered twice by one request is the first offer.
+ */
+export function offerStyleChange(ctx: Ctx, task: Task, body: OfferStyleChangeRequest): Learning {
+  if (!isProjectEditTask(task)) throw conflict("not_a_request", "Only a request the editor made offers a change to their styles.");
+  if (FINISHED_TASK.has(task.state)) throw conflict("task_finished", `task is already ${task.state}`);
+  let guide: StyleGuideRecord | undefined;
+  let parts: StyleChangePart[];
+  let name: string;
+  if (body.styleGuideId) {
+    guide = findStyle(ctx, body.styleGuideId);
+    if (!guide) throw notFound(`a style "@${body.styleGuideId.replace(/^@+/, "")}". style_guide_get lists the editor's styles`);
+    const merged = styleChangeBody(guide, body.change);
+    if ("error" in merged) throw badRequest("invalid_style_change", merged.error);
+    name = guide.name;
+    parts = describeStyleChange(guide, name, merged.body);
+  } else {
+    if (!body.name) throw badRequest("no_style", "Name the style to change (styleGuideId), or a new style's name.");
+    if (findDuplicateStyleGuide(ctx, body.name)) throw conflict("style_guide_exists", `A style named @${body.name} already exists. Offer the change to it by its name.`);
+    const made = newStyleBody(body.name, body.change);
+    if ("error" in made) throw badRequest("invalid_style_change", made.error);
+    name = body.name;
+    parts = describeStyleChange(undefined, name, made.body);
+  }
+  if (!parts.length || (!guide && parts.length === 1 && !Object.keys(body.change).length))
+    throw badRequest("nothing_to_save", `@${name} already has all of that, so there's nothing to offer.`);
+  const key = JSON.stringify(body.change);
+  const same = ctx.repos.learnings.select("project_id = ? AND state = 'suggested' AND json_extract(json, '$.taskId') = ?", [task.projectId, task.id])
+    .find(l => l.style && (l.style.styleGuideId ?? `@${l.style.name}`) === (guide?.id ?? `@${name}`) && JSON.stringify(l.style.change) === key);
+  if (same) return same;
+  const learning = save(ctx, {
+    id: newId("lrn"), projectId: task.projectId, rule: styleChangeSentence(parts), said: wordsOf(task), taskId: task.id,
+    style: { ...(guide && { styleGuideId: guide.id }), name, change: body.change, parts }, state: "suggested", createdAt: now(),
+  });
+  ctx.log(`[learning] ${learning.id} offered by ${task.id} for the style ${guide ? guide.id : `@${name} (new)`}, ${parts.length} part${parts.length === 1 ? "" : "s"}`);
+  return learning;
 }
 
 /**
@@ -576,6 +678,8 @@ function requireSuggested(learning: Learning): void {
  */
 export function reviseLearning(ctx: Ctx, learning: Learning, user: User, body: ReviseLearningRequest): Learning {
   requireSuggested(learning);
+  // A style's change is what the request made, and its words say what that is: reworded, they'd say something else.
+  if (learning.style) throw conflict("style_offer", "A change to a style is saved as Scarlet made it. Decline it and ask Scarlet for another.");
   if (body.rule === learning.rule) return learning;
   ctx.log(`[learning] ${learning.id} revised`);
   logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.revised",
@@ -599,8 +703,11 @@ export function declineLearning(ctx: Ctx, learning: Learning, user: User): Learn
  */
 export function approveLearning(ctx: Ctx, learning: Learning, user: User, body: ApproveLearningRequest = {}): Learning {
   requireSuggested(learning);
-  const { skillId, ...choice } = body;
-  const skill = ctx.repos.skills.get(skillId ?? learning.skillId);
+  const { skillId, talkingToYou: toTalkingToYou, ...choice } = body;
+  if (learning.style) return saveStyleOffer(ctx, learning, user);
+  // What a rule replaces was quoted from where it was offered for, so it goes when the editor chooses another place.
+  if (toTalkingToYou || (!skillId && learning.talkingToYou)) return saveToTalkingToYou(ctx, learning, user, learning.talkingToYou ? learning.replaces ?? [] : []);
+  const skill = skillId ?? learning.skillId ? ctx.repos.skills.get(skillId ?? learning.skillId!) : null;
   if (!skill) throw notFound("the skill to save this to");
   const runWith = choice.agent ? choice : undefined;
   // On a repeat approval the editor has also seen the passages quoted in the previous save's closing message.
@@ -609,13 +716,70 @@ export function approveLearning(ctx: Ctx, learning: Learning, user: User, body: 
   const replaces = skill.id === learning.skillId
     ? [...new Set([...(learning.replaces ?? []), ...shown.filter(passage => current.includes(plain(passage)))])]
     : [];
-  const approved = save(ctx, { ...learning, skillId: skill.id, replaces: replaces.length ? replaces : undefined, state: "saving", approvedBy: actorFor(user), runWith, editTaskId: undefined,
+  const approved = save(ctx, { ...learning, skillId: skill.id, talkingToYou: undefined, replaces: replaces.length ? replaces : undefined, state: "saving", approvedBy: actorFor(user), runWith, editTaskId: undefined,
     error: undefined, approvedAfter: learning.error });
   ctx.log(`[learning] ${learning.id} approved for ${skill.id}`);
   logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.approved",
     summary: `${user.name} approved the rule ${quote(learning.rule, 120)} for the skill ${quote(skill.name)}`, data: { learningId: learning.id, skillId: skill.id } });
   startNextSave(ctx, skill.id);
   return ctx.repos.learnings.get(approved.id)!;
+}
+
+/** Talking to you with a line put where the quoted passages were, or after what it says, tidied of the gaps they leave. */
+function withLine(words: string, line: string, quotes: readonly string[]): string {
+  if (!quotes.length) return [words.trim(), line].filter(Boolean).join("\n");
+  const [first, ...rest] = quotes;
+  let next = words.replace(first!, () => line);
+  for (const passage of rest) next = next.replace(passage, "");
+  return next.split("\n").map(l => l.replace(/[ \t]{2,}/g, " ").trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * The editor approves a line for Talking to you: it goes there at once, as they last worded it, in place of what they
+ * were shown it replaces, or after what Talking to you says. Nothing runs, so it is saved as they approve it.
+ */
+function saveToTalkingToYou(ctx: Ctx, learning: Learning, user: User, quotes: readonly string[]): Learning {
+  const words = talkingToYou(ctx);
+  const gone = quotes.find(passage => !words.includes(passage));
+  if (gone) throw conflict("talking_to_you_changed", `Talking to you no longer says “${clip(gone, 80)}”. Decline this and ask again.`);
+  const next = withLine(words, learning.rule, quotes);
+  if (next.length > TALKING_TO_YOU_MAX)
+    throw conflict("talking_to_you_full", `Talking to you would run past ${TALKING_TO_YOU_MAX} characters. Shorten it in Settings, then approve again.`);
+  ctx.repos.settings.update({ talkingToYou: next });
+  const saved = save(ctx, { ...learning, skillId: undefined, talkingToYou: true, replaces: quotes.length ? [...quotes] : undefined, state: "saved",
+    approvedBy: actorFor(user), runWith: undefined, editTaskId: undefined, error: undefined });
+  ctx.log(`[learning] ${learning.id} approved and saved to Talking to you`);
+  logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.approved",
+    summary: `${user.name} approved the rule ${quote(learning.rule, 120)} for Talking to you`, data: { learningId: learning.id } });
+  return saved;
+}
+
+/**
+ * The editor approves a change a request offered to one of their styles: it is saved at once, merged into the style
+ * as it is now, or the new style is made. A style deleted since, or changed so the change no longer fits it (an item
+ * it takes out already gone, a file it uses removed), saves nothing and says so.
+ */
+function saveStyleOffer(ctx: Ctx, learning: Learning, user: User): Learning {
+  const offer = learning.style!;
+  const madeBy = ctx.repos.tasks.get(learning.taskId);
+  const author = madeBy ? { type: "agent" as const, id: madeBy.agent, name: madeBy.agent, ...(madeBy.model && { model: madeBy.model }) } : undefined;
+  let guide: StyleGuideRecord;
+  if (offer.styleGuideId) {
+    const current = ctx.repos.styleGuides.get(offer.styleGuideId);
+    if (!current) throw conflict("style_gone", `The style @${offer.name} was deleted, so there’s nothing to save this to.`);
+    const merged = styleChangeBody(current, offer.change);
+    if ("error" in merged) throw conflict("style_changed", `@${current.name} changed after Scarlet offered this, so it can’t be saved as it was. Decline it and ask Scarlet again.`);
+    guide = updateStyleGuide(ctx, user, current, merged.body, author ? { author } : {});
+  } else {
+    const made = newStyleBody(offer.name, offer.change);
+    if ("error" in made) throw conflict("style_changed", "This style can’t be made as it was offered. Decline it and ask Scarlet again.");
+    guide = createStyleGuide(ctx, user, made.body);
+  }
+  const saved = save(ctx, { ...learning, style: { ...offer, styleGuideId: guide.id }, state: "saved", approvedBy: actorFor(user), error: undefined });
+  ctx.log(`[learning] ${learning.id} approved and saved to the style ${guide.id}`);
+  logActivity(ctx, { projectId: learning.projectId, actor: actorFor(user), type: "learning.approved",
+    summary: `${user.name} approved saving ${quote(learning.rule, 120)} to the style ${quote("@" + guide.name)}`, data: { learningId: learning.id, styleGuideId: guide.id } });
+  return saved;
 }
 
 /**

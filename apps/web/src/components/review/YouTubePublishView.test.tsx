@@ -87,6 +87,23 @@ const publishButton = () => [...el.querySelectorAll<HTMLButtonElement>("button:n
 const tabByText = (text: string) => [...el.querySelectorAll('[role="tab"]')].find(b => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 
 describe("ExportSheet — Publish to YouTube", () => {
+  it("opens an upload Scarlet prepared on YouTube, filled in, and sends nothing until the editor publishes it", async () => {
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    vi.spyOn(api, "youtubeChapters").mockResolvedValue(sampleChapters);
+    const publishSpy = vi.spyOn(api, "youtubePublish");
+    const draft = { title: "How the model reads the cut", description: "0:00 Intro\n0:08 Main Demo", visibility: "unlisted" as const };
+    await act(async () => root.render(<MemoryRouter><ExportSheet hasCut initialYouTube={draft} onClose={() => {}} /></MemoryRouter>));
+
+    expect(tabByText("YouTube")?.getAttribute("aria-selected")).toBe("true");
+    expect(el.querySelector<HTMLInputElement>("#yt-title")!.value).toBe(draft.title);
+    // Scarlet's description stands as written, not the chapters the sheet would fill in on its own.
+    expect(el.querySelector<HTMLTextAreaElement>("#yt-description")!.value).toBe(draft.description);
+    expect(el.querySelector<HTMLButtonElement>("#yt-visibility")!.textContent).toBe("Unlisted");
+    expect(publishButton()).toBeDefined();
+    expect(publishSpy).not.toHaveBeenCalled();
+  });
+
   it("keeps upload clean with project-name title, final-cut chapters only, visibility picker, live upload progress, and YouTube Studio link", async () => {
     vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
     vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });

@@ -125,8 +125,11 @@ interface ProjectState {
   /** Take a note off: it stays in the project as dismissed, and Scarlet no longer reads it. */
   dismissNote(projectId: string, noteId: string): Promise<void>;
 
-  /** Approve a rule for a skill. The save runs on the model chosen now. */
-  approveLearning(learningId: string, skillId?: string, runWith?: RunChoice): Promise<void>;
+  /**
+   * Approve what waits in Learnings: a rule for a skill (saved by the model chosen now), or for Talking to you, or a
+   * request's change to a style, which goes nowhere else and so takes no target.
+   */
+  approveLearning(learningId: string, to?: { skillId: string } | { talkingToYou: true }, runWith?: RunChoice): Promise<void>;
   reviseLearning(learningId: string, rule: string): Promise<void>;
   declineLearning(learningId: string): Promise<void>;
 
@@ -943,10 +946,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       patch(projectId, (d) => ({ notes: upsert(d.notes, note) }));
     },
 
-    async approveLearning(learningId, skillId, runWith) {
+    async approveLearning(learningId, to, runWith) {
       const projectId = get().current?.id;
       if (!projectId) return;
-      const { learning } = await api.approveLearning(projectId, learningId, { ...runWith, ...(skillId && { skillId }) });
+      const { learning } = await api.approveLearning(projectId, learningId, { ...runWith, ...to });
       // The socket may already have said it is saved.
       patch(projectId, (d) => ({ learnings: d.learnings?.some(l => l.id === learning.id && l.state === "saved") ? d.learnings : upsert(d.learnings ?? [], learning) }));
     },

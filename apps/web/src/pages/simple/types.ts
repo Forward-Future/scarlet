@@ -1,6 +1,6 @@
 import type { Dispatch, MouseEvent, ReactNode, SetStateAction } from "react";
 import type { Change, CutAssessment, TimeRange, Timeline } from "@scarlet/timeline";
-import { cutText, type EditRef, type Task, type ThreadEdit } from "@scarlet/shared";
+import { cutText, type EditRef, type Task, type ThreadEdit, type YouTubeDraft } from "@scarlet/shared";
 import { clock as clockLabel, clockRange } from "../../lib/format";
 import { blurOnPointerClick } from "../../lib/hotkeys";
 import type { JoinClock } from "../../lib/joinClock";
@@ -155,8 +155,11 @@ export interface ChatActions {
   callTime?(changeId: string, cutIndex: number): number | undefined;
   /** Open Learnings with this rule in view, from the line under the request it came from. */
   reviewLearning?(learningId: string): void;
-  /** Open Export, from the Open Export pill under a reply that pointed the editor there instead of rendering. */
-  openExport?(range?: TimeRange): void;
+  /**
+   * Open Export, from the pill under a reply that pointed the editor there instead of rendering, or that prepared a
+   * YouTube upload (on the YouTube tab, filled in, for the editor to publish).
+   */
+  openExport?(range?: TimeRange, youtube?: YouTubeDraft): void;
 }
 
 /** Which part of the column of edits a request was last looked at in: Needs review ("need", or none), Working or Done. */

@@ -2,7 +2,7 @@ import { activeDevice } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
 import { computerChoice, ConnectedDot } from "../ui/ComputerIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fullRenderContext, type RenderRequest } from "@scarlet/shared";
+import { fullRenderContext, type RenderRequest, type YouTubeDraft } from "@scarlet/shared";
 import { captionExportHasCues, captionTracks, handoffLosses, NO_CAPTION_TRACK, NO_CAPTIONS_IN_RANGE, snapToFrame, timelineDuration, usedMedia, type TimeRange } from "@scarlet/timeline";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
@@ -95,12 +95,12 @@ function fitRange(range: TimeRange, duration: number): TimeRange | undefined {
   return end > start ? { start, end } : undefined;
 }
 
-export function ExportSheet({ hasCut, initialRange, onClose }: { hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
+export function ExportSheet({ hasCut, initialRange, initialYouTube, onClose }: { hasCut: boolean; initialRange?: TimeRange; initialYouTube?: YouTubeDraft; onClose(): void }) {
   const current = useProjectStore(s => s.current);
-  return current && <ExportForm key={current.id} current={current} hasCut={hasCut} initialRange={initialRange} onClose={onClose} />;
+  return current && <ExportForm key={current.id} current={current} hasCut={hasCut} initialRange={initialRange} initialYouTube={initialYouTube} onClose={onClose} />;
 }
 
-function ExportForm({ current, hasCut, initialRange, onClose }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; onClose(): void }) {
+function ExportForm({ current, hasCut, initialRange, initialYouTube, onClose }: { current: ProjectData; hasCut: boolean; initialRange?: TimeRange; initialYouTube?: YouTubeDraft; onClose(): void }) {
   const connected = useUiStore(s => s.wsStatus === "open");
   const { project } = current;
   const job = useExports(s => s.jobs[current.id]);
@@ -128,6 +128,8 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
 
   const activeYouTubeUpload = useYouTubeStore(s => s.uploads[current.id]);
   const [tab, setTab] = useState<ExportTab>(() => {
+    // An upload Scarlet prepared opens on YouTube, filled in, for the editor to check and publish.
+    if (initialYouTube) return "youtube";
     if (!busy && initialRange) return "video";
     if (!busy && isYouTubeUploadActive(activeYouTubeUpload?.phase)) return "youtube";
     if (previous?.format === "folder") return "timeline";
@@ -135,7 +137,14 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
     return "video";
   });
   const isYouTube = tab === "youtube";
-  const youtubeCtrl = useYouTubePublish(current, isYouTube, hasCut, duration);
+  const youtubeCtrl = useYouTubePublish(current, isYouTube, hasCut, duration, initialYouTube);
+  // Review YouTube upload pressed again while the sheet is open shows that upload on its tab.
+  const shownYouTube = useRef(initialYouTube);
+  useEffect(() => {
+    if (!initialYouTube || shownYouTube.current === initialYouTube) return;
+    shownYouTube.current = initialYouTube;
+    setTab("youtube");
+  }, [initialYouTube]);
 
   const [captionFormat, setCaptionFormat] = useState<CaptionFormat>(
     previous?.format === "srt" || previous?.format === "vtt" ? previous.format : "srt",

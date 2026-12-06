@@ -120,11 +120,17 @@ const WATCH_CHECK_TOOLS: ReadonlySet<string> = new Set(["watch_video"]);
 export const ALWAYS_LOADED_TOOLS: ReadonlySet<string> = new Set(["project_get", "timeline_get", "task_log", "task_question"]);
 const FEW_TOOL_TASKS: ReadonlySet<string> = new Set(["area_check", "listen_check", "instruction_check", "watch_review_check", "layer_check", "learning_check", "skill_edit", "style_guide_edit", "learn_from_video", "skill_from_change"]);
 /** Tools a request that only tightens local pauses refuses: it saves classified pauses with dialogue_apply_cuts. */
-const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
+const NOT_FOR_LOCAL_PAUSES: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "asset_add", "lut_create", "style_guide_sound_import", "style_guide_media_import", "dialogue_check_repeats", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "note_manage", "learning_manage", "learning_suggest", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 const PASS_WIDE_TOOLS: ReadonlySet<string> = new Set(["timeline_propose", "timeline_first_cut", "timeline_sync_multicam", "timeline_switch_cameras", "timeline_crossfade_audio", "timeline_transition", "timeline_framing", "timeline_picture_sync", "version_create", "captions_generate", "captions_import_srt", "dialogue_apply_cuts", "dialogue_review_save", "edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "export_manage"]);
 
+/**
+ * Tools that change the editor's skills, or approve, reword or decline what waits in Learnings, which no request has:
+ * a request offers a rule with learning_suggest or a style's change with style_guide_manage, and the editor approves it.
+ */
+const EDITORS_OWN_TOOLS: ReadonlySet<string> = new Set(["skill_manage", "learning_manage"]);
+
 /** Workspace controls a hand-off doesn't get: it does one piece of a request's work and reads the workspace only. */
-const NOT_FOR_HAND_OFFS: ReadonlySet<string> = new Set(["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
+const NOT_FOR_HAND_OFFS: ReadonlySet<string> = new Set(["edit_manage", "mix_manage", "version_restore", "task_manage", "project_update", "media_manage", "learning_manage", "learning_suggest", "skill_manage", "style_guide_manage", "settings_update", "export_manage"]);
 
 /** When the tool call under way has to have answered by, in ms since the epoch: its harness's tool wait from when it began. */
 const callDeadline = new AsyncLocalStorage<number>();
@@ -295,9 +301,14 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     // A rule approved in Learnings is saved with no one to answer a question: what the save can't settle goes back to
     // the editor beside the rule, in its closing words.
     if (name === "task_question" && ctx.task?.kind === "skill_edit" && ctx.task.context.learningId) return false;
-    // Every request is read for a standing rule by a learning check, which has that tool and the skills. The run that
-    // edits doesn't offer rules as well, so the editor never gets the same rule twice in two wordings.
-    if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
+    // Every request is read for a standing rule by a learning check, which has that tool and the skills. The request
+    // offers one too, but only what the editor asked it to save to a skill or to Talking to you, which the check leaves
+    // to it, so the editor never gets the same rule twice in two wordings.
+    if (ctx.task?.kind === "learning_check") { if (!LEARNING_CHECK_TOOLS.has(name)) return false; }
+    else if (name === "learning_suggest" && (!(ctx.taskId || ctx.task) || (ctx.task && !isProjectEditTask(ctx.task)))) return false;
+    // The editor's skills and what waits in Learnings change only by their hand: a request offers a change in Learnings
+    // and approves none (2026-12-05). A session of Scarlet's tools the editor opened themselves has no task and keeps them.
+    if ((ctx.taskId || ctx.task) && EDITORS_OWN_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "instruction_check" && !INSTRUCTION_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "watch_review_check" && !WATCH_REVIEW_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "layer_check" && !LAYER_CHECK_TOOLS.has(name)) return false;

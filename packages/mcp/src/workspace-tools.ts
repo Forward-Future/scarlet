@@ -8,12 +8,12 @@ import { basename, join } from "node:path";
 import { historyLineage } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import {
-  BUILT_IN_STYLE_SOUNDS,
   CheckIn,
   DEFAULT_RESULT_CHARS,
   EXPORT_OFFER,
-  findBuiltInStyleSound,
+  newStyleBody,
   SkillSlug,
+  styleChangeBody,
   StyleGuideColorLook,
   StyleGuideGraphic,
   StyleGuideSlug,
@@ -27,9 +27,11 @@ import {
   type ScarletClient,
   type ServerSettings,
   type Skill,
+  type StyleChange,
   type StyleGuideRecord,
   type Task,
   type TaskEvent,
+  type YouTubeDraft,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, ProjectSettings } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -988,71 +990,13 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     sounds: g.sounds.map(s => ({ id: s.id, name: s.name, source: s.source, volumeDb: s.volumeDb })),
     hasCaptionStyle: Boolean(g.captionStyle), hasColorLook: Boolean(g.colorLook), assets: g.assets.length,
   });
-  /** Items of a list kept, replaced or added by id, in place, with the ones named to go taken out. */
-  function merged<T extends { id: string }>(current: readonly T[], upserts: readonly T[] | undefined, removeIds: readonly string[] | undefined): { list: T[]; missing: string[] } {
-    const gone = new Set(removeIds ?? []);
-    const missing = [...gone].filter(id => !current.some(item => item.id === id));
-    const list = current.filter(item => !gone.has(item.id));
-    for (const item of upserts ?? []) {
-      const at = list.findIndex(existing => existing.id === item.id);
-      if (at >= 0) list[at] = item;
-      else list.push(item);
-    }
-    return { list, missing };
-  }
-
-  const builtInIds = BUILT_IN_STYLE_SOUNDS.map(s => s.id).join(", ");
-  function validateStyleRefs(
-    guideName: string,
-    assetIds: ReadonlySet<string>,
-    graphicsToCheck: readonly StyleGuideGraphic[] | undefined,
-    knownGraphicIds: ReadonlySet<string>,
-    soundsToCheck: readonly StyleGuideSound[] | undefined,
-    knownSoundIds: ReadonlySet<string>,
-    transitionsToCheck: readonly StyleGuideTransition[] | undefined,
-    colorLook: StyleGuideColorLook | null | undefined,
-  ): string | undefined {
-    for (const gr of graphicsToCheck ?? []) {
-      if (gr.assetId && !assetIds.has(gr.assetId)) {
-        return `Graphic "${gr.name}" needs an assetId attached to @${guideName}. Attach the file with attach_file first.`;
-      }
-    }
-    for (const s of soundsToCheck ?? []) {
-      if (s.source === "builtin" && (!s.builtInId || !findBuiltInStyleSound(s.builtInId))) {
-        return `Sound "${s.name}" needs a valid builtInId (${builtInIds}).`;
-      }
-      if (s.source === "asset" && (!s.assetId || !assetIds.has(s.assetId))) {
-        return `Sound "${s.name}" needs an assetId attached to @${guideName}. Attach the audio file with attach_file first.`;
-      }
-    }
-    for (const t of transitionsToCheck ?? []) {
-      if (t.type === "sting" && (!t.graphicId || !knownGraphicIds.has(t.graphicId))) {
-        return `Sting transition "${t.name}" needs a graphicId in @${guideName}. Add the sting graphic in graphics first.`;
-      }
-      if (t.graphicId && t.type !== "sting" && !knownGraphicIds.has(t.graphicId)) {
-        return `"${t.name}" references a graphic @${guideName} doesn't have. Add it in graphics first.`;
-      }
-      if (!t.soundId) continue;
-      if (t.soundId.startsWith("builtin:")) {
-        if (!findBuiltInStyleSound(t.soundId.slice("builtin:".length))) {
-          return `"${t.name}" pairs unknown built-in sound "${t.soundId}". Valid starter sounds: ${builtInIds}.`;
-        }
-      } else if (!knownSoundIds.has(t.soundId)) {
-        return `"${t.name}" pairs a sound @${guideName} doesn't have. Add the sound in sounds (a built-in starter, or a file attached with attach_file), or pair "builtin:<slug>".`;
-      }
-    }
-    if (colorLook?.lutAssetId && !assetIds.has(colorLook.lutAssetId)) {
-      return `LUT asset "${colorLook.lutAssetId}" isn't attached to @${guideName}. Attach the .cube/.3dl file with attach_file first.`;
-    }
-    return undefined;
-  }
-
   tool(
     "style_guide_manage",
-    "Save to the editor's library style guides (the @name styles every project can use) when they ask: add or change a preferred transition, a reusable graphic/sting/overlay/intro/outro, a sound effect, the caption style, the colour look or the guide's written rules, attach a file to a guide, create a guide, or have Scarlet redesign one in its own chat. Read the guide with style_guide_get first. " +
+    "Offer changes to the editor's @ style guides in Learnings when asked (transitions, graphics, sounds, captions, colour look, rules), or attach files. Read the guide with style_guide_get first. " +
       "To save something made in this request (\"save this swipe in @brand\"), read it from the timeline with timeline_get and save its exact settings: a transition's type, duration, direction, colour, graphicId (for sting) and pack (packId, packName, packMode) with any sound it is paired with, a graphic's HTML or attached asset, a caption track's style, or a colour effect's values (and attach its .cube/.3dl LUT with attach_file lutFile first when it uses one). " +
       "update merges: transitions, graphics and sounds are added, or replaced when their id is already in the guide, and every other item stays; removeTransitionIds, removeGraphicIds and removeSoundIds take items out; isDefault on a transition makes it the one the guide uses unless told otherwise, and Scarlet clears it from the others. instructions replaces the written rules whole and addInstructions adds a paragraph after them. Pass captionStyle: null or colorLook: null to clear those sections. A sound the guide doesn't have yet is a built-in starter (source \"builtin\", builtInId) or a file attached first with attach_file (source \"asset\", assetId); a transition pairs one by soundId (\"builtin:<slug>\" or the sound's id). " +
-      "attach_file adds a project video or sound (mediaId), a project/library LUT (lutFile), a file the editor attached to chat (attachmentId) or a file in the task artifact directory (path) to the guide and returns its assetId. edit_with_agent starts Scarlet on the guide in its own chat with a prompt, for work on its graphics and preview sheet. Changes are saved at once: say in your closing words what you saved and to which guide.",
+      "attach_file adds a project video or sound (mediaId), a project/library LUT (lutFile), a file the editor attached to chat (attachmentId) or a file in the task artifact directory (path) to the guide and returns its assetId; a file changes nothing in the guide until a change that uses it is saved, and a new guide gets its files once it exists. " +
+      "In a request, create and update save nothing yet: the change waits in Learnings exactly as you give it, with what it does, and Scarlet saves it into the guide as it then is when the editor approves it. Say in your closing words, in one short sentence, what waits for their approval and for which guide. edit_with_agent (outside a request only) starts Scarlet on the guide in its own chat with a prompt.",
     {
       action: z.enum(["create", "update", "attach_file", "edit_with_agent"]),
       styleGuideId: z.string().min(1).optional().describe("Style guide id or name, with or without @ (all actions but create)"),
@@ -1083,116 +1027,47 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
         if (!found) throw new Error(`No style guide "@${token}". style_guide_get lists the editor's style guides; create makes a new one.`);
         return found;
       };
+      // What the call saves, in the style tool's terms; merged into the guide by Scarlet as it saves it.
+      const change: StyleChange = {
+        ...(args.description !== undefined && { description: args.description }),
+        ...(args.instructions !== undefined && { instructions: args.instructions }),
+        ...(args.addInstructions !== undefined && { addInstructions: args.addInstructions }),
+        ...(args.captionStyle !== undefined && { captionStyle: args.captionStyle }),
+        ...(args.colorLook !== undefined && { colorLook: args.colorLook }),
+        ...(args.transitions && { transitions: args.transitions }),
+        ...(args.removeTransitionIds && { removeTransitionIds: args.removeTransitionIds }),
+        ...(args.graphics && { graphics: args.graphics }),
+        ...(args.removeGraphicIds && { removeGraphicIds: args.removeGraphicIds }),
+        ...(args.sounds && { sounds: args.sounds }),
+        ...(args.removeSoundIds && { removeSoundIds: args.removeSoundIds }),
+        ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
+      };
+      // A request saves nothing to the editor's styles: it offers the change in Learnings, and the editor approves it
+      // there (2026-12-05). A session the editor opened themselves, with no task, saves it at once.
+      const offer = async (body: { styleGuideId?: string; name?: string }) => {
+        const { learning } = await client.offerStyleChange(projectId, currentTaskId!, { ...body, change });
+        const guideName = `@${learning.style?.name ?? body.name}`;
+        return json({ action: "offered", saved: false, styleGuide: guideName, learningId: learning.id, changes: learning.style?.parts.map(p => p.line) ?? [],
+          next: `Nothing is saved yet: this waits in Learnings until the editor approves it, and then Scarlet saves exactly this to ${guideName}. Say so in one short sentence in your closing words.` });
+      };
       if (args.action === "create") {
         const slug = StyleGuideSlug.safeParse(args.name);
         if (!slug.success) return errorText("Give the new guide a `name` of lowercase letters, digits and hyphens (e.g. \"brand-style\").");
-        const graphicList = args.graphics ? merged([], args.graphics, undefined).list : undefined;
-        const soundList = args.sounds ? merged([], args.sounds, undefined).list : undefined;
-        const rawTransitions = args.transitions ? merged([], args.transitions, undefined).list : undefined;
-        const firstDefault = rawTransitions?.find(t => t.isDefault)?.id;
-        const transitionList = rawTransitions && firstDefault
-          ? rawTransitions.map(t => (t.id === firstDefault || !t.isDefault ? t : { ...t, isDefault: false }))
-          : rawTransitions;
-        const refErr = validateStyleRefs(
-          slug.data,
-          new Set(),
-          graphicList,
-          new Set((graphicList ?? []).map(gr => gr.id)),
-          soundList,
-          new Set((soundList ?? []).map(s => s.id)),
-          transitionList,
-          args.colorLook,
-        );
-        if (refErr) return errorText(refErr);
-        const instructions = args.instructions !== undefined || args.addInstructions !== undefined
-          ? [args.instructions, args.addInstructions].filter(part => part?.trim()).join("\n\n")
-          : undefined;
-        const { styleGuide } = await client.createStyleGuide({
-          name: slug.data,
-          ...(args.description !== undefined && { description: args.description }),
-          ...(instructions !== undefined && { instructions }),
-          ...(args.captionStyle && { captionStyle: args.captionStyle }),
-          ...(args.colorLook && { colorLook: args.colorLook }),
-          ...(transitionList?.length && { transitions: transitionList }),
-          ...(graphicList?.length && { graphics: graphicList }),
-          ...(soundList?.length && { sounds: soundList }),
-          ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
-        });
+        const made = newStyleBody(slug.data, change);
+        if ("error" in made) return errorText(made.error);
+        if (currentTaskId) return offer({ name: slug.data });
+        const { styleGuide } = await client.createStyleGuide(made.body);
         return json({ action: "create", styleGuide: styleSummary(styleGuide) });
       }
       if (!args.styleGuideId) return errorText(`Name the style guide (styleGuideId, its id or @name) for ${args.action}.`);
       const guide = await findGuide(args.styleGuideId);
       switch (args.action) {
         case "update": {
-          const transitions = args.transitions || args.removeTransitionIds ? merged(guide.transitions, args.transitions, args.removeTransitionIds) : undefined;
-          const graphics = args.graphics || args.removeGraphicIds ? merged(guide.graphics ?? [], args.graphics, args.removeGraphicIds) : undefined;
-          const sounds = args.sounds || args.removeSoundIds ? merged(guide.sounds, args.sounds, args.removeSoundIds) : undefined;
-          const missing = [...transitions?.missing ?? [], ...graphics?.missing ?? [], ...sounds?.missing ?? []];
-          if (missing.length) return errorText(`@${guide.name} has no item ${missing.map(id => `"${id}"`).join(", ")} to take out. style_guide_get shows its transitions, graphics and sounds by id.`);
-          // One default transition: the one just made default takes it from the others.
-          const newDefault = args.transitions?.find(t => t.isDefault)?.id;
-          let transitionList = transitions && newDefault ? transitions.list.map(t => t.id === newDefault || !t.isDefault ? t : { ...t, isDefault: false }) : transitions?.list;
-          const knownGraphicIds = new Set((graphics?.list ?? guide.graphics ?? []).map(gr => gr.id));
-          const knownSoundIds = new Set((sounds?.list ?? guide.sounds).map(s => s.id));
-          // Removing a sound unpairs untouched transitions; removing a graphic removes untouched sting transitions backed by it.
-          const removedSounds = new Set((args.removeSoundIds ?? []).filter(id => !knownSoundIds.has(id)));
-          const removedGraphics = new Set((args.removeGraphicIds ?? []).filter(id => !knownGraphicIds.has(id)));
-          if (removedSounds.size || removedGraphics.size) {
-            const touched = new Set((args.transitions ?? []).map(t => t.id));
-            const base = transitionList ?? guide.transitions;
-            const affected = base.some(t => !touched.has(t.id) && (
-              (t.soundId && removedSounds.has(t.soundId))
-              || (t.graphicId && removedGraphics.has(t.graphicId))
-            ));
-            if (affected) {
-              let lostDefault = false;
-              let cleaned = base
-                .filter(t => {
-                  if (!touched.has(t.id) && t.type === "sting" && t.graphicId && removedGraphics.has(t.graphicId)) {
-                    if (t.isDefault) lostDefault = true;
-                    return false;
-                  }
-                  return true;
-                })
-                .map(t => {
-                  if (touched.has(t.id)) return t;
-                  const clearSound = Boolean(t.soundId && removedSounds.has(t.soundId));
-                  const clearGraphic = Boolean(t.graphicId && removedGraphics.has(t.graphicId));
-                  return clearSound || clearGraphic ? { ...t, ...(clearSound && { soundId: undefined }), ...(clearGraphic && { graphicId: undefined }) } : t;
-                });
-              if (lostDefault && cleaned.length > 0 && !cleaned.some(t => t.isDefault)) {
-                cleaned = cleaned.map((t, i) => (i === 0 ? { ...t, isDefault: true } : t));
-              }
-              transitionList = cleaned;
-            }
-          }
-          const refErr = validateStyleRefs(
-            guide.name,
-            new Set(guide.assets.map(a => a.id)),
-            args.graphics,
-            knownGraphicIds,
-            args.sounds,
-            knownSoundIds,
-            args.transitions,
-            args.colorLook,
-          );
-          if (refErr) return errorText(refErr);
-          const instructions = args.instructions !== undefined || args.addInstructions !== undefined
-            ? [args.instructions ?? guide.instructions, args.addInstructions].filter(part => part?.trim()).join("\n\n")
-            : undefined;
-          const body = {
-            ...(args.description !== undefined && { description: args.description }),
-            ...(instructions !== undefined && { instructions }),
-            ...(args.captionStyle !== undefined && { captionStyle: args.captionStyle }),
-            ...(args.colorLook !== undefined && { colorLook: args.colorLook }),
-            ...(transitionList && { transitions: transitionList }),
-            ...(graphics && { graphics: graphics.list }),
-            ...(sounds && { sounds: sounds.list }),
-            ...(args.isDefault !== undefined && { isDefault: args.isDefault }),
-          };
-          if (!Object.keys(body).length) return errorText("Give at least one thing to save: description, instructions or addInstructions, captionStyle, colorLook, transitions, graphics, sounds, their removals, or isDefault.");
-          const { styleGuide } = await client.updateStyleGuide(guide.id, body);
-          return json({ action: "update", saved: Object.keys(body), styleGuide: styleSummary(styleGuide) });
+          const merged = styleChangeBody(guide, change);
+          if ("error" in merged) return errorText(merged.error);
+          if (currentTaskId) return offer({ styleGuideId: guide.id });
+          const { styleGuide } = await client.updateStyleGuide(guide.id, merged.body);
+          return json({ action: "update", saved: Object.keys(merged.body), styleGuide: styleSummary(styleGuide) });
         }
         case "attach_file": {
           if ([args.mediaId, args.lutFile, args.attachmentId, args.path].filter(Boolean).length !== 1) return errorText("Give one file for attach_file: mediaId, lutFile, attachmentId or path.");
@@ -1213,6 +1088,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           return json({ action: "attach_file", styleGuide: guide.name, assetId: saved.asset.id, name: saved.asset.name, ...(saved.duration !== undefined && { duration: saved.duration }) });
         }
         case "edit_with_agent": {
+          if (currentTaskId) return errorText("A request doesn't start a style's own chat. Offer the change with update, or tell the editor they can ask in the style's chat in Settings › Styles.");
           if (!args.prompt) return errorText("Give a `prompt` for edit_with_agent.");
           const { task: started } = await client.editStyleGuide(guide.id, { prompt: args.prompt });
           return json({ action: "edit_with_agent", styleGuide: guide.name, taskId: started.id, state: started.state });
@@ -1225,7 +1101,8 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "settings_update",
-    "Change one of the editor's standing preferences for Scarlet when they ask, in every project: Talking to you (talkingToYou: how Scarlet writes to them in the chat and on its cards, in their words; addToTalkingToYou adds a line to what is there, talkingToYou replaces it whole), checkIn (how often a dialogue pass asks them about its cuts: less, balanced or more), cutsAsItGoes (whether a dialogue pass shows its cuts as it goes) and learningChecks (whether Scarlet reads each request for a rule to offer for their skills). Read the current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed.",
+    "Change standing preferences when asked (checkIn, cutsAsItGoes, learningChecks); in a request, offer Talking to you changes with learning_suggest instead. " +
+      "checkIn sets how often a dialogue pass asks about cuts (less, balanced or more), cutsAsItGoes toggles showing cuts as it goes, learningChecks toggles reading requests for skill rules, and outside a request talkingToYou/addToTalkingToYou edit Talking to you. Read current values with scarlet_status sections [\"settings\"] first. Say in your closing words what you changed.",
     {
       talkingToYou: z.string().max(TALKING_TO_YOU_MAX).optional().describe("Replaces Talking to you whole; empty clears it"),
       addToTalkingToYou: z.string().trim().min(1).max(500).optional().describe("A line to add after what Talking to you already says"),
@@ -1235,6 +1112,9 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
     },
     async (args) => {
       if (args.talkingToYou !== undefined && args.addToTalkingToYou !== undefined) return errorText("Give talkingToYou or addToTalkingToYou, not both.");
+      // Talking to you is said to every later request, so a request offers a line for it and the editor approves it (2026-12-05).
+      if (currentTaskId && (args.talkingToYou !== undefined || args.addToTalkingToYou !== undefined))
+        return errorText("In a request, Talking to you changes only with the editor's approval: offer the line with learning_suggest (talkingToYou: true, quoting in replaces what it changes), and it waits for them in Learnings. Nothing was changed.");
       const patch: Partial<ServerSettings> = {
         ...(args.checkIn !== undefined && { checkIn: args.checkIn }),
         ...(args.cutsAsItGoes !== undefined && { cutsAsItGoes: args.cutsAsItGoes }),
@@ -1255,21 +1135,18 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
 
   tool(
     "export_manage",
-    "Point the editor to Export, export captions, compute YouTube chapters, or publish to YouTube. Actions: open_export (when the editor asks to render, export or save the whole video or a specific time range/clip: Scarlet doesn't render user exports from the chat; pass start and end when they asked for a range, and their reply gets an Open Export button pre-filled with that range), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_publish, or youtube_cancel.",
+    "Point the editor to Export, export captions, compute YouTube chapters, or prepare a YouTube upload. Actions: open_export (when the editor asks to render, export or save the whole video or a specific time range/clip: Scarlet doesn't render user exports from the chat; pass start and end when they asked for a range, and their reply gets an Open Export button pre-filled with that range), export_captions (.srt/.vtt to artifact folder), youtube_chapters, youtube_prepare (when the editor asks to upload or publish to YouTube: Scarlet never uploads from the chat; their reply gets a Review YouTube upload button that opens Export's YouTube tab with your title, description and visibility filled in, and nothing goes to YouTube until they press Publish to YouTube there), or youtube_cancel.",
     {
-      action: z.enum(["open_export", "export_captions", "youtube_chapters", "youtube_publish", "youtube_cancel"]),
+      action: z.enum(["open_export", "export_captions", "youtube_chapters", "youtube_prepare", "youtube_cancel"]),
       version: z.string().min(1).optional().describe("Timeline version id (defaults to current mix head)"),
-      quality: z.enum(["preview", "delivery"]).optional().describe("For youtube_publish (default delivery)"),
-      height: z.number().int().min(2).max(16384).optional().describe("For youtube_publish: optional even output height in pixels (e.g. 1080, 2160)"),
-      bestQuality: z.boolean().optional().describe("For youtube_publish: highest quality software encode"),
       start: z.number().min(0).optional().describe("For open_export or export_captions: optional range start in timeline seconds"),
       end: z.number().min(0).optional().describe("For open_export or export_captions: optional range end in timeline seconds"),
       format: z.enum(["srt", "vtt"]).optional().describe("For export_captions: caption format (default srt)"),
       trackId: z.string().min(1).optional().describe("For export_captions: specific caption track id"),
       path: z.string().min(1).max(4096).optional().describe("For export_captions: output path inside the artifact folder"),
-      title: z.string().trim().min(1).max(100).optional().describe("For youtube_publish: video title"),
-      description: z.string().max(5000).optional().describe("For youtube_publish: video description"),
-      visibility: z.enum(["private", "unlisted", "public"]).optional().describe("For youtube_publish: video visibility (default private)"),
+      title: z.string().trim().min(1).max(100).optional().describe("For youtube_prepare: video title"),
+      description: z.string().max(5000).optional().describe("For youtube_prepare: video description"),
+      visibility: z.enum(["private", "unlisted", "public"]).optional().describe("For youtube_prepare: video visibility (default private)"),
       uploadId: z.string().min(1).optional().describe("For youtube_cancel: YouTube upload job id"),
     },
     async (args) => {
@@ -1327,19 +1204,21 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
           const chapters = await client.youtubeChapters(projectId, version);
           return json({ action: "youtube_chapters", ...chapters });
         }
-        case "youtube_publish": {
-          if (!args.title) return errorText("Provide `title` for youtube_publish.");
-          const version = await resolveVersion();
-          const { upload } = await client.youtubePublish(projectId, {
-            version,
-            title: args.title,
-            description: args.description ?? "",
-            visibility: args.visibility ?? "private",
-            quality: args.quality ?? "delivery",
-            ...(args.height !== undefined && { height: args.height }),
-            ...(args.bestQuality !== undefined && { bestQuality: args.bestQuality }),
-          });
-          return json({ action: "youtube_publish", upload });
+        case "youtube_prepare": {
+          if (!args.title) return errorText("Provide `title` for youtube_prepare.");
+          // What goes to YouTube in the editor's name is theirs to send: Scarlet fills in Export's YouTube tab, and only
+          // their Publish to YouTube there uploads it (the engine refuses an upload a run asks for).
+          const youtube: YouTubeDraft = { title: args.title, description: args.description ?? "", visibility: args.visibility ?? "private" };
+          const posted = postEvent
+            ? await postEvent({
+              type: "log",
+              text: "Export's YouTube tab has the upload ready for you to check and publish.",
+              data: { kind: "editor_progress", offer: EXPORT_OFFER, youtube },
+            })
+            : { posted: false };
+          return text(posted.posted
+            ? "Nothing is uploaded yet. Your reply to the editor now ends with a Review YouTube upload button, which opens Export's YouTube tab with this title, description and visibility filled in. In one short sentence, tell them to press it, check the details and press Publish to YouTube."
+            : "Nothing was uploaded. Tell the editor, in one short sentence, to open Export from the ⋯ menu and publish from its YouTube tab.");
         }
         case "youtube_cancel": {
           if (!args.uploadId) return errorText("Provide `uploadId` for youtube_cancel.");

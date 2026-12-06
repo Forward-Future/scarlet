@@ -122,11 +122,19 @@ function pendingLearning(store: MockStore, projectId: string, learningId: string
 
 /**
  * The demo has no model: the rule takes the place of the first passage it replaces, and the others go, or it goes in
- * at the end of the skill's instructions when it replaces nothing. The skill gets a new version by the agent.
+ * at the end of the skill's instructions when it replaces nothing. The skill gets a new version by the agent. A line
+ * for Talking to you and a request's change to a style are saved at once, as the engine saves them.
  */
 export function approveLearning(store: MockStore, projectId: string, learningId: string, body: ApproveLearningRequest = {}) {
   const learning = pendingLearning(store, projectId, learningId);
-  const skill = store.skillById(body.skillId ?? learning.skillId);
+  if (learning.style || body.talkingToYou || (!body.skillId && learning.talkingToYou)) {
+    const talking = !learning.style;
+    Object.assign(learning, { state: "saved", error: undefined, ...(talking && { skillId: undefined, talkingToYou: true,
+      replaces: learning.talkingToYou ? learning.replaces : undefined }) });
+    store.emitLearning(projectId, learning);
+    return { learning: { ...learning } };
+  }
+  const skill = store.skillById(body.skillId ?? learning.skillId ?? "");
   const replaces = skill.id === learning.skillId ? learning.replaces : undefined;
   Object.assign(learning, { skillId: skill.id, replaces, state: "saving", error: undefined });
   store.emitLearning(projectId, learning);
