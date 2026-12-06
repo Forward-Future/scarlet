@@ -29,6 +29,7 @@ printf '%s' "$CODEX_HOME" > "$FAKE_DIR/exec-home"
 cat > "$FAKE_DIR/stdin"
 printf '%s' "$SCARLET_SERVER" > "$FAKE_DIR/server"
 printf '%s' "$MCP_TOOL_TIMEOUT" > "$FAKE_DIR/tool-timeout"
+printf '%s' "$ENABLE_PROMPT_CACHING_1H" > "$FAKE_DIR/cache-1h"
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--output-last-message" ] && [ -n "$FAKE_LAST" ]; then printf '%s' "$FAKE_LAST" > "$a"; fi
@@ -196,6 +197,7 @@ for await (const chunk of process.stdin) input.push(chunk);
 writeFileSync(dir + "/stdin", Buffer.concat(input));
 writeFileSync(dir + "/server", process.env.SCARLET_SERVER ?? "");
 writeFileSync(dir + "/tool-timeout", process.env.MCP_TOOL_TIMEOUT ?? "");
+writeFileSync(dir + "/cache-1h", process.env.ENABLE_PROMPT_CACHING_1H ?? "");
 args.forEach((a, i) => { if (args[i - 1] === "--output-last-message" && process.env.FAKE_LAST) writeFileSync(a, process.env.FAKE_LAST); });
 process.stdout.write(readFileSync(dir + "/out"));
 if (process.env.FAKE_ERR) process.stderr.write(process.env.FAKE_ERR + NL);
@@ -425,25 +427,17 @@ describe("runClaude", { timeout: 20_000 }, () => {
     expect(stepsEvent?.data).toMatchObject({ kind: "usage_steps", steps: 3, peakContext: 22500, misses: [expect.objectContaining({ step: 3, cached: 1000 })] });
     expect(logs.some(l => l.includes("1 cache miss"))).toBe(true);
 
-    // Check env propagation for 1h cache TTL via a fake binary that echoes ENABLE_PROMPT_CACHING_1H.
-    const envDir = await mkdtemp(join(root, "claude-env-"));
-    const script = join(envDir, "claude");
-    await writeFile(script, [
-      "#!/bin/sh",
-      'echo "{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"ttl=${ENABLE_PROMPT_CACHING_1H:-unset}\\"}"',
-    ].join("\n"), { mode: 0o755 });
-    const probe = async (extra: Partial<Parameters<typeof runClaude>[0]>) => {
-      const work = await mkdtemp(join(root, "claude-probe-"));
-      const r = await runClaude({
-        agent: "claude", systemPrompt: "SYS", instruction: "x", cwd: work, mcp, onEvent: () => {},
-        env: { PATH: `${envDir}:${process.env.PATH ?? ""}` }, ...extra,
-      });
-      return r.summary;
+    expect(await withTtl.read("cache-1h")).toBe("1");
+
+    // Check env propagation for 1h cache TTL across eligible and ineligible runs.
+    const probe = async (extra: Partial<RunAgentOptions>) => {
+      const r = await run(runClaude, { lines: [claudeInit, okResult] }, extra);
+      expect(r.result.ok).toBe(true);
+      return r.read("cache-1h");
     };
-    expect(await probe({ extendedCacheTtl: true })).toBe("ttl=1");
-    expect(await probe({ extendedCacheTtl: false })).toBe("ttl=unset");
-    expect(await probe({ extendedCacheTtl: true, settingsEnv: { ANTHROPIC_BASE_URL: "https://proxy.example" } })).toBe("ttl=unset");
-    expect(await probe({ extendedCacheTtl: true, env: { PATH: `${envDir}:${process.env.PATH ?? ""}`, DISABLE_PROMPT_CACHING: "1" } })).toBe("ttl=unset");
+    expect(await probe({ extendedCacheTtl: false })).toBe("");
+    expect(await probe({ extendedCacheTtl: true, settingsEnv: { ANTHROPIC_BASE_URL: "https://proxy.example" } })).toBe("");
+    expect(await probe({ extendedCacheTtl: true, env: { DISABLE_PROMPT_CACHING: "1" } })).toBe("");
   });
 
   it("stops the CLI once its question is posted and reports the question, not a failure", async () => {
