@@ -3,6 +3,7 @@ import { z } from "zod/v3";
 import { AgentId, ApproveLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpsertSkillRequest, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { linkedDevices } from "../devices/links.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
 import { assistantSkills, taskSkills, createSkill, deleteSkill, latestSkillEdit, reviseSkillContent, skillEdits, settleConflict, skillHistory, updateSkill } from "../services/skills.js";
@@ -56,6 +57,7 @@ export function skillRoutes(ctx: Ctx) {
   r.delete("/skills/:skillId", (c) => {
     // The activity entry and the rows go together, so a failed removal doesn't log a deletion.
     ctx.db.transaction(() => deleteSkill(ctx, requireSkill(c.req.param("skillId")), c.var.user), "immediate")();
+    linkedDevices(ctx)?.library.notifyLocalChange();
     return c.json({});
   });
 

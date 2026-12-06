@@ -5,12 +5,14 @@ import { BUILTIN_STYLE_GUIDES, builtinStyleGuideByName, type BuiltinStyleGuide }
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
+import { useDeviceList } from "../lib/linkedDevices";
 import { isActiveTask } from "../lib/taskRun";
 import { useFileDropTarget } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { useUiStore } from "../stores/ui";
 import { Dropdown, MenuItem } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, EmptyState, ErrorState, Icon, InlineError, Loading, SectionTitle, Spinner } from "../components/ui/primitives";
+import { SyncStatus } from "../components/ui/SyncStatus";
 import { StyleSpecimen } from "./style-guide/StyleSpecimen";
 
 const JSON_FILE = /\.json$/i;
@@ -63,6 +65,7 @@ export function StyleGuidesPage() {
   const load = useStyleGuidesStore(s => s.load);
   const create = useStyleGuidesStore(s => s.create);
   const learnEnabled = useUiStore(s => !!s.alphaFeatures.learnFromVideos);
+  const { view: devices } = useDeviceList();
   const [q, setQ] = useState("");
   const [importing, setImporting] = useState(false);
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -178,7 +181,10 @@ export function StyleGuidesPage() {
             </Link>
           </div>
         }>
-          Styles
+          <span className="section-title-with-sync">
+            Styles
+            <SyncStatus query={{ devices, kinds: ["style"] }} />
+          </span>
         </SectionTitle>
         <input
           ref={fileInputRef}

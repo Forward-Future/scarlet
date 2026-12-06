@@ -4,9 +4,11 @@ import { errorMessage } from "../lib/client";
 import { splitFrontmatter } from "../lib/frontmatter";
 import type { Skill } from "@scarlet/shared";
 import { relTime } from "../lib/format";
+import { useDeviceList } from "../lib/linkedDevices";
 import { useSkillsStore } from "../stores/skills";
 import { useUiStore } from "../stores/ui";
 import { Chip, EmptyState, ErrorState, Icon, Loading, SectionTitle, Toggle, InlineError } from "../components/ui/primitives";
+import { SyncStatus } from "../components/ui/SyncStatus";
 
 const categories = ["Getting started", "Story and pacing", "Sound", "Picture and graphics", "Delivery", "Examples"];
 
@@ -17,6 +19,7 @@ export function SkillsPage() {
   const load = useSkillsStore((s) => s.load);
   const update = useSkillsStore((s) => s.update);
   const learnEnabled = useUiStore((s) => !!s.alphaFeatures.learnFromVideos);
+  const { view: devices } = useDeviceList();
   const [updateError, setUpdateError] = useState("");
   const [q, setQ] = useState("");
 
@@ -60,7 +63,10 @@ export function SkillsPage() {
           </Link>
         </div>
       }>
-        Skills
+        <span className="section-title-with-sync">
+          Skills
+          <SyncStatus query={{ devices, kinds: ["skill"], subject: "Custom and edited skills" }} />
+        </span>
       </SectionTitle>
       <div className="skill-search relative">
         <span className="absolute left-2 top-1/2 -translate-y-1/2 text-dim">

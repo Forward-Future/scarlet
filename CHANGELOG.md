@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- Linked computers now show live sync status for Styles, Skills, custom transitions, and LUTs across the project dropdown, Project settings, Settings, and the Transitions panel, and clicking a synced style in the project dropdown opens it directly.
 - Status dots for connected computers, offline computers, and customized shortcuts now sit beside their names instead of shifting rows out of alignment.
 - Removed the separate update hover preview card so clicking Update Scarlet opens one clean popover.
 - Screenshots pulled from recordings for motion graphics now always stay at full resolution, and custom graphics check screenshot sharpness before rendering.

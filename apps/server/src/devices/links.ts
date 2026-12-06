@@ -50,6 +50,10 @@ export function devices(ctx: Ctx) {
   if (!instance) throw new HttpError(503, "devices_unavailable", "Linked computers are unavailable in this engine.");
   return instance;
 }
+/** Return the attached DeviceLinks instance if this engine has one, without throwing in tests or headless runs. */
+export function linkedDevices(ctx: Ctx) {
+  return instances.get(ctx);
+}
 
 type PeerRow = { id: string; node: string; name: string; kind: ComputerKind | null; removed: number; projects: string | null; seen: number };
 function peerIdentity({ id, name, kind }: PeerRow): DeviceIdentity {
@@ -368,12 +372,14 @@ export class DeviceLinks {
     if (this.opening) await this.opening.catch(() => {});
     await this.refresh();
     const st = this.last;
-    if (st.state === "Running") return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers: this.computers() };
+    const peers = this.computers();
+    const librarySync = peers.length > 0 ? this.library.status() : undefined;
+    if (st.state === "Running") return { state: "on", account: st.account, stayAwake: this.stayAwake(), device, peers, ...(librarySync && { librarySync }) };
     // While this computer's own link is down or asks to sign in again, the others it knows stay listed.
     if (st.state === "NeedsLogin" || st.state === "NeedsMachineAuth") {
-      return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers: this.computers(), ...(this.lastError && { error: this.lastError }) };
+      return { state: "signingIn", ...(st.authURL && { authURL: st.authURL }), device, peers, ...(librarySync && { librarySync }), ...(this.lastError && { error: this.lastError }) };
     }
-    return { state: "starting", device, peers: this.computers(), ...(this.lastError && { error: this.lastError }) };
+    return { state: "starting", device, peers, ...(librarySync && { librarySync }), ...(this.lastError && { error: this.lastError }) };
   }
 
   /**
@@ -410,9 +416,10 @@ export class DeviceLinks {
           this.unreachable.delete(r!.node);
           await this.verifyPeer(r!.node, r!.id, { showReconnecting: true });
         }
-        // Ask each online one for its latest project list now.
+        // Ask each online one for its latest project list and shared library state now.
         this.listed = Date.now();
         await this.catalogs().catch(() => {});
+        await this.library.sync().catch(() => {});
       }
     } finally {
       for (const r of rows) {
@@ -586,7 +593,7 @@ export class DeviceLinks {
         h.failures = 0;
         h.nextProbeAt = 0;
         verifications.push(this.verifyPeer(peer.id, row.id, { showReconnecting: true }).then(ok => {
-          if (ok) void this.fetchCatalog(row).catch(() => {});
+          if (ok) { void this.fetchCatalog(row).catch(() => {}); void this.library.sync(); }
         }));
       }
       if (now - h.lastSeenSavedAt >= 10_000) {

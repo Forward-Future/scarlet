@@ -7,6 +7,7 @@ import { plural, relTime } from "../../lib/format";
 import { deviceCall, devicesAvailable, useDeviceList } from "../../lib/linkedDevices";
 import { ConfirmDialog, InlineError, Toggle } from "../ui/primitives";
 import { ComputerIcon } from "../ui/ComputerIcon";
+import { SyncStatus } from "../ui/SyncStatus";
 import { openExternal, ReconnectButton } from "./ReconnectButton";
 
 function ComputersMark() {
@@ -105,6 +106,13 @@ export function LinkedDevicesSettings() {
         </div>;
       })}
       {view.state === "on" && !view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same Tailscale account. They’ll show up here by themselves.</p>}
+      {view.state === "on" && view.peers.length > 0 && <div className="linked-setting-row linked-sync-row">
+        <div className="min-w-0 flex-1">
+          <strong>Synced automatically</strong>
+          <small>Styles, skills, custom transitions, and LUTs sync across your computers. Projects, media, and settings stay on each one.</small>
+        </div>
+        <SyncStatus query={{ devices: view, syncedLabel: "Up to date" }} />
+      </div>}
       {view.state === "on" && <div className="linked-awake-row">
         <div className="min-w-0 flex-1">
           <strong>Stay awake for your other computers</strong>

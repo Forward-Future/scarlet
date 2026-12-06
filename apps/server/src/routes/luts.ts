@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { linkedDevices } from "../devices/links.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { deleteLut, importLut, listLuts, MAX_LUT_BYTES } from "../services/luts.js";
 import { jsonBody, multipartError } from "./util.js";
@@ -27,7 +28,9 @@ export function lutRoutes(ctx: Ctx) {
       if (info.size > MAX_LUT_BYTES) throw tooLarge();
       // Refused before the file is read: only a LUT's own kind of file is opened from a path.
       if (!/\.(cube|3dl)$/i.test(filename)) throw badRequest("bad_lut", "A LUT is a .cube or .3dl file.");
-      return c.json({ lut: await importLut(ctx, { filename: filename, text: await readFile(file, "utf8"), name: body.name }) }, 201);
+      const lut = await importLut(ctx, { filename: filename, text: await readFile(file, "utf8"), name: body.name });
+      linkedDevices(ctx)?.library.notifyLocalChange();
+      return c.json({ lut }, 201);
     }
     if (Number(c.req.header("content-length")) > MAX_LUT_BYTES + 64 * 1024) throw tooLarge();
     let name: string | undefined;
@@ -41,11 +44,14 @@ export function lutRoutes(ctx: Ctx) {
       multipartError(error, { tooLarge, invalid: () => badRequest("bad_upload", "Incomplete or invalid upload. Please try again.") });
     }
     if (!filePart) throw badRequest("missing_file", "multipart field `file` is required");
-    return c.json({ lut: await importLut(ctx, { ...filePart, name }) }, 201);
+    const lut = await importLut(ctx, { ...filePart, name });
+    linkedDevices(ctx)?.library.notifyLocalChange();
+    return c.json({ lut }, 201);
   });
 
   r.delete("/luts/:lutId", async (c) => {
     await deleteLut(ctx, c.req.param("lutId"));
+    linkedDevices(ctx)?.library.notifyLocalChange();
     return c.json({});
   });
 
