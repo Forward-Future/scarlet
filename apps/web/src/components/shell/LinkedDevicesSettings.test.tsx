@@ -52,7 +52,7 @@ describe("LinkedDevicesSettings", () => {
 
   it("waits on the browser, with Cancel", async () => {
     await show({ state: "signingIn", authURL: "https://login.tailscale.com/a/abc", device, peers: [] });
-    expect(text()).toContain("Finish signing in in your browser…");
+    expect(text()).toContain("Finish signing in to Tailscale in your browser…");
     expect(button("Sign in")).toBeUndefined();
     await act(async () => button("Cancel")!.click());
     expect(state.calls).toEqual(["POST /sign-out"]);
@@ -61,8 +61,8 @@ describe("LinkedDevicesSettings", () => {
   it("lists this computer, says what to do next, and lists the others with live connected/offline status", async () => {
     await show({ state: "on", account: "you@gmail.com", device, peers: [] });
     expect(text()).toContain("MacBook ProConnected · This computer");
-    expect(text()).toContain("Now sign in on your other computers with the same account.");
-    expect(text()).toContain("Signed in as you@gmail.com");
+    expect(text()).toContain("Now sign in on your other computers with the same Tailscale account.");
+    expect(text()).toContain("Signed in to Tailscale as you@gmail.com");
     const rows = () => [...el.querySelectorAll(".linked-setting-row")];
     expect(rows()[0]!.querySelector(".bg-ok")).not.toBeNull();
     await show({ state: "on", account: "you@gmail.com", device, peers: [{ ...studio, online: true, projects: 1 }] });
@@ -74,6 +74,10 @@ describe("LinkedDevicesSettings", () => {
     expect(text()).toContain("Mac StudioOffline · last seen 2h ago");
     expect(rows()[1]!.querySelector(".bg-bad")).not.toBeNull();
     expect(rows()[1]!.querySelector(".bg-ok")).toBeNull();
+    // Without an account email, the footer still makes it clear the sign-in is Tailscale.
+    await show({ state: "on", device, peers: [] });
+    expect(text()).toContain("Signed in to Tailscale");
+    expect(text()).not.toContain("Signed in to Tailscale as");
   });
 
   it("shows the hardware beside renamed computers and a fallback for older peers", async () => {
@@ -112,8 +116,12 @@ describe("LinkedDevicesSettings", () => {
     await show({ state: "on", account: "you@gmail.com", stayAwake: true, device, peers: [{ ...studio, online: true, projects: 0 }] });
     expect(text()).toContain("Stay awake for your other computers");
     expect(text()).toContain("The screen still locks and turns off.");
-    const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Stay awake for your other computers"]')!;
+    const awakeRow = el.querySelector(".linked-awake-row")!;
+    expect(awakeRow).not.toBeNull();
+    expect(awakeRow.classList.contains("linked-setting-row")).toBe(false);
+    const toggle = awakeRow.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Stay awake for your other computers"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(el.querySelector(".linked-footer")?.textContent).toContain("Signed in to Tailscale as you@gmail.com");
     await act(async () => toggle.click());
     expect(state.calls).toEqual(["PUT /stay-awake"]);
     expect(state.bodies).toEqual([{ on: false }]);
@@ -145,6 +153,7 @@ describe("LinkedDevicesSettings", () => {
 
   it("keeps the computers it knows listed, offline, while this computer's own link is down", async () => {
     await show({ state: "starting", device, peers: [{ ...studio, online: false, projects: 3 }] });
+    expect(text()).toContain("Connecting to Tailscale…");
     expect(text()).toContain("MacBook ProNot connected · This computer");
     expect(text()).toContain("Mac StudioOffline");
     expect(button("Reconnect")).toBeDefined();
