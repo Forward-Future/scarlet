@@ -5,6 +5,7 @@
  */
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { usePlayerStore } from "../stores/player";
+import { isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubStart, notifyFastStreamSeek } from "./fastFileStream";
 import type { JoinClock } from "./joinClock";
 import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
 
@@ -136,7 +137,8 @@ let reverseSeekInFlight = false;
 /** Normal playback speed saved before forward shuttle temporarily accelerates `video.playbackRate`. */
 let savedPreShuttleRate: number | undefined;
 const REVERSE_TICK_MS = 60;
-const isPlaying = () => reverseTimer !== null || !!pendingPlay || !!handover || (!!video && !video.paused && !video.ended);
+const isPlaying = () => reverseTimer !== null || !!pendingPlay || !!handover
+  || (!!video && (isFastStreamSwapping(video) ? usePlayerStore.getState().playing : !video.paused && !video.ended));
 
 function stopReverseTimer() {
   if (reverseTimer === null) return false;
@@ -198,7 +200,7 @@ function stopAtEnd(end: number) {
 }
 
 function readClock(el: HTMLVideoElement) {
-  if (el !== video || el.readyState < 1 || borrower || queuedScrub !== undefined) return;
+  if (el !== video || el.readyState < 1 || borrower || queuedScrub !== undefined || isFastStreamSwapping(el)) return;
   const media = stream?.sourceTime?.() ?? el.currentTime + streamOffset();
   const t = clock ? clock.toView(media) : media;
   if (passage && (!el.paused || el.ended) && !el.seeking) {
@@ -291,6 +293,7 @@ export function pauseForScrub(gesture: AbortSignal) {
     }
   }, { once: true });
   player.pause();
+  if (video) notifyFastStreamScrubStart(video);
   // Marking a range picks a stretch to talk about, not a point to play from: it plays on only if the video was playing.
   // A point picked plays on from there past the listen's end; a marked range leaves the listen's one stop where it was.
   return (release?: ScrubRelease) => {
@@ -303,6 +306,10 @@ export function pauseForScrub(gesture: AbortSignal) {
 function tick() {
   const v = video;
   if (!v) return;
+  if (isFastStreamSwapping(v)) {
+    raf = requestAnimationFrame(tick);
+    return;
+  }
   readClock(v);
   if (!v.paused && !v.ended) raf = requestAnimationFrame(tick);
   else raf = null;
@@ -326,10 +333,12 @@ export const player = {
       if (el.playbackRate !== st.rate) el.playbackRate = st.rate;
     }
     const onPlay = () => {
+      if (isFastStreamSwapping(el)) return;
       st.setPlaying(true);
       if (raf === null) raf = requestAnimationFrame(tick);
     };
     const onPause = () => {
+      if (isFastStreamSwapping(el)) return;
       // Pausing the previous listen queues a native event. A newer, buffering listen or reverse shuttle owns Play now.
       if (pendingPlay || reverseTimer !== null) return;
       if (usePlayerStore.getState().shuttleRate > 0) clearShuttle(true);
@@ -342,23 +351,31 @@ export const player = {
     };
     // A raw file's prepared section ends and the next one plays on: the video didn't stop, and a shuttle keeps its speed.
     const onEnded = () => {
+      if (isFastStreamSwapping(el)) return;
       if (el === video && stream?.continues?.()) return;
       onPause();
     };
-    const onMeta = () => st.setDuration(mediaDuration(el));
+    const onMeta = () => {
+      if (isFastStreamSwapping(el)) return;
+      st.setDuration(mediaDuration(el));
+    };
     const onRate = () => {
+      if (isFastStreamSwapping(el)) return;
       const current = usePlayerStore.getState();
       if (current.shuttleRate === 0 && el.playbackRate !== current.rate) current.setRate(el.playbackRate);
     };
     const onSeek = () => {
+      if (isFastStreamSwapping(el)) return;
       if (queuedScrub !== undefined && !el.seeking) flushScrub();
       else readClock(el);
     };
     const refreshReadiness = () => {
+      if (isFastStreamSwapping(el)) return;
       const playbackReady = !el.paused && !el.ended && !el.seeking && el.readyState >= 3;
       if (usePlayerStore.getState().playbackReady !== playbackReady) usePlayerStore.setState({ playbackReady });
     };
     const clearReadiness = () => {
+      if (isFastStreamSwapping(el)) return;
       if (usePlayerStore.getState().playbackReady) usePlayerStore.setState({ playbackReady: false });
     };
     const listeners: [keyof HTMLMediaElementEventMap, () => void][] = [
@@ -505,10 +522,14 @@ export const player = {
     queuedScrub = undefined;
     if (!prepared) {
       const handled = stream?.seek(media, previewFrame);
-      if (!handled && video && video.readyState >= 1) {
-        // The streaming and comparison players own their own clocks and seek scheduling.
-        if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
-        else video.currentTime = media - streamOffset();
+      if (!handled && video) {
+        const elementAt = media - streamOffset();
+        notifyFastStreamSeek(video, elementAt);
+        if (video.readyState >= 1 && !isFastStreamSwapping(video)) {
+          // The streaming and comparison players own their own clocks and seek scheduling.
+          if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
+          else video.currentTime = elementAt;
+        }
       }
     }
     playbackLog("transport seek", { to: clamped, media: clock ? media : undefined, asked: t === clamped ? undefined : t, playing: isPlaying(),
@@ -575,6 +596,11 @@ export const player = {
         return;
       }
     }
+    if (isFastStreamSwapping(el)) {
+      notifyFastStreamPlay(el);
+      usePlayerStore.getState().setPlaying(true);
+      return;
+    }
     // A file that doesn't know its length yet can't be put at the playhead: played now, WebKit starts it from its
     // top, and a cut opened on a new element would play from 0:00. It plays once it knows, from the playhead.
     if (el.readyState < 1 && el.getAttribute("src") && (!stream || stream.offset !== undefined)) {
@@ -611,8 +637,9 @@ export const player = {
     if (video) handover = undefined;
     cancelPendingPlay();
     stream?.pause?.();
+    if (video) notifyFastStreamPause(video);
     video?.pause();
-    if (wasReversing) usePlayerStore.getState().setPlaying(false);
+    if (wasReversing || (video && isFastStreamSwapping(video))) usePlayerStore.getState().setPlaying(false);
     // Whatever stops the video stops what is on screen: a clip playing over the monitor too.
     borrower?.pause();
     if (resetRate && was) this.resetRateOnPause();
@@ -655,7 +682,8 @@ export const player = {
   /** The editor's own play or pause: Space, the play button or a click on the picture. */
   toggle() {
     if (!video) return;
-    if (reverseTimer === null && !pendingPlay && (video.paused || video.ended)) this.play();
+    const pausedNow = isFastStreamSwapping(video) ? !usePlayerStore.getState().playing : video.paused || video.ended;
+    if (reverseTimer === null && !pendingPlay && pausedNow) this.play();
     else {
       this.pause(true);
       // The clock is published a few times a second while playing: read the frame it stopped on before telling
@@ -705,6 +733,7 @@ export const player = {
     handover = undefined;
     cancelPendingPlay();
     stream?.pause?.();
+    notifyFastStreamPause(video);
     video.pause();
     borrower?.pause();
     usePlayerStore.setState({ shuttleRate: next, playing: true });

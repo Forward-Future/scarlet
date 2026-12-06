@@ -17,6 +17,7 @@ import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarg
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { serveFile, serveOriginal } from "../files.js";
+import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
 import { getTranscriptionProvider, importTranscriptionPolicy } from "../transcribe/index.js";
 import { AnalysisCache } from "../services/analysisCache.js";
 import { transcriptReader } from "../services/transcriptReader.js";
@@ -480,11 +481,30 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json({ state: "processing", taskId: task.id }, 202);
   });
 
+  const servePreparedVideo = (req: Request, file: string, kind: string, start: string | undefined, fmp4: string | undefined) => {
+    if (fmp4 !== "1") return serveFile(req, file);
+    if (kind !== "video") return new Response(null, { status: 415 });
+    return serveFmp4Stream(req, file, { start: parseFmp4Start(start), audioCodec: "aac", signal: ctx.shutdown, log: ctx.log });
+  };
+
+  const serveOriginalMedia = (req: Request, file: string, media: { kind: string; videoCodec?: string; audioCodec?: string }, start: string | undefined, fmp4: string | undefined) => {
+    if (fmp4 !== "1") return serveOriginal(req, file);
+    if (media.kind !== "video") return new Response(null, { status: 415 });
+    return serveFmp4Stream(req, file, {
+      start: parseFmp4Start(start),
+      videoCodec: media.videoCodec,
+      audioCodec: media.audioCodec,
+      untrustedOriginal: true,
+      signal: ctx.shutdown,
+      log: ctx.log,
+    });
+  };
+
   r.get("/media/:mediaId/file", async (c) => {
     const media = requireMedia(ctx, c.req.param("mediaId"));
     const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     if (!file) throw notFound("source file");
-    return serveOriginal(c.req.raw, file);
+    return serveOriginalMedia(c.req.raw, file, media, c.req.query("start"), c.req.query("fmp4"));
   });
 
   // The page a picture from the web was taken from, as captured, for the card of the edit that uses it.
@@ -500,15 +520,18 @@ export function mediaRoutes(ctx: Ctx) {
     const media = requireMedia(ctx, c.req.param("mediaId"));
     const proxy = join(ctx.paths.proxies(media.projectId), `${media.id}.mp4`);
     // ffmpeg creates its output before the MP4 is playable.
-    if (!media.previewMode && isPlayableMedia(media) && existsSync(proxy)) return serveFile(c.req.raw, proxy);
+    if (!media.previewMode && isPlayableMedia(media) && existsSync(proxy)) {
+      return servePreparedVideo(c.req.raw, proxy, media.kind, c.req.query("start"), c.req.query("fmp4"));
+    }
     // A recording with several audio tracks would play whichever track the player picks. Video plays its playback cache
     // (or parts made on demand); sound-only plays a single-track AAC preview made of the chosen track.
     if (media.kind === "video" && (media.audioStreams?.length ?? 0) > 1) {
       const cached = await sourcePreviews.fullFile(ctx, media);
-      if (cached) return serveFile(c.req.raw, cached);
+      if (cached) return servePreparedVideo(c.req.raw, cached, media.kind, c.req.query("start"), c.req.query("fmp4"));
       throw notFound("preview of the chosen audio track");
     }
     if (media.kind === "audio" && (media.audioStreams?.length ?? 0) > 1) {
+      if (c.req.query("fmp4") === "1") return new Response(null, { status: 415 });
       try {
         const preview = await sourcePreviews.audioPreview(ctx, media, c.req.raw.signal);
         return serveFile(c.req.raw, preview, { contentType: "audio/mp4" });
@@ -519,7 +542,7 @@ export function mediaRoutes(ctx: Ctx) {
     }
     const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     if (!file) throw notFound("source file");
-    return serveOriginal(c.req.raw, file);
+    return serveOriginalMedia(c.req.raw, file, media, c.req.query("start"), c.req.query("fmp4"));
   });
 
   r.on(["GET", "POST"], "/media/:mediaId/playback-cache", async c => {
@@ -528,9 +551,10 @@ export function mediaRoutes(ctx: Ctx) {
     return c.json(status);
   });
   r.get("/media/:mediaId/playback-cache/file", async c => {
-    const file = await sourcePreviews.fullFile(ctx, requireMedia(ctx, c.req.param("mediaId")), c.req.query("fileKey"));
+    const media = requireMedia(ctx, c.req.param("mediaId"));
+    const file = await sourcePreviews.fullFile(ctx, media, c.req.query("fileKey"));
     if (!file) throw notFound("cached preview");
-    return serveFile(c.req.raw, file);
+    return servePreparedVideo(c.req.raw, file, media.kind, c.req.query("start"), c.req.query("fmp4"));
   });
 
   r.get("/media/:mediaId/preview/:index", async (c) => {
@@ -538,7 +562,7 @@ export function mediaRoutes(ctx: Ctx) {
     // The editor is playing a source: background work yields meanwhile (editorFirst.ts).
     editorFirst.touch();
     const file = await sourcePreviews.get(ctx, media, Number(c.req.param("index")), c.req.raw.signal);
-    return serveFile(c.req.raw, file);
+    return servePreparedVideo(c.req.raw, file, media.kind, c.req.query("start"), c.req.query("fmp4"));
   });
 
   r.on("GET", ["/media/:mediaId/waveform", "/projects/:projectId/media/:mediaId/waveform"], async (c) => {

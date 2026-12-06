@@ -561,3 +561,21 @@ it.skipIf(!captionFont)("refreshes only paused frames that use a newly installed
     expect((await frame(30, plain.headers.get("ETag")!)).status).toBe(304);
   } finally { vi.useRealTimers(); }
 });
+
+it("streams a finished render file as fragmented MP4 when fmp4=1 is requested", async () => {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => {
+    makeSolidClip(out, "green");
+  });
+  const full = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null });
+  await settle();
+
+  const res = await workspace.app.request(`/api/renders/${full.id}/file?fmp4=1&start=0.5`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}` },
+  });
+  expect(res.status).toBe(200);
+  expect(res.headers.get("Content-Type")).toBe("video/mp4");
+  const bytes = Buffer.from(await res.arrayBuffer());
+  expect(bytes.includes(Buffer.from("moof"))).toBe(true);
+  expect(bytes.includes(Buffer.from("mdat"))).toBe(true);
+});
