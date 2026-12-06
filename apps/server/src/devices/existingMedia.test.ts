@@ -237,6 +237,18 @@ it("matches nested audio but lists only videos, skipping bundles, hidden folders
   ])).toMatchObject([{ status: "matched" }, { status: "missing" }]);
 });
 
+it("keeps a link to a private library file out of both folder listings and transfer matches", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ remoteVideoFolders: [sandbox] });
+  const file = join(ctx.paths.root, "private.mp4");
+  writeFileSync(file, "private fixture");
+  symlinkSync(file, join(sandbox, "alias.mp4"));
+  const { size, quickHash } = await quickFingerprint(file);
+  const videos = await listFolderVideos(ctx, { probeMissing: false });
+  const matches = await findLocalMatches(ctx, [{ size, quickHash, sha256: sha256Of(readFileSync(file)) }]);
+  expect({ videos, matches }).toEqual({ videos: [], matches: [{ status: "missing" }] });
+});
+
 it("invalidates cached fingerprints when a local file is modified in place", async () => {
   const { ctx } = workspace;
   const defDir = defaultVideoFolder(ctx);

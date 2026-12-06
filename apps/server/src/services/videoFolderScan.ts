@@ -38,6 +38,12 @@ export function samePathKey(p: string, platform: NodeJS.Platform = process.platf
   return platform === "darwin" || platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
+/** Enabling a parent folder must not include Scarlet’s private library through a directory or file link.
+ * A folder explicitly chosen inside the library remains available. All paths are canonical. */
+export function insidePrivateLibrary(root: string, library: string, candidate: string): boolean {
+  return isInsideDir(library, candidate) && !isInsideDir(library, root);
+}
+
 interface FolderFile {
   name: string;
   realPath: string;
@@ -51,15 +57,14 @@ interface FolderFile {
  */
 export function scanVideoFolder(root: string, library: string, signal?: AbortSignal): AsyncGenerator<FolderFile> {
   const visited = new Set<string>();
-  const skipLibrary = !isInsideDir(library, root);
+  const allowed = (path: string) => isInsideDir(root, path) && !insidePrivateLibrary(root, library, path);
   let scanned = 0;
 
   async function* walk(dir: string, depth: number): AsyncGenerator<FolderFile> {
     signal?.throwIfAborted();
     if (depth > MAX_DEPTH || scanned >= MAX_ENTRIES_PER_FOLDER) return;
     const current = await realpath(dir).catch(() => null);
-    if (!current || !isInsideDir(root, current)) return;
-    if (skipLibrary && isInsideDir(library, current)) return;
+    if (!current || !allowed(current)) return;
     const key = samePathKey(current);
     if (visited.has(key)) return;
     visited.add(key);
@@ -74,7 +79,7 @@ export function scanVideoFolder(root: string, library: string, signal?: AbortSig
       const full = join(current, entry.name);
       const linked = entry.isSymbolicLink();
       const target = linked ? await realpath(full).catch(() => null) : full;
-      if (!target || (linked && !isInsideDir(root, target))) continue;
+      if (!target || (linked && !allowed(target))) continue;
 
       // Ordinary directories need no stat. Resolve links before deciding whether to descend.
       const info = linked || entry.isFile() ? await stat(target).catch(() => null) : null;

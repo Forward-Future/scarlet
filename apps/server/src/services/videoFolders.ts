@@ -8,7 +8,7 @@ import type { FolderVideoItem, VideoFolderEntry, VideoFoldersResponse } from "@s
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { errorMessage } from "../util.js";
-import { isInsideDir, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
+import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from "./videoFolderScan.js";
 import { isVideoFile } from "./folderMedia.js";
 import { isEditorMedia } from "./libraryMedia.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
@@ -484,7 +484,7 @@ export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSig
   if (!matchedRoot) return undefined;
 
   const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
-  if (!isInsideDir(libraryReal, matchedRoot.realPath) && isInsideDir(libraryReal, realPath)) return undefined;
+  if (insidePrivateLibrary(matchedRoot.realPath, libraryReal, realPath)) return undefined;
 
   return {
     ...rec,

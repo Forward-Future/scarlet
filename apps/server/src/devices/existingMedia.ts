@@ -6,7 +6,7 @@ import { resolveMediaFileAsync } from "@scarlet/render";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { conflict } from "../errors.js";
-import { isInsideDir, samePathKey, scanVideoFolder } from "../services/videoFolderScan.js";
+import { isInsideDir, insidePrivateLibrary, samePathKey, scanVideoFolder } from "../services/videoFolderScan.js";
 import {
   allowedVideoFolderRoots,
   resolveHomeDir,
@@ -593,7 +593,7 @@ export async function findLocalMatches(
       if (!real) continue;
       const root = rootMatchFor(real);
       if (!root) continue;
-      if (!isInsideDir(libraryReal, root.realPath) && isInsideDir(libraryReal, real)) continue;
+      if (insidePrivateLibrary(root.realPath, libraryReal, real)) continue;
       const info = await stat(real).catch(() => null);
       if (!info?.isFile() || info.size !== row.size) continue;
       const knownSha256 = isValidSha256(row.hash) && sameMtime(info.mtimeMs, row.mtime_ms) ? row.hash : undefined;
