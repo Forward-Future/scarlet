@@ -300,7 +300,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
     async ({ url, width, height, scale, fullPage, path, locate }) => {
       type Box = { left: number; top: number; right: number; bottom: number };
-      type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number };
+      type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
       const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
         typography?: Typography;
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
@@ -311,12 +311,14 @@ export function registerGraphics(deps: GraphicsDeps) {
       const cssWidth = shot.cssWidth;
       const typ = shot.typography;
       let readabilityNote: string | undefined;
-      if (cssWidth && cssWidth >= 800 && typ && (typ.bodyFontPx || typ.headingFontPx)) {
-        const col = Math.max(typ.contentWidth ?? cssWidth, 320);
+      if (cssWidth && typ && (typ.bodyFontPx || typ.headingFontPx)) {
+        const col = Math.max(typ.contentWidth ?? cssWidth, typ.scrollWidth ?? 0, 320);
         const cardScale = 780 / col;
         const estBody = typ.bodyFontPx ? Math.round(typ.bodyFontPx * cardScale) : undefined;
         const estHead = typ.headingFontPx ? Math.round(typ.headingFontPx * cardScale) : undefined;
-        if ((estBody !== undefined && estBody < 22) || (estHead !== undefined && estHead < 38)) {
+        const tooSmallForSideCard = (estBody !== undefined && estBody < 20) || (estHead !== undefined && estHead < 34);
+        const wideDesktopSmall = cssWidth >= 800 && ((estBody !== undefined && estBody < 22) || (estHead !== undefined && estHead < 38));
+        if (tooSmallForSideCard || wideDesktopSmall) {
           const measured = [
             typ.headingFontPx ? `headline ${typ.headingFontPx}px` : "",
             typ.bodyFontPx ? `body ${typ.bodyFontPx}px` : "",
@@ -325,7 +327,10 @@ export function registerGraphics(deps: GraphicsDeps) {
             estHead !== undefined ? `~${estHead}px headline` : "",
             estBody !== undefined ? `~${estBody}px body` : "",
           ].filter(Boolean).join(" / ");
-          readabilityNote = `Captured at ${cssWidth}px desktop width (${measured} CSS across a ~${col}px column), which shrinks to ${scaled} inside a ~780px card beside the speaker. For an article card beside the speaker, recapture with width: 480–560 (leaving scale omitted for 4× sharpness) so the masthead, headline, and opening lines fill a fuller card with large, readable text.`;
+          const fix = cssWidth > 560
+            ? "For an article card beside the speaker, recapture with width: 480–560 (leaving scale omitted for 4× sharpness) so the masthead, headline, and opening lines fill a fuller card with large, readable text — or show it full-screen (Read a page)."
+            : "This page's text still reads small inside a beside-the-speaker card (small type or fixed-width layout). Consider recapturing narrower (width: 380–460, scale omitted), cropping tighter onto the quoted passage, or showing it full-screen (Read a page).";
+          readabilityNote = `Captured at ${cssWidth}px CSS width (${measured} across a ~${col}px column), which shrinks to ${scaled} inside a ~780px card beside the speaker. ${fix}`;
         }
       }
       return json({
