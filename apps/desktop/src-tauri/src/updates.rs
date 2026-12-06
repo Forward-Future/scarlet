@@ -233,8 +233,55 @@ pub async fn check_for_release(app: AppHandle) -> Result<Option<String>, String>
     crate::release_updates::check_now(&app).await
 }
 
-/// The CHANGELOG.md of a build the updater has fetched, read from its private checkout of main, so hovering the update
-/// says what the build brings. Empty when that build has no changelog or the checkout doesn't have it yet.
+/// Format a `YYYY-MM-DD-...md` fragment filename into `"December 5, 2026"`, when present.
+fn date_from_changelog_filename(name: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ];
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if !file.to_ascii_lowercase().ends_with(".md") || file.len() < 13 {
+        return None;
+    }
+    let bytes = file.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year: u32 = file[0..4].parse().ok()?;
+    let month: usize = file[5..7].parse().ok()?;
+    let day: u32 = file[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(format!("{} {}, {}", MONTHS[month - 1], day, year))
+}
+
+/// Append per-PR changelog fragments ahead of `CHANGELOG.md` so the updater's parser sees every new bullet.
+fn prepend_changelog_fragments(base: String, mut fragments: Vec<(String, String)>) -> String {
+    fragments.retain(|(name, _)| !name.eq_ignore_ascii_case("readme.md"));
+    if fragments.is_empty() {
+        return base;
+    }
+    fragments.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = String::new();
+    for (name, content) in fragments {
+        let has_heading = content.lines().any(|line| line.trim_start().starts_with("## "));
+        if !has_heading {
+            if let Some(date) = date_from_changelog_filename(&name) {
+                out.push_str("## ");
+                out.push_str(&date);
+                out.push_str("\n\n");
+            }
+        }
+        out.push_str(content.trim());
+        out.push_str("\n\n");
+    }
+    out.push_str(&base);
+    out
+}
+
+/// The changelog of a build the updater has fetched, read from its private checkout of main (`CHANGELOG.md` plus any
+/// `changelog/*.md` fragments), so the update menu says what the build brings.
 #[tauri::command]
 pub async fn update_changelog(app: AppHandle, revision: String) -> Result<String, String> {
     if let Some(updates) = app.try_state::<crate::release_updates::ReleaseUpdates>() {
@@ -253,7 +300,30 @@ pub async fn update_changelog(app: AppHandle, revision: String) -> Result<String
     let output = tokio::time::timeout(std::time::Duration::from_secs(5), git.output()).await
         .map_err(|_| "Reading the update's changelog took too long.".to_owned())?
         .map_err(|err| format!("Couldn't read the update's changelog: {err}"))?;
-    Ok(if output.status.success() { String::from_utf8_lossy(&output.stdout).into_owned() } else { String::new() })
+    let base = if output.status.success() { String::from_utf8_lossy(&output.stdout).into_owned() } else { String::new() };
+
+    let mut ls = tokio::process::Command::new("git");
+    crate::util::hide_console(&mut ls);
+    ls.args(["ls-tree", "--name-only", &format!("{revision}:changelog")]).current_dir(&source).kill_on_drop(true);
+    let mut fragments = Vec::new();
+    if let Ok(Ok(list)) = tokio::time::timeout(std::time::Duration::from_secs(3), ls.output()).await {
+        if list.status.success() {
+            for name in String::from_utf8_lossy(&list.stdout).lines().map(str::trim) {
+                if !name.to_ascii_lowercase().ends_with(".md") || name.eq_ignore_ascii_case("readme.md") {
+                    continue;
+                }
+                let mut show = tokio::process::Command::new("git");
+                crate::util::hide_console(&mut show);
+                show.args(["show", &format!("{revision}:changelog/{name}")]).current_dir(&source).kill_on_drop(true);
+                if let Ok(Ok(file)) = tokio::time::timeout(std::time::Duration::from_secs(3), show.output()).await {
+                    if file.status.success() {
+                        fragments.push((name.to_owned(), String::from_utf8_lossy(&file.stdout).into_owned()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(prepend_changelog_fragments(base, fragments))
 }
 
 #[tauri::command]
@@ -342,5 +412,21 @@ mod tests {
         assert!(build_status(b"").is_none());
         assert!(build_status(b"{\"state\":\"building\"").is_none());
         assert!(build_status(b"[]").is_none());
+    }
+
+    #[test]
+    fn combines_changelog_fragments_ahead_of_base_and_ignores_readme() {
+        assert_eq!(date_from_changelog_filename("2026-12-05-faster-merges.md").as_deref(), Some("December 5, 2026"));
+        assert_eq!(date_from_changelog_filename("README.md"), None);
+        let merged = prepend_changelog_fragments(
+            "# Changelog\n\n## December 4, 2026\n\n- Old.\n".into(),
+            vec![
+                ("README.md".into(), "- Ignore me.\n".into()),
+                ("2026-12-05-fast.md".into(), "- Fragment item.\n".into()),
+            ],
+        );
+        assert!(merged.starts_with("## December 5, 2026\n\n- Fragment item."));
+        assert!(merged.contains("## December 4, 2026\n\n- Old."));
+        assert!(!merged.contains("Ignore me"));
     }
 }

@@ -3,10 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readCombinedChangelog } from "./changelog.mjs";
 
 const config = JSON.parse(readFileSync(new URL("../../apps/desktop/src-tauri/tauri.stable.conf.json", import.meta.url)));
 const pinnedKey = config.plugins.updater.pubkey;
-const changelog = new URL("../../CHANGELOG.md", import.meta.url);
+const defaultRepoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 export const updatePlatforms = {
   "darwin-aarch64": "macOS-Apple-Silicon.app.tar.gz",
@@ -18,7 +19,7 @@ export const updatePlatforms = {
 };
 
 // Check the same Minisign signature the app verifies, including which file and version the signer approved.
-export function prepareDesktopUpdates(directory, version, repository, pubkey = pinnedKey) {
+export function prepareDesktopUpdates(directory, version, repository, pubkey = pinnedKey, repoRoot = defaultRepoRoot) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || repository !== "Forward-Future/scarlet") {
     throw new Error("Expected a stable Scarlet version and its public repository");
   }
@@ -43,7 +44,7 @@ export function prepareDesktopUpdates(directory, version, repository, pubkey = p
       platforms[target] = { signature, url: `https://github.com/${repository}/releases/download/v${version}/${name}` };
       sidecars.push(sidecar);
     }
-    const manifest = { version, notes: readFileSync(changelog, "utf8"), platforms };
+    const manifest = { version, notes: readCombinedChangelog(repoRoot), platforms };
     writeFileSync(join(directory, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
     // The client gets its signatures in the manifest. Only its eight public assets go to the publisher.
     for (const sidecar of sidecars) rmSync(sidecar);
