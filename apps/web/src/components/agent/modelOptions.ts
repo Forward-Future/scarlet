@@ -48,3 +48,47 @@ export function effortLevel(efforts: { id: string }[], effort?: string) {
   if (index < 0) return undefined;
   return ordered.length > 1 ? index / (ordered.length - 1) : 1;
 }
+
+/** Everything a model selector's trigger, dock and tuning drawer display for a chosen model's effort and speed options. */
+export function describeModelOptions(
+  choice: { profiles: ModelOptions[]; defaultEffort?: string } | null | undefined,
+  tuning: { effort?: string; serviceTier?: string } | null | undefined,
+) {
+  const profiles = choice?.profiles ?? [];
+  const efforts = orderEfforts(pickerOptions(profiles, "efforts").filter(o => o.id.toLowerCase() !== "auto"));
+  const speeds = pickerOptions(profiles, "speeds");
+  // A model that names its own standard speed (Claude's) is offered it in place of the provider-default row, so Standard shows once.
+  const standardSpeed = speeds.find(o => STANDARD_SPEEDS.has(o.id.toLowerCase()) || optionLabel(o).toLowerCase() === "standard");
+  const speedOptions = speeds.length > 0 ? [
+    ...(standardSpeed ? [] : [{ id: "", label: "Standard", title: defaultSpeedTitle(profiles) }]),
+    ...speeds.map(o => ({ id: o.id, label: optionLabel(o), title: o.description })),
+  ] : [];
+  const effort = efforts.find(o => o.id === tuning?.effort);
+  const dialEffort = effort ?? efforts.find(o => o.id === choice?.defaultEffort);
+  const effortLabel = dialEffort ? optionLabel(dialEffort) + (effort ? "" : " (provider default)") : "Provider default";
+  const effortSummary = dialEffort ? optionLabel(dialEffort) : "Default";
+  const effortTitle = `Thinking effort: ${effortLabel}`;
+  const hasOptions = efforts.length > 0 || speedOptions.length > 0;
+  const activeSpeedId = tuning?.serviceTier ?? standardSpeed?.id ?? "";
+  const speed = speeds.find(o => o.id === tuning?.serviceTier);
+  const speedSummary = (speedOptions.find(o => o.id === activeSpeedId) ?? speedOptions[0])?.label ?? "Standard";
+  const isNonStandardSpeed = Boolean(speed && speed.id !== standardSpeed?.id);
+  return {
+    profiles,
+    efforts,
+    speeds,
+    standardSpeed,
+    speedOptions,
+    effort,
+    dialEffort,
+    dialLevel: effortLevel(efforts, dialEffort?.id),
+    effortLabel,
+    effortSummary,
+    effortTitle,
+    hasOptions,
+    activeSpeedId,
+    speed,
+    speedSummary,
+    isNonStandardSpeed,
+  };
+}

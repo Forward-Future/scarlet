@@ -125,6 +125,7 @@ export const ModelOptions = z.object({
 });
 export type ModelOptions = z.infer<typeof ModelOptions>;
 export type AgentEffort = z.infer<typeof AgentEffort>;
+export type AgentOptionId = z.infer<typeof AgentOptionId>;
 
 export const QuotaBucket = z.object({
   id: z.string(),

@@ -250,8 +250,56 @@ export function SpeedSegmented({ options, value, onChange, inline = false }: {
 }
 
 /**
- * The model selector's drawer for the selected model's effort and speed, with Done to fold it. AgentChip calls it as a
- * function (it holds no hooks) so its Done button stays the very element the dock's Tune button was, keeping focus.
+ * The collapsed tuning dock button shared by the chat's model selector (`AgentChip`) and Task models (`TaskModelPicker`).
+ * Called as a function alongside `TuneDrawer` so the button element stays mounted across expand/collapse and keeps focus.
+ */
+export function TuneSummaryButton({ label, efforts, dialEffort, effortSummary, effortTitle, speedOptions, speedSummary, onOpen }: {
+  label?: string;
+  efforts: ModelOptions["efforts"];
+  dialEffort?: ModelOptions["efforts"][number];
+  effortSummary: string;
+  effortTitle: string;
+  speedOptions: Array<{ id: string; label: string; title?: string }>;
+  speedSummary: string;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={false}
+      aria-label={`Tune ${label ?? "model"} options`}
+      title={efforts.length > 0 ? effortTitle : undefined}
+      onClick={onOpen}
+      className="group flex min-w-0 flex-1 items-center gap-1.5 px-3 py-2 text-left transition-colors hover:bg-raised/60"
+    >
+      <span className="flex min-w-0 items-center gap-2 text-[12px]">
+        {efforts.length > 0 && (
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-fg/90">
+            <EffortDial level={effortLevel(efforts, dialEffort?.id)} size={13} />
+            <span className="truncate">{effortSummary}</span>
+          </span>
+        )}
+        {efforts.length > 0 && speedOptions.length > 0 && (
+          <span className="text-dim" aria-hidden>·</span>
+        )}
+        {speedOptions.length > 0 && (
+          <span className="inline-flex min-w-0 items-center gap-1 text-muted">
+            <BoltIcon />
+            <span className="truncate">{speedSummary}</span>
+          </span>
+        )}
+      </span>
+      <span className="inline-flex shrink-0 items-center text-muted group-hover:text-fg">
+        <Icon name="down" size={10} />
+      </span>
+    </button>
+  );
+}
+
+/**
+ * The model selector's drawer for the selected model's effort and speed, with Done to fold it. AgentChip and
+ * TaskModelPicker call it as a function (it holds no hooks) so its Done button stays the very element the dock's Tune
+ * button was, keeping focus.
  */
 export function TuneDrawer({ efforts, dialEffort, effortSummary, effortValue, speedOptions, activeSpeedId, onEffortChange, onSpeedChange, onDone }: {
   efforts: ModelOptions["efforts"];

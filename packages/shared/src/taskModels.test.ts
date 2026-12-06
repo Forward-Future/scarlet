@@ -16,6 +16,13 @@ describe("TaskModelType", () => {
     expect(TaskModelType.safeParse({ id: "color", name: "Color", model: "codex:" }).success).toBe(true);
   });
 
+  it("accepts optional thinking effort and speed tier and rejects bad option ids", () => {
+    expect(TaskModelType.parse({ id: "motion", name: "Motion", model: "codex:gpt-6.2-sol", effort: "xhigh", serviceTier: "priority" }))
+      .toEqual({ id: "motion", name: "Motion", description: "", model: "codex:gpt-6.2-sol", effort: "xhigh", serviceTier: "priority" });
+    expect(TaskModelType.safeParse({ id: "motion", name: "Motion", model: "codex:gpt-6.2-sol", effort: "bad effort" }).success).toBe(false);
+    expect(TaskModelType.safeParse({ id: "motion", name: "Motion", model: "codex:gpt-6.2-sol", serviceTier: "-bad" }).success).toBe(false);
+  });
+
   it("starts every editor with valid Cutting and Motion graphics types", () => {
     expect(DEFAULT_TASK_MODELS.map(type => TaskModelType.parse(type))).toEqual(DEFAULT_TASK_MODELS);
     expect(DEFAULT_TASK_MODELS.map(type => type.name)).toEqual(["Cutting", "Motion graphics"]);
@@ -39,6 +46,12 @@ describe("taskModelKey and taskModelChoice", () => {
 
   it("keeps colons inside the model's own name", () => {
     expect(taskModelChoice({ model: "gemini:models/x:latest" })).toEqual({ agent: "gemini", model: "models/x:latest" });
+  });
+
+  it("keeps optional effort and speed tier on a chosen model, and ignores them for same as chat", () => {
+    expect(taskModelChoice({ model: "codex:gpt-6.2-sol", effort: "high", serviceTier: "priority" }))
+      .toEqual({ agent: "codex", model: "gpt-6.2-sol", effort: "high", serviceTier: "priority" });
+    expect(taskModelChoice({ model: "same", effort: "high", serviceTier: "priority" })).toBeUndefined();
   });
 
   it("gives no model for the chat's own and for a key without an agent", () => {

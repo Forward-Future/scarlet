@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { isProjectEditTask, taskModelChoice, type AgentId, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { isProjectEditTask, taskModelChoice, type AgentEffort, type AgentId, type AgentOptionId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { threadOf } from "./changes/common.js";
@@ -14,14 +14,39 @@ import { FINISHED_TASK, createTask } from "./tasks.js";
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
 const HOST_ONLINE_MS = 90_000;
 
-type By = { agent: string; model?: string; label?: string };
+type By = HandOffModel;
 
 const onlineHosts = (ctx: Ctx) => ctx.repos.hosts.select().filter(h => h.lastSeenAt && Date.now() - Date.parse(h.lastSeenAt) < HOST_ONLINE_MS);
 
-/** Whether a host the editor has online has this model signed in. */
-function signedIn(ctx: Ctx, by: By): boolean {
-  return onlineHosts(ctx).some(h => h.agents.some(a => a.id === by.agent && a.installed && a.loggedIn !== false
+function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">) {
+  return onlineHosts(ctx).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
     && (!by.model || a.model === by.model || !!a.models?.includes(by.model))));
+}
+
+function modelProfiles(ctx: Ctx, by: Pick<By, "agent" | "model">) {
+  return matchingAgents(ctx, by)
+    .map(a => a.modelOptions?.[by.model ?? a.model ?? ""])
+    .filter((p): p is NonNullable<typeof p> => !!p);
+}
+
+/** Whether a host the editor has online has this model signed in. */
+function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">): boolean {
+  return matchingAgents(ctx, by).length > 0;
+}
+
+/** Keep only the effort and speed tier an online host actually advertises for this model, so a hand-off never stalls in the queue. */
+function resolvedTuning(ctx: Ctx, by: By): { effort?: AgentEffort; serviceTier?: AgentOptionId } {
+  if (!by.effort && !by.serviceTier) return {};
+  const profiles = modelProfiles(ctx, by);
+  const withEffort = by.effort ? profiles.filter(p => p.efforts.some(o => o.id === by.effort)) : [];
+  const withSpeed = by.serviceTier ? profiles.filter(p => p.speeds.some(o => o.id === by.serviceTier)) : [];
+  if (by.effort && by.serviceTier) {
+    if (withEffort.some(p => withSpeed.includes(p))) return { effort: by.effort, serviceTier: by.serviceTier };
+    if (withEffort.length) return { effort: by.effort };
+    return withSpeed.length ? { serviceTier: by.serviceTier } : {};
+  }
+  if (by.effort) return withEffort.length ? { effort: by.effort } : {};
+  return withSpeed.length ? { serviceTier: by.serviceTier } : {};
 }
 
 /** The model with the name its host gives it ("Gemini 3 Pro"), so the chat and the model running a request say it as the editor reads it. */
@@ -30,17 +55,33 @@ function named(ctx: Ctx, by: By): By {
   return label ? { ...by, label } : by;
 }
 
-const sameModel = (task: Pick<Task, "agent" | "model">, by: By) => task.agent === by.agent && (task.model ?? "") === (by.model ?? "");
+function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fast" | "serviceTier">, by: By): boolean {
+  if (task.agent !== by.agent || (task.model ?? "") !== (by.model ?? "")) return false;
+  const tuning = resolvedTuning(ctx, by);
+  const profiles = modelProfiles(ctx, by);
+  const defaultEffort = profiles.length > 0 && profiles.every(p => p.defaultEffort === profiles[0]?.defaultEffort) ? profiles[0]?.defaultEffort : undefined;
+  const defaultSpeed = profiles.length > 0 && profiles.every(p => p.defaultSpeed === profiles[0]?.defaultSpeed) ? profiles[0]?.defaultSpeed : undefined;
+  const taskTier = task.serviceTier ?? (task.fast ? "fast" : undefined);
+  const effortMatches = tuning.effort
+    ? (task.effort ?? defaultEffort) === tuning.effort
+    : (!task.effort || (defaultEffort ? task.effort === defaultEffort : !profiles.some(p => p.efforts.length > 0)));
+  const speedMatches = tuning.serviceTier
+    ? (taskTier ?? defaultSpeed) === tuning.serviceTier
+    : (!taskTier || (defaultSpeed ? taskTier === defaultSpeed : !profiles.some(p => p.speeds.length > 0)));
+  return effortMatches && speedMatches;
+}
 
 /**
- * The kinds of work this request hands off: those the editor gave a model other than the request's own, signed in on a
- * host that is online. A request of any other kind, and a hand-off itself, hands off nothing.
+ * The kinds of work this request hands off: those the editor gave a model (or thinking effort / speed) other than the
+ * request's own, signed in on a host that is online. A request of any other kind, and a hand-off itself, hands off nothing.
  */
 export function handOffTypes(ctx: Ctx, task: Task): Array<TaskModelType & { by: By }> {
   if (!isProjectEditTask(task)) return [];
   return ctx.settings().taskModels.flatMap(type => {
     const by = taskModelChoice(type);
-    return by && !sameModel(task, by) && signedIn(ctx, by) ? [{ ...type, by: named(ctx, by) }] : [];
+    if (!by || !signedIn(ctx, by) || sameModel(ctx, task, by)) return [];
+    const tuning = resolvedTuning(ctx, by);
+    return [{ ...type, by: named(ctx, { agent: by.agent, ...(by.model && { model: by.model }), ...tuning }) }];
   });
 }
 
@@ -87,23 +128,32 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     const type = types.find(t => t.id === wanted) ?? types.find(t => t.name.trim().toLowerCase() === wanted);
     if (!type) throw badRequest("unknown_task_type", `The editor has no kind of work called "${ask.type ?? ""}". They have: ${types.map(t => t.name).join(", ") || "none"}.`);
     const by = taskModelChoice(type);
-    if (!by || sameModel(asker, by)) return { state: "unavailable", reason: `The editor left ${type.name} with the model running this request: do it yourself.` };
+    if (!by || sameModel(ctx, asker, by)) return { state: "unavailable", reason: `The editor left ${type.name} with the model running this request: do it yourself.` };
     if (!signedIn(ctx, by)) return { state: "unavailable", reason: `${by.model ?? by.agent}, the model the editor chose for ${type.name}, isn't signed in on this computer. Do it yourself, and say so in your closing words.` };
     const brief = ask.brief?.trim();
     if (!brief) throw badRequest("bad_request", "Say what the model should do in `brief`.");
     // A hand-off that failed is asked again; one done or under way serves this call.
     run = mine().find(t => t.context.handOff?.typeId === type.id && t.context.handOff.brief === brief && t.state !== "failed" && t.state !== "cancelled");
     if (!run) {
+      const tuning = resolvedTuning(ctx, by);
       run = createTask(ctx, {
-        projectId: asker.projectId, kind: "hand_off", agent: by.agent as AgentId, model: by.model, instruction: brief,
+        projectId: asker.projectId, kind: "hand_off", agent: by.agent as AgentId, model: by.model,
+        ...(tuning.effort && { effort: tuning.effort }),
+        ...(tuning.serviceTier && { serviceTier: tuning.serviceTier }),
+        instruction: brief,
         context: { ...sharedContext(asker), threadId: threadOf(asker), checksTaskId: asker.id,
           handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief } },
         createdBy: asker.createdBy, wordsRead: true,
       });
-      ctx.log(`[hand-off] ${asker.id}: ${type.name} to ${by.agent}${by.model ? `/${by.model}` : ""} as ${run.id}`);
+      ctx.log(`[hand-off] ${asker.id}: ${type.name} to ${by.agent}${by.model ? `/${by.model}` : ""}${tuning.effort ? ` (${tuning.effort})` : ""}${tuning.serviceTier ? ` [${tuning.serviceTier}]` : ""} as ${run.id}`);
     }
   }
-  const by = named(ctx, { agent: run.agent, ...(run.model && { model: run.model }) });
+  const by = named(ctx, {
+    agent: run.agent,
+    ...(run.model && { model: run.model }),
+    ...(run.effort && { effort: run.effort }),
+    ...(run.serviceTier && { serviceTier: run.serviceTier }),
+  });
   const deadline = Date.now() + waitMs;
   for (;;) {
     const now = ctx.repos.tasks.get(run.id);
