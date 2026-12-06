@@ -134,3 +134,35 @@ it("collapses long file lists in detailed view until expanded", async () => {
   expect(el.querySelectorAll(".file-send-item")).toHaveLength(7);
   expect(el.querySelector(".file-send-toggle")!.textContent).toBe("Show fewer files");
 });
+
+it("shows checking state and reused existing files clearly", async () => {
+  await show({
+    phase: "checking",
+    sent: 0,
+    rate: undefined,
+    items: [
+      { name: "a.mp4", size: 2 * 1024 ** 3, sent: 0, state: "sending" },
+      { name: "b.mp4", size: 2 * 1024 ** 3, sent: 0, state: "queued" },
+    ],
+  }, true);
+  expect(el.querySelector('[role="status"]')!.textContent).toBe("Checking on Mac Studio… · 0% · 0 B of 4.00 GB · Local network");
+  expect(el.querySelector("progress")!.hasAttribute("value")).toBe(false);
+  expect(el.querySelector(".file-send-item-meta")!.textContent).toBe("Checking on Mac Studio… · 2.00 GB");
+
+  await show({
+    phase: "sending",
+    name: "b.mp4",
+    file: 2,
+    sent: 3 * 1024 ** 3,
+    total: 4 * 1024 ** 3,
+    reusedFiles: 1,
+    reusedBytes: 2 * 1024 ** 3,
+    items: [
+      { name: "a.mp4", size: 2 * 1024 ** 3, sent: 2 * 1024 ** 3, state: "done", reused: true },
+      { name: "b.mp4", size: 2 * 1024 ** 3, sent: 1024 ** 3, state: "sending" },
+    ],
+  }, true);
+  expect(el.querySelector('[role="status"]')!.textContent).toContain("1 file already there");
+  const metas = [...el.querySelectorAll(".file-send-item-meta")].map(n => n.textContent);
+  expect(metas).toEqual(["Already on Mac Studio · 2.00 GB", "50% · 1.00 GB of 2.00 GB"]);
+});

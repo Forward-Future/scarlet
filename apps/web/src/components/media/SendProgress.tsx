@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { FileSend, FileSendItem, FileSendPhase, FileSendRoute } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
-import { fmtBytes, fmtRate, pct, remainingTimeLabel } from "../../lib/format";
+import { fmtBytes, fmtRate, pct, plural, remainingTimeLabel } from "../../lib/format";
 import { cachedComputer, changeFileSend } from "../../lib/linkedDevices";
 import { ActivityProgress, DotList, Icon, InlineError } from "../ui/primitives";
 
@@ -33,6 +33,7 @@ export function effectivePhase(send: FileSend): FileSendPhase | undefined {
 export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, computer: string): string {
   switch (item.state) {
     case "done":
+      if (item.reused) return item.size ? `Already on ${computer} · ${fmtBytes(item.size)}` : `Already on ${computer}`;
       return item.size ? `Added · ${fmtBytes(item.size)}` : "Added";
     case "queued":
       return item.size ? `Queued · ${fmtBytes(item.size)}` : "Queued";
@@ -48,6 +49,7 @@ export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, c
     case "failed":
       return "Failed";
     case "sending":
+      if (phase === "checking") return item.size ? `Checking on ${computer}… · ${fmtBytes(item.size)}` : `Checking on ${computer}…`;
       if (phase === "connecting") return item.size ? `Connecting… · ${fmtBytes(item.size)}` : "Connecting…";
       if (phase === "stalled") {
         return item.size ? `Waiting on network… · ${fmtBytes(item.sent)} of ${fmtBytes(item.size)}` : "Waiting on network…";
@@ -60,7 +62,7 @@ export function itemMeta(item: FileSendItem, phase: FileSendPhase | undefined, c
 function itemGlyph(item: FileSendItem, phase: FileSendPhase | undefined) {
   if (item.state === "done") return <span className="file-send-glyph is-done" aria-hidden="true"><Icon name="check" size={11} /></span>;
   if (item.state === "failed") return <span className="file-send-glyph is-failed" aria-hidden="true"><Icon name="x" size={11} /></span>;
-  if (item.state === "finishing" || item.state === "downloading" || (item.state === "sending" && phase === "connecting")) {
+  if (item.state === "finishing" || item.state === "downloading" || (item.state === "sending" && (phase === "connecting" || phase === "checking"))) {
     return <span className="file-send-glyph is-spinning animate-spin" aria-hidden="true" />;
   }
   if (item.state === "sending") {
@@ -78,27 +80,30 @@ export function sendStatus(send: FileSend, computer: string) {
   const amount = total ? [pct(Math.min(sent / total, 0.99)), `${fmtBytes(sent)} of ${fmtBytes(total)}`] : [];
   const speed = state === "sending" && phase === "sending" && rate ? fmtRate(rate) : "";
   const eta = speed && rate && total > sent ? remainingTimeLabel((total - sent) / rate) : "";
+  const reusedNote = send.reusedFiles ? `${plural(send.reusedFiles, "file")} already there` : "";
   const route = state === "sending" ? routeInfo(send.route, send.relay) : null;
 
   let parts: string[];
   if (state === "paused") {
-    parts = ["Paused", ...amount];
+    parts = ["Paused", ...amount, reusedNote];
   } else if (state === "waiting") {
-    parts = [`Waiting for ${computer}`, send.retries ? "retrying…" : "", ...amount];
+    parts = [`Waiting for ${computer}`, send.retries ? "retrying…" : "", ...amount, reusedNote];
   } else if (state === "failed") {
-    parts = [...amount];
+    parts = [...amount, reusedNote];
+  } else if (phase === "checking") {
+    parts = [`Checking on ${computer}…`, ...amount, reusedNote];
   } else if (phase === "connecting") {
-    parts = [`Connecting to ${computer}…`, ...amount];
+    parts = [`Connecting to ${computer}…`, ...amount, reusedNote];
   } else if (phase === "downloading") {
-    parts = [`Downloading on ${computer}…`, ...amount];
+    parts = [`Downloading on ${computer}…`, ...amount, reusedNote];
   } else if (phase === "finishing") {
     parts = sent >= total
-      ? [`Saving on ${computer}…`, total ? fmtBytes(total) : ""]
-      : [`Saving ${send.name} on ${computer}…`, ...amount];
+      ? [`Saving on ${computer}…`, total ? fmtBytes(total) : "", reusedNote]
+      : [`Saving ${send.name} on ${computer}…`, ...amount, reusedNote];
   } else if (phase === "stalled") {
-    parts = ["Waiting on network…", ...amount];
+    parts = ["Waiting on network…", ...amount, reusedNote];
   } else {
-    parts = [...amount, speed, eta];
+    parts = [...amount, speed, eta, reusedNote];
   }
   const statusParts = parts.filter(Boolean);
 
@@ -106,7 +111,7 @@ export function sendStatus(send: FileSend, computer: string) {
     !total
     || phase === "downloading"
     || (phase === "finishing" && sent >= total)
-    || (phase === "connecting" && sent === 0)
+    || ((phase === "connecting" || phase === "checking") && sent === 0)
   );
   const barValue = indeterminate ? undefined : (total ? Math.min(sent / total, 1) : 0);
 
