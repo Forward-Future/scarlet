@@ -12,8 +12,7 @@
  *
  * Chrome is driven over the DevTools protocol on a pipe (`--remote-debugging-pipe`): no port, no extra dependency.
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { rename, rm, stat, writeFile } from "node:fs/promises";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { inflateSync } from "node:zlib";
@@ -33,6 +32,7 @@ import {
   type GraphicPageOptions,
 } from "./chromeCdp.js";
 import { AbortError, FFMPEG_BASE_ARGS, even, fnum, logElapsed, logRender, resolveFfmpeg, runCapture } from "./exec.js";
+import { encodeStill, FrameEncoder } from "./graphicEncoder.js";
 import { pdfPageCount, pdfPages, renderPdfDocument } from "./pdf.js";
 import { embedCaptureMeta, type CaptureTextBlock } from "./pngMeta.js";
 import { stackPngs } from "./pngStack.js";
@@ -1570,224 +1570,8 @@ export interface GraphicRenderResult {
   elapsedMs: number;
 }
 
-/**
- * Feeds PNG frames in strict index order to an ffmpeg `image2pipe` stdin stream,
- * keeping at most `window` frames buffered ahead of the writer with drain backpressure.
- */
-class OrderedFramePipe {
-  private readonly ffmpeg: ChildProcess;
-  private readonly ready = new Map<number, Buffer>();
-  private readonly waiting: Array<() => void> = [];
-  private written = 0;
-  private writing = Promise.resolve();
-  private readonly finished: Promise<void>;
-  private readonly kill: () => void;
-
-  constructor(
-    private readonly total: number,
-    private readonly window: number,
-    private readonly opts: Pick<GraphicRenderOptions, "fps" | "output" | "ffmpegPath" | "signal" | "onProgress">,
-    codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS,
-  ) {
-    this.ffmpeg = spawn(resolveFfmpeg(opts.ffmpegPath), [
-      ...FFMPEG_BASE_ARGS, "-y",
-      "-f", "image2pipe", "-c:v", "png", "-framerate", fnum(opts.fps), "-i", "pipe:0",
-      ...codecArgs, "-r", fnum(opts.fps), "-an", opts.output,
-    ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
-    let ffmpegError = "";
-    this.ffmpeg.stderr!.on("data", (c: Buffer) => { ffmpegError = (ffmpegError + c.toString("utf8")).slice(-4000); });
-    this.ffmpeg.stdin!.on("error", () => undefined);
-    this.finished = new Promise<void>((resolve, reject) => {
-      this.ffmpeg.on("error", reject);
-      this.ffmpeg.on("close", code => code === 0 ? resolve() : reject(new Error(`ffmpeg couldn't write the graphic (exit ${code}): ${ffmpegError.trim().split("\n").slice(-3).join(" ")}`)));
-    });
-    this.kill = () => this.ffmpeg.kill("SIGKILL");
-    opts.signal?.addEventListener("abort", this.kill, { once: true });
-  }
-
-  private waitDrain(): Promise<void> {
-    return new Promise<void>(resolve => {
-      const stdin = this.ffmpeg.stdin!;
-      if (stdin.destroyed || stdin.writableEnded || this.opts.signal?.aborted) return resolve();
-      const done = () => {
-        stdin.off("drain", done);
-        stdin.off("close", done);
-        stdin.off("error", done);
-        this.opts.signal?.removeEventListener("abort", done);
-        resolve();
-      };
-      stdin.once("drain", done);
-      stdin.once("close", done);
-      stdin.once("error", done);
-      this.opts.signal?.addEventListener("abort", done, { once: true });
-    });
-  }
-
-  private flush = async () => {
-    while (this.ready.has(this.written)) {
-      if (this.ffmpeg.stdin!.destroyed || this.opts.signal?.aborted) { this.ready.clear(); break; }
-      const png = this.ready.get(this.written)!;
-      this.ready.delete(this.written);
-      this.written++;
-      if (!this.ffmpeg.stdin!.write(png)) await this.waitDrain();
-      this.opts.onProgress?.(this.written / this.total);
-    }
-    for (const resume of this.waiting.splice(0)) resume();
-  };
-
-  async waitForSlot(frameIndex: number): Promise<void> {
-    while (frameIndex >= this.written + this.window) {
-      await new Promise<void>(resolve => this.waiting.push(resolve));
-    }
-  }
-
-  enqueue(frameIndex: number, png: Buffer): void {
-    this.ready.set(frameIndex, png);
-    this.writing = this.writing.then(this.flush);
-  }
-
-  async writeSequential(png: Buffer): Promise<void> {
-    for (let i = 0; i < this.total; i++) {
-      this.opts.signal?.throwIfAborted();
-      this.ready.set(i, png);
-      await this.flush();
-    }
-  }
-
-  async run(produce: () => Promise<void>): Promise<void> {
-    try {
-      await Promise.race([
-        produce().then(() => this.writing),
-        this.finished.then(() => { throw new Error("ffmpeg stopped before the graphic was drawn."); }),
-      ]);
-      this.opts.signal?.throwIfAborted();
-      this.ffmpeg.stdin!.end();
-      await this.finished;
-    } catch (error) {
-      this.kill();
-      await this.finished.catch(() => undefined);
-      await rm(this.opts.output, { force: true });
-      throw error;
-    } finally {
-      this.opts.signal?.removeEventListener("abort", this.kill);
-    }
-  }
-}
-
 /** How long a failed drawing waits for its other pages to stop and shut their encoders before it says why it failed. */
 const WORKERS_STOP_MS = 5_000;
-
-/**
- * Streams PNG frames sequentially to an ffmpeg `image2pipe` stdin process with backpressure.
- * Used for both variable-length animated runs and single-frame ProRes hold chunks.
- */
-class FrameEncoder {
-  private readonly ffmpeg: ChildProcess;
-  private readonly finished: Promise<void>;
-  private readonly kill: () => void;
-  private closed = false;
-  private ending = false;
-  private exited = false;
-  private failed: unknown;
-
-  constructor(
-    private readonly output: string,
-    private readonly opts: Pick<GraphicRenderOptions, "fps" | "ffmpegPath" | "signal">,
-    codecArgs: readonly string[] = GRAPHIC_CODEC_ARGS,
-  ) {
-    this.ffmpeg = spawn(resolveFfmpeg(opts.ffmpegPath), [
-      ...FFMPEG_BASE_ARGS, "-y",
-      "-f", "image2pipe", "-c:v", "png", "-framerate", fnum(opts.fps), "-i", "pipe:0",
-      ...codecArgs, "-r", fnum(opts.fps), "-an", output,
-    ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
-    let ffmpegError = "";
-    this.ffmpeg.stderr!.on("data", (c: Buffer) => { ffmpegError = (ffmpegError + c.toString("utf8")).slice(-4000); });
-    this.ffmpeg.stdin!.on("error", () => undefined);
-    this.finished = new Promise<void>((resolve, reject) => {
-      this.ffmpeg.on("error", err => { this.exited = true; this.failed = err; reject(err); });
-      this.ffmpeg.on("exit", code => {
-        this.exited = true;
-        if (!this.ending && code === 0 && !this.failed) {
-          this.failed = new Error("ffmpeg stopped before the graphic was drawn.");
-        }
-      });
-      this.ffmpeg.on("close", code => {
-        this.exited = true;
-        if (this.failed) return reject(this.failed);
-        if (code === 0 && this.ending) return resolve();
-        const err = code === 0
-          ? new Error("ffmpeg stopped before the graphic was drawn.")
-          : new Error(`ffmpeg couldn't write the graphic (exit ${code}): ${ffmpegError.trim().split("\n").slice(-3).join(" ")}`);
-        this.failed = err;
-        reject(err);
-      });
-    });
-    this.finished.catch(() => undefined);
-    this.kill = () => this.ffmpeg.kill("SIGKILL");
-    opts.signal?.addEventListener("abort", this.kill, { once: true });
-  }
-
-  private waitDrain(): Promise<void> {
-    return new Promise<void>(resolve => {
-      const stdin = this.ffmpeg.stdin!;
-      if (stdin.destroyed || stdin.writableEnded || this.exited || this.opts.signal?.aborted) return resolve();
-      const done = () => {
-        stdin.off("drain", done);
-        stdin.off("close", done);
-        stdin.off("error", done);
-        this.ffmpeg.off("close", done);
-        this.opts.signal?.removeEventListener("abort", done);
-        resolve();
-      };
-      stdin.once("drain", done);
-      stdin.once("close", done);
-      stdin.once("error", done);
-      this.ffmpeg.once("close", done);
-      this.opts.signal?.addEventListener("abort", done, { once: true });
-    });
-  }
-
-  async write(png: Buffer): Promise<void> {
-    this.opts.signal?.throwIfAborted();
-    if (this.failed) throw this.failed;
-    if (this.exited) throw new Error("ffmpeg stopped before the graphic was drawn.");
-    if (!this.ffmpeg.stdin!.write(png)) await this.waitDrain();
-    this.opts.signal?.throwIfAborted();
-    if (this.failed) throw this.failed;
-    if (this.exited) throw new Error("ffmpeg stopped before the graphic was drawn.");
-  }
-
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      this.opts.signal?.throwIfAborted();
-      if (this.failed) throw this.failed;
-      if (this.exited) throw new Error("ffmpeg stopped before the graphic was drawn.");
-      this.ending = true;
-      this.ffmpeg.stdin!.end();
-      await this.finished;
-      const info = await stat(this.output).catch(() => null);
-      if (!info || info.size === 0) throw new Error("ffmpeg stopped before the graphic was drawn.");
-    } catch (error) {
-      this.kill();
-      await this.finished.catch(() => undefined);
-      await rm(this.output, { force: true });
-      throw error;
-    } finally {
-      this.opts.signal?.removeEventListener("abort", this.kill);
-    }
-  }
-
-  async abort(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.kill();
-    await this.finished.catch(() => undefined);
-    this.opts.signal?.removeEventListener("abort", this.kill);
-    await rm(this.output, { force: true });
-  }
-}
 
 export interface FrameRun {
   /** First frame of the run. */
@@ -2001,21 +1785,19 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       reference ??= buf;
       if (!reference.equals(buf)) { identicalFrames = false; reference = undefined; }
     };
+    const encoding = { fps: opts.fps, ffmpegPath: opts.ffmpegPath, signal: opts.signal, codecArgs };
     if (held) {
       if (format === "mov" && total >= 4) {
         const holdFile = replaceExt(targetOutput, ".hold0.mov");
-        const enc = new FrameEncoder(holdFile, opts, codecArgs);
         try {
-          await enc.write(held);
-          await enc.close();
+          await encodeStill(holdFile, held, encoding);
           await joinParts([{ file: holdFile, seconds: 1 / opts.fps, repeat: total }], targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
           opts.onProgress?.(1);
         } finally {
           await rm(holdFile, { force: true });
         }
       } else {
-        const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
-        await pipe.run(() => pipe.writeSequential(held));
+        await encodeStill(targetOutput, held, encoding, total, opts.onProgress);
       }
       if (total >= 4) holds = [{ start: 0, end: total / opts.fps }];
     } else {
@@ -2040,7 +1822,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         let heldStart = run.start;
         let heldCount = 0;
         let pageSynced = false;
-        const encOpts = { fps: opts.fps, ffmpegPath: opts.ffmpegPath, signal: stop.signal };
+        const encOpts = { ...encoding, signal: stop.signal };
         const nextFile = () => {
           const f = replaceExt(targetOutput, `.w${k}.s${seq++}${ext}`);
           tempFiles.push(f);
@@ -2066,24 +1848,15 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
           if (format === "mov" && count >= 4) {
             await closeEncoder();
             const holdFile = nextFile();
-            const holdEnc = new FrameEncoder(holdFile, encOpts, codecArgs);
-            try {
-              await holdEnc.write(png);
-              await holdEnc.close();
-            } catch (err) {
-              await holdEnc.abort();
-              throw err;
-            }
+            await encodeStill(holdFile, png, encOpts);
             parts.push({ file: holdFile, seconds: 1 / opts.fps, repeat: count });
           } else {
             if (!encoder) {
               encoderFile = nextFile();
-              encoder = new FrameEncoder(encoderFile, encOpts, codecArgs);
+              encoder = new FrameEncoder(encoderFile, encOpts);
             }
-            for (let r = 0; r < count; r++) {
-              await encoder.write(png);
-              encoderFrames++;
-            }
+            await encoder.write(png, count);
+            encoderFrames += count;
           }
           done[k] = (done[k] ?? 0) + count;
           opts.onProgress?.(done.reduce((a, b) => a + b, 0) / total);

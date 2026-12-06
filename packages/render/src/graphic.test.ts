@@ -173,6 +173,35 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     expect(r2).toBeLessThan(60);
   });
 
+  it("writes every frame of a short still and reports progress before the four-frame hold optimization", async () => {
+    const htmlFile = path.join(dir, "short-still.html");
+    await fs.writeFile(htmlFile, '<!doctype html><style>body{background:rgba(255,0,0,.5)}</style>');
+    const output = path.join(dir, "short-still.mov");
+    const progress: number[] = [];
+    const result = await renderGraphic({
+      htmlFile, width: 64, height: 64, fps: 10, duration: 0.3, output, onProgress: fraction => progress.push(fraction),
+    });
+    expect(result).toMatchObject({ format: "mov", frames: 3, drawn: 2, identicalFrames: true });
+    expect(result.holds).toBeUndefined();
+    expect(progress).toEqual([1 / 3, 2 / 3, 1]);
+    expect(await alpha(output)).toEqual(Array(3).fill(expect.closeTo(128, -1)));
+  });
+
+  it("removes a short still cancelled between frames", async () => {
+    const htmlFile = path.join(dir, "cancel-still.html");
+    await fs.writeFile(htmlFile, "<!doctype html><body>Still</body>");
+    const output = path.join(dir, "cancel-still.mov");
+    await fs.writeFile(output, "stale");
+    const controller = new AbortController();
+    const progress: number[] = [];
+    await expect(renderGraphic({
+      htmlFile, width: 64, height: 64, fps: 10, duration: 0.3, output, signal: controller.signal,
+      onProgress: fraction => { progress.push(fraction); controller.abort(); },
+    })).rejects.toThrow(/abort/i);
+    expect(progress).toEqual([1 / 3]);
+    await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("draws a page that doesn't change twice and holds it for its length, and draws one a script changes in full", async () => {
     const card = `<!doctype html><html><head><style>html,body{margin:0;background:transparent}
       .card{position:absolute;left:10%;top:20%;width:40%;height:60%;background:rgb(255,0,0)}</style></head><body><div class="card"></div></body></html>`;
