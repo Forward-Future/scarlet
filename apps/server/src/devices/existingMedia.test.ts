@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../app.js";
-import { defaultVideoFolder, writeFolderVideoMeta } from "../services/videoFolders.js";
+import { defaultVideoFolder, listFolderVideos, writeFolderVideoMeta } from "../services/videoFolders.js";
 import {
   computeLocalSha256,
   findLocalMatches,
@@ -206,6 +206,35 @@ it("enforces privacy boundaries: ignores private library files, escaping symlink
     { size: privateFp.size, quickHash: privateFp.quickHash, sha256: sha256Of(privateBytes), name: "private-file.dat" },
   ]);
   expect(privateMatch).toEqual({ status: "missing" });
+});
+
+it("matches nested audio but lists only videos, skipping bundles, hidden folders and cycles", async () => {
+  const { ctx } = workspace;
+  const root = defaultVideoFolder(ctx);
+  const nested = join(root, "camera", "day one");
+  mkdirSync(nested, { recursive: true });
+  const audio = join(nested, "take.wav");
+  writeFileSync(audio, "audio");
+  writeFileSync(join(nested, "take.mp4"), "video");
+  symlinkSync(root, join(nested, "back"), "dir");
+  symlinkSync(join(nested, "take.mp4"), join(root, "alias.mp4"));
+  for (const ignored of [".hidden", "NODE_MODULES", "Film.FCPBundle"]) {
+    const dir = join(root, ignored);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "ignored.mp4"), "ignored");
+  }
+
+  // Files in the root are seen before subfolders. Keep the alias name and list the target only once.
+  const videos = await listFolderVideos(ctx, { probeMissing: false });
+  expect(videos.map(v => v.name)).toEqual(["alias.mp4"]);
+  const query = async (path: string) => {
+    const fp = await quickFingerprint(path);
+    return { size: fp.size, quickHash: fp.quickHash, sha256: sha256Of(readFileSync(path)) };
+  };
+  expect(await findLocalMatches(ctx, [
+    await query(audio),
+    await query(join(root, ".hidden", "ignored.mp4")),
+  ])).toMatchObject([{ status: "matched" }, { status: "missing" }]);
 });
 
 it("invalidates cached fingerprints when a local file is modified in place", async () => {
