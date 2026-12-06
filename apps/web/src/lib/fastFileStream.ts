@@ -87,6 +87,17 @@ export function isPreparedPreview(video: HTMLVideoElement, file?: string) {
   return controllers.get(video)?.isPreview(file) ?? false;
 }
 
+/** Record the position actually sent to the decoder, after any drag coalescing. */
+export function seekFile(video: HTMLVideoElement, time: number) {
+  const preview = controllers.get(video)?.prepared;
+  if (preview) preview.seek(time);
+  else video.currentTime = time;
+}
+
+export function awaitingPreviewSeek(video: HTMLVideoElement) {
+  return controllers.get(video)?.prepared?.requestedTime !== undefined;
+}
+
 /** Inform the controller that the player's underlying direct URL changed (e.g. `SourcePlayer.switchTo`). */
 export function notifyFastStreamSourceChange(video: HTMLVideoElement | null | undefined, url: string | undefined) {
   if (!video) return;
@@ -396,6 +407,8 @@ class FastFileStreamController {
   isPreview(file?: string) {
     return !!this.preview && (!file || file === this.directUrl);
   }
+
+  get prepared() { return this.preview; }
 
   // Leave the file usable while the index is built. Never interrupt playback to
   // change sources. The next pause gives us another chance to prepare the decoder.
@@ -880,7 +893,7 @@ class FastFileStreamController {
       const finalRate = this.pendingRate ?? targetRate;
       this.pendingRate = undefined;
       const clampedTarget = duration > 0 ? Math.min(resumeAt, duration) : resumeAt;
-      v.currentTime = clampedTarget;
+      if (!prepared || soughtDuringSwap === undefined) v.currentTime = clampedTarget;
       this.openingSeek = v.currentTime;
       v.defaultPlaybackRate = finalRate;
       v.playbackRate = finalRate;
@@ -902,7 +915,8 @@ class FastFileStreamController {
     if (fallback) return this.restoreDirect(this.pendingSeek ?? resumeAt, this.resumeAfterSwap && !this.pausedExternally);
     if (this.disposed || this.parked || this.state !== "mse") return;
     if (this.preview) {
-      this.preview.update(true);
+      if (soughtDuringSwap !== undefined) this.preview.seek(soughtDuringSwap);
+      else this.preview.update(true);
       if (this.ms === ms && this.resumeAfterSwap && !this.pausedExternally) void v.play().catch(() => {});
       return;
     }
@@ -1113,8 +1127,8 @@ class FastFileStreamController {
     if (this.disposed || this.state !== "mse") return;
     const url = this.directUrl;
     const resumePlay = !this.pausedExternally && !this.video.ended && (this.resumeAfterSwap || !this.video.paused);
-    const at = this.video.readyState >= 1 && (!this.video.error || this.video.currentTime > 0)
-      ? this.video.currentTime : this.lastKnownTime;
+    const at = this.preview?.requestedTime ?? (this.video.readyState >= 1 && (!this.video.error || this.video.currentTime > 0)
+      ? this.video.currentTime : this.lastKnownTime);
     if (this.preview) this.previewUnavailable = true;
     else if (url) rememberUnsupported(url);
     playbackLog("fast-stream fallback", { el: logId(this.video), reason, at });

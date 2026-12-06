@@ -42,6 +42,7 @@ export class PreviewBuffer {
   private landing?: number;
   private disposed = false;
   private deadline?: ReturnType<typeof setTimeout>;
+  private target?: { time: number; started: number; retried: boolean; deadline: ReturnType<typeof setTimeout> };
 
   constructor(
     private video: HTMLVideoElement,
@@ -53,10 +54,48 @@ export class PreviewBuffer {
     private fail: (reason: string) => void,
   ) {
     this.next = first.next;
+    video.addEventListener("seeked", this.confirm, true);
+    video.addEventListener("timeupdate", this.confirm, true);
+    video.addEventListener("canplay", this.confirm, true);
     sb.addEventListener("updateend", this.ready);
     sb.addEventListener("error", this.error);
     ms.addEventListener("sourceclose", this.error);
   }
+
+  get requestedTime() { return this.target?.time; }
+
+  seek(time: number) {
+    const at = Math.min(this.duration, Math.max(0, time));
+    clearTimeout(this.target?.deadline);
+    // Even a buffered seek can stall without another media event.
+    this.target = { time: at, started: performance.now(), retried: false,
+      deadline: setTimeout(() => this.stop("preview-seek-timeout"), 2500) };
+    this.video.currentTime = at;
+    // Start the read now. WebKit can queue seeking behind the previous decode.
+    this.update(true);
+  }
+
+  // WebKit can clear seeking and put the *previous* clock back when two
+  // distant clicks overlap. Repair it before the transport reads that clock
+  // or starts Play. Give the ordinary file the last click if this repeats.
+  private confirm = (event: Event) => {
+    const { video, target } = this;
+    if (!target || video.seeking || video.error) return;
+    const delta = video.currentTime - target.time;
+    const elapsed = (performance.now() - target.started) / 1000;
+    const advance = video.paused ? 0 : elapsed * video.playbackRate;
+    if (delta >= -0.001 && delta <= advance + 0.001) {
+      if (video.readyState < 2) return;
+      clearTimeout(target.deadline);
+      this.target = undefined;
+      return;
+    }
+    event.stopImmediatePropagation();
+    if (target.retried) return this.stop("preview-seek");
+    target.retried = true;
+    video.currentTime = target.time;
+    this.update(true);
+  };
 
   // A disconnected peer or a stalled decoder can leave a seek pending without
   // an error. Only real progress buys more time, never a playback clock tick.
@@ -77,6 +116,10 @@ export class PreviewBuffer {
   dispose() {
     this.disposed = true;
     clearTimeout(this.deadline);
+    clearTimeout(this.target?.deadline);
+    this.video.removeEventListener("seeked", this.confirm, true);
+    this.video.removeEventListener("timeupdate", this.confirm, true);
+    this.video.removeEventListener("canplay", this.confirm, true);
     this.read?.abort.abort();
     this.read = undefined;
     this.sb.removeEventListener("updateend", this.ready);
@@ -95,7 +138,7 @@ export class PreviewBuffer {
 
   private pump(seek: boolean) {
     const { video, ms, sb } = this;
-    let t = video.currentTime;
+    let t = this.requestedTime ?? video.currentTime;
     if (seek && this.read && !this.read.continuation && this.read.start !== t) {
       this.read.abort.abort();
       this.read = undefined;

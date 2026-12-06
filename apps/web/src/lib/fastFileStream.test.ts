@@ -509,6 +509,25 @@ describe("fastFileStream", () => {
     } finally { close(); }
   });
 
+  it.each([true, false])("repairs a completed seek that reset the clock to the previous click (play %s)", async resume => {
+    const { video, play, land, close } = await seekingPreview();
+    try {
+      player.seek(15);
+      if (!resume) player.pause();
+      // WebKit can actually restore the earlier clock and clear seeking before
+      // dispatching that seek's completion. A check of seeking alone misses it.
+      video.currentTime = 8;
+      land();
+      expect(video.currentTime).toBe(15);
+      expect(play).not.toHaveBeenCalled();
+      land();
+      expect(play).toHaveBeenCalledTimes(resume ? 1 : 0);
+      video.currentTime = 16;
+      video.dispatchEvent(new Event("timeupdate"));
+      expect(video.currentTime).toBe(16);
+    } finally { close(); }
+  });
+
   it("cancels both deferred starts when paused during a prepared seek", async () => {
     const { play, land, close } = await seekingPreview();
     try {

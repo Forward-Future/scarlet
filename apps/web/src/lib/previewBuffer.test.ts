@@ -12,7 +12,7 @@ const url = "https://engine.test/preview?auth=saved";
 afterEach(() => fetch.mockReset());
 
 function setup(start = 2, end = 3, next: string | null = "3.021000", duration = 100) {
-  const video = { currentTime: start, paused: true };
+  const video = Object.assign(new EventTarget(), { currentTime: start, paused: true });
   const ms = Object.assign(new EventTarget(), {
     duration, readyState: "open",
     endOfStream: vi.fn(() => { ms.readyState = "ended"; }),
@@ -35,6 +35,53 @@ function setup(start = 2, end = 3, next: string | null = "3.021000", duration = 
   const seek = (t: number) => { video.currentTime = t; buffer.update(true); };
   return { buffer, video, ms, sb, finish, fail, seek };
 }
+
+it("keeps the target through metadata-only events and a stale forward clock after Play", () => {
+  const { video, buffer, fail } = setup(0, 18, null, 18);
+  try {
+    Object.assign(video, { readyState: 1, playbackRate: 1 });
+    buffer.seek(6);
+    video.dispatchEvent(new Event("seeked"));
+    expect(buffer.requestedTime).toBe(6);
+    Object.assign(video, { readyState: 4, paused: false, currentTime: 15 });
+    video.dispatchEvent(new Event("timeupdate"));
+    expect(video.currentTime).toBe(6);
+    video.dispatchEvent(new Event("canplay"));
+    expect(buffer.requestedTime).toBeUndefined();
+    expect(fail).not.toHaveBeenCalled();
+  } finally { buffer.dispose(); }
+});
+
+it("uses the file at the latest target if a buffered repair never lands", () => {
+  vi.useFakeTimers();
+  const { video, buffer, fail } = setup(0, 18, null, 18);
+  try {
+    buffer.seek(15);
+    vi.advanceTimersByTime(1800);
+    buffer.seek(6);
+    video.currentTime = 15;
+    video.dispatchEvent(new Event("seeked"));
+    vi.advanceTimersByTime(800);
+    expect(fail).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1800);
+    expect(fail).toHaveBeenCalledExactlyOnceWith("preview-seek-timeout");
+    expect(buffer.requestedTime).toBe(6);
+  } finally { buffer.dispose(); vi.useRealTimers(); }
+});
+
+it("keeps fetching the requested frame if an old append restores the previous clock", async () => {
+  const { video, buffer, sb, finish } = setup();
+  try {
+    fetch.mockResolvedValueOnce(response("36"));
+    sb.updating = true;
+    buffer.seek(35);
+    video.currentTime = 2;
+    finish([2, 3]);
+    await flush();
+    expect(request().get("start")).toBe("35");
+    expect(sb.remove).toHaveBeenCalledOnce();
+  } finally { buffer.dispose(); }
+});
 
 it("falls back if a read stalls even while the clock keeps ticking", () => {
   vi.useFakeTimers();
