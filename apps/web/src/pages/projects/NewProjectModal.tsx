@@ -77,7 +77,7 @@ export function NewProjectModal({ initialFiles, initialError, empty, notice, loc
     selectRemoteFootage(
       current.some(item => item.id === video.id)
         ? current.filter(item => item.id !== video.id)
-        : [...current, { id: video.id, importId: crypto.randomUUID(), name: video.name }],
+        : [...current, { id: video.id, source: video.source, importId: crypto.randomUUID(), name: video.name }],
     );
   };
 

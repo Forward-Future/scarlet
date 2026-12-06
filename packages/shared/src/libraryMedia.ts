@@ -32,6 +32,48 @@ export interface LibraryMediaProject {
   files: LibraryMediaFile[];
 }
 
+/**
+ * A video found in Scarlet's default video folder (Movies/Scarlet or Videos/Scarlet) or another folder
+ * the editor enabled in Settings › Media › Video folders. Paths stay on their computer; peers only see an opaque id.
+ */
+export interface FolderVideoItem {
+  id: string;
+  name: string;
+  /** Display name of the folder holding this video (e.g. `Scarlet`, `Downloads`, `Movies`, or a custom folder name). */
+  folderName: string;
+  /** True when the video is inside Scarlet's default video folder where transferred videos are saved. */
+  isDefaultFolder?: boolean;
+  /** Length in seconds, when known. */
+  duration?: number;
+  /** Size on disk in bytes. */
+  size?: number;
+  /** Last modified time on disk (ISO 8601). */
+  modifiedAt?: string;
+  /** Content fingerprint when known, so duplicates between folders and projects show once. */
+  hash?: string;
+}
+
 export interface LibraryMediaResponse {
   projects: LibraryMediaProject[];
+  /** Videos discovered in Scarlet's default video folder and any additional enabled folders. */
+  folderVideos?: FolderVideoItem[];
+}
+
+/** One local folder shown in Settings › Media › Video folders (local desktop session only — never sent over a link). */
+export interface VideoFolderEntry {
+  path: string;
+  name: string;
+  exists: boolean;
+  enabled: boolean;
+}
+
+export interface VideoFoldersResponse {
+  /** Home folder on this computer, used locally to show clean relative folder locations. */
+  homeDir?: string;
+  /** Scarlet's default video folder (`~/Movies/Scarlet` on macOS, `~/Videos/Scarlet` on Windows/Linux). Always included. */
+  defaultFolder: { path: string; name: string; exists: boolean };
+  /** Standard OS folders on this computer (Movies/Videos, Downloads, Desktop). */
+  standardFolders: VideoFolderEntry[];
+  /** Additional custom folders added by the editor. */
+  customFolders: VideoFolderEntry[];
 }

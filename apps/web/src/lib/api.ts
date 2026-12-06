@@ -64,6 +64,8 @@ export type ScarletApi = Pick<
   | "serverActivity"
   | "storage"
   | "libraryMedia"
+  | "folderVideoFrameUrl"
+  | "videoFolders"
   | "cleanStorage"
   | "trash"
   | "restoreProject"

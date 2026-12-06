@@ -2,8 +2,10 @@ import { Hono } from "hono";
 import { z } from "zod/v3";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest } from "../errors.js";
+import { fromLinkedComputer } from "../devices/origin.js";
+import { badRequest, forbidden } from "../errors.js";
 import { settingsLine } from "../services/machine.js";
+import { normalizeRemoteVideoFolders, videoFoldersInfo } from "../services/videoFolders.js";
 import { availableTranscriptionProvider } from "../transcribe/index.js";
 import { localRuntimeIssue, localRuntimeStatus, resolveLocalRuntime } from "../transcribe/localRuntime.js";
 import { jsonBody } from "./util.js";
@@ -20,7 +22,9 @@ export function settingsRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
   r.get("/settings", async (c) => {
-    const settings = ctx.settings();
+    const raw = ctx.settings();
+    // Local folder paths stay on this computer and never cross a peer link.
+    const settings = fromLinkedComputer() ? { ...raw, remoteVideoFolders: [] } : raw;
     const transcriptionAvailable = !!await availableTranscriptionProvider(ctx);
     return c.json({ settings, transcriptionAvailable, telemetryUnavailable: ctx.telemetry.unavailable,
       ...!transcriptionAvailable && { transcriptionIssue: await transcriptionIssue(ctx) } });
@@ -28,9 +32,23 @@ export function settingsRoutes(ctx: Ctx) {
 
   r.get("/settings/local-model", async (c) => c.json(await localRuntimeStatus(ctx)));
 
+  r.get("/settings/video-folders", async (c) => {
+    if (fromLinkedComputer()) throw forbidden("Video folders are configured on that computer.");
+    return c.json(await videoFoldersInfo(ctx));
+  });
+
   r.patch("/settings", async (c) => {
     const patch = await jsonBody(c, z.record(z.unknown()));
     if ("dialogue" in patch) throw badRequest("dialogue_settings_moved", "Dialogue preferences are in your skills now: edit the one that guides the dialogue pass.");
+    if ("remoteVideoFolders" in patch) {
+      if (patch.remoteVideoFolders === null) {
+        patch.remoteVideoFolders = [];
+      } else {
+        const list = z.array(z.string().min(1).max(4096)).max(64).safeParse(patch.remoteVideoFolders);
+        if (!list.success) throw badRequest("invalid_video_folder", "Choose valid folders on this computer.");
+        patch.remoteVideoFolders = normalizeRemoteVideoFolders(ctx, list.data);
+      }
+    }
     const previous = ctx.settings().render;
     const before = settingsLine(ctx.settings());
     const settings = ctx.repos.settings.update(patch);

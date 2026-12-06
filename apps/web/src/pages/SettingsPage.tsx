@@ -5,6 +5,7 @@ import { AlphaSettings } from "../components/shell/AlphaSettings";
 import { CheckInSettings } from "../components/shell/CheckInSettings";
 import { LearningSettings } from "../components/shell/LearningSettings";
 import { MediaStorageSettings } from "../components/shell/MediaStorageSettings";
+import { VideoFoldersSettings } from "../components/shell/VideoFoldersSettings";
 import { TalkingToYouSettings } from "../components/shell/TalkingToYouSettings";
 import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings";
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
@@ -456,6 +457,7 @@ export function SettingsPage() {
                 <FfmpegSetupCard />
                 <ServerSettingsForm section="general" />
                 <MediaStorageSettings />
+                <VideoFoldersSettings />
                 <AllMediaSettings />
               </>
             )}

@@ -193,6 +193,46 @@ it("lists videos on a linked computer without leaking paths and adds them to a n
   expect((await remote.media(targetProject.id)).media.map(m => m.id)).toEqual([media.id]);
 });
 
+it("saves transferred videos into the peer's default video folder and lets another computer pick and import them after the original project is deleted", async () => {
+  const { laptop, studio } = await paired();
+  const { ffmpeg } = await import("../render/ffmpeg.js");
+  const remote = laptop.remote(studio.links);
+  const localClip = join(laptop.root, "Transferred_Clip.mp4");
+  await ffmpeg(["-f", "lavfi", "-i", "color=purple:size=320x180:d=1", "-c:v", "libx264", "-y", localClip]);
+
+  // Send a video from laptop to a remote project on studio (same proxy upload route used by New project / Media).
+  const { project: firstProject } = await remote.createProject({ name: "Initial Transfer" });
+  const uploadRes = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${firstProject.id}/media/import`, {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ path: localClip, name: "Transferred_Clip.mp4" }),
+  });
+  expect(uploadRes.status).toBe(201);
+
+  // Even after the initial project is trashed, the transferred video remains available in studio's default Scarlet folder.
+  await remote.deleteProject(firstProject.id);
+  const listing = await remote.libraryMedia();
+  expect(listing.projects).toEqual([]);
+  const transferred = listing.folderVideos?.find(v => v.name === "Transferred_Clip.mp4");
+  expect(transferred).toMatchObject({ name: "Transferred_Clip.mp4", folderName: "Scarlet", isDefaultFolder: true });
+  expect(JSON.stringify(listing)).not.toContain(studio.root);
+
+  // Thumbnail frame and folderVideoId import both work cleanly across the peer link.
+  const thumbRes = await fetch(remote.folderVideoFrameUrl(transferred!.id, 120));
+  expect(thumbRes.status).toBe(200);
+  expect(thumbRes.headers.get("content-type")).toBe("image/jpeg");
+
+  const { project: secondProject } = await remote.createProject({ name: "Follow-up Cut" });
+  const { media } = await remote.importMedia(secondProject.id, { folderVideoId: transferred!.id, importId: crypto.randomUUID() });
+  expect(media).toMatchObject({ name: "Transferred_Clip.mp4", kind: "video", width: 320, height: 180 });
+
+  // Local folder settings endpoint is blocked across the peer link and /api/settings strips local folder paths.
+  const blocked = await laptop.links.request(studio.links.id, "/api/settings/video-folders");
+  expect(blocked.status).toBe(403);
+  const remoteSettings = await remote.settings();
+  expect(remoteSettings.settings.remoteVideoFolders).toEqual([]);
+});
+
 it("reads Windows and Linux enclosure types and still links peers that omit or add a hardware type", () => {
   expect(["12\r\n10\r\n", "31", "7", "13", "23", "2"].map(chassisKind)).toEqual(["laptop", "laptop", "desktop", "all-in-one", "server", undefined]);
   const legacy = { id: "11111111-1111-4111-8111-111111111111", name: "Cut room" };

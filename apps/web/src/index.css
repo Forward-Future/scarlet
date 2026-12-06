@@ -613,6 +613,21 @@ details.all-media-project > .all-media-summary:hover { background: color-mix(in 
 .all-media-file:hover .all-media-reveal, .all-media-reveal:focus-visible { opacity: 1; }
 .all-media-error { flex-basis: 100%; color: var(--color-bad, #e5484d); font-size: 12px; }
 .all-media-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 10px 0; font-size: 12px; color: var(--color-muted); }
+/* Settings › Media › Video folders: default Scarlet folder (transferred videos) and extra shared folders. */
+.video-folders .transcription-header { grid-template-columns: minmax(0, 1fr) auto; }
+.video-folders-list { margin: -6px 20px 16px; }
+.video-folder-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.video-folder-info { min-width: 0; flex: 1; }
+.video-folder-name-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.video-folder-name-row strong { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.video-folder-row.is-missing .video-folder-name-row strong { color: var(--color-muted); }
+.video-folder-badge { flex: none; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--color-raised) 92%, transparent); border: 1px solid var(--color-seam); color: var(--color-muted); font-size: 11px; font-weight: 500; }
+.video-folder-info small { display: flex; align-items: baseline; gap: 5px; margin-top: 2px; min-width: 0; color: var(--color-muted); font-size: 12px; }
+.video-folder-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); }
+.video-folder-hint { flex: none; white-space: nowrap; color: var(--color-dim); }
+.video-folder-action, .video-folder-remove { flex: none; padding: 4px 8px; font-size: 12px; }
+.video-folder-remove:hover, .video-folder-remove:focus-visible { color: var(--color-bad); }
+.video-folders-notice { padding: 0 20px 14px; font-size: 12px; color: var(--color-muted); }
 @media (hover: none) { .all-media-reveal { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .all-media-chevron { transition: none; } }
 

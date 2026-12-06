@@ -133,6 +133,8 @@ async function askStart(ctx: Pick<Ctx, "log">, pid: number, check: StartCheck): 
 
 export interface ServerOptions {
   dataDir: string;
+  /** Override for Scarlet's default video folder (defaults to ~/Movies/Scarlet on macOS, ~/Videos/Scarlet elsewhere). */
+  videoDir?: string;
   /** The in-process agent host that launched this solo engine. */
   desktopPid?: number;
   /** Directory of `<name>/SKILL.md` folders to seed on first run. */

@@ -591,6 +591,8 @@ export const ServerSettings = z.object({
   taskModels: z.array(TaskModelType).max(TASK_MODELS_MAX).default(DEFAULT_TASK_MODELS),
   /** How local footage is stored on import: instant clone when free or leave in place (`auto`), always leave in place (`link`), or always copy (`copy`). */
   mediaStorage: MediaStorageMode.default("auto"),
+  /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */
+  remoteVideoFolders: z.array(z.string().min(1).max(4096)).max(64).default([]),
   /** Workspace and alpha feature switches saved by this computer. */
   alphaFeatures: AlphaFeatures,
 });

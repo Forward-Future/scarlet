@@ -15,8 +15,9 @@ let root: ReturnType<typeof createRoot>;
 
 function mockPeerClient(overrides: Partial<ScarletApi> = {}): ScarletApi {
   return {
-    libraryMedia: vi.fn().mockResolvedValue({ projects: [] }),
+    libraryMedia: vi.fn().mockResolvedValue({ projects: [], folderVideos: [] }),
     frameUrl: vi.fn((id: string) => `http://peer.test/media/${id}/frame`),
+    folderVideoFrameUrl: vi.fn((id: string) => `http://peer.test/folder-videos/${id}/frame`),
     createProject: vi.fn().mockResolvedValue({ project: createProject("Remote") }),
     importMedia: vi.fn(),
     updateProject: vi.fn().mockResolvedValue({ project: createProject("Remote") }),
@@ -243,6 +244,75 @@ it("explains when the other computer needs a Scarlet update and supports mixing 
     const secondImportId = (studioClient.importMedia as ReturnType<typeof vi.fn>).mock.calls[1]![1].importId;
     expect(secondImportId).toBe(firstImportId);
     expect(addLocal).toHaveBeenCalledWith("dev-studio", created.id, ["/local/Screen.mov"]);
+    expect(assign).toHaveBeenCalledWith(`/p/${created.id}?device=dev-studio&panel=media`);
+  } finally {
+    Object.defineProperty(window, "location", { value: prevLocation, configurable: true });
+  }
+});
+
+it("shows folder videos from Scarlet and enabled folders, deduplicates against projects, and imports via folderVideoId", async () => {
+  const created = createProject("Crypto2");
+  const studioClient = mockPeerClient({
+    libraryMedia: vi.fn().mockResolvedValue({
+      projects: [
+        {
+          id: "prj_active",
+          name: "Old Cut",
+          files: [
+            // Same hash as the video in Scarlet's default folder: should show once.
+            { id: "med_dup", name: "Crypto2.mp4", kind: "video", duration: 90, size: 10_000, storage: "library", hash: "h-crypto" },
+          ],
+        },
+      ],
+      folderVideos: [
+        { id: "fv_111111111111111111111111", name: "Crypto2.mp4", folderName: "Scarlet", isDefaultFolder: true, duration: 90, size: 10_000, hash: "h-crypto" },
+        { id: "fv_222222222222222222222222", name: "Demo.mov", folderName: "Downloads", duration: 25, size: 5_000 },
+      ],
+    }),
+    createProject: vi.fn().mockResolvedValue({ project: created }),
+    importMedia: vi.fn().mockResolvedValue({
+      media: { id: "med_imported", kind: "video", name: "Demo.mov", path: "med_imported.mov", width: 1920, height: 1080, fps: 30, duration: 25 },
+    }),
+    updateProject: vi.fn().mockResolvedValue({ project: created }),
+  });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(studioClient);
+  const assign = vi.fn();
+  const prevLocation = window.location;
+  Object.defineProperty(window, "location", { value: { ...prevLocation, assign }, configurable: true });
+
+  const homes = [
+    { id: "dev-local", name: "MacBook Pro" },
+    { id: "dev-studio", name: "Matthew’s Mac Studio", kind: "mac-studio" as const },
+  ];
+  localStorage.setItem("scarlet.newProjectDevice", "dev-studio");
+
+  try {
+    await act(async () => root.render(
+      <MemoryRouter>
+        <NewProjectModal homes={homes} initialFiles={[]} empty={false} notice="" onClose={vi.fn()} />
+      </MemoryRouter>,
+    ));
+    await flush();
+
+    const rows = [...container.querySelectorAll(".remote-video-row")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("Crypto2.mp4");
+    expect(rows[0]!.textContent).toContain("Scarlet");
+    expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("http://peer.test/folder-videos/fv_111111111111111111111111/frame");
+    expect(rows[1]!.textContent).toContain("Demo.mov");
+    expect(rows[1]!.textContent).toContain("Downloads");
+
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('.remote-video-row input[type="checkbox"]')];
+    await act(async () => boxes[1]!.click());
+
+    const submit = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Create project")!;
+    await act(async () => submit.click());
+    await flush();
+
+    expect(studioClient.importMedia).toHaveBeenCalledWith(
+      created.id,
+      expect.objectContaining({ folderVideoId: "fv_222222222222222222222222" }),
+    );
     expect(assign).toHaveBeenCalledWith(`/p/${created.id}?device=dev-studio&panel=media`);
   } finally {
     Object.defineProperty(window, "location", { value: prevLocation, configurable: true });

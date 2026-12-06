@@ -3442,6 +3442,9 @@
 .remote-video-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .remote-video-name { font-size: 12.5px; font-weight: 500; line-height: 1.3; color: var(--color-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-video-sub { font-size: 11.5px; line-height: 1.3; color: var(--color-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-video-sub.is-folder { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.remote-video-sub.is-folder > svg { flex: none; }
+.remote-video-sub.is-folder > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-video-meta { flex: none; font-size: 11.5px; color: var(--color-muted); font-family: var(--font-time, inherit); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .remote-video-tag { flex: none; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--color-raised) 90%, transparent); font-size: 11px; color: var(--color-muted); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .remote-video-row { transition: none; } }
