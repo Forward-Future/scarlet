@@ -115,5 +115,6 @@ export * from "./capabilities.js";
 export * from "./editKind.js";
 export * from "./brollSections.js";
 export * from "./text.js";
+export * from "./logText.js";
 export * from "./workspaceState.js";
 export * from "./mergeText.js";
