@@ -108,18 +108,19 @@ function coversCanvas(
     const { w, h } = fittedLayerSize(W, H, W, H, scale);
     return w >= W && h >= H;
   }
-  if (clip.kind !== "media" || !asset || (asset.kind !== "video" && asset.kind !== "image") ||
+  if (clip.kind !== "media" || !asset || (asset.kind !== "video" && asset.kind !== "image" && asset.kind !== "graphic") ||
       asset.hasAlpha !== false || !asset.width || !asset.height) return false;
+  const moving = asset.kind === "video" || (asset.kind === "graphic" && isMovingAsset(asset));
   // Overlay passes the lower layers through once a source runs out of pictures.
-  if (asset.kind === "video") {
+  if (moving) {
     const sourceStart = clip.sourceIn + p.local0 * clip.speed;
     const sourceEnd = sourceStart + p.vis * clip.speed;
-    if (picture?.videoStart === undefined || !asset.duration || sourceStart < picture.videoStart - 1e-6 ||
+    if (picture?.videoStart === undefined || picture.hasAlpha || !asset.duration || sourceStart < picture.videoStart - 1e-6 ||
         sourceEnd > asset.duration + 1e-6) return false;
     if (picture.videoDuration ? sourceEnd > picture.videoStart + picture.videoDuration + 1e-6 : !checkFrames) return false;
   }
   // A still renders with square pixels (`setsar=1`), as image viewers show it.
-  const sar = asset.kind === "image" ? 1 : sampleAspectRatio(picture);
+  const sar = !moving ? 1 : sampleAspectRatio(picture);
   const { w, h } = fittedLayerSize(asset.width * sar, asset.height, W, H, scale, frameAspect);
   return w >= W && h >= H;
 }
@@ -232,7 +233,8 @@ export async function collectCanvasCovers(
       const scale = coverScale(clip, p, track.effects);
       if (scale === undefined) continue;
       const asset = clip.kind === "media" ? media.get(clip.mediaId) : undefined;
-      const picture = asset?.kind === "video" && asset.hasAlpha === false ? await verifiedProbe(asset) : undefined;
+      const moving = !!asset && (asset.kind === "video" || (asset.kind === "graphic" && isMovingAsset(asset)));
+      const picture = moving && asset.hasAlpha === false ? await verifiedProbe(asset) : undefined;
       // Only extend the usual duration check for a verified, unrotated, opaque stream on the canvas clock.
       const check = verifyEdges && !picture?.videoDuration && picture?.videoStart === 0 && picture.videoStreamCount === 1 &&
         (picture.videoCodec === "h264" || picture.videoCodec === "hevc") && !picture.hasAlpha && picture.pixFmt === "yuv420p" &&

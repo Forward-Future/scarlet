@@ -92,21 +92,27 @@ export async function withTempDir<T>(parent: string | undefined, prefix: string,
   }
 }
 
-/** Stop siblings on failure and wait for every encoder and temporary file to drain. */
+/**
+ * Stop siblings on failure and wait for every encoder and temporary file to drain. Once `stop` is aborted no worker takes
+ * another item, the ones under way finish, and the batch then rejects with its reason if any item was left.
+ */
 export async function renderBatch(
   count: number, concurrency: number, parent: AbortSignal | undefined,
-  render: (index: number, signal: AbortSignal) => Promise<void>,
+  render: (index: number, signal: AbortSignal) => Promise<void>, stop?: AbortSignal,
 ): Promise<void> {
   const failed = new AbortController();
   const signal = parent ? AbortSignal.any([parent, failed.signal]) : failed.signal;
   let next = 0;
   async function worker() {
     try {
-      while (next < count && !signal.aborted) await render(next++, signal);
+      while (next < count && !signal.aborted && !stop?.aborted) await render(next++, signal);
     } catch (error) {
+      // An item that saw `stop` before it began left nothing half-done: the others go on to their ends.
+      if (stop?.aborted && error === stop.reason) return;
       failed.abort(error);
     }
   }
   await Promise.all(Array.from({ length: Math.min(count, concurrency) }, worker));
   signal.throwIfAborted();
+  if (stop?.aborted && next < count) throw stop.reason;
 }

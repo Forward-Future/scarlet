@@ -14,7 +14,7 @@ import { clipSoundContext, delayedMixClock, samplePlacement, sectionSoundKey, so
 import { TONE_MAP_REVISION } from "./hdr.js";
 import { clipLogConversion, LOG_CONVERSION_REVISION } from "./logConversion.js";
 import { fnum } from "./exec.js";
-import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
+import { FRAME_CLOCKED, clipPlacement, endsJustPastFrame, fillsFrames, hasAnimatedTransform, holdsFrame, holdsSample, previewCopyHeight, proxyHeightForClip, usesExtendedMotion, videoClockStart } from "./graphTransform.js";
 import { sectionPictureClock } from "./graphOptimize.js";
 import { isMovingAsset, isStillAsset } from "./probe.js";
 import { outputSize, type RenderQuality } from "./render.js";
@@ -69,7 +69,8 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
     const placement = clipPlacement(clip, range, 0.5 / project.settings.fps);
     if (!placement) return false;
     const needed = proxyHeightForClip(clip, asset, size.width, size.height, track.effects);
-    if (needed === undefined || needed > previewPixelHeight(asset, 720)) return false;
+    // A moving preview may stretch a whole copy a little (`previewCopyHeight`), never a short one.
+    if (needed === undefined || previewCopyHeight(needed) > previewPixelHeight(asset, 720)) return false;
     // Stored absolute PTS alone cannot rule out leading audio in an older file.
     if (asset.previewClock?.videoStart !== 0) return true;
     const framesPerChunk = asset.fps * SOURCE_PREVIEW_SECONDS;

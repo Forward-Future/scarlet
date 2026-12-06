@@ -11,6 +11,7 @@ import type { FontOptions } from "./fonts.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import type { CaptionRendererMode } from "./chromeCaptions.js";
 import { hdrEncoder } from "./hdrExport.js";
+import { isPlatformDecoder, platformDecoder, platformDecoderFailed } from "./platformDecode.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
 import type { ProbeResult } from "./probe.js";
 
@@ -166,6 +167,8 @@ export async function renderRange(
   // full-size shot can pass the GPU surfaces straight through, including on NVIDIA.
   if (encoder === "h264_nvenc" && !exporting) decoder = "cuda";
   if (appleDecoder) decoder = appleDecoder;
+  // Elsewhere a preview reads HEVC originals with the graphics chip's own decoder, unless hardware is turned off.
+  if (!decoder && !exporting && !opts.softwareDecode && opts.hwaccel !== "none") decoder = await platformDecoder(opts.ffmpegPath);
   // Trim [aout] by exact sample count rather than duration: when an adelay clip is input 0 of amix,
   // its leading silence carries AV_NOPTS_VALUE PTS, which makes atrim=duration stop at the delay boundary.
   const splitEnd = opts.splits?.length ? Math.max(...opts.splits.map(s => sampleCount(snapped.start, s.range.end, settings.sampleRate))) : 0;
@@ -263,8 +266,10 @@ export async function renderRange(
       });
     } catch (error) {
       if (!(error instanceof FfmpegError) || opts.signal?.aborted || hardwareEncoderFailure(error, encoder) || !args.includes("-hwaccel")) throw error;
-      return await retryWith({ softwareDecode: true },
+      const fallback = await retryWith({ softwareDecode: true },
         `Hardware decoding was unavailable for this range (${failureReason(error)}); used software decoding.`);
+      if (isPlatformDecoder(decoder)) platformDecoderFailed(decoder, error);
+      return fallback;
     }
     // Retry here, before the caller can publish any output (including separately encoded splits) to the cache.
     // An input retry may have left a record from its failed first pass. Never use that as proof.

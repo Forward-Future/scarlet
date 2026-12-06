@@ -430,8 +430,10 @@ const STILL = String.raw`(() => {
 })()`;
 
 /**
- * Whether the page's root canvas is guaranteed fully opaque at the current frame, with no root animations that could
- * introduce transparency or clip the viewport. Always paired with pixel-level alpha verification on rendered frames.
+ * Whether the page's root canvas is opaque at the current frame, with no root animations that could introduce
+ * transparency or clip the viewport. Returns `"solid"` for a full-viewport solid CSS `backgroundColor`, `"backdrop"`
+ * for a full-viewport visual backdrop (`backgroundImage`, `<canvas>`, `<img>`, `<svg>`) whose pixels must be checked
+ * across samples, or `false` otherwise. Always paired with pixel-level alpha verification on rendered frames.
  */
 const OPAQUE_ROOT = String.raw`(() => {
   const html = document.documentElement;
@@ -445,9 +447,16 @@ const OPAQUE_ROOT = String.raw`(() => {
   if (animated.has(html) || (body && animated.has(body))) return false;
   const solidBg = (bg) => {
     if (!bg || bg === "transparent") return false;
-    const m = /^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+(?:\s*,\s*([\d.]+))?\s*\)$/.exec(bg);
-    if (!m) return false;
-    return m[1] === undefined ? true : parseFloat(m[1]) >= 1;
+    const comma = /^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+(?:\s*,\s*([\d.]+))?\s*\)$/.exec(bg);
+    if (comma) return comma[1] === undefined ? true : parseFloat(comma[1]) >= 1;
+    // Modern CSS Color 4 syntax (rgb(r g b / a), color(srgb ...), oklch(...), lab(...), etc.).
+    const modern = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(([^)]+)\)$/i.exec(bg);
+    if (!modern) return false;
+    const slash = modern[1].split("/");
+    if (slash.length === 1) return true;
+    const rawAlpha = slash[1].trim();
+    const alpha = rawAlpha.endsWith("%") ? parseFloat(rawAlpha) / 100 : parseFloat(rawAlpha);
+    return Number.isFinite(alpha) && alpha >= 1;
   };
   const cleanBox = (el) => {
     const s = getComputedStyle(el);
@@ -462,26 +471,39 @@ const OPAQUE_ROOT = String.raw`(() => {
     const r = el.getBoundingClientRect();
     return r.left <= 0 && r.top <= 0 && r.right >= window.innerWidth && r.bottom >= window.innerHeight;
   };
+  const hasBackdrop = (el, s) =>
+    (s.backgroundImage && s.backgroundImage !== "none") ||
+    el.tagName === "CANVAS" || el.tagName === "IMG" || el.tagName === "SVG" || el.tagName === "svg";
   const hs = cleanBox(html);
   if (!hs) return false;
-  if (solidBg(hs.backgroundColor)) return true;
-  if (!body) return false;
+  if (solidBg(hs.backgroundColor)) return "solid";
+  let backdrop = hasBackdrop(html, hs);
+  if (!body) return backdrop ? "backdrop" : false;
   const bs = cleanBox(body);
-  if (!bs) return false;
-  if (solidBg(bs.backgroundColor) && coversViewport(body)) return true;
-  // Also recognize a full-viewport opaque backdrop element inside a transparent html/body (e.g. a stage/paper layer)
-  // when neither it nor its ancestors are animated, transformed, masked, clipped, or semi-transparent.
+  if (!bs) return backdrop ? "backdrop" : false;
+  if (coversViewport(body)) {
+    if (solidBg(bs.backgroundColor)) return "solid";
+    if (hasBackdrop(body, bs)) backdrop = true;
+  }
+  // Also recognize a full-viewport opaque backdrop element inside a transparent html/body (e.g. a stage/paper layer,
+  // full-bleed gradient, canvas, image, or SVG) when neither it nor its ancestors are animated, transformed, masked,
+  // clipped, or semi-transparent.
   for (const el of body.querySelectorAll("*")) {
     if (animated.has(el)) continue;
     const s = cleanBox(el);
-    if (!s || !solidBg(s.backgroundColor) || !coversViewport(el)) continue;
+    if (!s || !coversViewport(el)) continue;
+    const solid = solidBg(s.backgroundColor);
+    const visual = !solid && hasBackdrop(el, s);
+    if (!solid && !visual) continue;
     let ok = true;
     for (let p = el.parentElement; p && p !== body; p = p.parentElement) {
       if (animated.has(p) || !cleanBox(p)) { ok = false; break; }
     }
-    if (ok) return true;
+    if (!ok) continue;
+    if (solid) return "solid";
+    backdrop = true;
   }
-  return false;
+  return backdrop ? "backdrop" : false;
 })()`;
 
 function openGraphicPage(browser: Browser, url: string, size: { width: number; height: number; scale: number }, signal?: AbortSignal): Promise<CdpPage> {
@@ -616,6 +638,8 @@ export interface GraphicRenderResult {
   problems: string[];
   /** The drawn frames were byte-identical before encoding, even with a running page clock. */
   identicalFrames?: boolean;
+  /** Source-time intervals (seconds) where consecutive frames are byte-identical (≥ 4 frames). */
+  holds?: Array<{ start: number; end: number }>;
   /** Frames Chrome drew. A page that doesn't change is drawn at its first and last frame, and the first is held. */
   drawn: number;
   /** Milliseconds spent. */
@@ -954,7 +978,11 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       // Probe strictly forward (frame 0 -> 25% -> 50% -> 75% -> last frame) so frame 0 is captured before seeking
       // ahead to the end of the timeline, and discard the probe tab before starting the worker render loop.
       const lastIdx = total - 1;
-      let rootOpaque = await evaluate<boolean>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(0); return ${OPAQUE_ROOT}; })()`).catch(() => false);
+      const probeMode = (ms: number, isEnd: boolean) =>
+        evaluate<"solid" | "backdrop" | false>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}${isEnd ? ", true" : ""}); return ${OPAQUE_ROOT}; })()`).catch(() => false as const);
+      const firstMode = await probeMode(0, false);
+      let rootOpaque = Boolean(firstMode);
+      let needPixelSamples = firstMode === "backdrop";
       page0Dirty = true;
       if (rootOpaque && !prefetched.has(0)) {
         if (opts.checkImages) opts.checkImages(await evaluate<GraphicImageSample[]>(firstBrowser, slots[0]!.page, IMAGE_SAMPLES));
@@ -967,8 +995,14 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       if (rootOpaque && lastIdx > 0) {
         for (const frac of [0.25, 0.5, 0.75, 1]) {
           const ms = (lastIdx * frac / opts.fps) * 1000;
-          const ok = await evaluate<boolean>(firstBrowser, slots[0]!.page, `(async () => { await window.__scarletFrame(${fnum(ms, 3)}, ${frac === 1}); return ${OPAQUE_ROOT}; })()`).catch(() => false);
-          if (!ok) { rootOpaque = false; break; }
+          const mode = await probeMode(ms, frac === 1);
+          if (!mode) { rootOpaque = false; break; }
+          if (mode === "backdrop") needPixelSamples = true;
+          if (frac < 1 && needPixelSamples) {
+            const sample = await captureFrame(firstBrowser, slots[0]!.page);
+            drawn++;
+            if (!pngIsFullyOpaque(sample)) { rootOpaque = false; break; }
+          }
         }
         if (rootOpaque && !prefetched.has(lastIdx)) {
           prefetched.set(lastIdx, await captureFrame(firstBrowser, slots[0]!.page));
@@ -1020,6 +1054,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     // multi-second cards from minutes into seconds with identical frames and alpha.
     let reference: Buffer | undefined;
     let identicalFrames = total > 1;
+    let holds: Array<{ start: number; end: number }> | undefined;
     const trackIdentical = (buf: Buffer) => {
       if (!identicalFrames) return;
       reference ??= buf;
@@ -1041,6 +1076,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         const pipe = new OrderedFramePipe(total, 3, { ...opts, output: targetOutput }, codecArgs);
         await pipe.run(() => pipe.writeSequential(held));
       }
+      if (total >= 4) holds = [{ start: 0, end: total / opts.fps }];
     } else {
       const runs = frameRuns(total, slots.length);
       const ext = path.extname(targetOutput);
@@ -1049,14 +1085,18 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       opts.signal?.addEventListener("abort", stopAll, { once: true });
       const done = runs.map(() => 0);
       const workerParts: Array<Array<{ file: string; seconds: number; repeat?: number }>> = runs.map(() => []);
+      // Keep only the first and last span's PNG per worker so holds that cross worker boundaries merge without buffering the run.
+      const workerSpans: Array<Array<{ startFrame: number; endFrame: number; png?: Buffer }>> = runs.map(() => []);
       const tempFiles: string[] = [];
       const drawRun = async (slot: { browser: Browser; page: CdpPage }, run: FrameRun, k: number) => {
         const parts = workerParts[k]!;
+        const spans = workerSpans[k]!;
         let seq = 0;
         let encoder: FrameEncoder | undefined;
         let encoderFile = "";
         let encoderFrames = 0;
         let heldPng: Buffer | undefined;
+        let heldStart = run.start;
         let heldCount = 0;
         let pageSynced = false;
         const encOpts = { fps: opts.fps, ffmpegPath: opts.ffmpegPath, signal: stop.signal };
@@ -1076,9 +1116,12 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         const flushHeld = async () => {
           if (!heldPng || !heldCount) return;
           const png = heldPng;
+          const startFrame = heldStart;
           const count = heldCount;
           heldPng = undefined;
           heldCount = 0;
+          if (spans.length > 1) spans[spans.length - 1]!.png = undefined;
+          spans.push({ startFrame, endFrame: startFrame + count, png });
           if (format === "mov" && count >= 4) {
             await closeEncoder();
             const holdFile = nextFile();
@@ -1113,6 +1156,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
               trackIdentical(cached);
               await flushHeld();
               heldPng = cached;
+              heldStart = i;
               heldCount = 1;
               continue;
             }
@@ -1130,6 +1174,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
             } else {
               await flushHeld();
               heldPng = png;
+              heldStart = i;
               heldCount = 1;
             }
           }
@@ -1156,11 +1201,31 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
         await Promise.race([settled, stopped.then(() => Promise.race([settled, new Promise<void>(resolve => { grace = setTimeout(resolve, WORKERS_STOP_MS); })]))]);
         clearTimeout(grace);
         if (failure) throw failure.error;
-        const allParts = workerParts.flat();
-        if (allParts.length === 1 && !allParts[0]!.repeat) {
-          await rename(allParts[0]!.file, targetOutput);
+        if (opts.autoFormat && identicalFrames && reference) {
+          format = "png";
+          targetOutput = replaceExt(opts.output, ".png");
+          await writeFile(targetOutput, reference, { signal: opts.signal });
         } else {
-          await joinParts(allParts, targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+          const mergedSpans: Array<{ startFrame: number; endFrame: number; png?: Buffer }> = [];
+          for (const span of workerSpans.flat()) {
+            const prev = mergedSpans.at(-1);
+            if (prev && prev.endFrame === span.startFrame && prev.png && span.png && prev.png.equals(span.png)) {
+              prev.endFrame = span.endFrame;
+              prev.png = span.png;
+            } else {
+              mergedSpans.push({ ...span });
+            }
+          }
+          const longHolds = mergedSpans
+            .filter(s => s.endFrame - s.startFrame >= 4)
+            .map(s => ({ start: s.startFrame / opts.fps, end: s.endFrame / opts.fps }));
+          if (longHolds.length) holds = longHolds;
+          const allParts = workerParts.flat();
+          if (allParts.length === 1 && !allParts[0]!.repeat) {
+            await rename(allParts[0]!.file, targetOutput);
+          } else {
+            await joinParts(allParts, targetOutput, { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+          }
         }
       } catch (error) {
         await rm(targetOutput, { force: true });
@@ -1178,6 +1243,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
     return {
       output: targetOutput, format, frames: total, missingFonts, installedFonts, identicalFrames,
+      ...(holds && { holds }),
       problems,
       drawn, elapsedMs: Math.round(performance.now() - started),
     };

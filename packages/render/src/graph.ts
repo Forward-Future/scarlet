@@ -63,6 +63,7 @@ import {
   keyframeExpr,
   needsPerspectiveStage,
   overlayPosition,
+  previewCopyHeight,
   proxyHeightForClip,
   resolveTransform,
   roundedCanvasAspect,
@@ -76,8 +77,19 @@ import {
   type Placement,
 } from "./graphTransform.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
+
+/**
+ * The preview copy a layer reads: one as tall as it needs, else, for a moving preview, a whole copy up to a third
+ * smaller (`previewCopyHeight`) rather than the original. A still is read at the size it's shown.
+ */
+async function previewCopy(source: NonNullable<GraphOptions["pictureSource"]>, asset: MediaAsset, from: number, to: number, needed: number, still: boolean) {
+  const copy = await source(asset, from, to, needed);
+  const smaller = previewCopyHeight(needed);
+  return copy ?? (still || smaller >= needed ? undefined : await source(asset, from, to, smaller, true));
+}
 
 export {
   atempoFactors,
@@ -98,7 +110,7 @@ export interface GraphOptions extends FontOptions {
   outputHdr?: HdrTransfer;
   /** Only a caller that checks coversComplete after decoding may omit layers behind untimed recordings. */
   verifyCoverEdges?: boolean;
-  decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda";
+  decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda" | PlatformDecoder;
   /** Look for an original picture the delivery encoder can read directly. */
   directPicture?: boolean;
   /** When the timeline was sliced after planning, use the original transitions and picture-only layers. */
@@ -113,7 +125,8 @@ export interface GraphOptions extends FontOptions {
    */
   rowThreads?: boolean;
   signal?: AbortSignal;
-  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number) => Promise<{ file: string; start: number } | undefined>;
+  /** `stretched`: no copy as tall as the layer needs was found, and a moving preview asks again for a smaller whole one. */
+  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number, stretched?: boolean) => Promise<{ file: string; start: number } | undefined>;
   audioOnly?: boolean;
   /** Exact sample count for a lossless delivery mix segment. */
   audioSamples?: number;
@@ -182,6 +195,8 @@ interface MediaPicture {
   clock?: ReturnType<typeof sectionPictureClock>;
   /** A still read once and repeated in the graph. */
   held: boolean;
+  /** A moving graphic whose visible window stays inside one recorded static hold, decoded once and repeated. */
+  heldStatic?: boolean;
   /** One picture on every project frame (`fillsFrames`). */
   filled: boolean;
   /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
@@ -438,10 +453,10 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, heldStatic, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
-    const freeze = Boolean(clip.freezeFrame);
+    const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
     const reversed = Boolean(clip.reverse) && !freeze;
     const ramped = !freeze && Boolean(rampSlices?.length);
     const srcDur = sourceWindow?.duration ?? (still ? p.vis : p.vis * speed);
@@ -538,7 +553,7 @@ async function writeFilterGraph(
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
-      const fittedOnce = opaque && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
+      const fittedOnce = (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
@@ -827,7 +842,7 @@ async function writeFilterGraph(
   // this graph is being built, so remember misses as well as hits for this graph only.
   const selected = new Map<MediaClip, { file: string; start: number } | undefined>();
   const sharedReads = opts.indexedInputs && opts.pictureOnly && !opts.singleFrame &&
-    (!opts.decoder || opts.decoder === "videotoolbox-hevc") && W * H <= 1920 * 1080
+    (!opts.decoder || opts.decoder.endsWith("-hevc")) && W * H <= 1920 * 1080
     ? await adjacentPictureReads(timeline, range, media, fps, covered, verifiedProbe, async (clip, asset, p, effects) => {
       if (motionsOf(clip.id).length) return false;
       if (hdrOutput || !opts.pictureSource) return true;
@@ -838,7 +853,7 @@ async function writeFilterGraph(
       const needed = proxyHeightForClip(clip, asset, W, H, effects);
       if (needed === undefined) return true;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
-      const proxy = await opts.pictureSource(asset, win.start, win.start + win.duration, needed);
+      const proxy = await previewCopy(opts.pictureSource, asset, win.start, win.start + win.duration, needed, false);
       selected.set(clip, proxy);
       return !proxy;
     }) : undefined;
@@ -924,19 +939,36 @@ async function writeFilterGraph(
         const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
         const visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
-        const clock = opts.singleFrame ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
-        const pictureSeek = clock ? clock.start / clock.rate : Math.max(seek, firstPicture);
-        const pictureDuration = freeze ? Math.max(0.5, 4 / (asset.fps || fps))
+        // A section lying completely inside a moving graphic's recorded static hold decodes one frame and repeats it.
+        const graphicHold = !opts.singleFrame && !still && !freeze && !reversed && !ramped && !shared &&
+          asset.kind === "graphic" && asset.fps && firstPicture === 0 && visible.vis >= 4 / fps &&
+          !pictureEffects.some(e => e.enabled !== false && effectKind(e.type) === "video")
+          ? asset.graphic?.holds?.find(h => {
+            const step = 1 / asset.fps!;
+            const left = h.start <= 1e-6 ? 0 : h.start + step + 1e-6;
+            const atEnd = asset.duration !== undefined && h.end >= asset.duration - 0.5 * step;
+            const right = atEnd ? h.end + 1e-6 : h.end - step - 1e-6;
+            return h.end - h.start >= 4 * step && visWin.start >= left && visWin.end <= right;
+          })
+          : undefined;
+        const heldStatic = Boolean(graphicHold);
+        const clock = opts.singleFrame || heldStatic ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        const holdSeek = graphicHold
+          ? Math.max(graphicHold.start + (graphicHold.start <= 1e-6 ? 0 : 0.5 / asset.fps!), Math.min(visWin.start, graphicHold.end - 1.5 / asset.fps!))
+          : undefined;
+        const pictureSeek = holdSeek ?? (clock ? clock.start / clock.rate : Math.max(seek, firstPicture));
+        const pictureDuration = freeze || heldStatic ? Math.max(0.5, 4 / (asset.fps || fps))
           : clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
+          // A moving preview may stretch a copy a little; a still is read at the size it's shown.
           if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
-            : await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
+            : await previewCopy(opts.pictureSource, asset, pictureSeek, pictureSeek + pictureDuration, needed, !!opts.singleFrame);
           // A chunk that begins after the requested read cannot supply its clock origin.
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
           // A held picture needs the recording's own time origin, not a partial copy's offset.
-          if (freeze && proxy && proxy.start !== 0) proxy = undefined;
+          if ((freeze || heldStatic) && proxy && proxy.start !== 0) proxy = undefined;
         }
         // Import records carry the probed video codec in their playback MIME type.
         const codec = /\bcodecs="(avc1|hvc1)[.,"]/i.exec(asset.originalPlaybackType ?? "")?.[1]?.toLowerCase();
@@ -948,11 +980,11 @@ async function writeFilterGraph(
           ? (await verifiedProbe(asset))?.videoCodec : undefined;
         const hardwareCodec = codec ?? (mkvCodec === "hevc" ? "hvc1" : mkvCodec === "h264" ? "avc1" : undefined);
         const accelerate = !proxy && opts.decoder && asset.kind === "video" && hardwareCodec &&
-          (opts.decoder !== "videotoolbox-hevc" || hardwareCodec === "hvc1");
+          (!opts.decoder.endsWith("-hevc") || hardwareCodec === "hvc1");
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
+          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
           (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
         const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
         if (indexedPicture && !proxy && isQuickTimeAvc(asset)) {
@@ -963,6 +995,7 @@ async function writeFilterGraph(
         const shortAvc = !proxy && opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
           (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
         originalDecode = cudaScale ? CUDA_FRAMES_INPUT :
+          accelerate && isPlatformDecoder(opts.decoder) ? platformDecodeArgs(opts.decoder) :
           accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
           rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] : [];
         // Older imports lack a saved picture clock. Validate the current file once
@@ -991,6 +1024,7 @@ async function writeFilterGraph(
           clock,
           sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
           held,
+          heldStatic,
           // A single frame already seeks to the picture shown at its time.
           filled: !opts.singleFrame && fillsFrames(clip, asset, fps),
           // A preview copy is an MP4, on a fine clock whatever its original's.

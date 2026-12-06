@@ -11,6 +11,7 @@ import { FfmpegError, LOCAL_MEDIA_INPUT, even, failureReason, logRender, runFfmp
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
+import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
 import { probeMedia, storedAsShown, type ProbeResult } from "./probe.js";
 import { toneMapFilters } from "./hdr.js";
 import { PROXY_AUDIO_BITRATE, resolveEncoding, softwareEncoder, type HwAccel, type VideoEncoder } from "./encoder.js";
@@ -34,6 +35,8 @@ export interface ProxyOptions {
   audioTrack?: AudioTrackSelection;
   /** Hardware acceleration policy. Default "none" (libx264). */
   hwaccel?: HwAccel;
+  /** Keep an alpha channel in a lightweight ProRes 4444 `.mov` preview copy instead of H.264 `.mp4`. */
+  preserveAlpha?: boolean;
   onProgress?: (fraction: number) => void;
   onFallback?: (stage: "decode" | "encode") => void;
   signal?: AbortSignal;
@@ -80,7 +83,7 @@ function proxySize(probe: ProbeResult, height: number) {
   return { width: even((probe.width * h) / probe.height), height: h };
 }
 
-function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, opts: ProxyOptions, hardwareDecode: boolean, toneMap: string[]): {
+function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, opts: ProxyOptions, hardwareDecode: boolean, toneMap: string[], chip?: PlatformDecoder): {
   input: string[]; output: string[];
   /** Input arguments for a second, hardware-decoded lane beside the CPU's, when parts can be made side by side. */
   hardwareLane?: string[];
@@ -116,7 +119,8 @@ function videoArgs(probe: ProbeResult, height: number, encoding: VideoEncoder, o
   const threaded = opts.hwaccel === "auto" && threadedAvcPreview && probe.videoCodec === "h264";
   const appleDecode = hardwareDecode && encoder === "h264_videotoolbox" && nativeCodec;
   return {
-    input: appleDecode && !threaded ? ["-hwaccel", "videotoolbox"] : [],
+    // Windows and Linux read an HEVC original with the graphics chip's decoder beside their hardware encoder.
+    input: appleDecode && !threaded ? ["-hwaccel", "videotoolbox"] : hardwareDecode && chip && probe.videoCodec === "hevc" ? platformDecodeArgs(chip) : [],
     output: ["-vf", picture, ...encode, "-pix_fmt", "yuv420p"],
     // The CPU decodes AVC fastest here, and VideoToolbox's decoder is otherwise idle: it makes parts of its own at
     // the same time, the same pictures, while costing the CPU's lane little. A 30 s 4K part took 2.0 s on the CPU
@@ -133,17 +137,34 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   const probe = await probeMedia(input, { ffprobePath: opts.ffprobePath, signal: opts.signal });
   const height = Math.max(2, Math.round(opts.height ?? previewPixelHeight(probe)));
   const hasVideo = probe.hasVideo && !probe.isStillImage;
+  const alphaProxy = hasVideo && !!probe.hasAlpha && (opts.preserveAlpha || /\.mov$/i.test(output));
   const warnings: string[] = [];
-  const encoding = hasVideo && probe.width && probe.height
-    ? await resolveEncoding(opts.hwaccel, opts.ffmpegPath, { ...proxySize(probe, height), fps: probe.fps || 30 },
-      "preview", reason => warnings.push(reason))
-    : softwareEncoder("preview");
-  const encoder = encoding.name;
-  const video = hasVideo
-    ? videoArgs(probe, height, encoding, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath)) : undefined;
+  const encoding = alphaProxy
+    ? undefined
+    : hasVideo && probe.width && probe.height
+      ? await resolveEncoding(opts.hwaccel, opts.ffmpegPath, { ...proxySize(probe, height), fps: probe.fps || 30 },
+        "preview", reason => warnings.push(reason))
+      : softwareEncoder("preview");
+  const encoder = alphaProxy ? "prores_ks" : encoding!.name;
+  const chip = !alphaProxy && hasVideo && hardwareDecode && encoder !== "libx264" && probe.videoCodec === "hevc" && opts.hwaccel !== "none"
+    ? await platformDecoder(opts.ffmpegPath) : undefined;
+  const video = alphaProxy
+    ? {
+        input: [] as string[],
+        output: [
+          "-vf", `scale=w=-2:h='2*trunc(min(${height},ih)/2)':flags=bicubic,format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`,
+          "-c:v", "prores_ks", "-profile:v", "4444", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0",
+          "-fps_mode:v", "passthrough",
+          ...(probe.videoTimeBase ? ["-enc_time_base:v", probe.videoTimeBase] : []),
+          "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        ],
+      }
+    : hasVideo
+      ? videoArgs(probe, height, encoding!, opts, hardwareDecode, await toneMapFilters(probe.color?.hdr, opts.ffmpegPath), chip)
+      : undefined;
 
   async function retry(error: unknown): Promise<ProxyResult> {
-    if (encoder === "libx264" || !(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
+    if (alphaProxy || encoder === "libx264" || !(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
     // The decoder or scale filter can reject this stream even though the encoder works. Completed
     // checkpoints have the same codec and clock, so this retry picks up at the failed part.
     if (video?.input.includes("-hwaccel")) {
@@ -153,6 +174,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         warnings.push(`The accelerated input failed (${failureReason(error)}); decoded on the CPU and encoded with ${encoder}.`);
         // The same encoder worked once the CPU decoded: CUDA can't read this format, so its other reads skip it too.
         if (video.input.includes("cuda")) cudaFailedOn(probe, error);
+        else if (chip && video.input.some(arg => arg === "d3d11va" || arg === "vaapi")) platformDecoderFailed(chip, error);
       }
       return { ...result, warnings: [...warnings, ...result.warnings] };
     }
@@ -164,7 +186,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   const pictureDuration = probe.videoDuration ?? probe.duration;
   // Phone recordings whose frame rate drifts a little are saved in parts too, so a restart keeps them; only the
   // scrub previews need a steady rate to map a part's pictures back to source frames, and they check for it.
-  if (opts.checkpointDir && !opts.range && video && pictureDuration > 30 && probe.fps > 0 && probe.videoStartPts === 0 && probe.videoStart === 0) {
+  if (!alphaProxy && opts.checkpointDir && !opts.range && video && encoding && pictureDuration > 30 && probe.fps > 0 && probe.videoStartPts === 0 && probe.videoStart === 0) {
     // Align each boundary to a picture frame. Encode audio from the original once
     // so independent AAC encodes cannot introduce gaps at those boundaries.
     const dir = join(opts.checkpointDir, encoding.cacheKey + "-" + height);

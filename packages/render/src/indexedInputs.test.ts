@@ -175,12 +175,13 @@ it("shares nearby frame-aligned picture reads without changing decoded frames or
     // and an available copy in the middle must break the run without a second lookup.
     let calls = 0;
     const separate = await pictures(false, 4);
+    // Each miss asks again for a smaller whole copy (`previewCopyHeight`), so the four clips ask twice each.
     expect(await pictures(true, 1, async () => { calls++; return undefined; })).toEqual(separate);
-    expect(calls).toBe(4); // saturation can also use a preview copy
+    expect(calls).toBe(8); // saturation can also use a preview copy
     calls = 0;
     const mixed = await buildFilterGraph(project, cut, range, {
       mediaRoot: dir, pictureOnly: true, indexedInputs: true,
-      pictureSource: async () => ++calls === 2 ? { file: "ready.mp4", start: 0 } : undefined,
+      pictureSource: async (_asset, _from, _to, _height, stretched) => stretched ? undefined : ++calls === 2 ? { file: "ready.mp4", start: 0 } : undefined,
     });
     try {
       expect(calls).toBe(4);

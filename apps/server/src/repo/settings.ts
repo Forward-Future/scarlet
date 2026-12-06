@@ -76,6 +76,13 @@ export class SettingsRepo {
   update(patch: Record<string, unknown>): ServerSettings {
     this.db.savepoint(() => {
       const previous = this.get();
+      // A number of render jobs the editor saves is theirs; until then the engine sizes it to the computer. A patch that
+      // only repeats the saved number (a form sending the whole section back) chooses nothing.
+      const render = patch.render as Record<string, unknown> | undefined;
+      if (render && render.concurrency !== undefined && render.concurrencyChosen === undefined &&
+          (render.concurrency === null || render.concurrency !== previous.render.concurrency)) {
+        patch = { ...patch, render: { ...render, concurrencyChosen: render.concurrency === null ? null : true } };
+      }
       const merged = ServerSettings.parse(deepMerge(previous as unknown as Record<string, unknown>, patch));
       // A first save also passes through the policy revision trigger.
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
