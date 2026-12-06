@@ -146,6 +146,7 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | `/add-captions` | Builds clean, readable captions timed to retained speech using your active style. |
 | `/motion-graphics` | Generates full-screen explainers, split-screen graphics, floating props, lower thirds, and callouts from HTML/CSS/JS rendered locally at full project resolution. |
 | `/b-roll` | Plans B-roll and graphic beats as to-dos first, then builds visuals from real footage, pages, screenshots, and clean graphics for the ones you ask for. |
+| `/find-sources` | Opt-in pass that captures supplied links directly without searching, looks up unlinked cited posts, tweets, articles, or papers on the live web, and flags web-found sources for your review. |
 | `/color-match` | Evens out exposure, white balance, and contrast across cameras, or applies your style's color look. |
 | `/transitions` | Adds dissolves, dips, and pushes only where time, place, or chapter changes, in one consistent style. |
 
