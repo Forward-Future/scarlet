@@ -774,7 +774,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
           }
         }
       }
-      if (found && edit.named && kind === "other" && range.start === range.end) edit.still = true;
+      if (found && edit.named && kind === "other" && !edit.marker && range.start === range.end) edit.still = true;
       if (named && classified.nothing[spot] && kind === "other" && !edit.marker && edit.check) edit.onlyCheck = true;
       // Only a save that took footage out at the point can have moved a cut's join there. A punch-in or a title named on a
       // join changed no footage, and is an edit of its own. A save made of steps that left footage out at the join (`built`)
