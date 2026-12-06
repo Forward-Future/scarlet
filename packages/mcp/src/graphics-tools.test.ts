@@ -272,6 +272,7 @@ describe("graphic_render", () => {
     const c = await connect();
     const out = firstJson(await call(c, "graphic_render", { html: "<p>fade</p>", name: "Lower third", duration: 4 }));
     expect(out.fadesOut).toBe(true);
+    expect(out.fadesOutNote).toContain("smooth camera transition back to full screen");
     expect(out.fadesOutNote).toContain("survives at full presence until the cut");
   });
 });

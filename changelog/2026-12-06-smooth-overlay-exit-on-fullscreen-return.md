@@ -1,0 +1,1 @@
+- Side-rail and floating graphics, edge fades, and screenshots now fade and glide away seamlessly together all at once when the camera transitions back to full screen instead of staggering or staying frozen until the last frame, and Scarlet catches frozen or lingering overlays over camera returns automatically.

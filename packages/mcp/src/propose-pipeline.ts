@@ -33,10 +33,12 @@ import {
   edgesOntoRecordingCuts,
   flashesOntoCuts,
   GRAPHIC_ENDS_BEFORE_CUT_NEXT,
+  GRAPHIC_HOLDS_DURING_RETURN_NEXT,
   MET_CUT_NEXT,
   MET_RECORDING_CUT_NEXT,
   newBriefPictures,
   newGraphicEndsBeforeCut,
+  newGraphicHoldsDuringReturn,
   type BriefPicturesChoice,
   type MetCut,
   type MetRecordingCut,
@@ -298,6 +300,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     return {
       brief: newBriefPictures(before, made, project.media, project.settings, read?.cuts, freshToo),
       graphicEnds: newGraphicEndsBeforeCut(before, made, project.media, project.settings),
+      graphicReturnHolds: newGraphicHoldsDuringReturn(before, made, project.media, project.settings),
       unread: read?.unread ?? [],
     };
   }
@@ -517,6 +520,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
     const named = new Set([...bare, ...beneath].filter(row => row.sides && Object.keys(row.sides).length).map(row => row.clipId));
     const edges = edgesNow.filter(row => !named.has(row.clipId));
     const graphicEnds = briefNow?.graphicEnds ?? [];
+    const graphicReturnHolds = briefNow?.graphicReturnHolds ?? [];
     const result = {
       changeId: change.id,
       state: change.state,
@@ -538,6 +542,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       ...(brief.length && { briefPictures: brief.slice(0, 20), briefNext: briefPicturesNext(brief) }),
       ...(returns.length && { returnFraming: returns.slice(0, 20), returnFramingNext: RETURN_FRAMING_NEXT }),
       ...(graphicEnds.length && { graphicEndsBeforeCut: graphicEnds.slice(0, 20), graphicEndsBeforeCutNext: GRAPHIC_ENDS_BEFORE_CUT_NEXT }),
+      ...(graphicReturnHolds.length && { graphicHoldsDuringReturn: graphicReturnHolds.slice(0, 20), graphicHoldsDuringReturnNext: GRAPHIC_HOLDS_DURING_RETURN_NEXT }),
       ...(briefNow?.unread.length && { recordingCutsUnread: briefNow.unread }),
       ...(inserts && { visualCues: inserts.cues, visualCuesNext: "Transcript around each insert on the saved cut. Compare the crop with the words during and just after it. A hiddenRecording gives the underlying source time for media_frame. A later cut can change these times." }),
       ...(uneven.length && { pictureFromSound: uneven, pictureFromSoundNext: PICTURE_FROM_SOUND_NEXT }),
