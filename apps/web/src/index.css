@@ -576,12 +576,20 @@ input[type="range"] {
 .file-send-toggle { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--color-dim); font-size: 11px; cursor: pointer; }
 .file-send-toggle:hover,
 .file-send-toggle:focus-visible { color: var(--color-muted); text-decoration: underline; text-underline-offset: 2px; }
-.linked-computers { margin: -6px 20px 14px; }
-.linked-setting-row { flex-wrap: wrap; justify-content: space-between; row-gap: 6px; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.linked-settings .transcription-header { grid-template-columns: minmax(0, 1fr) auto; }
+.linked-computers { margin: 0 20px; }
+.linked-setting-row { flex-wrap: wrap; justify-content: space-between; row-gap: 6px; padding: 12px 0; border-top: 1px solid var(--color-seam); font-size: 13px; }
 .linked-setting-row small { display: block; color: var(--color-muted); font-size: 12px; }
 .linked-setting-row strong { font-weight: 500; }
 .linked-setting-row.is-offline { color: var(--color-muted); }
-.linked-hint { padding-top: 12px; font-size: 12px; color: var(--color-muted); }
+.linked-hint { padding: 0 0 14px; font-size: 12px; color: var(--color-muted); }
+.linked-awake-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px 0 16px; border-top: 1px solid var(--color-seam); font-size: 13px; }
+.linked-awake-row strong { display: block; font-weight: 500; color: var(--color-fg); }
+.linked-awake-row small { display: block; margin-top: 2px; color: var(--color-muted); font-size: 12px; line-height: 1.45; }
+.linked-settings > .linked-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 44px; margin: 0; padding: 10px 20px; border-top: 1px solid var(--color-seam); border-radius: 0 0 11px 11px; background: color-mix(in srgb, var(--color-bg) 38%, transparent); font-size: 12px; line-height: 1.45; color: var(--color-muted); }
+@container (max-width: 440px) {
+  .linked-settings .transcription-header { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+}
 /* Settings › Media › All media: each computer, then its projects folded to one row each, opening onto their files. */
 .all-media .transcription-header { grid-template-columns: minmax(0, 1fr) auto; }
 .all-media-total { display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-family: var(--font-time, inherit); }

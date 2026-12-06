@@ -63,20 +63,25 @@ export function LinkedDevicesSettings() {
   });
   const quiet = "btn-quiet text-[12px] py-1 px-2";
   const dot = view.state === "on" ? "bg-ok" : waiting ? "bg-fg pulse" : "bg-dim";
-  const status = view.state === "on" ? `Signed in as ${view.account ?? "your Tailscale account"}`
-    : view.state === "signingIn" ? "Finish signing in in your browser…" : view.state === "starting" ? "Connecting…" : "Not signed in";
+  const status = view.state === "on"
+    ? view.account
+      ? <>Signed in to Tailscale as <span className="text-fg [overflow-wrap:anywhere]">{view.account}</span></>
+      : "Signed in to Tailscale"
+    : view.state === "signingIn" ? "Finish signing in to Tailscale in your browser…"
+    : view.state === "starting" ? "Connecting to Tailscale…"
+    : "Not signed in";
 
   return <section id="linked-settings" className="card transcription-preferences linked-settings" aria-labelledby="linked-heading">
     <div className="transcription-header">
       <div className="transcription-heading">
         <span className="transcription-glyph"><ComputersMark /></span>
         <div><h2 id="linked-heading">Your other computers</h2>
-          <p>Open and edit your projects from any of your computers, at home or away. Sign in with the same account on each one.</p></div>
+          <p>Open and edit your projects from any of your computers, at home or away. Sign in with the same Tailscale account on each one.</p></div>
       </div>
-      <div className="flex items-center gap-2 shrink-0">
+      {(view.state === "off" || waiting) && <div className="flex items-center gap-2 shrink-0">
         {view.state === "off" && <button type="button" className="btn-primary" disabled={busy} onClick={() => void signIn()}>Sign in</button>}
         {waiting && <button type="button" className="btn-ghost" disabled={busy} onClick={() => void signOut()}>Cancel</button>}
-      </div>
+      </div>}
     </div>
     {(view.state === "on" || view.peers.length > 0) && <div className="linked-computers">
       <div className="linked-setting-row">
@@ -93,30 +98,32 @@ export function LinkedDevicesSettings() {
             <span className={`size-2 rounded-full shrink-0 ${peerDot}`} aria-hidden />
             <span className="min-w-0"><strong className="block [overflow-wrap:anywhere]"><ComputerIcon device={peer} size={16} />{peer.name}</strong><small>{computerLine(peer)}</small></span>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full -mr-2">
             {peerState === "offline" && <ReconnectButton device={peer.id} name={peer.name} className={quiet} onReconnected={refresh} />}
             <button type="button" className={quiet} disabled={busy} onClick={() => setRemoving(peer)}>Remove</button>
           </div>
         </div>;
       })}
-      {view.state === "on" && !view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same account. They’ll show up here by themselves.</p>}
-      {view.state === "on" && <div className="linked-setting-row">
-        <span className="min-w-0"><strong>Stay awake for your other computers</strong>
-          <small>Keeps this computer from going to sleep by itself while it’s locked or idle, so your other computers can still reach its projects. The screen still locks and turns off.</small></span>
+      {view.state === "on" && !view.peers.length && <p className="linked-hint">Now sign in on your other computers with the same Tailscale account. They’ll show up here by themselves.</p>}
+      {view.state === "on" && <div className="linked-awake-row">
+        <div className="min-w-0 flex-1">
+          <strong>Stay awake for your other computers</strong>
+          <small>Keeps this computer from going to sleep by itself while it’s locked or idle, so your other computers can still reach its projects. The screen still locks and turns off.</small>
+        </div>
         <Toggle checked={view.stayAwake !== false} disabled={busy} label="Stay awake for your other computers" onChange={on => void setStayAwake(on)} />
       </div>}
     </div>}
-    <div className="transcription-status flex flex-wrap items-center justify-between gap-2 text-muted" role="status">
+    {(error || view.error || readError) && <div className="px-5 pb-3.5"><InlineError>{error || view.error || readError}</InlineError></div>}
+    <div className="linked-footer" role="status">
       <div className="flex items-center gap-2.5 min-w-0">
         <span className={`size-2 rounded-full shrink-0 ${dot}`} aria-hidden />
-        <span>{status}</span>
+        <span className="min-w-0">{status}</span>
       </div>
       <div className="flex items-center gap-2 shrink-0">
         {view.state === "off" && <span className="text-dim">Uses a free Tailscale account</span>}
-        {view.state === "on" && <button type="button" className={quiet} disabled={busy} onClick={() => void signOut()}>Sign out</button>}
+        {view.state === "on" && <button type="button" className={`${quiet} -mr-2`} disabled={busy} onClick={() => void signOut()}>Sign out</button>}
       </div>
     </div>
-    {(error || view.error || readError) && <div className="px-5 pb-4"><InlineError>{error || view.error || readError}</InlineError></div>}
     {removing && <ConfirmDialog open danger onClose={() => setRemoving(null)} title={`Remove ${removing.name}?`} confirmLabel="Remove"
       body="It won’t reach your projects here, and its projects leave your list. To link it again, sign out and back in on it."
       onConfirm={() => run(async () => { await deviceCall("/peers/" + removing.id, "DELETE"); setRemoving(null); })} />}
