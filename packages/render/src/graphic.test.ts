@@ -774,5 +774,65 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       <img src="wide-banner.png" style="position:absolute;left:100px;top:70px;width:160px;height:24px">
     </body></html>`);
     expect(uncroppedBanner.skinnyImageCrops).toEqual([]);
+
+    const inspectCraft = async (name: string, html: string) => {
+      const file = path.join(dir, `${name}.html`);
+      await fs.writeFile(file, html);
+      const seen: GraphicLegibilitySample[] = [];
+      const res = await renderGraphic({
+        htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.6,
+        output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
+        checkLegibility: s => seen.push(s),
+      });
+      return {
+        res,
+        bareArrowTextCards: seen.flatMap(s => s.bareArrowTextCards),
+        flatDarkCards: seen.flatMap(s => s.flatDarkCards),
+      };
+    };
+
+    // 10. Bare text-and-arrow flat dark box (like "Bitcoin ↓ / Cloudflare ↑") with broken scarletSeek -> caught on all 3 signals!
+    const bareArrows = await inspectCraft("bare-arrows", `<!doctype html><html><head><style>
+      body{margin:0;width:320px;height:180px;background:transparent}
+      article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:34%;background:#101010;color:#faf8f7;padding:3%;border-radius:14px;font:600 12px Helvetica,Arial,sans-serif}
+    </style></head><body><article>Bitcoin ↓<br>Cloudflare ↑</article><script>
+      window.scarletSeek = t => document.querySelectorAll('div').forEach(e => e.style.opacity = String(Math.min(1, Math.max(0, t - 13))));
+    </script></body></html>`);
+    expect(bareArrows.bareArrowTextCards.length).toBeGreaterThan(0);
+    expect(bareArrows.flatDarkCards.length).toBeGreaterThan(0);
+    expect(bareArrows.res.hasAnimationHook).toBe(true);
+    expect(bareArrows.res.identicalFrames).toBe(true);
+
+    // 11. Flat unseparated dark text rectangle without arrows -> caught by flatDarkCards only.
+    const flatDark = await inspectCraft("flat-dark", `<!doctype html><html><head><style>
+      body{margin:0;width:320px;height:180px;background:transparent}
+      article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:34%;background:#101010;color:#faf8f7;padding:4%;border-radius:14px;font:600 12px Helvetica,Arial,sans-serif}
+    </style></head><body><article>Bitcoin dropped<br>Cloudflare jumped</article></body></html>`);
+    expect(flatDark.bareArrowTextCards).toEqual([]);
+    expect(flatDark.flatDarkCards.length).toBeGreaterThan(0);
+
+    // 12. Crafted two-row market card with inline SVG sparklines, 1px rim, soft shadow, edge scrim, and working animation -> clean!
+    const crafted = await inspectCraft("crafted-markets", `<!doctype html><html><head><style>
+      body{margin:0;width:320px;height:180px;background:transparent;font-family:Helvetica,Arial,sans-serif}
+      .scrim{position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,8,10,0) 50%,rgba(8,8,10,0.8) 100%)}
+      .card{position:absolute;right:16px;top:40px;width:128px;padding:10px 12px;border-radius:10px;background:rgba(16,16,18,0.92);border:1px solid rgba(255,255,255,0.14);box-shadow:0 10px 24px rgba(0,0,0,0.55);color:#faf8f7}
+      .row{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;margin:4px 0}
+    </style></head><body>
+      <div class="scrim"></div>
+      <div class="card" id="card">
+        <div class="row" id="r1"><span>Bitcoin</span><svg width="28" height="16" viewBox="0 0 28 16"><polyline points="2,4 12,8 26,14" fill="none" stroke="#ff5033" stroke-width="2"/></svg></div>
+        <div class="row" id="r2"><span>Cloudflare</span><svg width="28" height="16" viewBox="0 0 28 16"><polyline points="2,14 14,9 26,3" fill="none" stroke="#4ade80" stroke-width="2"/></svg></div>
+      </div>
+      <script>
+        window.scarletSeek = t => {
+          document.getElementById("r1").style.opacity = String(Math.min(1, t / 0.2));
+          document.getElementById("r2").style.opacity = String(Math.min(1, Math.max(0, (t - 0.2) / 0.2)));
+        };
+      </script>
+    </body></html>`);
+    expect(crafted.bareArrowTextCards).toEqual([]);
+    expect(crafted.flatDarkCards).toEqual([]);
+    expect(crafted.res.hasAnimationHook).toBe(true);
+    expect(crafted.res.identicalFrames).toBe(false);
   });
 });
