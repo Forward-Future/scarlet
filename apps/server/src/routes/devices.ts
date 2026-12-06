@@ -80,7 +80,7 @@ export function deviceRoutes(ctx:Ctx) {
     const w = Math.max(40, Math.min(960, Math.round(optionalNumberParam(c.req.query("w"), "w") ?? 480)));
     const probed = await ctx.render.probeMedia(file, c.req.raw.signal).catch(() => undefined);
     if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
-    if (probed?.kind === "audio") throw notFound("Transfer frame");
+    if (probed && probed.kind !== "video" && probed.kind !== "image") throw notFound("Transfer frame");
     const still = probed?.kind === "image";
     const t = still || !probed ? 0 : Math.min(2, (probed.duration ?? 4) / 2);
     const hdr = probed?.color?.hdr;
@@ -100,7 +100,7 @@ export function deviceRoutes(ctx:Ctx) {
       });
     } catch (error) {
       if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
-      throw error;
+      throw notFound("Transfer frame");
     }
   });
   r.delete("/moves/:source/:id", async c => {
