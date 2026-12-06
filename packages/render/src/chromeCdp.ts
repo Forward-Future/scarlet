@@ -485,22 +485,6 @@ async function startGraphicAssetServer(rootDir: string): Promise<{ origin: strin
   };
 }
 
-export async function withBrowser<T>(opts: GraphicPageOptions, run: (browser: Browser, url: string) => Promise<T>): Promise<T> {
-  if (!existsSync(opts.htmlFile)) throw new Error(`No graphic page at ${opts.htmlFile}`);
-  const server = await startGraphicAssetServer(dirname(opts.htmlFile));
-  try {
-    return await inBrowser({
-      ...opts,
-      extraArgs: [`--proxy-server=${server.origin}`, "--proxy-bypass-list=<-loopback>"],
-    }, browser => {
-      opts.signal?.throwIfAborted();
-      return run(browser, server.urlFor(basename(opts.htmlFile)));
-    });
-  } finally {
-    await server.close();
-  }
-}
-
 /**
  * Serves the graphic's folder over one ephemeral loopback asset server and lets the caller open one or more
  * isolated single-tab headless Chrome instances against it, closing every browser and the server on exit or abort.

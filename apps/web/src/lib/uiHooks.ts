@@ -233,32 +233,6 @@ export function isClippedInScrollAncestors(el: Element): boolean {
   return false;
 }
 
-/**
- * Keeps the currently selected row inside `container` visible within its scroll container(s) whenever `selectedKey`
- * changes (selection, list filter, or rows above it) and whenever the container resizes and clips the selected row.
- */
-export function useKeepSelectedInView(
-  container: RefObject<HTMLElement | null>,
-  selectedKey: string | undefined,
-  selector = '[aria-current="true"]',
-) {
-  useLayoutEffect(() => {
-    if (!selectedKey) return;
-    container.current?.querySelector(selector)?.scrollIntoView?.({ block: "nearest" });
-  }, [container, selectedKey, selector]);
-
-  useEffect(() => {
-    const el = container.current;
-    if (!selectedKey || !el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const row = el.querySelector(selector);
-      if (row && isClippedInScrollAncestors(row)) row.scrollIntoView?.({ block: "nearest" });
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [container, selectedKey, selector]);
-}
-
 /** Whether two lists hold the very same items in the same order. */
 export function sameItems<T>(a: readonly T[], b: readonly T[]) {
   return a === b || (a.length === b.length && a.every((item, i) => item === b[i]));

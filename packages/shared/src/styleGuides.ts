@@ -242,16 +242,6 @@ export const UpdateStyleGuideRequest = z.object({
 });
 export type UpdateStyleGuideRequest = z.infer<typeof UpdateStyleGuideRequest>;
 
-/** Create a library style guide directly from a rendered graphic in a project. */
-export const StyleGuideFromGraphicRequest = z.object({
-  projectId: Id,
-  mediaId: Id,
-  name: StyleGuideSlug,
-  description: z.string().max(1024).optional(),
-  isDefault: z.boolean().optional(),
-});
-export type StyleGuideFromGraphicRequest = z.infer<typeof StyleGuideFromGraphicRequest>;
-
 /** Ask Scarlet to design or update a style guide in chat, optionally with files attached to the message. */
 export const EditStyleGuideRequest = RunChoice.extend({
   prompt: z.string().trim().max(8000).default(""),

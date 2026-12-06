@@ -107,10 +107,3 @@ export function eased(ease: KeyframeEase | undefined, p: number): number {
     default: return x;
   }
 }
-
-/** Human-readable name for an easing curve in tooltips and cards. */
-export function easeLabel(ease: KeyframeEase | undefined): string {
-  if (!ease || ease === "linear") return "linear";
-  if (Array.isArray(ease)) return `cubic-bezier(${ease.map(n => +n.toFixed(2)).join(", ")})`;
-  return ease;
-}

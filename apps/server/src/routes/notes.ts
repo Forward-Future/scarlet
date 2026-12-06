@@ -3,21 +3,19 @@ import { extname, join } from "node:path";
 import { isMultipartRequest, parseMultipartRequest } from "@remix-run/multipart-parser/future";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { CreateNoteRequest, ModelTuning, UpdateNoteRequest } from "@scarlet/shared";
+import { CreateNoteRequest, UpdateNoteRequest } from "@scarlet/shared";
 import { Author, newId, Note } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, HttpError } from "../errors.js";
 import { actorFor } from "../services/activity.js";
-import { resolveBranchHeader } from "../services/branches.js";
-import { createNote, validateSourceNote } from "../services/notes.js";
+import { createNote } from "../services/notes.js";
 import { requestAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { notify } from "../services/notify.js";
 import { readDictation } from "../transcribe/dictation.js";
 import { getDictationProvider } from "../transcribe/index.js";
-import { errorMessage } from "../util.js";
-import { formFile, formString, jsonBody, multipartError, numberParam, requireProjectHeader, requireScoped } from "./util.js";
+import { formFile, jsonBody, multipartError, requireProjectHeader, requireScoped } from "./util.js";
 
 const NO_SPEECH = "Didn’t catch any words. Try again, or type it.";
 const NOT_CONFIGURED = "To use voice, select and configure OpenAI or local whisper.cpp transcription in Settings.";
@@ -64,85 +62,6 @@ export function noteRoutes(ctx: Ctx) {
   r.post("/projects/:id/notes", async (c) => {
     const body = await jsonBody(c, CreateNoteRequest);
     const result = await createNote(ctx, c.var.user, c.req.param("id"), body);
-    return c.json(result, 201);
-  });
-
-  r.post("/projects/:id/notes/voice", async (c) => {
-    const project = requireProjectHeader(ctx, c.req.param("id"));
-    const form = await voiceForm(c.req.raw);
-    const { audio, ext } = voiceAudio(form);
-    const time = numberParam(formString(form.time), "time");
-    const endRaw = formString(form.end);
-    const end = endRaw ? numberParam(endRaw, "end") : undefined;
-    const version = formString(form.version);
-    const assignTo = formString(form.assignTo);
-    const tuning = ModelTuning.safeParse({ effort: formString(form.effort), serviceTier: formString(form.serviceTier) });
-    if (!tuning.success) throw badRequest("invalid_model_options", "Invalid model options");
-    const changeId = formString(form.changeId);
-    const ids = (key: "clipIds" | "skillIds") => {
-      const raw = formString(form[key]);
-      if (!raw) return undefined;
-      try {
-        const values: unknown = raw.trimStart().startsWith("[") ? JSON.parse(raw) : raw.split(",").map(id => id.trim()).filter(Boolean);
-        return CreateNoteRequest.shape[key].parse(values);
-      } catch {
-        if (key === "skillIds") throw badRequest("invalid_skill_ids", "Voice note skill IDs must be a list of strings.");
-        throw badRequest("invalid_clip_ids", "Voice note clip IDs must be a list of strings.");
-      }
-    };
-    const mediaId = formString(form.mediaId);
-    const branchName = formString(form.branch) ?? project.branch;
-    const captured = mediaId ? project : resolveBranchHeader(ctx, project.id, branchName, formString(form.branchId) ?? (branchName === project.branch ? project.branchId : undefined));
-    const fields = CreateNoteRequest.omit({ text: true, voiceTranscript: true }).parse({
-      version, branch: captured.branch, branchId: captured.branchId, time, end, assignTo, changeId, ...tuning.data,
-      mediaId, clipIds: ids("clipIds"), skillIds: ids("skillIds"),
-    });
-    validateSourceNote(ctx, project.id, fields);
-    ctx.paths.ensureProject(project.id);
-    const noteId = newId("note");
-    const audioPath = `${noteId}${ext}`;
-    const abs = join(ctx.paths.notes(project.id), audioPath);
-    await writeFile(abs, Buffer.from(await audio.arrayBuffer()));
-
-    let text = "[voice note — transcription not configured]";
-    let voiceTranscript: string | undefined;
-    // Why there is no transcript, for a recording that was meant as a request.
-    let unheard = badRequest("transcription_not_configured", NOT_CONFIGURED);
-    const provider = getDictationProvider(ctx);
-    if (provider) {
-      const wav = join(ctx.paths.tmp, `${newId("voice")}.wav`);
-      try {
-        voiceTranscript = await readDictation(ctx, provider, { audioPath: abs, wavPath: wav, signal: c.req.raw.signal });
-        if (voiceTranscript) text = voiceTranscript;
-      } catch (e) {
-        const msg = errorMessage(e);
-        ctx.log(`[voice-note] transcription failed: ${msg}`);
-        text = `[voice note — transcription failed: ${msg}]`;
-        // The provider says what went wrong in a sentence of its own.
-        unheard = badRequest("transcription_failed", msg);
-      } finally {
-        await rm(wav, { force: true });
-      }
-      // A silent recording would send the agent a request with nothing in it.
-      if (voiceTranscript === "") {
-        await rm(abs, { force: true });
-        throw badRequest("no_speech", NO_SPEECH);
-      }
-    }
-    // The placeholder stands in for the words on a note the editor keeps. Sent to an agent it would start a run on
-    // a request that says nothing, so a recording with no transcript is refused instead.
-    if (voiceTranscript === undefined && assignTo) {
-      await rm(abs, { force: true });
-      throw unheard;
-    }
-    let result: Awaited<ReturnType<typeof createNote>>;
-    try {
-      result = await createNote(ctx, c.var.user, project.id, { ...fields, text, voiceTranscript, audioPath });
-    } catch (error) {
-      // No note refers to the recording, so nothing would ever remove it.
-      await rm(abs, { force: true });
-      throw error;
-    }
     return c.json(result, 201);
   });
 

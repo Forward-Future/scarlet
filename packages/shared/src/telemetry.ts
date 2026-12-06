@@ -67,7 +67,6 @@ const FEATURES = [
   ["POST", "/projects/:id/restore", "project.restore"],
   ["POST", "/projects/:id/threads/:threadId/disposition", "thread.file"],
 
-  ["POST", "/projects/:id/import/otio", "timeline.import_otio"],
   ["GET", "/projects/:id/versions/:v/export.otio", "timeline.export_otio"],
   ["GET", "/projects/:id/versions/:v/export.srt", "timeline.export_srt"],
   ["GET", "/projects/:id/versions/:v/export.vtt", "timeline.export_vtt"],
@@ -85,7 +84,6 @@ const FEATURES = [
   ["POST", "/projects/:id/changes", "change.propose"],
   ["POST", "/projects/:id/dialogue-cuts", "dialogue_cuts.propose"],
   ["POST", "/changes/:changeId/approve", "change.approve"],
-  ["POST", "/changes/:changeId/unapprove", "change.unapprove"],
   ["POST", "/changes/:changeId/reject", "change.reject"],
   ["POST", "/changes/:changeId/reopen", "change.reopen"],
   ["POST", "/changes/:changeId/revise", "change.revise"],
@@ -95,7 +93,6 @@ const FEATURES = [
   ["POST", "/projects/:projectId/changes/:changeId/staged-cuts/:index", "change.revise_cut"],
 
   ["POST", "/projects/:id/notes", "note.create"],
-  ["POST", "/projects/:id/notes/voice", "note.voice"],
   ["PATCH", "/notes/:noteId", "note.update"],
   ["PATCH", "/projects/:projectId/notes/:noteId", "note.update"],
   ["POST", "/speech", "speech.dictate"],
@@ -147,7 +144,6 @@ const FEATURES = [
   ["POST", "/kits/import", "kit.import"],
   ["POST", "/kits/history/:id/undo", "kit.import_undo"],
   ["POST", "/style-guides", "style_guide.create"],
-  ["POST", "/style-guides/from-graphic", "style_guide.from_graphic"],
   ["POST", "/style-guides/import-file", "style_guide.import_file"],
   ["PUT", "/style-guides/:styleGuideId", "style_guide.update"],
   ["POST", "/style-guides/:styleGuideId/edit", "style_guide.edit"],

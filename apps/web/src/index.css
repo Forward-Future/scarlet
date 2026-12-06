@@ -4,7 +4,6 @@
 @theme {
   --color-accent: #7445b8;
   --color-accent-soft: #b89ada;
-  --color-accent-dim: rgba(165, 122, 214, .12);
   /* Keep editing surfaces achromatic. Color identifies voice input and status. */
   --color-hi: #f3f3f3;
   --color-hi-dim: rgba(255, 255, 255, .08);

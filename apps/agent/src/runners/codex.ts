@@ -25,13 +25,6 @@ export function tomlString(s: string): string {
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")}"`;
 }
 
-export function tomlInlineTable(obj: Record<string, string>): string {
-  const body = Object.entries(obj)
-    .map(([k, v]) => `${/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k)}=${tomlString(v)}`)
-    .join(",");
-  return `{${body}}`;
-}
-
 export interface CodexCommand {
   file: string;
   args: string[];

@@ -102,18 +102,6 @@ export function getTransitionPack(ctx: Pick<Ctx, "paths">, packId: string): { pa
   return file ? { pack, file } : undefined;
 }
 
-export function findTransitionPack(ctx: Pick<Ctx, "paths">, idOrName: string): { pack: TransitionPack; file: string } | undefined {
-  const needle = idOrName.trim().toLowerCase();
-  if (!needle) return undefined;
-  const packs = readManifest(ctx);
-  const pack = packs.find(p => p.id === idOrName.trim())
-    ?? packs.find(p => p.name.trim().toLowerCase() === needle)
-    ?? packs.find(p => p.name.trim().toLowerCase().includes(needle));
-  if (!pack) return undefined;
-  const file = transitionPackFile(ctx, pack);
-  return file ? { pack, file } : undefined;
-}
-
 /** Build a map of packId -> absolute file path for the renderer. */
 export function transitionPackFileMap(ctx: Pick<Ctx, "paths">): Record<string, string> {
   const map: Record<string, string> = {};

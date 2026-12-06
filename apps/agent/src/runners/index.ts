@@ -59,7 +59,7 @@ export * from "./types.js";
 export { parseClaudeLine, newClaudeState, buildClaudeCommand, runClaude, claudeRunUsage } from "./claude.js";
 export { addUsage, claudeUsage, codexUsage, geminiUsage, tokenCount } from "./usage.js";
 export { parseCodexLine, newCodexState } from "./codexParse.js";
-export { buildCodexCommand, runCodex, tomlString, tomlInlineTable } from "./codex.js";
+export { buildCodexCommand, runCodex, tomlString } from "./codex.js";
 export { acpMcpServer, buildGeminiCommand, isScarletMcpPermission, newGeminiState, parseGeminiAcpUpdate, parseGeminiLine, permissionOutcome } from "./geminiAcp.js";
 export { runGemini } from "./gemini.js";
 export { resolveMcpCliPath, nodeExecutable, mcpEnv, quoteForCmd, spawnSpec, spawnLines, resolveCli } from "./spawn.js";

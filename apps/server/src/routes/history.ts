@@ -1,19 +1,15 @@
 import { resumeImportsInBackground } from "../services/ingest.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
 import { Hono } from "hono";
-import { z } from "zod/v3";
-import { fromOtio, OtioImportError, otioSourceVersion } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
-import { badRequest, notFound } from "../errors.js";
+import { notFound } from "../errors.js";
 import { actorFor, logActivity } from "../services/activity.js";
-import { proposeChange } from "../services/changes.js";
-import { ensureHead, resolveTimeline } from "../services/timeline.js";
 import { measureTrashedProjectSize } from "../services/storage.js";
 import { purgeDate } from "../services/trash.js";
-import { jsonBody, requireProjectHeader, TIMELINE_JSON_BYTES } from "./util.js";
+import { requireProjectHeader } from "./util.js";
 
-/** The permanent activity log, the project trash, and bringing edits back from DaVinci. */
+/** The permanent activity log and the project trash. */
 export function historyRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
 
@@ -37,19 +33,6 @@ export function historyRoutes(ctx: Ctx) {
     if (q.type) {
       where.push("type LIKE ?");
       params.push(`${q.type}%`);
-    }
-    const activity = ctx.repos.activity.select(where.join(" AND "), [...params, q.limit], "created_at DESC, id DESC LIMIT ?");
-    return c.json({ activity });
-  });
-
-  r.get("/activity", (c) => {
-    const q = page(c);
-    const where = ["project_id IS NULL"];
-    const params: unknown[] = [];
-    if (q.before) {
-      where.push(q.beforeId ? "(created_at, id) < (?, ?)" : "created_at < ?");
-      params.push(q.before);
-      if (q.beforeId) params.push(q.beforeId);
     }
     const activity = ctx.repos.activity.select(where.join(" AND "), [...params, q.limit], "created_at DESC, id DESC LIMIT ?");
     return c.json({ activity });
@@ -82,42 +65,6 @@ export function historyRoutes(ctx: Ctx) {
     const project = ctx.repos.projects.get(id)!;
     logActivity(ctx, { projectId: id, actor: actorFor(user), type: "project.restored", summary: `${user.name} restored the project from the trash` });
     return c.json({ project });
-  });
-
-  /**
-   * A timeline edited by hand in DaVinci Resolve comes back as a change by
-   * the person who imported it: reviewed with before/after clips like any
-   * other change, and recorded in the history.
-   */
-  r.post("/projects/:id/import/otio", async (c) => {
-    const body = await jsonBody(c, z.object({ otio: z.unknown(), autoApprove: z.boolean().optional() }), TIMELINE_JSON_BYTES);
-    const { project, head } = ensureHead(ctx, c.req.param("id"));
-    const exported = otioSourceVersion(body.otio);
-    const fromVersion = exported && ctx.repos.versions.exists(project.id, exported) ? exported : head;
-    const base = resolveTimeline(ctx, project, fromVersion);
-    let timeline;
-    try {
-      timeline = fromOtio(body.otio, project, base);
-    } catch (e) {
-      if (e instanceof OtioImportError) throw badRequest("otio_import", e.message, { missing: e.missing });
-      throw badRequest("otio_import", `Couldn't read that timeline: ${(e as Error).message}`);
-    }
-    const user = c.var.user;
-    const result = proposeChange(ctx, c.var.user, project.id, {
-      fromVersion,
-      timeline,
-      description: "Hand edits from DaVinci Resolve",
-      author: actorFor(user),
-      autoApprove: body.autoApprove,
-    });
-    logActivity(ctx, {
-      projectId: project.id,
-      actor: actorFor(user),
-      type: "import.davinci",
-      summary: `${user.name} brought back hand edits from DaVinci Resolve${fromVersion !== head ? " (exported from an earlier version)" : ""}`,
-      data: { changeId: result.change.id, fromVersion },
-    });
-    return c.json(result, 201);
   });
 
   return r;

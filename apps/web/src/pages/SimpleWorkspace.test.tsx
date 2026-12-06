@@ -67,7 +67,7 @@ beforeEach(() => {
   // This suite exercises the separate chat and edits columns.
   useUiStore.getState().setAlphaFeatures({ unifiedReview: false });
   // Each test starts with an empty message box, nothing saved for any request and no dialog left open over the keys.
-  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, notePopover: null, speaking: false, exportNotice: null });
+  useUiStore.setState({ agentDraft: "", agentContext: null, savedDrafts: {}, draftOwner: null, speaking: false, exportNotice: null });
   useExports.setState({ jobs: {} });
   container = document.createElement("div");
   document.body.append(container);

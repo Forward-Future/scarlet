@@ -475,17 +475,17 @@ describe("scarlet server", () => {
     expect(kept.tracks[0]!.clips).toMatchObject([{ sourceIn: 0, sourceOut: 4 }, { sourceIn: 4.5, sourceOut: 6 }]);
     await api("POST", `/projects/${p.id}/versions/${rb.json.project.head}/checkout`);
 
-    // Legacy clients can still withdraw the latest approval for another review.
-    const undo = await api<{ change: Change; project: Project }>("POST", `/changes/${b.id}/unapprove`);
-    expect(undo.json.change.state).toBe("ready");
-    expect(undo.json.project.head).toBe(rb.json.change.appliedOnto);
+    // Withdrawing the latest approval via edits/action returns it to review.
+    const undo = await api<{ outcome: string; head: string }>("POST", `/projects/${p.id}/edits/action`, { body: { action: "unapprove_change", changeId: b.id } });
+    expect(undo.json.outcome).toBe("ready");
+    expect(undo.json.head).toBe(rb.json.change.appliedOnto);
     expect(await duration()).toBeCloseTo(5.5, 3);
     expect((await api<{ outcome: string }>("POST", `/changes/${b.id}/approve`, { body: {} })).json.outcome).toBe("rebased");
 
     // Undo is refused once something was approved on top.
     const c = (await propose("Cut 0.2–0.4", [{ op: "rippleDelete", start: 0.2, end: 0.4 }], await headVersion())).json.change;
     expect((await api<{ outcome: string }>("POST", `/changes/${c.id}/approve`, { body: {} })).json.outcome).toBe("applied");
-    expect((await api("POST", `/changes/${b.id}/unapprove`)).status).toBe(409);
+    expect((await api("POST", `/projects/${p.id}/edits/action`, { body: { action: "unapprove_change", changeId: b.id } })).status).toBe(409);
 
     // An edit that overlaps something approved since goes back to its agent, in its thread.
     const overlap = (await propose("Cut 1.2–1.8", [{ op: "rippleDelete", start: 1.2, end: 1.8 }])).json.change;
@@ -1553,7 +1553,7 @@ describe("scarlet server", () => {
     expect((await api("GET", "/actions")).status).toBe(404);
   });
 
-  it("keeps a permanent history: approvals, undos, restores, imports from DaVinci, and a project trash", async () => {
+  it("keeps a permanent history: approvals, undos, restores, and a project trash", async () => {
     const p = (await api<{ project: Project }>("POST", "/projects", { body: { name: "History" } })).json.project;
     const form = new FormData();
     form.append("file", new Blob([testMp4], { type: "video/mp4" }), "take.mp4");
@@ -1573,7 +1573,7 @@ describe("scarlet server", () => {
       })
     ).json.change;
     await api("POST", `/changes/${trim.id}/approve`, { body: {} });
-    await api("POST", `/changes/${trim.id}/unapprove`);
+    await api("POST", `/projects/${p.id}/edits/action`, { body: { action: "unapprove_change", changeId: trim.id } });
     const log = (await api<{ activity: ActivityEntry[] }>("GET", `/projects/${p.id}/activity`)).json.activity;
     const types = log.map((a) => a.type);
     expect(types).toEqual(expect.arrayContaining(["media.added", "change.proposed", "change.approved", "change.undone"]));
@@ -1586,21 +1586,11 @@ describe("scarlet server", () => {
     expect(undone[0]!.summary).toMatch(/undid the approval of “Trim the tail”/);
     expect(undone[0]!.data).toMatchObject({ changeId: trim.id, branch: "main", version: first.appliedVersion, durationBefore: 5, durationAfter: 6 });
 
-    // Round trip through DaVinci: export, trim by hand, import as a change by the importer.
-    const otio = (await api<Record<string, any>>("GET", `/projects/${p.id}/versions/head/export.otio`)).json; // eslint-disable-line @typescript-eslint/no-explicit-any
+    // Exporting OTIO records an activity entry.
+    await api<Record<string, any>>("GET", `/projects/${p.id}/versions/head/export.otio`); // eslint-disable-line @typescript-eslint/no-explicit-any
     const exported = (await api<{ activity: ActivityEntry[] }>("GET", `/projects/${p.id}/activity?type=export.completed`)).json.activity;
     expect(exported).toHaveLength(1);
     expect(exported[0]!.data).toMatchObject({ format: "otio", version: first.appliedVersion, duration: 6 });
-    otio.tracks.children[0].children[0].source_range.duration.value -= 30; // 1 s shorter at 30 fps
-    const imported = await api<{ change: Change; timeline: Timeline }>("POST", `/projects/${p.id}/import/otio`, { body: { otio } });
-    expect(imported.status).toBe(201);
-    expect(imported.json.change.author).toMatchObject({ type: "human", id: owner.id });
-    expect(imported.json.change.fromVersion).toBe(first.appliedVersion);
-    const take = imported.json.timeline.tracks[0]!.clips[0]!;
-    expect(take.kind === "media" && take.sourceOut).toBeCloseTo(5, 3);
-    const bad = await api<{ error: { code: string } }>("POST", `/projects/${p.id}/import/otio`, { body: { otio: { hello: "world" } } });
-    expect(bad.status).toBe(400);
-    expect(bad.json.error.code).toBe("otio_import");
 
     // Restoring a version is recorded with before/after durations.
     await api("POST", `/projects/${p.id}/versions/${first.fromVersion}/checkout`);

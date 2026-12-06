@@ -42,7 +42,7 @@ import type {
 } from "@scarlet/shared";
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript } from "@scarlet/timeline";
 import { adjustCut, adjustEdit, applyOps, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, ASPECT_PRESETS } from "@scarlet/timeline";
-import type { ActivityEntry, ApproveResponse, FilesOnTheWay, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
+import type { ApproveResponse, FilesOnTheWay, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
 import type { ScarletApi } from "../api";
 import { bootBackgroundActivity } from "./background";
 import { reviewCuts } from "./cutReview";
@@ -50,9 +50,9 @@ import type { Emitter } from "./emitter";
 import { captionDataUrl, handoffFiles, otioDataUrl } from "./exportFiles";
 import { addImportedMedia, relinkMedia, removeMedia, setMediaAudioTrack, transcribe, uploadMedia } from "./media";
 import { releaseRender, renders, requestRender } from "./renderJobs";
-import { createNote, rejectChange, reopenChange, reviseChange, unapproveChange } from "./review";
+import { createNote, rejectChange, reopenChange, reviseChange } from "./review";
 import { applyChange, retryAttempt, runRetry, stopTask } from "./runs";
-import { approveLearning, createSkill, declineLearning, editSkill, reviseLearning, skillFromChange, updateSkill } from "./skills";
+import { approveLearning, createSkill, declineLearning, editSkill, reviseLearning, updateSkill } from "./skills";
 import { MockStore } from "./store";
 import { answerTask, createTask, holdForRewording, resumeEditing, rewordTask, startBeforeCalls, stopEditing } from "./taskActions";
 import { Trash } from "./trash";
@@ -214,7 +214,6 @@ export class MockClient implements ScarletApi {
     const project = this.store.db.projects.find((p) => p.id === id);
     if (project) this.trashBin.add(project);
     this.store.db.projects = this.store.db.projects.filter((p) => p.id !== id);
-    this.store.log(id, "project.deleted", `${this.store.currentUser().name} moved the project to the trash`);
     return this.latency({});
   }
   async storage(): Promise<{ projects: StorageProject[]; disk?: import("@scarlet/shared").StorageDisk }> {
@@ -283,20 +282,7 @@ export class MockClient implements ScarletApi {
     t.project.archived = false;
     this.store.db.projects.unshift(t.project);
     this.store.summary(id).archived = false;
-    this.store.log(id, "project.restored", `${this.store.currentUser().name} restored the project from the trash`);
     return this.latency({ project: t.project });
-  }
-  async activity(projectId: string, q: { before?: string; beforeId?: string; limit?: number; type?: string } = {}): Promise<{ activity: ActivityEntry[] }> {
-    this.requireAuth();
-    const list = this.store.activityLog.filter((a) => a.projectId === projectId && (!q.before || a.createdAt < q.before || (a.createdAt === q.before && q.beforeId && a.id < q.beforeId)) && (!q.type || a.type.startsWith(q.type)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    return this.latency({ activity: list.slice(0, q.limit ?? 200) }, 150);
-  }
-  async serverActivity(q: { before?: string; beforeId?: string; limit?: number } = {}): Promise<{ activity: ActivityEntry[] }> {
-    this.requireAuth();
-    const list = this.store.activityLog.filter((a) => a.projectId === null && (!q.before || a.createdAt < q.before || (a.createdAt === q.before && q.beforeId && a.id < q.beforeId)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    return this.latency({ activity: list.slice(0, q.limit ?? 200) });
   }
   // --- media ----------------------------------------------------------------------
   async filesOnTheWay(_projectId: string): Promise<{ files: FilesOnTheWay[] }> {
@@ -716,11 +702,6 @@ export class MockClient implements ScarletApi {
     await sleep(350);
     return applyChange(this.store, changeId, spots, restoredCuts);
   }
-  async unapproveChange(changeId: string): Promise<{ change: Change; project: Project }> {
-    this.requireAuth();
-    await sleep(250);
-    return unapproveChange(this.store, changeId);
-  }
   async rejectChange(changeId: string, reason?: string): Promise<{ change: Change }> {
     this.requireAuth();
     await sleep(300);
@@ -753,17 +734,6 @@ export class MockClient implements ScarletApi {
   }
   async warmSpeech(): Promise<void> {
     this.requireAuth();
-  }
-  async createVoiceNote(projectId: string, audio: Blob, fields: Omit<CreateNoteRequest, "text" | "voiceTranscript">): Promise<{ note: Note; task?: Task }> {
-    this.requireAuth();
-    const branch = this.store.resolveBranch(this.store.projectById(projectId), fields.branch, fields.branchId);
-    const captured = { ...fields, branch: branch.name, branchId: branch.branchId };
-    if (this.store.db.settings.transcription.provider === "none") return this.createNote(projectId, { ...captured, text: "[voice note — transcription not configured]" });
-    await sleep(900); // "transcribing…"
-    const seconds = Math.max(1, Math.round(audio.size / 6000));
-    const voiceTranscript = `uh so right here, ${seconds > 3 ? "the pacing drags a bit, can we tighten this section" : "tighten this up"}`;
-    const text = seconds > 3 ? "The pacing drags here; tighten this section." : "Tighten this up.";
-    return this.createNote(projectId, { ...captured, text, voiceTranscript });
   }
   async notes(projectId: string, state?: string): Promise<{ notes: Note[] }> {
     this.requireAuth();
@@ -1069,10 +1039,6 @@ export class MockClient implements ScarletApi {
     this.store.db.skills = this.store.db.skills.filter((s) => s.id !== skillId);
     return this.latency({});
   }
-  async skillFromChange(changeId: string, name: string, agent?: string): Promise<{ task: Task }> {
-    this.requireAuth();
-    return this.latency(skillFromChange(this.store, changeId, name, agent), 200);
-  }
   async styleGuides(): Promise<{ styleGuides: import("@scarlet/shared").StyleGuideRecord[] }> {
     this.requireAuth();
     return this.latency({ styleGuides: [...this.store.db.styleGuides] }, 100);
@@ -1107,10 +1073,6 @@ export class MockClient implements ScarletApi {
     this.store.db.styleGuides.push(styleGuide);
     this.store.emit({ type: "style_guide.updated", styleGuide });
     return this.latency({ styleGuide }, 150);
-  }
-  async createStyleGuideFromGraphic(body: import("@scarlet/shared").StyleGuideFromGraphicRequest): Promise<{ styleGuide: import("@scarlet/shared").StyleGuideRecord }> {
-    this.requireAuth();
-    return this.createStyleGuide({ name: body.name, description: body.description || "Saved from project graphic", isDefault: body.isDefault });
   }
   async importStyleGuideFile(
     file: Blob | { path: string },
@@ -1265,11 +1227,6 @@ export class MockClient implements ScarletApi {
     guide.updatedAt = new Date().toISOString();
     this.store.emit({ type: "style_guide.updated", styleGuide: { ...guide } });
     return this.latency({ styleGuide: { ...guide } }, 100);
-  }
-  async builtInStyleSounds() {
-    this.requireAuth();
-    const { BUILT_IN_STYLE_SOUNDS } = await import("@scarlet/shared");
-    return this.latency({ sounds: [...BUILT_IN_STYLE_SOUNDS] }, 60);
   }
   builtInStyleSoundUrl(soundId: string) {
     const slug = soundId.startsWith("builtin:") ? soundId.slice("builtin:".length) : soundId;

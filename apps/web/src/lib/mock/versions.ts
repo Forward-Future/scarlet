@@ -27,7 +27,6 @@ export function historyEdit(store: MockStore, projectId: string, target: string,
   store.summary(projectId).head = version;
   store.emit({ type: "change.updated", projectId, change });
   store.emitProject(projectId);
-  store.log(projectId, action === "restore" ? "version.restored" : "change.undone", description, { changeId: change.id, target });
   return { project, change };
 }
 

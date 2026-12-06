@@ -99,7 +99,6 @@ export async function applyChange(store: MockStore, changeId: string, spots?: nu
       Object.assign(change, beginRevision(change, task), { error: `Sent back: ${plan.reason}`, updatedAt: now() });
       void runTask(store, task, { fromVersion: head, description: change.description, supersedes: change });
       store.emitChange(change);
-      store.log(project.id, "change.sent_back", `“${change.description}” couldn’t be merged (${plan.reason}); it went back to ${change.author.name}`, { changeId: change.id });
       return { change, project, outcome: "sent_back", reason: plan.reason, task };
     }
     if (plan.kind !== "fast-forward") {
@@ -132,7 +131,6 @@ export async function applyChange(store: MockStore, changeId: string, spots?: nu
   store.refreshCounts(project.id);
   store.emitChange(change);
   store.emitProject(project.id);
-  store.log(project.id, "change.approved", outcome === "partial" ? `${store.currentUser().name} approved ${spots!.length} of ${change.ranges.length} spots of “${change.description}”` : `${store.currentUser().name} approved “${change.description}”${outcome === "rebased" ? " (merged into the latest edit)" : ""}`, { changeId: change.id, outcome });
   return { change, project, outcome };
 }
 

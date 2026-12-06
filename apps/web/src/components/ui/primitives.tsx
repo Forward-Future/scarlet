@@ -330,19 +330,6 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
   );
 }
 
-/** `back`: the way back, which leads the row, before the title, as on every other page. */
-export function PageHeading({ title, back, children }: { title: string; back?: ReactNode; children?: ReactNode }) {
-  return (
-    <header className="page-heading" data-tauri-drag-region="deep">
-      <div className="page-heading-lead">
-        {back}
-        <h1>{title}</h1>
-      </div>
-      {children && <div className="heading-actions">{children}</div>}
-    </header>
-  );
-}
-
 /** A few choices side by side, one of them pressed, or none where `value` is none of them. */
 export function Segmented<const T extends string>({ id, label, options, value, onChange, disabled }: {
   id?: string; label: string; options: Array<{ value: T; label: string }>; value: T | undefined; onChange(value: NoInfer<T>): void; disabled?: boolean;
