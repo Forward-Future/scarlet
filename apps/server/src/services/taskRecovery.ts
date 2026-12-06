@@ -2,6 +2,7 @@ import os from "node:os";
 import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type FailureReason, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
+import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict, notFound } from "../errors.js";
 import { logId } from "../logText.js";
 import { recordTaskFinished } from "../telemetry/events.js";
@@ -648,7 +649,9 @@ export function continueWhenReady(ctx: Ctx, id: string, on: boolean, projectId?:
     if (on) readyResumeFailures.get(ctx)?.delete(id);
     if (!!task.continueWhenReady === on) return task;
     ctx.log(`[task] ${id} ${on ? "will resume when its transcripts are ready" : "no longer waits for its transcripts"}`);
-    return saveTask(ctx, { ...task, continueWhenReady: on || undefined });
+    // The transcript can arrive after this request ends, on a local recovery sweep.
+    return saveTask(ctx, { ...task, continueWhenReady: on || undefined,
+      ...(on && fromLinkedComputer() && { context: { ...task.context, fromLinkedComputer: true } }) });
   }, "immediate")();
   if (task.retryTaskId) return { task, resumed: ctx.repos.tasks.get(task.retryTaskId) ?? undefined };
   const resumed = on ? continueReadyRuns(ctx, task.projectId).find(r => r.resumeRootId === (task.resumeRootId ?? task.id)) : undefined;
