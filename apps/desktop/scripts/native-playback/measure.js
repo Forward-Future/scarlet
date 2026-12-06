@@ -76,18 +76,18 @@
   function seekPresentation(observation, frame, fps, down, input) {
     for (const sample of observation.samples) {
       // Some native decoders round their PTS to a millisecond.
-      if (!(sample.delivered >= input && Math.abs(sample.media * fps - frame) < 0.12)) continue;
+      if (!(sample.delivered >= down && Math.abs(sample.media * fps - frame) < 0.12)) continue;
       const el = observation.currentVideo(sample);
       if (!el) continue;
-      if (sample.wall >= input && (!sample.aligned || sample.submitted >= input)) {
+      if (sample.delivered >= input && sample.wall >= input && (!sample.aligned || sample.submitted >= input)) {
         return { at: sample.wall, endpoint: sample.aligned ? "video" : "videoCallback" };
       }
-      // A paused WKWebView seek can report compositor times from just before
-      // pointerup for a frame first requested on release. Use callback arrival
-      // only for the latest exact frame of the settled, still-visible video.
+      // WebKit can show the target during the drag, especially frame zero, and
+      // never submit it again on release. Count it only if it was presented during
+      // this gesture and is still the last exact frame on the settled video.
       if (sample === observation.samples.at(-1) && sample.wall >= down && sample.submitted >= down &&
           el.paused && !el.seeking && Math.floor(el.currentTime * fps + 1e-7) === frame) {
-        return { at: Math.max(sample.wall, sample.delivered), endpoint: "videoCallback" };
+        return { at: Math.max(input, sample.wall, sample.delivered), endpoint: "videoCallback", held: sample.delivered < input ? sample : undefined };
       }
     }
   }
@@ -228,7 +228,7 @@
       }
       const done = Math.min(picture?.at ?? Infinity, stillTime ?? Infinity);
       const el = video();
-      const nearest = observation.samples.filter(s=>s.delivered>=input).sort((a,b)=>Math.abs(a.media-target)-Math.abs(b.media-target))[0];
+      const nearest = videoReady?.held ?? observation.samples.filter(s=>s.delivered>=input).sort((a,b)=>Math.abs(a.media-target)-Math.abs(b.media-target))[0];
       const img = selectedStill();
       return { requested, target, frame, trusted, wallStart: input, wallEnd: clock(), sliderTime: Number(track.getAttribute("aria-valuenow")),
         latencyMs: Number.isFinite(done) ? Math.max(0, done - input) : null,
@@ -236,7 +236,7 @@
           done === picture?.at ? picture.endpoint : "stillPaintEstimate",
         inputMs: input-down, videoWidth: el?.videoWidth, readyState: el?.readyState, stillRegisteredMs:stillRegistered,
         stillLoadedMs:stillLoaded, videoTime:el?.currentTime, observed:observation.samples.length,
-        nearestPTS:nearest?.media, nearestFrameOffset:nearest ? nearest.media*fps-frame : null,
+        heldAtRelease:!!videoReady?.held, nearestPTS:nearest?.media, nearestFrameOffset:nearest ? nearest.media*fps-frame : null,
         stillFrame:stillTime ? String(frame) : frameOf(img?.currentSrc || img?.src),
         stillOpacity:stillOpacity ?? (img ? getComputedStyle(img).opacity : null),
         stillPaintMs:stillTime ? stillTime-input : null, videoLatencyMs:videoReady ? videoReady.at-input : null,

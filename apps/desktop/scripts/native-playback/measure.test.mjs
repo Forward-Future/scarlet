@@ -21,13 +21,21 @@ async function seek(mode) {
   const monitor = { getBoundingClientRect: rect, querySelectorAll: () => mode === "parked" ? [parked, video] : [video],
     querySelector: s => s === ".monitor-load" ? overlay : selected };
   const track = { getBoundingClientRect: rect, getAttribute: key => key === "aria-valuemax" ? "10" : "0",
-    dispatchEvent(e) { if (e.type === "pointerup") paints = 1; } };
+    dispatchEvent(e) {
+      if (e.type === "pointerdown" && mode.startsWith("during-")) {
+        present();
+        if (mode === "during-replaced") present(frame + 1);
+        if (mode === "during-seeking") video.seeking = true;
+        if (mode === "during-moved") video.currentTime = 1;
+      }
+      if (e.type === "pointerup" && mode !== "during-held") paints = 1;
+    } };
   const window = { __TAURI_INTERNALS__: { invoke: async () => ({ url: "test", token: "test" }) } };
-  const frame = mode === "unknown" ? 0 : 12;
+  const frame = mode === "unknown" || mode.startsWith("during-") ? 0 : 12;
   const src = "https://example.invalid/versions/v/frame?frame=" + frame;
-  const present = () => {
+  const present = (index = frame) => {
     const now = performance.now();
-    tick(now, { mediaTime: frame / 25, expectedDisplayTime: now, presentationTime: now, presentedFrames: 1 });
+    tick(now, { mediaTime: index / 25, expectedDisplayTime: now, presentationTime: now, presentedFrames: 1 });
   };
   vm.runInNewContext(script, {
     window, URL: TestURL, Response, location: { href: src }, navigator: {}, innerWidth: 100, innerHeight: 50,
@@ -90,4 +98,18 @@ test("measures the visible edit when a comparison video stays parked ahead of it
   const row = await seek("parked");
   assert.ok(row.videoLatencyMs > 0);
   assert.equal(row.timedOut, false);
+});
+
+test("counts frame zero already visible on release without waiting for a duplicate callback", async () => {
+  const row = await seek("during-held");
+  assert.equal(row.timedOut, false);
+  assert.equal(row.heldAtRelease, true);
+  assert.equal(row.videoLatencyMs, 0);
+  assert.equal(row.nearestFrameOffset, 0);
+});
+
+for (const mode of ["during-replaced", "during-seeking", "during-moved"]) test("waits for fresh evidence when " + mode, async () => {
+  const row = await seek(mode);
+  assert.equal(row.heldAtRelease, false);
+  assert.ok(row.videoLatencyMs > 0);
 });
