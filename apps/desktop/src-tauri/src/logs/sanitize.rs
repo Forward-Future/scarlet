@@ -308,7 +308,7 @@ fn known_sentence(detail: &str) -> Option<String> {
     // What a long FFmpeg run made, where it decoded and what it encoded with (`runFields` in packages/render/src/exec.ts).
     const RUN: &str = r"(?:: makes=([A-Za-z0-9_]{1,24}))?(?: decode=([A-Za-z0-9_]{1,24}))?(?: encode=([A-Za-z0-9_]{1,24}))?";
     static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| [
-        (r"^blocked (\d+) ms\b(?:; requests=(\d+) background=(\d+)\b)?".to_string(), " blocked ms=$1 requests=$2 background=$3"),
+        (r"^blocked (\d+) ms\b(?:; requests=(\d+) background=(\d+)(?: renders=(\d+))?(?: cpu_busy=(\d+))?(?: free_gb=([\d.]+))?\b)?".to_string(), " blocked ms=$1 requests=$2 background=$3 renders=$4 cpu_busy=$5 free_gb=$6"),
         (format!(r"^{MEDIA}: ([a-z0-9_]{{2,16}}) could not decode this (frame|window)\b"), " decode-fallback media=$1 decoder=$2 of=$3"),
         (r"^[a-z-]{1,24}: ([a-z0-9_]{2,16}) could not decode this (frame|window)\b".to_string(), " decode-fallback decoder=$1 of=$2"),
         (r"^proxy: The accelerated input failed\b".to_string(), " proxy accelerated-input-failed"),
@@ -652,6 +652,7 @@ mod tests {
         let raw = [
             "[engine] [stall] blocked 251 ms; in flight: POST /api/projects/:id/contact-sheet, GET /api/x",
             "[engine] [stall] blocked 411 ms; requests=2 background=1; in flight: GET /api/private-file?token=secret",
+            "[engine] [stall] blocked 620 ms; requests=3 background=2 renders=4 cpu_busy=97 free_gb=1.8; in flight: GET /api/private-file?token=secret",
             "[engine] [media] frame: cuda could not decode this frame (Impossible to convert between the formats supported by the filter 'graph -1 input from stream 0:0')",
             "[engine] [picture-cuts] med_123456789abc: cuda could not decode this window (Impossible to convert C:\\Users\\ana\\clip.mp4)",
             "[engine] [media] proxy: The accelerated input failed (private reason); it is decoded in software",
@@ -686,6 +687,7 @@ mod tests {
         assert_eq!(kept, [
             "[stall] blocked ms=251",
             "[stall] blocked ms=411 requests=2 background=1",
+            "[stall] blocked ms=620 requests=3 background=2 renders=4 cpu_busy=97 free_gb=1.8",
             "[media] decode-fallback decoder=cuda of=frame",
             "[picture-cuts] decode-fallback media=med_123456789abc decoder=cuda of=window",
             "[media] proxy accelerated-input-failed",

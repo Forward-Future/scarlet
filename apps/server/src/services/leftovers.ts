@@ -87,7 +87,7 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
     }, name => /^med_/.test(name));
     // A voice note's recording is saved before its words are read and its note written. One no note names never became one.
     sweep(ctx.paths.notes(id), name => /^note_[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(name) && !namedRecording.get(id, name));
-    sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4"));
+    sweep(ctx.paths.proxies(id), name => name.endsWith(".part.mp4") || name.endsWith(".part.mov"));
     // A full source cache keeps its parts in a folder of its own.
     try {
       for (const cache of readdirSync(ctx.paths.proxies(id), { withFileTypes: true })) {

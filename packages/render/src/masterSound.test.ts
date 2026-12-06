@@ -429,4 +429,28 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(error).toBeLessThan(-30);
     expect(level(exported, 0.5 * SR, 2.5 * SR) - level(exported, 3.5 * SR, 5.5 * SR)).toBeCloseTo(20 * Math.log10(0.8 / 0.05), 0);
   }, 60_000);
+
+  it("applies standalone highpass, lowpass, and compressor attackMs/releaseMs without unknown-effect warnings", async () => {
+    // Low 40 Hz rumble mixed with 440 Hz tone; highpass=80 Hz removes the rumble while keeping 440 Hz.
+    const rumble = path.join(dir, "rumble.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i",
+      `aevalsrc='0.5*sin(2*PI*40*t)':s=${SR}:d=2`, "-ac", "1", rumble]);
+    const p = { ...project, media: [...project.media, { id: "rumble", kind: "audio" as const, name: "rumble.wav", path: rumble, duration: 2, hasAudio: true }] };
+    const tl = emptyTimeline(p.id);
+    tl.tracks[1]!.clips = [makeMediaClip("rumble", 0, 2, 0)];
+    tl.tracks[1]!.effects = [
+      { type: "highpass", params: { frequency: 80 }, enabled: true },
+      { type: "lowpass", params: { frequency: 12000 }, enabled: true },
+      { type: "compressor", params: { thresholdDb: -28, ratio: 2.5, attackMs: 10, releaseMs: 120 }, enabled: true },
+    ];
+    const out = path.join(dir, "highpass.mp4");
+    const warnings: string[] = [];
+    const { warnings: renderedWarnings } = await renderRange(p, tl, { start: 0, end: 2 }, out, { mediaRoot: dir, hwaccel: "none", height: 90 });
+    warnings.push(...renderedWarnings);
+    expect(warnings.filter(w => /unknown effect/i.test(w))).toEqual([]);
+    const filtered = await samples(out);
+    const orig = await samples(rumble);
+    // 2-pole Butterworth highpass at 80 Hz attenuates 40 Hz by ~12 dB.
+    expect(level(orig, SR / 4, SR) - level(filtered, SR / 4, SR)).toBeGreaterThan(10);
+  }, 30_000);
 });

@@ -35,13 +35,13 @@ export async function previewIdentity(mediaRoot: string, asset: MediaAsset) {
 }
 
 /** Smallest usable proxy first. The original unsuffixed files were capped at 720p. */
-export function fullProxyVariants(root: string, keys: string[], sourceHeight?: number, width?: number) {
+export function fullProxyVariants(root: string, keys: string[], sourceHeight?: number, width?: number, ext: ".mp4" | ".mov" = ".mp4") {
   const legacyMax = Math.max(2, 2 * Math.floor(Math.min(720, sourceHeight ?? 720) / 2));
   const heights = new Set([360, 480, 540, 720].map(edge =>
     Math.max(2, 2 * Math.floor(previewPixelHeight({ width, height: sourceHeight }, edge) / 2))));
   return [...heights].flatMap(height => {
     const suffix = height === legacyMax ? "" : `-${height}`;
-    return keys.map(key => ({ height, suffix, file: join(root, `cached-${key}${suffix}.mp4`) }));
+    return keys.map(key => ({ height, suffix, file: join(root, `cached-${key}${suffix}${ext}`) }));
   });
 }
 
@@ -53,8 +53,8 @@ async function clockedPicture(mediaRoot: string, asset: MediaAsset, file: string
   if (!asset.fps) return;
   try {
     const [source, proxy] = await Promise.all([probeMedia(mediaFilePath(mediaRoot, asset), { signal, imported: asset }), probeMedia(file, { signal })]);
-    if (source.hasAlpha || source.videoStreamCount !== 1 ||
-        source.videoStart === undefined || Math.abs(source.fps - asset.fps) > 1e-6) return;
+    if (Boolean(source.hasAlpha) !== Boolean(proxy.hasAlpha) || (source.hasAlpha && asset.kind !== "graphic") ||
+        source.videoStreamCount !== 1 || source.videoStart === undefined || Math.abs(source.fps - asset.fps) > 1e-6) return;
     const expectedStart = chunkStart === undefined ? source.videoStart : 0;
     if (proxy.videoStart === undefined || Math.abs(proxy.videoStart - expectedStart) > 1 / source.fps + 1e-6) return;
     if (proxy.height < minimumHeight || source.width !== asset.width || source.height !== asset.height ||
@@ -154,8 +154,9 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     minimumHeight: number,
     stretched = false,
   ) => {
+    const alphaGraphic = asset.kind === "graphic" && asset.hasAlpha === true;
     if (
-      asset.hasAlpha !== false ||
+      (!alphaGraphic && asset.hasAlpha !== false) ||
       !asset.fps ||
       !asset.height
     )
@@ -165,7 +166,8 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     // A source cached before hashing or uploaded without a saved fingerprint can
     // still use the writer's asset-local path bound to this exact file stamp.
     const keys = shared ? [shared, local] : [local];
-    for (const { file, height } of fullProxyVariants(root, keys, asset.height, asset.width)) {
+    const ext = alphaGraphic ? ".mov" : ".mp4";
+    for (const { file, height } of fullProxyVariants(root, keys, asset.height, asset.width, ext)) {
       if (height >= minimumHeight && (await stat(file).catch(() => null))?.size) {
         // Older imports only recorded stream PTS. Their container can start
         // before the video even when its first absolute PTS was zero.
@@ -174,6 +176,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
         if (picture) return picture;
       }
     }
+    if (alphaGraphic) return;
     const legacy = await legacyFullPicture(mediaRoot, asset, legacyKeys, minimumHeight, frame?.signal);
     if (legacy || stretched) return legacy;
     const stream = asset.previewClock,

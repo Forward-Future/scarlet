@@ -630,7 +630,7 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     asset = ready;
     // Picked while the preview was made, another track's preview is made once the recording is ready.
     if (previewTrack && !hearsSameTrack(previewTrack, asset)) void ctx.track(remakeTrackPreview(ctx, { ...asset, status: "ready", projectId }), projectId);
-    if (asset.kind === "video") prepareSourceProxies(ctx, [asset.id]);
+    if (asset.kind === "video" || (asset.kind === "graphic" && asset.duration && asset.fps)) prepareSourceProxies(ctx, [asset.id]);
     logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id } });
     if (asset.transcriptId) return;
   } catch (e) {

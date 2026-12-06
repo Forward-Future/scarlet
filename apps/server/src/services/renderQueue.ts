@@ -13,7 +13,7 @@ import { recordRenderFinished } from "../telemetry/events.js";
 import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
 import { editorFirst } from "./editorFirst.js";
-import { renderConcurrency } from "./machine.js";
+import { effectiveRenderLimits } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
 import { quietProgress } from "./progressSave.js";
 import {
@@ -729,6 +729,11 @@ export class RenderQueue {
     }
   }
 
+  /** Number of render jobs currently running (for stall and diagnostics logging). */
+  activeCount(): number {
+    return this.running.size;
+  }
+
   /** How many slots the running jobs take, and how many of them the editor is waiting on. A cache winding down takes none. */
   private occupancy() {
     let total = 0, urgent = 0;
@@ -745,11 +750,10 @@ export class RenderQueue {
     if (this.ctx.shutdown.aborted) return;
     this.updatePlaybackPriority();
     const settings = this.ctx.settings();
-    const concurrency = renderConcurrency(settings);
-    // Work the editor is waiting on starts beside background work, up to this many extra jobs, instead of killing it:
+    // Work the editor is waiting on starts beside background work, up to a memory-bounded burst, instead of killing it:
     // the background work's processes yield to it anyway (`editorFirst`), and a killed one starts over. A number of
     // jobs someone chose is kept to exactly.
-    const burst = settings.render.concurrencyChosen ? 0 : Math.max(1, Math.ceil(concurrency / 2));
+    const { concurrency, burst } = effectiveRenderLimits(settings);
     while (this.queue.length) {
       // An equivalent job can reuse its predecessor's finished file. Let unrelated work run meanwhile.
       let index = -1, priority = Priority.FullCache;
@@ -943,7 +947,7 @@ export class RenderQueue {
           best: render.exportOptions?.bestQuality,
         } : {};
         encoding = await this.ctx.render.renderFullCached(project, timeline, this.ctx.paths.segments(project.id), output, {
-          ...opts, ...custom, concurrency: renderConcurrency(this.ctx.settings()),
+          ...opts, ...custom, concurrency: effectiveRenderLimits(this.ctx.settings()).concurrency,
           shortPreviewRuns: this.priority(job) === Priority.FullCache && !!job.restartDelay,
           beforePictureBatch: isFullPreview(render) ? signal => this.beforeCacheBatch(job, signal) : undefined,
           stopBeforeBatch: isFullPreview(render) && !render.export ? this.running.get(id)?.drain?.signal : undefined,

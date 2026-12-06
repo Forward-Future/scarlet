@@ -101,3 +101,49 @@ it("keeps a still's picture effects and drop shadow on every frame, reading the 
   const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
   try { expect(graph.graph).toMatch(/\[0:v\]loop=loop=-1.*gblur/); } finally { await graph.cleanup(); }
 });
+
+it("decodes a moving transparent graphic once inside a recorded static hold, matching full-frame decode pixel for pixel", async () => {
+  const ff = (args: string[]) => runCapture(resolveFfmpeg(), ["-hide_banner", "-loglevel", "error", "-y", ...args]);
+  const mov = path.join(dir, "held-overlay.mov");
+  // First 0.3s moves (frames 0..8), 0.3s..1.8s is a static transparent card (frames 9..53).
+  await ff([
+    "-f", "lavfi", "-i", "color=c=black@0.0:s=320x180:r=30:d=1.8,format=rgba,drawbox=x='if(lt(t,0.3),round(t*100),40)':y=30:w=120:h=80:color=yellow@0.8:t=fill",
+    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16",
+    "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", mov,
+  ]);
+  const make = (holds?: Array<{ start: number; end: number }>) => {
+    const project = createProject("Held graphic", { width: 320, height: 180, fps: 30, aspect: "custom" });
+    project.media = [
+      { id: "photo", kind: "image", name: "photo", path: "photo.jpg", width: 640, height: 480, hasAlpha: false },
+      { id: "card", kind: "graphic", name: "card", path: "held-overlay.mov", width: 320, height: 180, duration: 1.8, fps: 30, hasAlpha: true,
+        graphic: { source: "graphics/gfx_1/index.html", ...(holds && { holds }) } },
+    ];
+    const timeline: Timeline = {
+      version: "draft", parent: null, projectId: project.id, name: "Main", background: "#202020", markers: [],
+      tracks: [
+        { id: "v0", kind: "video", name: "V0", muted: false, hidden: false, clips: [makeMediaClip("photo", 0, 1.8, 0)] },
+        { id: "v1", kind: "video", name: "V1", muted: false, hidden: false, clips: [
+          makeMediaClip("card", 0, 1.8, 0, { transform: { scale: 0.75, x: 0.1 }, videoFadeOut: 0.2 }),
+        ] },
+      ],
+    };
+    return { project, timeline };
+  };
+  // Inside the hold [0.3, 1.8]: section [0.6, 1.5] decodes one frame and fits once before looping.
+  const fast = make([{ start: 0.3, end: 1.8 }]);
+  const full = make(undefined);
+  const gFast = await buildFilterGraph(fast.project, fast.timeline, { start: 0.6, end: 1.5 }, { mediaRoot: dir, pictureOnly: true });
+  const gFull = await buildFilterGraph(full.project, full.timeline, { start: 0.6, end: 1.5 }, { mediaRoot: dir, pictureOnly: true });
+  try {
+    expect(gFast.graph).toMatch(/\[1:v\]trim=end_frame=1,scale=.*loop=loop=-1/);
+    expect(gFull.graph).not.toMatch(/\[1:v\]trim=end_frame=1/);
+    const rawFast = (await ff([...gFast.args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
+    const rawFull = (await ff([...gFull.args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
+    expect(rawFast.length).toBe(27 * 320 * 180 * 4);
+    expect(rawFast.equals(rawFull)).toBe(true);
+  } finally { await gFast.cleanup(); await gFull.cleanup(); }
+
+  // Across the motion boundary [0.1, 0.8]: decodes every frame normally.
+  const gEdge = await buildFilterGraph(fast.project, fast.timeline, { start: 0.1, end: 0.8 }, { mediaRoot: dir, pictureOnly: true });
+  try { expect(gEdge.graph).not.toMatch(/\[1:v\]trim=end_frame=1/); } finally { await gEdge.cleanup(); }
+});

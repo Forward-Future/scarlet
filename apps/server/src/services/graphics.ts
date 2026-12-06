@@ -666,7 +666,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
       });
-      const identicalFrames = design && drawn.identicalFrames && drawn.format !== "png";
+      const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
       const artifact = drawn.output;
       const format = drawn.format ?? "mov";
@@ -744,6 +744,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
         ...design,
         ...(sourcePictures.length && { sourcePictures }),
         ...(identicalFrames && { identicalFrames: true }),
+        ...(drawn.holds?.length && format !== "png" && { holds: drawn.holds }),
         ...(scale !== 1 && { page: { width, height } }),
         ...(format === "png" && { duration }),
         ...(fullFrame && { fullFrame: true }),

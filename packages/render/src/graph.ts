@@ -195,6 +195,8 @@ interface MediaPicture {
   clock?: ReturnType<typeof sectionPictureClock>;
   /** A still read once and repeated in the graph. */
   held: boolean;
+  /** A moving graphic whose visible window stays inside one recorded static hold, decoded once and repeated. */
+  heldStatic?: boolean;
   /** One picture on every project frame (`fillsFrames`). */
   filled: boolean;
   /** Read from a file whose clock ticks once a frame (`FRAME_CLOCKED`). */
@@ -451,10 +453,10 @@ async function writeFilterGraph(
     stack = out;
   };
 
-  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
+  const videoForMedia = async (clip: MediaClip, idx: number, p: Placement, { still, cudaScale, sharedStart, clock, held, heldStatic, filled, countsFrames, toneMap, sourceHdr, tf, smooth, source, opaque, effects: clipEffects, sourceWindow, rampSlices }: MediaPicture) => {
     const speed = clip.speed ?? 1;
     const tenBit = !!hdrOutput && !!sourceHdr;
-    const freeze = Boolean(clip.freezeFrame);
+    const freeze = Boolean(clip.freezeFrame) || Boolean(heldStatic);
     const reversed = Boolean(clip.reverse) && !freeze;
     const ramped = !freeze && Boolean(rampSlices?.length);
     const srcDur = sourceWindow?.duration ?? (still ? p.vis : p.vis * speed);
@@ -551,7 +553,7 @@ async function writeFilterGraph(
       chain.push(...toneMap);
       chain.push(...effectFilters(clipEffects, "video", effectCtx));
       // As for a photo, fit the held frame once. Fades and transitions still run on the clip's clock below.
-      const fittedOnce = opaque && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
+      const fittedOnce = (opaque || Boolean(heldStatic)) && !tf.base.shadow && !tf.base.borderWidth && !tf.mask && !isAnimatedTransform(tf);
       const fit = transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame || fittedOnce, name: () => `round${labelN++}` }, frameAspect);
       if (fittedOnce) chain.push(...fit);
       if (!opts.singleFrame) {
@@ -937,9 +939,25 @@ async function writeFilterGraph(
         const visible = pictureDelay > 0 ? { ...p, local0: p.local0 + pictureDelay, pos: p.pos + pictureDelay, vis: p.vis - pictureDelay } : p;
         const visWin = pictureDelay > 0 ? mediaSourceWindow(clip, visible.local0, visible.vis) : win;
         const rampSlices = ramped ? speedRampSlices(clip, visible.local0, visible.vis) : undefined;
-        const clock = opts.singleFrame ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
-        const pictureSeek = clock ? clock.start / clock.rate : Math.max(seek, firstPicture);
-        const pictureDuration = freeze ? Math.max(0.5, 4 / (asset.fps || fps))
+        // A section lying completely inside a moving graphic's recorded static hold decodes one frame and repeats it.
+        const graphicHold = !opts.singleFrame && !still && !freeze && !reversed && !ramped && !shared &&
+          asset.kind === "graphic" && asset.fps && firstPicture === 0 && visible.vis >= 4 / fps &&
+          !pictureEffects.some(e => e.enabled !== false && effectKind(e.type) === "video")
+          ? asset.graphic?.holds?.find(h => {
+            const step = 1 / asset.fps!;
+            const left = h.start <= 1e-6 ? 0 : h.start + step + 1e-6;
+            const atEnd = asset.duration !== undefined && h.end >= asset.duration - 0.5 * step;
+            const right = atEnd ? h.end + 1e-6 : h.end - step - 1e-6;
+            return h.end - h.start >= 4 * step && visWin.start >= left && visWin.end <= right;
+          })
+          : undefined;
+        const heldStatic = Boolean(graphicHold);
+        const clock = opts.singleFrame || heldStatic ? undefined : sectionPictureClock(clip, asset, visible, fps, track.effects);
+        const holdSeek = graphicHold
+          ? Math.max(graphicHold.start + (graphicHold.start <= 1e-6 ? 0 : 0.5 / asset.fps!), Math.min(visWin.start, graphicHold.end - 1.5 / asset.fps!))
+          : undefined;
+        const pictureSeek = holdSeek ?? (clock ? clock.start / clock.rate : Math.max(seek, firstPicture));
+        const pictureDuration = freeze || heldStatic ? Math.max(0.5, 4 / (asset.fps || fps))
           : clock ? (clock.end + 1 - clock.start) / clock.rate : visWin.duration;
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
@@ -950,7 +968,7 @@ async function writeFilterGraph(
           // A chunk that begins after the requested read cannot supply its clock origin.
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
           // A held picture needs the recording's own time origin, not a partial copy's offset.
-          if (freeze && proxy && proxy.start !== 0) proxy = undefined;
+          if ((freeze || heldStatic) && proxy && proxy.start !== 0) proxy = undefined;
         }
         // Import records carry the probed video codec in their playback MIME type.
         const codec = /\bcodecs="(avc1|hvc1)[.,"]/i.exec(asset.originalPlaybackType ?? "")?.[1]?.toLowerCase();
@@ -966,7 +984,7 @@ async function writeFilterGraph(
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !reversed && !ramped &&
+          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
           (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
         const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
         if (indexedPicture && !proxy && isQuickTimeAvc(asset)) {
@@ -1006,6 +1024,7 @@ async function writeFilterGraph(
           clock,
           sharedStart: shared ? pictureSeek - shared.start / fps : undefined,
           held,
+          heldStatic,
           // A single frame already seeks to the picture shown at its time.
           filled: !opts.singleFrame && fillsFrames(clip, asset, fps),
           // A preview copy is an MP4, on a fine clock whatever its original's.
