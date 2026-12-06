@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProject, makeMediaClip, type Project, type Timeline } from "@scarlet/timeline";
-import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture } from "./index.js";
+import { ChromeNotFound, chromeCandidates, findChrome, graphicCoverage, graphicOver, hasChrome, pdfPageCount, pdfPages, pngIsFullyOpaque, renderPdfDocument, probeMedia, renderGraphic, renderGraphicStill, renderTimelineFrame, runCapture, type GraphicLegibilitySample } from "./index.js";
 import { resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { frameRuns } from "./graphic.js";
 
@@ -620,4 +620,103 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     }
     // 60 frames at 4K take 34 to 50 s on a CI Mac, and longer on a busy one.
   }, 180_000);
+
+  it("reports bare transparent text, detached unbacked split crops, and invisible highlights while passing backed cards and visible highlights", async () => {
+    const darkPng = path.join(dir, "dark-page.png");
+    const lightPng = path.join(dir, "light-page.png");
+    await Promise.all([
+      runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x181818:s=320x180:d=1", "-frames:v", "1", darkPng]),
+      runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xfaf8f7:s=320x180:d=1", "-frames:v", "1", lightPng]),
+    ]);
+
+    const inspect = async (name: string, html: string) => {
+      const file = path.join(dir, `${name}.html`);
+      await fs.writeFile(file, html);
+      const seen: GraphicLegibilitySample[] = [];
+      await renderGraphic({
+        htmlFile: file, width: 320, height: 180, fps: 5, duration: 0.4,
+        output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
+        checkLegibility: s => seen.push(s),
+      });
+      return {
+        unbackedText: seen.flatMap(s => s.unbackedText),
+        unbackedImageStrips: seen.flatMap(s => s.unbackedImageStrips),
+        invisibleHighlights: seen.flatMap(s => s.invisibleHighlights),
+      };
+    };
+
+    // 1. Bare transparent text with no backing surface -> flagged.
+    const bare = await inspect("bare-text", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:24px;top:40px;color:#fff;font:700 20px Helvetica,Arial,sans-serif">NSA Advises</div>
+    </body></html>`);
+    expect(bare.unbackedText).toContainEqual({ text: "NSA Advises" });
+
+    // 2. Text on a barely-there 15% tint -> still flagged.
+    const faintBg = await inspect("faint-bg", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:24px;top:40px;padding:6px 10px;background:rgba(16,16,16,0.15);color:#fff;font:700 20px Helvetica,Arial,sans-serif">Too faint</div>
+    </body></html>`);
+    expect(faintBg.unbackedText).toContainEqual({ text: "Too faint" });
+
+    // 3. Text on a frosted charcoal card -> clean.
+    const backed = await inspect("backed-card", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:24px;top:40px;padding:8px 12px;background:rgba(16,16,16,0.86);color:#fff;font:700 20px Helvetica,Arial,sans-serif">Readable card</div>
+    </body></html>`);
+    expect(backed).toEqual({ unbackedText: [], unbackedImageStrips: [], invisibleHighlights: [] });
+
+    // 4. Detached multi-strip dark screenshot crops floating over transparent + multiply highlight over dark -> both caught!
+    const brokenFloat = await inspect("broken-float", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:120px;top:24px;width:180px;height:36px;overflow:hidden">
+        <img src="dark-page.png" style="position:absolute;left:-20px;top:-10px;width:320px;height:180px">
+        <div style="position:absolute;left:10px;top:4px;width:120px;height:28px;background:#dcc4ff;mix-blend-mode:multiply"></div>
+      </div>
+      <div style="position:absolute;left:120px;top:76px;width:180px;height:36px;overflow:hidden">
+        <img src="dark-page.png" style="position:absolute;left:-20px;top:-60px;width:320px;height:180px">
+      </div>
+    </body></html>`);
+    expect(brokenFloat.unbackedImageStrips).toContainEqual(expect.objectContaining({ count: 2 }));
+    expect(brokenFloat.invisibleHighlights).toContainEqual(expect.objectContaining({ reason: "multiply-on-dark" }));
+
+    // 5. Same split crops anchored across an overlapping side-rail panel (even while sliding in from the right edge inside a viewport-clipped stage) + screen highlight on dark -> clean!
+    const fixedRail = await inspect("fixed-rail", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <main style="position:relative;width:320px;height:180px;overflow:hidden">
+        <div id="rail" style="position:absolute;left:220px;top:0;width:100px;height:180px;background:#101010">
+          <div id="card" style="position:absolute;left:-40px;top:24px;width:130px;height:110px">
+            <div style="position:absolute;left:0;top:0;width:130px;height:36px;overflow:hidden">
+              <img src="dark-page.png" style="position:absolute;left:-20px;top:-10px;width:320px;height:180px">
+              <div style="position:absolute;left:10px;top:4px;width:90px;height:28px;background:#fdf3ba55;mix-blend-mode:screen"></div>
+            </div>
+            <div style="position:absolute;left:0;top:52px;width:130px;height:36px;overflow:hidden">
+              <img src="dark-page.png" style="position:absolute;left:-20px;top:-60px;width:320px;height:180px">
+            </div>
+          </div>
+        </div>
+      </main>
+      <script>
+        window.scarletSeek = (t) => {
+          const p = Math.min(1, t / 0.2);
+          document.getElementById("rail").style.transform = "translate3d(" + ((1 - p) * 100).toFixed(1) + "px,0,0)";
+          document.getElementById("card").style.transform = "translate3d(" + ((1 - p) * 20).toFixed(1) + "px,0,0)";
+        };
+        window.scarletSeek(0);
+      </script>
+    </body></html>`);
+    expect(fixedRail).toEqual({ unbackedText: [], unbackedImageStrips: [], invisibleHighlights: [] });
+
+    // 6. Multiply highlight over a light page -> clean!
+    const lightHighlight = await inspect("light-hl", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:80px;top:30px;width:180px;height:110px;overflow:hidden">
+        <img src="light-page.png" style="position:absolute;left:0;top:0;width:320px;height:180px">
+        <div style="position:absolute;left:10px;top:20px;width:140px;height:24px;background:#dcc4ff;mix-blend-mode:multiply"></div>
+      </div>
+    </body></html>`);
+    expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], invisibleHighlights: [] });
+
+    // 7. Barely-visible faint <mark> over a dark card -> caught as low-contrast!
+    const faintMark = await inspect("faint-mark", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
+      <div style="position:absolute;left:24px;top:40px;color:#fff;font:700 20px Helvetica,Arial,sans-serif">
+        <mark style="background:rgba(204,165,255,0.08);color:#cca5ff;padding:2px 6px">Barely highlighted</mark>
+      </div>
+    </body></html>`);
+    expect(faintMark.invisibleHighlights).toContainEqual(expect.objectContaining({ reason: "low-contrast" }));
+  });
 });

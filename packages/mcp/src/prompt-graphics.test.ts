@@ -137,4 +137,6 @@ it("names project media assets the editor dragged into the message with their me
 it("states in the editing contract that graphics ending at or right before a cut survive at full presence up to the cut", () => {
   const prompt = buildSystemPrompt({ project: { project, timeline: null }, task, skills: [] });
   expect(prompt).toContain("When a graphic ends at or right before a cut, hold it at full presence right up to the cut so the cut takes it off");
+  expect(prompt).toContain("Never float bare text or detached screenshot strips over transparent video");
+  expect(prompt).toContain("keep every highlight clearly visible against its surface");
 });
