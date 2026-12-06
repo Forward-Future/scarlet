@@ -30,9 +30,9 @@ function layerOf(trigger: HTMLElement | null) {
  * `title` is what the field says on hover, such as its whole value where a narrow place cuts it short. `more` ends a
  * long list that shows only its latest choices: picking it shows the rest and leaves the list open.
  */
-export function PreferenceSelect<const T extends string | number>({ id, label, options, value, onChange, onClose, disabled, compact, valueLabel, title, more }: {
+export function PreferenceSelect<const T extends string | number>({ id, label, options, value, onChange, onClose, disabled, compact, valueLabel, valueIcon, className, title, more }: {
   id?: string; label?: string; options: Choice<T>[]; value: T; onChange(value: NoInfer<T>): void; onClose?(): void;
-  disabled?: boolean; compact?: boolean; valueLabel?: string; title?: string; more?: { label: string; onPick(): void };
+  disabled?: boolean; compact?: boolean; valueLabel?: string; valueIcon?: ReactNode; className?: string; title?: string; more?: { label: string; onPick(): void };
 }) {
   const generatedId = useId();
   const triggerId = id ?? generatedId;
@@ -101,11 +101,13 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
 
   const current = options[selected];
   const shownLabel = valueLabel ?? current?.label ?? value;
+  const shownIcon = valueIcon !== undefined ? valueIcon : current?.icon;
+  const triggerClass = [compact ? "preference-select compact" : "preference-select", className].filter(Boolean).join(" ");
 
   return <>
     <button type="button" role="combobox" ref={trigger} id={triggerId} aria-label={label} title={title} disabled={unavailable}
       aria-expanded={open} aria-controls={open ? list : undefined} aria-activedescendant={open ? list + "-" + index : undefined}
-      className={compact ? "preference-select compact" : "preference-select"} onBlur={() => setActive(null)}
+      className={triggerClass} onBlur={() => setActive(null)}
       onMouseDown={e => e.preventDefault()}
       onClick={e => {
         e.currentTarget.focus();
@@ -136,7 +138,7 @@ export function PreferenceSelect<const T extends string | number>({ id, label, o
         e.stopPropagation();
       }}>
       <span className="preference-select-value">
-        {current?.icon && <span className="preference-select-icon">{current.icon}</span>}
+        {shownIcon && <span className="preference-select-icon">{shownIcon}</span>}
         <span className="truncate">{shownLabel}</span>
         {current?.status}
       </span>

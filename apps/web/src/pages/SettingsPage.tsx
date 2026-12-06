@@ -24,7 +24,6 @@ import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { Link, Navigate, Outlet, useBlocker, useLocation, useMatch, useNavigate } from "react-router-dom";
-import { ListeningSettings, VisionSettings } from "../components/shell/ListeningSettings";
 import { ModelSettings } from "../components/shell/ModelSettings";
 import { ProviderSettings } from "../components/shell/ProviderSettings";
 import { ShortcutsSettings } from "../components/shell/ShortcutsSettings";
@@ -446,8 +445,6 @@ export function SettingsPage() {
             {tab === "models" && (
               <>
                 <ModelSettings />
-                <ListeningSettings />
-                <VisionSettings />
                 <TaskModelsSettings />
                 <ProviderSettings />
               </>

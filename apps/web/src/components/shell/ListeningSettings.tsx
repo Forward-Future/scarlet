@@ -1,5 +1,6 @@
 import { chooseListener, chooseWatcher, hearingModels, listenerKey, watchingModels, type AgentId, type Listener } from "@scarlet/shared";
 import { AGENT_LABEL, useHostsStore } from "../../stores/hosts";
+import { ProviderIcon } from "../agent/ModelProviders";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { Icon, InlineError, type IconName } from "../ui/primitives";
 import { ManageSignIn } from "./ModelSettings";
@@ -11,7 +12,6 @@ interface HelperSpec {
   selectId: string;
   icon: IconName;
   title: string;
-  subtitle: string;
   selectLabel: string;
   listModels: typeof hearingModels;
   chooseModel: typeof chooseListener;
@@ -28,7 +28,6 @@ const HEARING_SPEC: HelperSpec = {
   selectId: "hearing-model",
   icon: "audio",
   title: "Hearing",
-  subtitle: "Which model hears the sound for models that can’t.",
   selectLabel: "Hearing model",
   listModels: hearingModels,
   chooseModel: chooseListener,
@@ -45,7 +44,6 @@ const VISION_SPEC: HelperSpec = {
   selectId: "vision-model",
   icon: "film",
   title: "Vision",
-  subtitle: "Which model watches video for models that can’t.",
   selectLabel: "Vision model",
   listModels: watchingModels,
   chooseModel: chooseWatcher,
@@ -56,72 +54,104 @@ const VISION_SPEC: HelperSpec = {
   noneLine: "No model here watches video. Sign in to Gemini so Scarlet can watch how the edit plays.",
 };
 
-function HelperModelSettings({ spec, onSignIn }: { spec: HelperSpec; onSignIn?: () => void }) {
+type HelperState = ReturnType<typeof useServerSetting<"listening" | "watching">>;
+
+function HelperModelRow({ spec, state, onSignIn }: { spec: HelperSpec; state: HelperState; onSignIn?: () => void }) {
   const { hosts, status } = useHostsStore();
-  const { value, busy, error, choose } = useServerSetting(spec.setting);
-  if (!value) return error ? <InlineError>{error}</InlineError> : null;
+  const { value, busy, error, choose } = state;
+  if (!value) return error ? <li className="task-model-row-error"><InlineError>{error}</InlineError></li> : null;
   const agents = hosts.filter(h => h.online).flatMap(h => h.agents);
   const nameOf = (l: Listener) => l.agent === "gemini" && !l.model ? "Gemini"
     : agents.find(a => a.id === l.agent)?.modelLabels?.[l.model ?? ""] ?? l.model ?? AGENT_LABEL[l.agent as AgentId];
   const models = spec.listModels(agents);
   const picked = value !== "auto" && value !== "off" ? value : undefined;
-  const missing = picked && !models.some(l => listenerKey(l) === picked);
+  const missing = Boolean(picked && !models.some(l => listenerKey(l) === picked));
   // A model that isn't signed in now goes by the name it was saved under; one saved with no name of its own goes by its maker's.
+  const savedAgent = (key: string): AgentId | undefined => {
+    const id = key.split(":")[0] ?? "";
+    return Object.hasOwn(AGENT_LABEL, id) ? id as AgentId : undefined;
+  };
   const savedName = (key: string) => {
     const [agent = "", ...rest] = key.split(":");
     const model = rest.join(":");
     return model && model !== "default" ? model : AGENT_LABEL[agent as AgentId] ?? agent;
   };
   const pickedName = picked && (missing ? savedName(picked) : nameOf(models.find(l => listenerKey(l) === picked)!));
+  const chosen = spec.chooseModel(agents, value);
   const options = [
     { value: "auto", label: "Automatic" },
-    ...models.map(l => ({ value: listenerKey(l) as string, label: nameOf(l) })),
-    ...(missing ? [{ value: picked, label: `${pickedName} (not signed in)` }] : []),
-    { value: "off", label: "Off" },
+    ...models.map((l, i) => ({
+      value: listenerKey(l) as string,
+      label: nameOf(l),
+      icon: <ProviderIcon id={l.agent as AgentId} size={13} />,
+      divider: i === 0,
+    })),
+    ...(missing && picked ? [{
+      value: picked,
+      label: `${pickedName} (not signed in)`,
+      icon: savedAgent(picked) ? <ProviderIcon id={savedAgent(picked)!} size={13} /> : undefined,
+      divider: models.length === 0,
+    }] : []),
+    { value: "off", label: "Off", divider: true },
   ];
-  const chosen = spec.chooseModel(agents, value);
+  const triggerLabel = value === "auto"
+    ? (chosen ? nameOf(chosen) : status === "loading" ? "…" : "None")
+    : undefined;
+  const triggerTitle = value === "auto" && chosen
+    ? `Automatic · ${nameOf(chosen)}`
+    : missing ? `${pickedName} (not signed in)` : undefined;
+  const triggerAgent = chosen?.agent ?? (missing && picked ? savedAgent(picked) : undefined);
+  const triggerIcon = triggerAgent ? <ProviderIcon id={triggerAgent as AgentId} size={13} /> : null;
+  const triggerClass = missing ? "is-warn" : (value === "off" || !chosen) ? "is-muted" : undefined;
   const signIn = <ManageSignIn onSignIn={onSignIn} />;
+
   return (
-    <section className="card transcription-preferences check-in-preferences" aria-labelledby={spec.headingId}>
-      <div className="transcription-header">
-        <div className="transcription-heading">
-          <span className="transcription-glyph"><Icon name={spec.icon} size={22} /></span>
-          <div>
-            <h2 id={spec.headingId}>{spec.title}</h2>
-            <p>{spec.subtitle}</p>
-          </div>
+    <li className="task-model-row task-model-helper" data-helper={spec.setting} aria-labelledby={spec.headingId}>
+      <div className="task-model-text">
+        <div className="task-model-helper-head">
+          <span className="task-model-helper-icon"><Icon name={spec.icon} size={14} /></span>
+          <span id={spec.headingId} className="task-model-helper-name">{spec.title}</span>
         </div>
-        <div className="min-w-0">
-          <label className="label" htmlFor={spec.selectId}>{spec.selectLabel}</label>
-          <PreferenceSelect id={spec.selectId} value={value} disabled={busy} options={options} onChange={next => void choose(next)}
-            valueLabel={value === "auto" && chosen ? `Automatic · ${nameOf(chosen)}` : undefined} />
-        </div>
+        <p className={`task-model-helper-status${missing ? " is-warn" : ""}`}>
+          {value === "off" ? spec.offLine
+            : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
+            : chosen ? spec.activeLine(nameOf(chosen))
+            : status === "loading" ? spec.loadingLine
+            : <>{spec.noneLine} {signIn}</>}
+        </p>
       </div>
-      {/* One span: the status line lays its children out side by side, and this is one sentence. */}
-      <p className="transcription-status text-muted"><span>{
-        value === "off" ? spec.offLine
-        : missing ? <>{spec.missingLine(pickedName!)} {signIn}</>
-        : chosen ? spec.activeLine(nameOf(chosen))
-        : status === "loading" ? spec.loadingLine
-        : <>{spec.noneLine} {signIn}</>
-      }</span></p>
-      {error && <InlineError>{error}</InlineError>}
-    </section>
+      <div className="task-model-pick">
+        <PreferenceSelect
+          id={spec.selectId}
+          label={spec.selectLabel}
+          value={value}
+          disabled={busy}
+          options={options}
+          onChange={next => void choose(next)}
+          valueLabel={triggerLabel}
+          valueIcon={triggerIcon}
+          className={triggerClass}
+          title={triggerTitle}
+        />
+      </div>
+      {error && <div className="task-model-row-error"><InlineError>{error}</InlineError></div>}
+    </li>
   );
 }
 
 /**
- * Which model hears audio for models that can't hear (Claude, most of Codex's): Automatic, the best one signed
- * in; one the editor picks; or Off. Saved for every project (`settings.listening`).
+ * Hearing and Vision rows inside Settings → Models › Task models: which models hear audio and watch video
+ * for models that can't. Saved for every project (`settings.listening`, `settings.watching`).
  */
-export function ListeningSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
-  return <HelperModelSettings spec={HEARING_SPEC} onSignIn={onSignIn} />;
-}
-
-/**
- * Which model watches video for models that can't watch (Claude, Codex, local models): Automatic, the best one
- * signed in; one the editor picks; or Off. Saved for every project (`settings.watching`).
- */
-export function VisionSettings({ onSignIn }: { onSignIn?: () => void } = {}) {
-  return <HelperModelSettings spec={VISION_SPEC} onSignIn={onSignIn} />;
+export function MediaModelRows({ listening, watching, onSignIn }: {
+  listening: HelperState;
+  watching: HelperState;
+  onSignIn?: () => void;
+}) {
+  return (
+    <>
+      <HelperModelRow spec={HEARING_SPEC} state={listening} onSignIn={onSignIn} />
+      <HelperModelRow spec={VISION_SPEC} state={watching} onSignIn={onSignIn} />
+    </>
+  );
 }

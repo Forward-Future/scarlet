@@ -395,6 +395,36 @@ function ensureTelemetryRevision(db: Db): void {
    END;`);
 }
 
+/**
+ * Remove the old default Cutting row once from saved settings when left untouched on "same" (main model).
+ * Any Cutting task given a model of its own — or added manually afterward — stays intact.
+ */
+export function retireDefaultCuttingTask(db: Db): void {
+  const installed = () => db.prepare("SELECT 1 FROM pragma_table_info('settings') WHERE name = 'cutting_default_retired'").get();
+  if (installed()) return;
+  db.transaction(() => {
+    if (installed()) return;
+    db.exec("ALTER TABLE settings ADD COLUMN cutting_default_retired INTEGER NOT NULL DEFAULT 1;");
+    const row = db.prepare("SELECT json FROM settings WHERE id = 1").get() as { json: string } | undefined;
+    if (!row) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(row.json) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!Array.isArray(parsed.taskModels)) return;
+    const filtered = parsed.taskModels.filter(t => {
+      if (!t || typeof t !== "object") return true;
+      const item = t as Record<string, unknown>;
+      return !(item.id === "cutting" && item.name === "Cutting" && (item.model === "same" || item.model === undefined));
+    });
+    if (filtered.length !== parsed.taskModels.length) {
+      db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify({ ...parsed, taskModels: filtered }));
+    }
+  }, "immediate")();
+}
+
 /** A release with later numbered migrations can share this library. Install the format flag once on either schema. */
 function ensureProjectFormat(db: Db): void {
   // Older engines can still create a project here. Their first-video handshake can finish for a NULL flag.
