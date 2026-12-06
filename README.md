@@ -101,6 +101,19 @@ So your agent edits from real measurements instead of guesswork, Scarlet analyze
 
 Type `/` in the message box to run one of Scarlet's built-in skills—star favorites to pin them to the top, or pick saved LUTs from the same list. Every skill is an editable Markdown file shared across your projects in **Settings → Skills**—customize shipped guides, extend them in your own style without copying them, or turn any edit you liked into a reusable skill. [Browse all skills →](skills/README.md)
 
+**Getting started (full video workflows)**
+
+| Skill | What it does |
+| --- | --- |
+| `/podcast` | End-to-end podcast or interview edit: syncs cameras and mics, keeps conversational pacing, balances every speaker, switches angles with J and L cuts, adds speaker lower thirds, and matches camera color. |
+| `/tutorial` | End-to-end screen-recording tutorial or coding walkthrough: cleans narration while letting steps land, speeds through waits, frames active panes and code, and adds lightweight step callouts. |
+| `/product-demo` | End-to-end product demo or launch video: sharp benefit-first pacing, hero UI framing, beat-aligned music and reveals, crisp feature callouts, and a clean closing end card. |
+| `/vlog` | End-to-end vlog, travel, or lifestyle story: keeps personality intact, weaves A-roll with personal B-roll and natural sound via J and L cuts, balances changing audio with music, and matches color across locations. |
+| `/video-essay` | End-to-end documentary or video essay: deliberate pacing, balanced narration and interviews over score, J and L cuts, archival B-roll and highlighted evidence, chapter cards, and cohesive color. |
+| `/short` | End-to-end vertical edit for Reels, TikTok, and Shorts — from raw footage or pulled from a long video: immediate hook, tight high-energy cuts, dynamic vertical layouts, movement, B-roll, punchy sound, and safe-zone captions. |
+| `/highlight-reel` | End-to-end music-driven event recap or montage: maps the track's beats and energy arc, selects peak visual shots and optional soundbites, cuts on the beat, matches color, and adds clean titles. |
+| `/commentary` | End-to-end reaction or clip commentary edit: trims dead watching time while keeping real reactions, balances creator mic and watched clip audio, choreographs picture-in-picture and full-screen breaks, and adds punch-ins. |
+
 **Story & pacing**
 
 | Skill | What it does |
@@ -110,7 +123,6 @@ Type `/` in the message box to run one of Scarlet's built-in skills—star favor
 | `/fit-length` | Trims the edit down to a target runtime, cutting the least essential passages first. |
 | `/hook` | Suggests the strongest later moment as a cold open at the start for you to keep or swap. |
 | `/sponsor-segue` | Finds a sponsor segue recorded out of order (such as after the outro) and moves it into the most organic spot in the first half leading into the sponsor integration. |
-| `/short` | Turns a long video into one 60–120 second short with a hook up front, a payoff at the end, tight high-energy cuts, dynamic vertical layouts (split-screen, floating cards, full-screen), movement, B-roll, and captions. |
 | `/clips` | Finds the most clippable 15–90 second moments in a finished video and turns each one into its own mix with burned-in captions, leaving your main edit untouched. |
 | `/multi-cam` | Syncs multiple cameras and mics, matches speakers to angles, and switches shots naturally. |
 | `/split-edits` | Adds J and L cuts so the next voice leads into its shot or a line carries over the listener. |
