@@ -8,6 +8,7 @@ import type { Ctx } from "../context.js";
 import { bundledWhisperModel } from "../transcribe/localModel.js";
 import { resolveLocalRuntime, resolvedBinary } from "../transcribe/localRuntime.js";
 import type { TranscribeInput, TranscribeResult, TranscriptionProvider } from "../transcribe/index.js";
+import type { SaidPage } from "../transcribe/saidWords.js";
 import { alignmentVersion, type AlignmentCheckpoint } from "../transcribe/wordAlign.js";
 
 export type TranscriptionResume = { interrupted?: Task; stranded?: string };
@@ -63,15 +64,15 @@ export function claimTranscriptionWork(ctx: Ctx, mediaId: string, task: Task, re
 
 export function openTranscriptionWork(ctx: Ctx, task: Task, identity: string, checkRunning: () => void) {
   const row = ctx.db.prepare("SELECT * FROM transcription_work WHERE task_id = ?").get(task.id) as
-    { media_id: string; identity: string | null; alignment: string | null; transcript_id: string | null; result: string | null };
+    { media_id: string; identity: string | null; alignment: string | null; transcript_id: string | null; result: string | null; said_pages?: string | null };
   // A changed source or model needs a fresh reading. Discard its cursor and words together.
   if (row.identity !== identity) {
     if (row.identity !== null) {
-      row.alignment = row.result = row.transcript_id = null;
+      row.alignment = row.result = row.transcript_id = row.said_pages = null;
       ctx.db.prepare("DELETE FROM transcription_chunks WHERE media_id = ?").run(row.media_id);
     }
-    ctx.db.prepare("UPDATE transcription_work SET identity = ?, alignment = ?, result = ?, transcript_id = ? WHERE task_id = ?")
-      .run(identity, row.alignment, row.result, row.transcript_id, task.id);
+    ctx.db.prepare("UPDATE transcription_work SET identity = ?, alignment = ?, result = ?, transcript_id = ?, said_pages = ? WHERE task_id = ?")
+      .run(identity, row.alignment, row.result, row.transcript_id, row.said_pages ?? null, task.id);
   }
   const result: TranscribeResult = { segments: [] };
   let through = 0;
@@ -95,12 +96,20 @@ export function openTranscriptionWork(ctx: Ctx, task: Task, identity: string, ch
   const aligned: TranscribeResult | null = row.result ? JSON.parse(row.result)
     : row.transcript_id ? ctx.repos.transcripts.get(row.transcript_id) : null;
   const alignment: AlignmentCheckpoint | undefined = aligned && row.alignment ? JSON.parse(row.alignment) : undefined;
-  return { recognition, fraction, aligned, alignment,
+  const saidPages: SaidPage[] = aligned && alignment?.complete && row.said_pages ? JSON.parse(row.said_pages) as SaidPage[] : [];
+  const persistedSaid = [...saidPages];
+  return { recognition, fraction, aligned, alignment, saidPages,
     /** Called inside the same transaction that publishes the partial transcript. A rerun stays private. */
     saveAlignment(cursor: AlignmentCheckpoint, snapshot: TranscribeResult, publishedId?: string) {
       ctx.db.prepare("UPDATE transcription_work SET alignment = ?, result = ?, transcript_id = ? WHERE task_id = ?")
         .run(JSON.stringify(cursor), publishedId ? null : JSON.stringify(snapshot), publishedId, task.id);
       ctx.db.prepare("DELETE FROM transcription_chunks WHERE media_id = ?").run(row.media_id);
     },
+    saveSaidPage: ctx.db.transaction((page: SaidPage) => {
+      checkRunning();
+      persistedSaid.push(page);
+      ctx.db.prepare("UPDATE transcription_work SET said_pages = ? WHERE task_id = ?")
+        .run(JSON.stringify(persistedSaid), task.id);
+    }, "immediate"),
   };
 }

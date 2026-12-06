@@ -239,7 +239,13 @@ export function projectRoutes(ctx: Ctx) {
       });
       // Unpaused or unarchived: its imports go on. Ones still held by a pause stay held.
       if ((previous.mediaPaused && !updated.mediaPaused) || (previous.archived && !updated.archived)) {
-        ctx.db.afterCommit(() => resumeImportsInBackground(ctx, updated.id));
+        ctx.db.afterCommit(() => {
+          resumeImportsInBackground(ctx, updated.id);
+          if (previous.archived && !updated.archived && !updated.mediaPaused) {
+            recoverSourcePreviews(ctx, updated.id);
+            resumeProjectTranscriptions(ctx, updated.id);
+          }
+        });
       }
       const what = [
         body.name && body.name !== previous.name ? `renamed it to ${quote(body.name)}` : null,

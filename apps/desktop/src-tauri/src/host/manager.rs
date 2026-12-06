@@ -1,7 +1,7 @@
 //! The host the app runs: started for the engine it connects to, and swapped when the engine or its token changes.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -26,17 +26,30 @@ pub struct HostManager {
     paths: Paths,
     config: Arc<StdMutex<AppConfig>>,
     mcp: StdMutex<Option<McpLauncher>>,
-    runtime: Mutex<Option<Arc<HostRuntime>>>,
+    /// Serializes runtime teardown and startup so a replacement host never overlaps with an exiting one's CLI cleanup.
+    lifecycle: Mutex<()>,
+    next_generation: AtomicU64,
+    runtime: Mutex<Option<(u64, Arc<HostRuntime>)>>,
     undelivered: Arc<Undelivered>,
 }
 
 impl HostManager {
     pub fn new(app: AppHandle, paths: Paths, config: Arc<StdMutex<AppConfig>>, mcp: Option<McpLauncher>) -> Self {
-        HostManager { app, paths, config, mcp: StdMutex::new(mcp), runtime: Mutex::new(None), undelivered: Arc::default() }
+        HostManager {
+            app,
+            paths,
+            config,
+            mcp: StdMutex::new(mcp),
+            lifecycle: Mutex::new(()),
+            next_generation: AtomicU64::new(1),
+            runtime: Mutex::new(None),
+            undelivered: Arc::default(),
+        }
     }
 
     pub async fn status(&self) -> HostStatus {
-        match self.runtime.lock().await.as_ref() {
+        let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
+        match rt {
             Some(rt) => rt.full_status().await,
             None => HostStatus { mcp_command: self.mcp.lock().unwrap().as_ref().map(|m| m.describe()), ..Default::default() },
         }
@@ -44,17 +57,18 @@ impl HostManager {
 
     /// Start (or restart) the host against the local engine at `server` with its access `token`.
     pub async fn configure(&self, server: &str, token: &str) {
+        let _lifecycle = self.lifecycle.lock().await;
         let server = server.trim_end_matches('/').to_string();
         let token = token.to_string();
         {
             let guard = self.runtime.lock().await;
-            if let Some(rt) = guard.as_ref() {
+            if let Some((_, rt)) = guard.as_ref() {
                 if rt.server == server && rt.api.token() == Some(token.as_str()) && !rt.cancel.is_cancelled() {
                     return; // unchanged
                 }
             }
         }
-        self.stop().await;
+        self.stop_inner(None, false).await;
         let Some(mcp) = self.mcp.lock().unwrap().clone() else {
             log::error!("host not started: no MCP launcher (engine binary missing)");
             crate::util::note_emit("host://status", self.app.emit("host://status", &HostStatus { error: Some("engine binary missing; model host disabled".into()), ..Default::default() }));
@@ -109,7 +123,8 @@ impl HostManager {
         });
         let limit = |d: Option<Duration>| d.map(human_duration).unwrap_or_else(|| "off".into());
         log::info!("agent host starting for {server} ({max_parallel} at once per assistant; stall limit {}; run limit {})", limit(stall), limit(timeout));
-        *self.runtime.lock().await = Some(rt.clone());
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+        *self.runtime.lock().await = Some((generation, rt.clone()));
         rt.emit_status();
         tauri::async_runtime::spawn(rt.run());
     }
@@ -133,11 +148,31 @@ impl HostManager {
             next.save(&self.paths.config_file)?;
             *cfg = next;
         }
-        if let Some(rt) = self.runtime.lock().await.as_ref() {
+        if let Some((_, rt)) = self.runtime.lock().await.as_ref() {
             rt.set_max_parallel(n);
         }
         log::info!("[desktop] requests-at-once value={n}");
         Ok(n)
+    }
+
+    /// Mark the current host as stopping right now (fast, non-blocking on CLI teardown) and return its generation
+    /// so `finish_stop` can tear it down in the background without ever killing a newer host started meanwhile.
+    pub async fn prepare_stop(&self, engine_lost: bool) -> Option<u64> {
+        let guard = self.runtime.lock().await;
+        let (generation, rt) = guard.as_ref()?;
+        if engine_lost {
+            rt.engine_lost.store(true, Ordering::SeqCst);
+        }
+        rt.cancel.cancel();
+        rt.wake.notify_one();
+        Some(*generation)
+    }
+
+    /// Complete the teardown initiated by `prepare_stop` if that generation is still the active runtime.
+    pub async fn finish_stop(&self, generation: Option<u64>, engine_lost: bool) {
+        let Some(generation) = generation else { return };
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_inner(Some(generation), engine_lost).await;
     }
 
     /// Stop because the engine went away by itself. A run cut short by that counts as a lost worker: an engine back
@@ -148,9 +183,22 @@ impl HostManager {
     }
 
     async fn stop_as(&self, engine_lost: bool) {
-        let rt = self.runtime.lock().await.take();
+        let _lifecycle = self.lifecycle.lock().await;
+        self.stop_inner(None, engine_lost).await;
+    }
+
+    async fn stop_inner(&self, only_generation: Option<u64>, engine_lost: bool) {
+        let rt = {
+            let mut guard = self.runtime.lock().await;
+            match (only_generation, guard.as_ref()) {
+                (Some(expected), Some((current, _))) if *current != expected => None,
+                _ => guard.take().map(|(_, rt)| rt),
+            }
+        };
         if let Some(rt) = rt {
-            rt.engine_lost.store(engine_lost, Ordering::SeqCst);
+            if engine_lost {
+                rt.engine_lost.store(true, Ordering::SeqCst);
+            }
             rt.stop().await;
             // A host started for the next engine while this one wound down has already said how it stands.
             if self.runtime.lock().await.is_none() {
@@ -169,7 +217,7 @@ impl HostManager {
 
     /// Re-detect installed CLIs and push the result to the server.
     pub async fn refresh_agents(&self) -> HostStatus {
-        let rt = self.runtime.lock().await.clone();
+        let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         let env = providers::host_env(&self.paths);
         let mut status = match rt {
             Some(rt) => {
@@ -210,19 +258,19 @@ impl HostManager {
 
     /// Whether a run is using `agent`'s CLI right now. It isn't updated under it.
     pub async fn is_running(&self, agent: &str) -> bool {
-        let rt = self.runtime.lock().await.clone();
+        let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         rt.is_some_and(|rt| rt.running.lock().unwrap().values().any(|run| runs_on(&run.agent, agent)))
     }
 
     /// Whether any agent task is running right now.
     pub async fn has_running(&self) -> bool {
-        let rt = self.runtime.lock().await.clone();
+        let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         rt.is_some_and(|rt| !rt.running.lock().unwrap().is_empty())
     }
 
     /// Look again for newer CLIs now, as after an update.
     pub async fn check_updates(&self) -> HostStatus {
-        let rt = self.runtime.lock().await.clone();
+        let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         match rt {
             Some(rt) => {
                 rt.check_updates().await;
@@ -234,7 +282,7 @@ impl HostManager {
 
     /// Refresh subscription quota for eligible providers (non-blocking cache unless `force` is true).
     pub async fn refresh_quota(&self, force: bool) -> HostStatus {
-        let rt = self.runtime.lock().await.clone();
+        let rt = self.runtime.lock().await.as_ref().map(|(_, rt)| rt.clone());
         match rt {
             Some(rt) => rt.refresh_quota(force, None).await,
             None => self.status().await,

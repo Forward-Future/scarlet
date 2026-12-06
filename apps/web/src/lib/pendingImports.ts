@@ -10,7 +10,9 @@ import { MediaAsset } from "@scarlet/timeline";
  */
 export interface PendingImport { projectId: string; source: string; at: string; setsFormat?: boolean; started?: boolean; importId?: string; interrupted?: boolean;
   /** How often the engine went away under this file's copy. One saved by an older Scarlet as interrupted has 1. */
-  interruptions?: number }
+  interruptions?: number;
+  /** Destination linked computer id when queued via remote FileSends while the local engine was unavailable. */
+  destination?: string }
 
 /**
  * How often a copy is begun again after the engine went away under it. Quitting Scarlet is one such time, and so is
@@ -33,10 +35,11 @@ function read(): PendingImport[] {
       valid = saved.filter((i): i is PendingImport =>
         !!i && typeof i.projectId === "string" && typeof i.source === "string" && typeof i.at === "string")
         // Only `true` marks a first file. An entry saved with anything else there is still an import to carry on with.
-        .map(({ projectId, source, at, setsFormat, started, importId, interrupted, interruptions }) => ({ projectId, source, at,
+        .map(({ projectId, source, at, setsFormat, started, importId, interrupted, interruptions, destination }) => ({ projectId, source, at,
           ...(setsFormat === true && { setsFormat }), ...(interrupted === true && { interrupted: true,
             interruptions: Number.isInteger(interruptions) && interruptions! > 0 ? interruptions : 1 }),
-          ...(typeof started === "boolean" && { started }), ...(importId && MediaAsset.shape.importId.safeParse(importId).success && { importId }) }));
+          ...(typeof started === "boolean" && { started }), ...(importId && MediaAsset.shape.importId.safeParse(importId).success && { importId }),
+          ...(typeof destination === "string" && destination.trim() && { destination }) }));
       if (valid.length !== saved.length) failure = "InvalidEntry";
     }
   } catch (error) {
@@ -56,12 +59,12 @@ function write(list: PendingImport[], project: string, operation: string) {
   }
 }
 
-export function addPendingImports(projectId: string, sources: string[], setsFormat = false) {
+export function addPendingImports(projectId: string, sources: string[], setsFormat = false, destination?: string) {
   const list = read();
   const at = new Date().toISOString();
   const existing = new Set(list.filter(i => i.projectId === projectId).map(i => i.source));
   for (const source of new Set(sources)) {
-    if (!existing.has(source)) list.push({ projectId, source, at, started: false, ...(setsFormat && { setsFormat }) });
+    if (!existing.has(source)) list.push({ projectId, source, at, started: false, ...(setsFormat && { setsFormat }), ...(destination && { destination }) });
   }
   write(list, projectId, "enqueue");
 }

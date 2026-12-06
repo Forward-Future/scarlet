@@ -67,9 +67,9 @@ export function hostRoutes(ctx: Ctx) {
     ctx.db.prepare(`UPDATE tasks SET worker_seen_at = ? WHERE host_id = ? AND state IN ('claimed','running')
       AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`)
       .run(now(), host.id, running, running);
-    // A cancellation may have happened before the host subscribed, or in another engine.
-    const cancelled = body.running?.length ? ctx.db.prepare(`SELECT id FROM tasks WHERE host_id = ? AND state = 'cancelled'
-      AND id IN (SELECT value FROM json_each(?))`).all(host.id, running) as { id: string }[] : [];
+    // A cancellation or timeout/superseded recovery may have happened while the host was disconnected, or in another engine.
+    const cancelled = body.running?.length ? ctx.db.prepare(`SELECT id FROM tasks WHERE state IN ('cancelled','failed','done')
+      AND id IN (SELECT value FROM json_each(?))`).all(running) as { id: string }[] : [];
     return c.json({ cancelled: cancelled.map(task => task.id) });
   });
 

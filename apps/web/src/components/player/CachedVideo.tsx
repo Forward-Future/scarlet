@@ -139,6 +139,18 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
     reloaded.current.push(now);
     loadAgain(el, "error");
   };
+  useEffect(() => {
+    if (!failed) return;
+    const onReconnected = () => {
+      const el = video.current;
+      if (!el) return;
+      reloaded.current = [];
+      setFailed(false);
+      loadAgain(el, "retry");
+    };
+    window.addEventListener("scarlet:reconnected", onReconnected);
+    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
+  }, [failed, active, hidden, parkedAt]);
   useLayoutEffect(() => {
     const el = video.current!;
     if (parkedAt !== undefined) {

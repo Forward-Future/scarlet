@@ -180,11 +180,13 @@ export function StyleGuideEditorPage() {
   useEffect(() => {
     if (!working || !editId || !styleGuideId) return;
     let gone = false;
+    let refreshMisses = 0;
     const timer = window.setInterval(() => {
       void computerApi().task(editId, "all").then(async ({ task, events }) => {
         if (gone) return;
         setActiveEvents(events);
         if (isActiveTask(task.state)) {
+          refreshMisses = 0;
           setEdit(task);
           return;
         }
@@ -194,6 +196,9 @@ export function StyleGuideEditorPage() {
           setLoaded(refreshed.styleGuide);
           useStyleGuidesStore.getState().apply(refreshed.styleGuide);
           setEdits(refreshed.edits ?? []);
+        } else if (++refreshMisses < 15) {
+          // Keep polling if the guide refresh hit a brief engine restart right as the task finished.
+          return;
         } else {
           setEdit(task);
         }
@@ -203,6 +208,13 @@ export function StyleGuideEditorPage() {
     }, 1000);
     return () => { gone = true; window.clearInterval(timer); };
   }, [working, editId, styleGuideId]);
+
+  useEffect(() => {
+    if (!loadError || isNew) return;
+    const onReconnected = () => setLoadAttempt(n => n + 1);
+    window.addEventListener("scarlet:reconnected", onReconnected);
+    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
+  }, [loadError, isNew]);
 
   // Keep chat scrolled to the newest message.
   useEffect(() => {

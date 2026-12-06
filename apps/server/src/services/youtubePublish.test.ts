@@ -16,6 +16,7 @@ import {
   isUploadActive,
   listProjectYouTubeUploads,
   mapYouTubeApiError,
+  recoverYouTubeUploads,
   startYouTubePublish,
 } from "./youtubePublish.js";
 
@@ -815,4 +816,78 @@ it("maps YouTube's error replies to plain messages for the editor", () => {
 it("counts queued, rendering and uploading as running and nothing else", () => {
   expect((["queued", "rendering", "uploading"] as const).every(isUploadActive)).toBe(true);
   expect((["done", "failed", "cancelled"] as const).some(isUploadActive)).toBe(false);
+});
+
+it("persists an in-flight upload on shutdown and resumes from its saved byte offset on restart without creating a duplicate", async () => {
+  renderBytes = 2 * CHUNK + 1000;
+  await prerender();
+  let pausedChunk!: () => void;
+  let chunkCalls = 0;
+  onChunk = async call => {
+    chunkCalls++;
+    if (chunkCalls === 1) return youtubeChunk(call);
+    await new Promise<void>(resolve => {
+      pausedChunk = resolve;
+      call.signal?.addEventListener("abort", () => resolve(), { once: true });
+    });
+    throw new DOMException("Aborted", "AbortError");
+  };
+  const job = publish();
+  await vi.waitFor(() => expect(chunkCalls).toBe(2));
+  // Simulate graceful engine shutdown mid-upload: the job and its render stay alive in SQLite.
+  await workspace.ctx.close();
+  pausedChunk?.();
+
+  // Reopen the engine on the same data directory: recovery probes the persisted sessionUri and resumes from byte CHUNK.
+  workspace = createApp({
+    dataDir: directory,
+    skillsSeedDir: join(directory, "empty-seed"),
+    env: { SCARLET_YOUTUBE_CLIENT_ID: "client-id-1234567890.apps.googleusercontent.com" },
+    log: line => logs.push(line),
+    youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
+  });
+  let resumedFrom = -1;
+  onProbe = () => new Response(null, { status: 308, headers: { Range: `bytes=0-${CHUNK - 1}` } });
+  onChunk = call => {
+    const match = /bytes (\d+)-/.exec(rangeOf(call));
+    if (resumedFrom < 0 && match) resumedFrom = Number(match[1]);
+    return youtubeChunk(call);
+  };
+  recoverYouTubeUploads(workspace.ctx, true);
+  await settle();
+  const finished = getYouTubeUpload(workspace.ctx, job.id);
+  expect(finished).toMatchObject({ phase: "done", videoId: "vid_123" });
+  expect(resumedFrom).toBe(CHUNK);
+  // Only the original init session was created: never a duplicate YouTube video.
+  expect(inits()).toHaveLength(1);
+});
+
+it("marks a resumed YouTube upload done without re-uploading when YouTube already finalized it before restart", async () => {
+  renderBytes = CHUNK + 500;
+  await prerender();
+  let chunkCalls = 0;
+  onChunk = async call => {
+    chunkCalls++;
+    if (chunkCalls === 1) return youtubeChunk(call);
+    await new Promise<void>(resolve => { call.signal?.addEventListener("abort", () => resolve(), { once: true }); });
+    throw new DOMException("Aborted", "AbortError");
+  };
+  const job = publish();
+  await vi.waitFor(() => expect(chunkCalls).toBe(2));
+  await workspace.ctx.close();
+
+  workspace = createApp({
+    dataDir: directory,
+    skillsSeedDir: join(directory, "empty-seed"),
+    env: { SCARLET_YOUTUBE_CLIENT_ID: "client-id-1234567890.apps.googleusercontent.com" },
+    log: line => logs.push(line),
+    youtube: { tokenUrl: `${GOOGLE}/token`, apiBaseUrl: GOOGLE, uploadBaseUrl: `${UPLOAD}/`, uploadChunkBytes: 1, fetch: fakeFetch },
+  });
+  const chunksBefore = chunks().length;
+  onProbe = () => json(200, { id: "vid_already_done" });
+  recoverYouTubeUploads(workspace.ctx, true);
+  await settle();
+  expect(getYouTubeUpload(workspace.ctx, job.id)).toMatchObject({ phase: "done", videoId: "vid_already_done" });
+  expect(chunks()).toHaveLength(chunksBefore);
+  expect(inits()).toHaveLength(1);
 });

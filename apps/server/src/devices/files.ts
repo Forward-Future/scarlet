@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants, createReadStream, createWriteStream, lstatSync, realpathSync } from "node:fs";
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -50,28 +50,59 @@ export async function listFiles(root: string, skip = new Set<string>()): Promise
   return files.sort((a,b) => a.name < b.name ? -1 : 1);
 }
 
-export function streamFile(file: LocalFile, progress?: (bytes:number)=>void) {
+export async function hashFileOnDisk(file: string, signal?: AbortSignal): Promise<string> {
   const hash = createHash("sha256");
-  const source = createReadStream(file.file, { flags: (constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) as unknown as string });
-  const observer = new Transform({ transform(chunk, _, done) { hash.update(chunk); progress?.(chunk.length); done(null, chunk); } });
+  const source = createReadStream(file, { flags: (constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) as unknown as string });
+  for await (const chunk of source) {
+    signal?.throwIfAborted();
+    hash.update(chunk as Buffer);
+  }
+  return hash.digest("hex");
+}
+
+export function streamFile(file: LocalFile, progress?: (bytes:number)=>void, startOffset = 0) {
+  const hash = startOffset === 0 ? createHash("sha256") : undefined;
+  const source = createReadStream(file.file, {
+    flags: (constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) as unknown as string,
+    ...(startOffset > 0 ? { start: startOffset } : {}),
+  });
+  const observer = new Transform({ transform(chunk, _, done) { hash?.update(chunk); progress?.(chunk.length); done(null, chunk); } });
   source.on("error", e => observer.destroy(e));
   observer.once("close", () => source.destroy());
   return { body: Readable.toWeb(source.pipe(observer)) as ReadableStream<Uint8Array>, hash };
 }
 
-export async function receiveFile(root: string, spec: FileEntry, body: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
+export async function receiveFile(root: string, spec: FileEntry, body: ReadableStream<Uint8Array> | null, signal: AbortSignal, offset = 0) {
   const target = inside(root, spec.name);
   await mkdir(dirname(target), { recursive:true, mode:0o700 });
-  const hash = createHash("sha256");
-  let bytes = 0;
+  const partial = `${target}.part`;
   if (!body) throw new Error("Missing file contents.");
+  if (offset > 0) {
+    const info = await stat(partial).catch(() => null);
+    if (!info?.isFile() || info.size !== offset) throw new Error("Partial file offset mismatch.");
+  }
+  const hash = offset === 0 ? createHash("sha256") : undefined;
+  let bytes = offset;
   const meter = new Transform({ transform(chunk, _, next) {
     bytes += chunk.length;
     if (bytes > spec.size) return next(new Error("File size changed during transfer."));
-    hash.update(chunk); next(null, chunk);
+    hash?.update(chunk); next(null, chunk);
   } });
-  await pipeline(Readable.fromWeb(body as never), meter, createWriteStream(target, {flags:"wx", mode:0o600, flush:true}), {signal});
+  try {
+    await pipeline(
+      Readable.fromWeb(body as never),
+      meter,
+      createWriteStream(partial, { flags: offset > 0 ? "a" : "w", mode: 0o600, flush: true }),
+      { signal },
+    );
+  } catch (err) {
+    // Keep valid partial bytes on disconnects/aborts so resume continues from offset; delete on size overflow.
+    if (bytes > spec.size) await rm(partial, { force: true }).catch(() => {});
+    throw err;
+  }
   if (bytes !== spec.size) throw new Error("File transfer was interrupted.");
-  return hash.digest("hex");
+  const finalHash = hash ? hash.digest("hex") : await hashFileOnDisk(partial, signal);
+  await rename(partial, target);
+  return finalHash;
 }
 

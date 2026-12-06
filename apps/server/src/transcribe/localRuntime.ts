@@ -1,10 +1,25 @@
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { findOnPath } from "@scarlet/agent";
 import { selectedLocalModel, type LocalModelStatus, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
-import type { Ctx } from "../context.js";
+import { processIsAlive, type Ctx } from "../context.js";
 import { usableFile } from "./runtimeFile.js";
 import { bundledWhisperOnGpu } from "./whispercpp.js";
+
+/** A `.building-venv` sentinel with no live PID older than this was abandoned by a crashed installer. */
+const STALE_VENV_BUILD_MS = 2 * 60 * 60 * 1000;
+
+function venvBuildInProgress(marker: string): boolean {
+  if (!existsSync(marker)) return false;
+  try {
+    const text = readFileSync(marker, "utf8").trim();
+    if (/^\d+$/.test(text)) return processIsAlive(Number(text));
+    const info = statSync(marker);
+    return Date.now() - info.mtimeMs < STALE_VENV_BUILD_MS;
+  } catch {
+    return false;
+  }
+}
 
 type Settings = ServerSettings["transcription"];
 
@@ -22,7 +37,7 @@ function crisperPaths(root: string) {
 
 function crisperInstallation(paths: ReturnType<typeof crisperPaths>) {
   // The installer builds the venv at its permanent path. Python appears before its dependencies are ready.
-  if (existsSync(paths.building)) return "installing";
+  if (venvBuildInProgress(paths.building)) return "installing";
   return usableFile(paths.binary, constants.X_OK) && usableFile(paths.script) && usableFile(paths.model) ? "ready" : "missing";
 }
 

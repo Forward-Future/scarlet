@@ -383,10 +383,15 @@ export async function undoLast(projectId: string, project: { changes: readonly C
     return step;
   } catch (error) {
     appLog("action", "undo-failed", { project: projectId, kind: step.kind, name: errorName(error) }, { level: "warn" });
-    // It goes from the list all the same: pressed again, ⌘Z goes on to the step before it rather than failing again.
-    useUndoStore.setState(s => ({ steps: s.steps.filter(other => other.id !== step.id),
+    // Keep the step on the stack if the engine dropped out mid-undo so pressing ⌘Z once Scarlet is back still works.
+    // Permanent refusals drop the step so the next ⌘Z moves on to the step before it.
+    const transient = error instanceof TypeError
+      || (error instanceof ScarletApiError && (error.status === 502 || error.status === 503 || error.status === 504));
+    useUndoStore.setState(s => ({
+      steps: transient ? s.steps : s.steps.filter(other => other.id !== step.id),
       notice: s.notice?.id === noticeId ? undefined : s.notice,
-      error: { projectId, ...(branch !== "main" && { branch }), text: failedText(stepWord(step), error), at: Date.now() } }));
+      error: { projectId, ...(branch !== "main" && { branch }), text: failedText(stepWord(step), error), at: Date.now() },
+    }));
   } finally {
     useUndoStore.setState(s => s.undoing === step.id ? { undoing: undefined } : s);
   }

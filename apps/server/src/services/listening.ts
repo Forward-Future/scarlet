@@ -5,6 +5,7 @@ import { waitFor } from "../events.js";
 import { resolveBranchHeader } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { taskFailureReason } from "../telemetry/failureReason.js";
+import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, createTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
@@ -74,9 +75,10 @@ const answered = (task: Task) => task.state !== "done" || "answer" in heardAnswe
  * signed out, missing, incompatible, rate-limited, or missing the chosen model, stop spawning new checks on it.
  */
 function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fallback: string): string | undefined {
+  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
   const recent = ctx.repos.tasks.select(
-    "project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ? AND agent = ? AND state IN ('done', 'failed')",
-    [asker.projectId, asker.id, helper.agent],
+    `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) AND agent = ? AND state IN ('done', 'failed')`,
+    [asker.projectId, ...attempts.params, helper.agent],
     "created_at DESC, rowid DESC",
   );
   const latest = recent[0];
@@ -93,7 +95,7 @@ function unavailableFromPriorFailure(ctx: Ctx, asker: Task, helper: Listener, fa
  * that plays the passage and answers the question in words. Asked again for the same passage and question, the request
  * gets the answer already given, or waits on the run already listening.
  */
-export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number, again = false): Promise<ListenResult> {
+export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitMs: number, again = false, signal?: AbortSignal): Promise<ListenResult> {
   const asker = ctx.repos.tasks.get(askerId);
   if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker) && !isLearnFromVideo(asker))) throw badRequest("invalid_task", "Only a request that edits or studies video can ask for a passage to be heard.");
   const isLearnTarget = Boolean(ask.learnSessionId && ask.learnVideoId);
@@ -119,8 +121,12 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
   const listener = listenerFor(ctx, asker);
   if (!listener) return { state: "unavailable", reason: ctx.settings().listening === "off" ? "The editor turned listening off."
     : "No model that can hear is signed in on this computer." };
-  const earlier = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asker.projectId, asker.id], "created_at DESC, rowid DESC")
-    .filter(task => task.context.listenCheck && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
+  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
+  const earlier = ctx.repos.tasks.select(
+    `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
+    [asker.projectId, ...attempts.params],
+    "created_at DESC, rowid DESC",
+  ).filter(task => task.context.listenCheck && sameAsk(task.context.listenCheck as ListenAsk, ask) && task.state !== "cancelled");
   // A listen that failed, or finished with no answer, is asked again; one heard or under way serves this call, unless
   // the request asks `again` because what came back doesn't hold up.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
@@ -154,9 +160,9 @@ export async function listenFor(ctx: Ctx, askerId: string, ask: ListenAsk, waitM
       const heard = heardAnswer(now.summary);
       return "answer" in heard ? { state: "heard", answer: heard.answer, by } : { state: "failed", error: heard.error, by };
     }
-    if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "listening", by };
+    if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "listening", by };
     // Woken as the listen's state changes in this engine; read again every half second for one another engine runs.
-    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id);
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id, signal);
   }
 }
 
@@ -221,7 +227,7 @@ const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.ver
  * clip of the stretch (`watch_video`) and answers the question in words. Asked again for the same stretch and question,
  * the request gets the answer already given, or waits on the run already watching.
  */
-export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs: number, again = false): Promise<WatchResult> {
+export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs: number, again = false, signal?: AbortSignal): Promise<WatchResult> {
   const asker = ctx.repos.tasks.get(askerId);
   if (!asker || (!isProjectEditTask(asker) && !isHandOff(asker) && !isLearnFromVideo(asker))) throw badRequest("invalid_task", "Only a request that edits or studies video can ask for a stretch to be watched.");
   const isLearnTarget = Boolean(ask.learnSessionId && ask.learnVideoId);
@@ -249,8 +255,12 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
   const watcher = watcherFor(ctx, asker);
   if (!watcher) return { state: "unavailable", reason: ctx.settings().watching === "off" ? "The editor turned vision off."
     : "No model that watches video is signed in on this computer." };
-  const earlier = ctx.repos.tasks.select("project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') = ?", [asker.projectId, asker.id], "created_at DESC, rowid DESC")
-    .filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
+  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
+  const earlier = ctx.repos.tasks.select(
+    `project_id = ? AND kind = 'listen_check' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
+    [asker.projectId, ...attempts.params],
+    "created_at DESC, rowid DESC",
+  ).filter(task => task.context.watchCheck && sameWatch(task.context.watchCheck, ask) && task.state !== "cancelled");
   // A watch that failed, or finished with no answer, is asked again; one seen or under way serves this call, unless the
   // request asks `again`.
   let check = again ? earlier.find(task => !FINISHED_TASK.has(task.state)) : earlier.find(task => task.state !== "failed" && answered(task));
@@ -284,7 +294,7 @@ export async function watchFor(ctx: Ctx, askerId: string, ask: WatchAsk, waitMs:
       const seen = heardAnswer(now.summary);
       return "answer" in seen ? { state: "seen", answer: seen.answer, by } : { state: "failed", error: seen.error, by };
     }
-    if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "watching", by };
-    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id);
+    if (FINISHED_TASK.has(now.state) || signal?.aborted || Date.now() >= deadline) return { state: "watching", by };
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === check.id, signal);
   }
 }

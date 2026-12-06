@@ -9,7 +9,7 @@ import { platform, release } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
-import type { AgentAvailability, AgentId, AgentUsage, CreateTaskRequest, SubscriptionQuota, Task } from "@scarlet/shared";
+import type { AgentAvailability, AgentId, AgentUsage, CompleteTaskRequest, CreateTaskRequest, SubscriptionQuota, Task } from "@scarlet/shared";
 import { harnessOf, isExtraProvider, isSideCheck, ScarletApiError, ScarletClient, TaskState } from "@scarlet/shared";
 import { privateDirectory } from "./private-files.js";
 import type { AgentConfig } from "./config.js";
@@ -106,6 +106,14 @@ interface Completion {
   summary?: string;
   error?: string;
   stopped: boolean;
+  sessionId?: string;
+}
+
+interface PendingCompletion {
+  taskId: string;
+  body: CompleteTaskRequest;
+  identity: string;
+  started: number;
 }
 
 /**
@@ -127,6 +135,11 @@ export class AgentHost {
   private running = new Map<string, RunningTask>(); // taskId -> run
   /** Delayed CLI session cleanup timers for warm follow-up workspaces, keyed by cwd. */
   private warmCleanups = new Map<string, NodeJS.Timeout>();
+  /** Completions that failed transiently and are retried with backoff until the engine accepts them. */
+  private undelivered: PendingCompletion[] = [];
+  private undeliveredTimer: NodeJS.Timeout | null = null;
+  private undeliveredFlushing = false;
+  private undeliveredBackoffMs = 1_000;
   private beating = false;
   private beatAgain = false;
   /** Running task count per runtime; each may run up to maxParallel at once. */
@@ -203,6 +216,7 @@ export class AgentHost {
     this.wake();
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.wsTimer) clearTimeout(this.wsTimer);
+    if (this.undeliveredTimer) { clearTimeout(this.undeliveredTimer); this.undeliveredTimer = null; }
     for (const timer of this.warmCleanups.values()) clearTimeout(timer);
     this.warmCleanups.clear();
     this.ws?.close();
@@ -333,10 +347,12 @@ export class AgentHost {
       // from before that reply is asked about each run.
       if (reply?.cancelled) for (const id of reply.cancelled) this.running.get(id)?.controller.abort("server-cancelled");
       else await this.checkCancellations();
+      if (this.undelivered.length > 0) void this.flushUndelivered();
     } catch (err) {
       this.log(`heartbeat failed: ${errMsg(err)}`);
       // Host may have been forgotten by a restarted server: re-register.
       if (isStatus(err, 404)) await this.register().catch((e) => this.log(`re-register failed: ${errMsg(e)}`));
+      if (this.undelivered.length > 0) void this.flushUndelivered();
     } finally {
       this.beating = false;
       if (this.beatAgain && !this.stopped) {
@@ -694,7 +710,7 @@ export class AgentHost {
       const entry = this.running.get(task.id);
       if (entry && entry.controller.signal === signal) entry.cwd = next;
     };
-    const complete = async (state: Completion["state"], summary?: string, error?: string, stopped = false) => {
+    const complete = async (state: Completion["state"], summary?: string, error?: string, stopped = false, sessionId?: string) => {
       // A newer claim of this task may be using the folder.
       if (signal.reason === "superseded") return;
       let delivery: Delivery;
@@ -703,7 +719,7 @@ export class AgentHost {
         // A task that can't be read keeps its session: the prune takes it later.
         delivery = { landed: true, carriesOn: await this.client.task(task.id, "none").then(({ task: now }) => sessionCarriesOn(now), () => true) };
       } else {
-        delivery = await this.postCompletion(task, signal, { state, summary, error, stopped }, identity, started);
+        delivery = await this.postCompletion(task, signal, { state, summary, error, stopped, sessionId }, identity, started);
       }
       const { landed, carriesOn, warmUntil } = delivery;
       if (cwd) {
@@ -735,6 +751,7 @@ export class AgentHost {
     const stallMs = this.opts.stallMs ?? stallMinutes * 60_000;
     const liveUsage = createLiveUsageReporter(this.client, task, signal, this.log);
     let questionSeen: string | undefined;
+    let observedSessionId: string | undefined;
     // What the run reported, counted for the line that says how it ended. Never its words.
     const seen = { tool: 0, error: 0 };
     let reconnectLogged = false;
@@ -768,6 +785,8 @@ export class AgentHost {
       task: task.id,
       onEvent: (ev: RunnerEvent) => {
         this.opts.onRunnerEvent?.(task, ev);
+        const evSid = typeof ev.data?.sessionId === "string" ? ev.data.sessionId.trim() : "";
+        if (evSid) observedSessionId = evSid;
         this.noteEvent(task, ev, seen, () => {
           if (reconnectLogged) return false;
           return (reconnectLogged = true);
@@ -816,7 +835,8 @@ export class AgentHost {
     await events.flush();
     await liveUsage.recordFinal(usage);
 
-    if (signal.aborted || result.aborted) return complete("cancelled", result.summary || undefined, "cancelled");
+    const sessionId = (result.sessionId ?? observedSessionId)?.trim() || undefined;
+    if (signal.aborted || result.aborted) return complete("cancelled", result.summary || undefined, "cancelled", false, sessionId);
 
     const question = result.question ?? (runnerThrew ? questionSeen : undefined);
     if (question) {
@@ -824,7 +844,7 @@ export class AgentHost {
       let deliveryError: unknown;
       const delivered = await retryBackoff(3, signal, {
         run: async () => {
-          const { waiting } = await this.client.postTaskQuestion(task.id, task.startedAt, question, signal, { sessionId: result.sessionId ?? null });
+          const { waiting } = await this.client.postTaskQuestion(task.id, task.startedAt, question, signal, { sessionId: sessionId ?? null });
           this.log(`[host] question ${identity} outcome=${waiting ? "waiting" : "not_waiting"}`);
           // The answer may be days away. The run that carries on writes the token file again.
           const activeDir = cwd ?? prepared.cwd;
@@ -836,11 +856,11 @@ export class AgentHost {
         const error = `Could not deliver the editor question: ${errMsg(deliveryError)}`;
         this.log(`[host] question ${identity} outcome=undelivered`);
         this.log(`task ${task.id}: ${error}`);
-        return complete("failed", undefined, error);
+        return complete("failed", undefined, error, false, sessionId);
       }
       return; // On shutdown, the engine recovers any claim still without a durable question.
     }
-    if (result.ok) return complete("done", result.summary || "Done.");
+    if (result.ok) return complete("done", result.summary || "Done.", undefined, false, sessionId);
     // Say why the host stopped it: a bare "timed out" reads like a stalled tool or network call.
     const rawError = result.stalled ? stalledReason(stallMs)
       : result.timedOut && timeoutMs !== undefined ? timedOutReason(timeoutMs) : result.error ?? "agent failed";
@@ -848,7 +868,53 @@ export class AgentHost {
     const error = plainAuthError(task.agent, rawError) ?? rawError;
     if (authFailed) await this.markAgentSignedOut(task.agent);
     await events.post({ type: "error", text: error });
-    return complete("failed", result.summary || undefined, error, !!result.timedOut);
+    return complete("failed", result.summary || undefined, error, !!result.timedOut, sessionId);
+  }
+
+  private scheduleUndeliveredFlush(): void {
+    if (this.stopped || this.undelivered.length === 0 || this.undeliveredTimer) return;
+    const waitMs = this.undeliveredBackoffMs;
+    this.undeliveredTimer = setTimeout(() => {
+      this.undeliveredTimer = null;
+      void this.flushUndelivered();
+    }, waitMs);
+    this.undeliveredTimer.unref();
+  }
+
+  /** Retry completions that missed the engine during a transient disconnect or restart. */
+  async flushUndelivered(): Promise<void> {
+    if (this.stopped || this.undeliveredFlushing || this.undelivered.length === 0) return;
+    this.undeliveredFlushing = true;
+    try {
+      const pending = this.undelivered.splice(0, this.undelivered.length);
+      const retry: PendingCompletion[] = [];
+      let anyOk = false;
+      for (const item of pending) {
+        if (this.stopped) {
+          retry.push(item);
+          continue;
+        }
+        try {
+          const saved = (await this.client.completeTask(item.taskId, item.body))?.task;
+          anyOk = true;
+          const parsed = TaskState.safeParse(saved?.state);
+          const savedState = parsed.success ? parsed.data : undefined;
+          this.log(`[host] completion ${item.identity} requested=${item.body.state} state=${savedState ?? "unknown"} outcome=${savedState === item.body.state ? "accepted" : "changed"} elapsedMs=${Math.round(performance.now() - item.started)} changes=${saved?.changeIds?.length ?? 0}`);
+        } catch (err) {
+          this.log(`complete retry failed for task ${item.taskId}: ${errMsg(err)}`);
+          if (isRetryableCompletionError(err)) retry.push(item);
+        }
+      }
+      if (retry.length > 0) this.undelivered.unshift(...retry);
+      if (anyOk || this.undelivered.length === 0) {
+        this.undeliveredBackoffMs = 1_000;
+      } else {
+        this.undeliveredBackoffMs = Math.min(15_000, this.undeliveredBackoffMs * 2);
+      }
+    } finally {
+      this.undeliveredFlushing = false;
+      if (this.undelivered.length > 0 && !this.stopped) this.scheduleUndeliveredFlush();
+    }
   }
 
   /**
@@ -856,14 +922,22 @@ export class AgentHost {
    * the task stays running there until the engine calls it interrupted and runs the finished request a second time. A
    * copy does no harm: the engine ignores the completion of an attempt it has already ended.
    */
-  private async postCompletion(task: Task, signal: AbortSignal, { state, summary, error, stopped }: Completion, identity: string, started: number): Promise<Delivery> {
-    const body = { state, ifStartedAt: task.startedAt, summary, error, interrupted: (state === "cancelled" && this.stopped) || stopped ? true : undefined };
+  private async postCompletion(task: Task, signal: AbortSignal, { state, summary, error, stopped, sessionId }: Completion, identity: string, started: number): Promise<Delivery> {
+    const body: CompleteTaskRequest = {
+      state,
+      ifStartedAt: task.startedAt,
+      summary,
+      error,
+      interrupted: (state === "cancelled" && this.stopped) || stopped ? true : undefined,
+      ...(sessionId ? { sessionId } : {}),
+    };
     let landed = false;
     let carriesOn = false;
     let warmUntil: string | undefined;
     let savedState: TaskState | undefined;
     let superseded = false;
     let changes = 0;
+    let lastError: unknown;
     // One try while the host stops or once the engine cancels/supersedes the task.
     await retryBackoff(3, signal, {
       stopOnAbortAfterFirst: true,
@@ -877,8 +951,15 @@ export class AgentHost {
         changes = saved?.changeIds?.length ?? 0;
         landed = true;
       },
-      onError: (err) => this.log(`complete failed for task ${task.id}: ${errMsg(err)}`),
+      onError: (err) => {
+        lastError = err;
+        this.log(`complete failed for task ${task.id}: ${errMsg(err)}`);
+      },
     });
+    if (!landed && !this.stopped && isRetryableCompletionError(lastError)) {
+      this.undelivered.push({ taskId: task.id, body, identity, started });
+      this.scheduleUndeliveredFlush();
+    }
     const outcome = !landed ? "undelivered" : superseded ? "superseded" : !savedState ? "unconfirmed" : savedState === state ? "accepted" : "changed";
     // A failed run's reason stays in the local log: the engine may never have received it.
     const reason = state === "failed" ? ` reason=${JSON.stringify((error ?? "no reason given").slice(0, 300))}` : "";
@@ -1037,4 +1118,9 @@ async function retryBackoff(
 
 function isStatus(err: unknown, status: number): boolean {
   return typeof err === "object" && err !== null && (err as { status?: number }).status === status;
+}
+
+function isRetryableCompletionError(err: unknown): boolean {
+  if (!(err instanceof ScarletApiError)) return true;
+  return err.status === 408 || err.status === 429 || err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504;
 }

@@ -1,16 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, renameSync } from "node:fs";
+import { createWriteStream, existsSync, renameSync } from "node:fs";
 import { realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, resolveMediaFile } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type LibraryMediaFile, type User } from "@scarlet/shared";
 import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
+import { now } from "../db.js";
 import { readMissingColors } from "./mediaColor.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration, logId } from "../logText.js";
 import type { MediaWithStatus } from "../repo/projects.js";
-import type { importTranscriptionPolicy } from "../transcribe/index.js";
+import { importTranscriptionPolicy } from "../transcribe/index.js";
 import { errorMessage, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
@@ -36,6 +38,148 @@ const URL_IMPORT_BYTES = 64 * GiB;
 const DOWNLOAD_RESERVE = GiB;
 const DOWNLOAD_DISK_CHECK = 8 * 1024 ** 2;
 const URL_IMPORT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+const URL_IMPORT_RETRY_MS = [1_000, 3_000, 8_000];
+const URL_IMPORT_MAX_ATTEMPTS = URL_IMPORT_RETRY_MS.length + 1;
+
+const activeImports = new WeakMap<Ctx, Map<string, Promise<MediaWithStatus>>>();
+
+export function activeImportMap(ctx: Ctx): Map<string, Promise<MediaWithStatus>> {
+  let map = activeImports.get(ctx);
+  if (!map) {
+    map = new Map();
+    activeImports.set(ctx, map);
+  }
+  return map;
+}
+
+export interface PersistedUrlImport {
+  importId: string;
+  projectId: string;
+  url: string;
+  name?: string;
+  kind?: MediaKind;
+  deferFormat?: boolean;
+  by?: MediaAsset["provenance"];
+  uploadedBy?: string;
+}
+
+export function persistUrlImport(ctx: Ctx, job: PersistedUrlImport): void {
+  ctx.db.prepare(
+    `INSERT OR REPLACE INTO url_imports (id, project_id, worker_pid, json, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(job.importId, job.projectId, process.pid, JSON.stringify(job), now());
+}
+
+export function releaseUrlImport(ctx: Ctx, importId: string): void {
+  ctx.db.prepare("UPDATE url_imports SET worker_pid = NULL WHERE id = ? AND worker_pid = ?").run(importId, process.pid);
+}
+
+export function deleteUrlImport(ctx: Ctx, importId: string): void {
+  ctx.db.prepare("DELETE FROM url_imports WHERE id = ?").run(importId);
+}
+
+function isTransientUrlError(error: unknown): boolean {
+  if (error instanceof HttpError) return error.status >= 500 || error.status === 408 || error.status === 429;
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError") return false;
+  const code = (error as NodeJS.ErrnoException & { cause?: { code?: string } }).code
+    ?? (error as { cause?: { code?: string } }).cause?.code
+    ?? "";
+  if (["ECONNRESET", "ETIMEDOUT", "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "EAI_AGAIN", "ECONNABORTED", "UND_ERR_SOCKET"].includes(code)) {
+    return true;
+  }
+  return /socket hang up|timed out|premature close|aborted|network|econnreset/i.test(error.message);
+}
+
+function validRangeStart(contentRange: string | undefined, expectedStart: number): boolean {
+  const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange?.trim() ?? "");
+  return !!m && Number(m[1]) === expectedStart;
+}
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref();
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function recoverUrlImports(ctx: Ctx, projectId?: string): Promise<void> {
+  if (ctx.shutdown.aborted) return;
+  const rows = ctx.db.prepare(
+    `SELECT u.id, u.project_id, u.worker_pid, u.json, p.deleted_at, p.media_paused, p.archived
+     FROM url_imports u LEFT JOIN projects p ON p.id = u.project_id
+     WHERE (? IS NULL OR u.project_id = ?)
+     ORDER BY u.created_at ASC`,
+  ).all(projectId ?? null, projectId ?? null) as Array<{
+    id: string; project_id: string; worker_pid: number | null; json: string;
+    deleted_at: string | null; media_paused: number | null; archived: number | null;
+  }>;
+  const claim = ctx.db.prepare("UPDATE url_imports SET worker_pid = ? WHERE id = ? AND worker_pid IS ?");
+  const map = activeImportMap(ctx);
+  for (const row of rows) {
+    if (ctx.shutdown.aborted) return;
+    const key = JSON.stringify([row.project_id, row.id]);
+    if (map.has(key)) continue;
+    if (row.worker_pid !== null && engineIsAlive(ctx, row.worker_pid)) continue;
+    if (row.deleted_at || row.media_paused === null) {
+      deleteUrlImport(ctx, row.id);
+      continue;
+    }
+    if (row.media_paused || row.archived) {
+      if (row.worker_pid !== null) ctx.db.prepare("UPDATE url_imports SET worker_pid = NULL WHERE id = ? AND worker_pid = ?").run(row.id, row.worker_pid);
+      continue;
+    }
+    if (ctx.repos.projects.importedMedia(row.project_id, row.id)) {
+      deleteUrlImport(ctx, row.id);
+      continue;
+    }
+    if (!claim.run(process.pid, row.id, row.worker_pid).changes) continue;
+    let job: PersistedUrlImport;
+    try {
+      job = JSON.parse(row.json) as PersistedUrlImport;
+    } catch {
+      deleteUrlImport(ctx, row.id);
+      continue;
+    }
+    const transcription = await importTranscriptionPolicy(ctx);
+    ctx.log(`[ingest] resuming interrupted URL import id=${logId(job.importId)} project=${logId(job.projectId)}`);
+    const running = ingestMedia(
+      ctx,
+      { id: job.projectId },
+      { type: "url", url: job.url, importId: job.importId },
+      {
+        name: job.name,
+        kind: job.kind,
+        deferFormat: job.deferFormat,
+        by: job.by,
+        uploadedBy: job.uploadedBy,
+        transcription,
+      },
+    ).then(media => {
+      deleteUrlImport(ctx, job.importId);
+      return media;
+    }, error => {
+      if (ctx.shutdown.aborted) releaseUrlImport(ctx, job.importId);
+      else deleteUrlImport(ctx, job.importId);
+      throw error;
+    }).finally(() => {
+      if (map.get(key) === running) map.delete(key);
+    });
+    map.set(key, running);
+    void ctx.track(running.catch(error => {
+      if (!ctx.shutdown.aborted) ctx.log(`[ingest] resumed URL import id=${logId(job.importId)} failed: ${errorMessage(error)}`);
+    }), job.projectId);
+  }
+}
 function configuredBytes(text: string | undefined, fallback: number) {
   const value = Number(text);
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
@@ -83,6 +227,9 @@ export function recoverIngestInBackground(ctx: Ctx, projectId?: string): void {
  */
 export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
   recoverIngestInBackground(ctx, projectId);
+  void ctx.track(recoverUrlImports(ctx, projectId).catch(error => {
+    if (!ctx.shutdown.aborted) ctx.log(`[ingest] resuming interrupted URL imports stopped part-way: ${errorMessage(error)}`);
+  }));
   void ctx.track(recoverImportTranscriptions(ctx, projectId).catch(error => {
     if (!ctx.shutdown.aborted) ctx.log(`[ingest] starting transcriptions left unbegun stopped part-way: ${errorMessage(error)}`);
   }));
@@ -114,7 +261,7 @@ function filenameFromResponse(cd: string | undefined, url: string): string {
 }
 
 /** Hash incoming bytes as they are staged, without rereading an upload or download. */
-export async function writeHashedFile(file: string, source: AsyncIterable<Uint8Array>, signal?: AbortSignal) {
+export async function writeHashedFile(file: string, source: AsyncIterable<Uint8Array>, signal?: AbortSignal, flag: "wx" | "w" = "wx") {
   const hash = createHash("sha256");
   async function* chunks() {
     for await (const chunk of source) {
@@ -122,7 +269,7 @@ export async function writeHashedFile(file: string, source: AsyncIterable<Uint8A
       yield chunk;
     }
   }
-  await writeFile(file, chunks(), { flag: "wx", signal });
+  await writeFile(file, chunks(), { flag, signal });
   return hash.digest("hex");
 }
 
@@ -131,13 +278,13 @@ export async function writeHashedFile(file: string, source: AsyncIterable<Uint8A
 type DownloadSpace = { available: number; written: number; pending: number; users: number; refresh?: Promise<void> };
 const downloadSpace = new Map<number, DownloadSpace>();
 
-async function* downloadChunks(directory: string, response: Awaited<ReturnType<typeof downloadImport>>, env: NodeJS.ProcessEnv) {
+async function* downloadChunks(directory: string, response: Awaited<ReturnType<typeof downloadImport>>, env: NodeJS.ProcessEnv, initialReceived = 0) {
   const maxBytes = configuredBytes(env.SCARLET_URL_IMPORT_MAX_BYTES, URL_IMPORT_BYTES);
   const reserve = configuredBytes(env.SCARLET_URL_IMPORT_RESERVE_BYTES, DOWNLOAD_RESERVE);
   const tooLarge = () => new HttpError(413, "download_too_large", `URL imports can be up to ${byteCount(maxBytes)}. For a larger recording, add a local file.`);
   const noSpace = () => new HttpError(507, "insufficient_space", `There is not enough free space for this import. Keep at least ${byteCount(reserve)} free on the library drive.`);
   const declared = Number(response.headers["content-length"]);
-  if (declared > maxBytes) throw tooLarge();
+  if (declared + initialReceived > maxBytes) throw tooLarge();
   const { dev } = await stat(directory);
   const space: DownloadSpace = downloadSpace.get(dev) ?? { available: 0, written: 0, pending: 0, users: 0 };
   downloadSpace.set(dev, space);
@@ -155,7 +302,7 @@ async function* downloadChunks(directory: string, response: Awaited<ReturnType<t
   try {
     await refresh();
     if (declared > space.available - reserve) throw noSpace();
-    let received = 0;
+    let received = initialReceived;
     for await (const chunk of response as AsyncIterable<Buffer>) {
       const bytes = chunk.byteLength;
       received += bytes;
@@ -209,33 +356,75 @@ export async function ingestMedia(
     const why = (error: unknown) => deadline.aborted ? "timed out" : clientSignal?.aborted ? "cancelled" : signal.aborted ? "stopped"
       : error instanceof HttpError ? `${error.code}: ${clip(error.message)}`
       : typeof (error as NodeJS.ErrnoException | undefined)?.code === "string" ? (error as NodeJS.ErrnoException).code! : clip(errorMessage(error));
-    const res = await downloadImport(new URL(url), downloadSignal).catch(error => {
-      ctx.log(`[ingest] url import ${ids} couldn't start after ${humanDuration(performance.now() - began)}: ${why(error)}`);
-      if (deadline.aborted) throw timeout();
-      if (clientSignal?.aborted) throw cancelled();
-      // A lookup, connection, certificate or timeout failure is about the address, not a fault in the engine.
-      if (error instanceof HttpError || signal.aborted) throw error;
-      throw badRequest("download_failed", `Couldn’t download that URL: ${errorMessage(error)}`);
-    });
-    const partial = join(mediaDir, `.${mediaId}.part`);
-    let received = 0;
-    async function* counted(chunks: AsyncIterable<Buffer>) {
-      for await (const chunk of chunks) { received += chunk.byteLength; yield chunk; }
-    }
-    try {
-      if (!opts.name) name = filenameFromResponse(res.headers["content-disposition"], url);
-      hash = await writeHashedFile(partial, counted(downloadChunks(mediaDir, res, ctx.options.env ?? process.env)), downloadSignal);
-      downloadSignal.throwIfAborted();
-      await rename(partial, join(mediaDir, mediaId + safeExt(name)));
-      ctx.log(`[ingest] url import ${ids} downloaded ${received} bytes in ${humanDuration(performance.now() - began)}`);
-    } catch (error) {
-      ctx.log(`[ingest] url import ${ids} stopped after ${humanDuration(performance.now() - began)} and ${received} bytes: ${why(error)}`);
-      if (deadline.aborted) throw timeout();
-      if (clientSignal?.aborted) throw cancelled();
-      throw error;
-    } finally {
-      res.destroy();
-      await rm(partial, { force: true });
+    const resumable = Boolean(source.importId);
+    const partial = resumable ? join(mediaDir, `.url-${source.importId}.part`) : join(mediaDir, `.${mediaId}.part`);
+    const maxAttempts = resumable ? URL_IMPORT_MAX_ATTEMPTS : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let resumeOffset = 0;
+      if (resumable) {
+        const existing = await stat(partial).catch(() => null);
+        if (existing?.isFile() && existing.size > 0) resumeOffset = existing.size;
+      }
+      let res: Awaited<ReturnType<typeof downloadImport>>;
+      try {
+        res = resumeOffset > 0
+          ? await downloadImport(new URL(url), downloadSignal, resumeOffset)
+          : await downloadImport(new URL(url), downloadSignal);
+      } catch (error) {
+        const retryable = resumable && attempt < maxAttempts - 1
+          && !deadline.aborted && !clientSignal?.aborted && !signal.aborted && isTransientUrlError(error);
+        if (retryable) {
+          ctx.log(`[ingest] url import ${ids} retry ${attempt + 1}/${maxAttempts - 1} after ${why(error)}`);
+          await waitAbortable(URL_IMPORT_RETRY_MS[attempt]!, downloadSignal).catch(() => undefined);
+          continue;
+        }
+        ctx.log(`[ingest] url import ${ids} couldn't start after ${humanDuration(performance.now() - began)}: ${why(error)}`);
+        if (deadline.aborted) throw timeout();
+        if (clientSignal?.aborted) throw cancelled();
+        // A lookup, connection, certificate or timeout failure is about the address, not a fault in the engine.
+        if (error instanceof HttpError || signal.aborted) throw error;
+        throw badRequest("download_failed", `Couldn’t download that URL: ${errorMessage(error)}`);
+      }
+
+      const appending = resumeOffset > 0 && res.statusCode === 206 && validRangeStart(res.headers["content-range"], resumeOffset);
+      const startOffset = appending ? resumeOffset : 0;
+      let received = startOffset;
+      async function* counted(chunks: AsyncIterable<Buffer>) {
+        for await (const chunk of chunks) { received += chunk.byteLength; yield chunk; }
+      }
+      let keepPartial = false;
+      try {
+        if (!opts.name) name = filenameFromResponse(res.headers["content-disposition"], url);
+        const body = counted(downloadChunks(mediaDir, res, ctx.options.env ?? process.env, startOffset));
+        if (appending) {
+          await pipeline(body, createWriteStream(partial, { flags: "a" }), { signal: downloadSignal });
+          downloadSignal.throwIfAborted();
+          hash = await ctx.render.hashFile(partial, undefined, downloadSignal);
+        } else {
+          hash = await writeHashedFile(partial, body, downloadSignal, resumable ? "w" : "wx");
+          downloadSignal.throwIfAborted();
+        }
+        await rename(partial, join(mediaDir, mediaId + safeExt(name)));
+        ctx.log(`[ingest] url import ${ids} downloaded ${received} bytes${appending ? ` (resumed from ${startOffset})` : ""} in ${humanDuration(performance.now() - began)}`);
+        res.destroy();
+        break;
+      } catch (error) {
+        const retryable = resumable && attempt < maxAttempts - 1
+          && !deadline.aborted && !clientSignal?.aborted && !signal.aborted && isTransientUrlError(error);
+        keepPartial = resumable && received > 0 && (ctx.shutdown.aborted || Boolean(clientSignal?.aborted) || retryable);
+        res.destroy();
+        if (!keepPartial) await rm(partial, { force: true });
+        if (retryable) {
+          ctx.log(`[ingest] url import ${ids} dropped at ${received} bytes (${why(error)}); retrying ${attempt + 1}/${maxAttempts - 1}`);
+          await waitAbortable(URL_IMPORT_RETRY_MS[attempt]!, downloadSignal).catch(() => undefined);
+          continue;
+        }
+        ctx.log(`[ingest] url import ${ids} stopped after ${humanDuration(performance.now() - began)} and ${received} bytes: ${why(error)}`);
+        if (deadline.aborted) throw timeout();
+        if (clientSignal?.aborted) throw cancelled();
+        throw error;
+      }
     }
   } else if (source.type === "path") {
     const info = await stat(source.path).catch((error: NodeJS.ErrnoException) => {

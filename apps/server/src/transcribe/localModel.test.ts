@@ -446,3 +446,39 @@ it("parses Retry-After headers", () => {
   expect(parseRetryAfterMs(null)).toBeUndefined();
   expect(parseRetryAfterMs("not-a-date")).toBeUndefined();
 });
+
+it("preserves valid partial bytes on engine shutdown and resumes via HTTP Range on next startup", async () => {
+  const shutdown = new AbortController();
+  let sentChunk!: () => void;
+  const firstSent = new Promise<void>(resolve => { sentChunk = resolve; });
+  const ranges: Array<string | undefined> = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    const range = (init?.headers as Record<string, string> | undefined)?.Range;
+    ranges.push(range);
+    if (!range) {
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 4));
+          sentChunk();
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason), { once: true });
+        },
+      }));
+    }
+    return new Response(bytes.subarray(4), {
+      status: 206,
+      headers: { "Content-Range": `bytes 4-${bytes.length - 1}/${bytes.length}` },
+    });
+  }));
+  const first = new LocalWhisperModel(dir, model, log, { shutdown: shutdown.signal });
+  const running = first.get(signal);
+  await firstSent;
+  await vi.waitFor(async () => expect(await first.status()).toEqual({ state: "downloading", received: 4, total: bytes.length }));
+  shutdown.abort(new Error("engine shutting down"));
+  await expect(running).rejects.toThrow();
+  expect(await readdir(dir)).toEqual(["test.bin.part"]);
+
+  const restarted = new LocalWhisperModel(dir, model, log);
+  expect(await readFile(await restarted.get(signal))).toEqual(bytes);
+  expect(ranges).toEqual([undefined, "bytes=4-"]);
+  expect(await readdir(dir)).toEqual(["test.bin"]);
+});

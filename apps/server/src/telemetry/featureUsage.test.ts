@@ -142,6 +142,7 @@ const NOT_FEATURES = new Set([
   // plumbing, and moves and file sends between computers.
   "POST /sign-in", "POST /sign-out", "POST /reconnect", "PUT /stay-awake", "DELETE /peers/:x", "POST /exports/:x", "DELETE /handoffs/:x", "POST /moves", "DELETE /moves/:x/:x",
   "POST /sends", "PUT /sends/:x", "DELETE /sends/:x",
+  "PUT /projects/:x/media/chunks/:x", "DELETE /projects/:x/media/chunks/:x",
   // Updating your other computers: each app reporting its ready update, and asking the others to restart into theirs.
   "PUT /app-update", "POST /updates/check", "POST /updates/restart",
 ]);

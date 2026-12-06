@@ -14,6 +14,7 @@ import { resolvePromptStyleGuides } from "./styleGuides.js";
 import { runAttemptIds, runAttempts, runRoot } from "./runAttempts.js";
 import { createTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 
 const seconds = (n: number) => +n.toFixed(3);
 
@@ -475,7 +476,10 @@ export function checkWatchReviews(ctx: Ctx, task: Task) {
   try {
     if (task.kind === "watch_review_check" && task.state === "failed") {
       const req = request(ctx, task);
-      if (task.interrupted && !task.context.recheckingWatchReview) return start(ctx, req, task.context.watchCheckIds ?? [], true);
+      const reason = taskFailureReason(task);
+      if ((task.interrupted || reason === "network" || reason === "provider_error") && !task.context.recheckingWatchReview) {
+        return start(ctx, req, task.context.watchCheckIds ?? [], true);
+      }
       if (task.context.finalReview) {
         const project = resolveBranchProject(ctx, req.projectId, task.context.branch ?? req.context.branch);
         if (project.head) flagLeftovers(ctx, req, { branch: task.context.branch, branchId: task.context.branchId },

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Render } from "@scarlet/shared";
+import { ScarletApiError, type Render } from "@scarlet/shared";
 import { api } from "../../lib/client";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { useProjectStore } from "../../stores/project";
@@ -189,5 +189,27 @@ it("requests an HDR file separately and never labels an SDR response as HDR", as
   expect(request).toHaveBeenCalledWith(PRJ, expect.objectContaining({ hdrPreview: true, quality: "preview", kind: "full" }));
   expect(state()).toBe("failed");
   await show({ version, automatic: true });
+  expect(state()).toBe(`ready ${api.renderFileUrl("rnd_cache")}`);
+});
+
+it("retries transient 503 polls and recovers automatically from failed state on reconnect", async () => {
+  const renders = vi.spyOn(api, "renders")
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce({ renders: [render("running", { progress: 0.2 })], fullRenderKeys: { context: "ctx", preview: "preview-key", delivery: "delivery-key" } });
+  const read = vi.spyOn(api, "render")
+    .mockRejectedValueOnce(new ScarletApiError(503, "unavailable", "Engine restarting"))
+    .mockResolvedValueOnce({ render: render("done", { progress: 1 }) });
+  await show({ version });
+  expect(state()).toBe("failed");
+  // Reconnect clears the failed state and picks up the running render.
+  await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+  expect(renders).toHaveBeenCalledTimes(2);
+  expect(state()).toBe("caching 0.2");
+  // A 503 poll backs off and retries instead of failing permanently.
+  await after(1200);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(state()).toBe("caching 0.2");
+  await after(1200);
+  expect(read).toHaveBeenCalledTimes(2);
   expect(state()).toBe(`ready ${api.renderFileUrl("rnd_cache")}`);
 });

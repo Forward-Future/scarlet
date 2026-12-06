@@ -104,8 +104,8 @@ export function workerAlive(ctx: Ctx, pid?: number): boolean {
 }
 
 /** The engine working on a pending render. A released export keeps its demand mark for the next engine to adopt. */
-export function workerPid(render: Pick<Render, "queuePid" | "demandPid" | "export">): number | undefined {
-  return render.export ? render.queuePid : render.queuePid ?? render.demandPid;
+export function workerPid(render: Pick<Render, "queuePid" | "demandPid" | "export" | "youtubeUploadId">): number | undefined {
+  return render.export || render.youtubeUploadId ? render.queuePid : render.queuePid ?? render.demandPid;
 }
 
 /**

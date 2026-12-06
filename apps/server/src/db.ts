@@ -180,6 +180,7 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
     WHEN NEW.kind = 'transcribe' AND (NEW.state IN ('done','cancelled') OR
       (NEW.state = 'failed' AND json_extract(NEW.json, '$.interrupted') IS NOT 1))
     BEGIN DELETE FROM transcription_work WHERE task_id = NEW.id; END;`);
+  ensureColumn(db, "transcription_work", "said_pages", "ALTER TABLE transcription_work ADD COLUMN said_pages TEXT");
   ensureReadIndexes(db);
   ensureLookupIndexes(db, log);
   ensureGraphics(db);
@@ -200,6 +201,17 @@ export function openDb(path: string, log: (line: string) => void = () => {}): Db
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, peer TEXT NOT NULL,
     since TEXT NOT NULL, sent INTEGER NOT NULL, total INTEGER NOT NULL, imports TEXT NOT NULL
   ) WITHOUT ROWID;`);
+  // YouTube publish jobs persisted across restarts so rendering and resumable uploads continue automatically (services/youtubePublish.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS youtube_uploads (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    state TEXT NOT NULL, worker_pid INTEGER, json TEXT NOT NULL, created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_youtube_uploads_project ON youtube_uploads(project_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS url_imports (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    worker_pid INTEGER, json TEXT NOT NULL, created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_url_imports_project ON url_imports(project_id, created_at ASC);`);
   // What came from an editing kit: which item here an item of its maker's became, and what both were then.
   db.exec(`CREATE TABLE IF NOT EXISTS kit_items (
     source_id TEXT PRIMARY KEY, local_id TEXT NOT NULL, source_hash TEXT NOT NULL, local_hash TEXT NOT NULL

@@ -392,6 +392,8 @@ const ExportSave = z.object({
   /** The linked desktop that owns this save ticket. A host save goes into its Movies or Videos folder. */
   deviceId: z.string().uuid().optional(),
   onHost: z.boolean().optional(),
+  /** Where an automatic host save already wrote the file, so retries are idempotent. */
+  savedPath: z.string().max(4096).optional(),
   name: z.string().min(1).max(255),
   ticket: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   path: z.string().max(4096).optional(),
@@ -404,6 +406,8 @@ export const Render = z.object({
   exportOptions: ExportOptions.optional(),
   /** A desktop export still owed to the editor. It outlives the engine, unlike other owned renders. */
   export: ExportSave.extend({ owner: z.string().uuid() }).optional(),
+  /** A durable YouTube upload job waiting on this render. Outlives the engine like an export. */
+  youtubeUploadId: Id.optional(),
   /** Finished, seekable segments of an in-progress full preview. */
   cachedRanges: z.array(TimeRange).optional(),
   /** Of a running full or export render: the seconds already encoded by an earlier render, and the progress they account for. */

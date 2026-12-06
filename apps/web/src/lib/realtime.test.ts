@@ -418,3 +418,20 @@ it("keeps the project's connection open through Settings, which hears this compu
   expect(latest().readyState).toBe(3);
   expect(project.readyState).toBe(1);
 });
+
+it("forces a fresh socket when reconnectRealtime(true) is called on a restarted engine and dispatches scarlet:reconnected", () => {
+  const reconnected = vi.fn();
+  window.addEventListener("scarlet:reconnected", reconnected);
+  onTestFinished(() => window.removeEventListener("scarlet:reconnected", reconnected));
+  stop = startRealtime();
+  const first = latest();
+  first.open();
+  expect(reconnected).not.toHaveBeenCalled();
+
+  reconnectRealtime(true);
+  expect(first.readyState).toBe(3);
+  const second = latest();
+  expect(second).not.toBe(first);
+  second.open();
+  expect(reconnected).toHaveBeenCalledTimes(1);
+});

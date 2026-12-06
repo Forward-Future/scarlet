@@ -100,13 +100,13 @@ impl HostRuntime {
     #[cfg(test)]
     pub(super) async fn complete(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>) {
         let dir = self.run_dir(task);
-        self.finish_attempt_in_dir(task, state, summary, error, false, None, &dir).await
+        self.finish_attempt_in_dir(task, state, summary, error, false, None, None, &dir).await
     }
 
     #[cfg(test)]
     pub(super) async fn finish(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, stopped: bool) {
         let dir = self.run_dir(task);
-        self.finish_attempt_in_dir(task, state, summary, error, stopped, None, &dir).await
+        self.finish_attempt_in_dir(task, state, summary, error, stopped, None, None, &dir).await
     }
 
     fn cancel_warm_cleanup(&self, dir: &Path) {
@@ -117,26 +117,39 @@ impl HostRuntime {
 
     pub(super) async fn complete_attempt(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, run: Option<&Arc<RunningTask>>) {
         let dir = run.map(|r| r.run_dir.lock().unwrap().clone()).unwrap_or_else(|| self.run_dir(task));
-        self.finish_attempt_in_dir(task, state, summary, error, false, run, &dir).await
+        self.finish_attempt_in_dir(task, state, summary, error, false, None, run, &dir).await
     }
 
-    async fn finish_attempt_in_dir(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, stopped: bool, run: Option<&Arc<RunningTask>>, dir: &Path) {
+    async fn finish_attempt_in_dir(&self, task: &Task, state: &str, summary: Option<String>, error: Option<String>, stopped: bool, session_id: Option<String>, run: Option<&Arc<RunningTask>>, dir: &Path) {
         let task_id = &task.id;
         let interrupted = stopped || (state == "cancelled" && self.cancel.is_cancelled());
-        let body = CompleteTaskRequest { state: state.into(), if_started_at: task.started_at.clone(), summary, error, interrupted, engine_lost: interrupted && self.engine_lost.load(Ordering::SeqCst) };
+        let body = CompleteTaskRequest {
+            state: state.into(),
+            if_started_at: task.started_at.clone(),
+            summary,
+            error,
+            interrupted,
+            engine_lost: interrupted && self.engine_lost.load(Ordering::SeqCst),
+            session_id: session_id.filter(|s| !s.trim().is_empty()),
+        };
         // A post the engine misses is tried again. Forgotten here, the task stays running there until the engine
         // calls it interrupted and runs the finished request a second time. A copy does no harm: the engine ignores
         // the completion of an attempt it has already ended.
         let mut ack = None;
+        let mut retryable_error = false;
         for attempt in 1..=3 {
             match self.api.complete_task(task_id, &body).await {
                 Ok(response) => {
                     ack = Some(response);
+                    retryable_error = false;
                     break;
                 }
-                Err(e) => log::warn!("complete failed for task {task_id}: {e}"),
+                Err(e) => {
+                    retryable_error = e.status.is_none() || matches!(e.status, Some(408 | 429 | 500 | 502 | 503 | 504));
+                    log::warn!("complete failed for task {task_id}: {e}");
+                }
             }
-            if attempt == 3 {
+            if attempt == 3 || !retryable_error {
                 break;
             }
             // One try while the host stops: quitting doesn't wait on an engine that may already be gone.
@@ -147,14 +160,18 @@ impl HostRuntime {
         }
         // A host stops when its engine goes. One started again stops it too, and the host started for it sends what
         // this one couldn't, as the work of a lost worker: a run whose own work crashes the engine stops resuming after
-        // a few tries. When Scarlet quits there is none, and the engine recovers the run at the next launch.
+        // a few tries. If this host is still alive and the engine hit a transient outage, `deliver_loop` keeps trying
+        // in the background so the finished run is never dropped or repeated.
         let landed = ack.is_some();
         let elapsed_ms = run
             .map(|r| r.started.elapsed().as_millis())
             .or_else(|| self.running.lock().unwrap().get(task_id).map(|r| r.started.elapsed().as_millis()))
             .unwrap_or_default();
         log_completion(task_id, &body, ack.as_ref(), elapsed_ms);
-        let handover = (!landed && self.cancel.is_cancelled()).then_some(CompleteTaskRequest { engine_lost: true, ..body });
+        let handover = (!landed && retryable_error).then(|| CompleteTaskRequest {
+            engine_lost: if self.cancel.is_cancelled() { true } else { body.engine_lost },
+            ..body
+        });
         let carries_on = ack.as_ref().is_some_and(|ack| ack.session_carries_on == Some(true));
         let warm_secs = ack
             .as_ref()
@@ -248,7 +265,7 @@ impl HostRuntime {
                     let error = format!("Could not deliver the editor question: {e}");
                     log_question(task, "undelivered");
                     log::warn!("task {}: {error}", task.id);
-                    return self.finish_attempt_in_dir(task, "failed", None, Some(error), false, run, &dir).await;
+                    return self.finish_attempt_in_dir(task, "failed", None, Some(error), false, session_id.map(str::to_string), run, &dir).await;
                 }
                 Err(_) => tokio::time::sleep(Duration::from_millis(250 * attempt)).await,
             }
@@ -324,7 +341,7 @@ impl HostRuntime {
         // Persist the start before the CLI can have side effects. A dead desktop's unstarted claim can be resumed.
         let start = TaskEvent { task_id: Some(task.id.clone()), at: Some(now_iso()), kind: "log".into(), text: "Starting the editing agent.".into(), data: None };
         if let Err(e) = self.api.post_task_event(&task.id, task.started_at.as_deref(), &start).await {
-            self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, run.as_ref(), &active_dir).await;
+            self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, None, run.as_ref(), &active_dir).await;
             return false;
         }
         // Tokens so far, sent to the engine while the agent works, for the count beside Stop.
@@ -380,7 +397,7 @@ impl HostRuntime {
                     live.stop().await;
                     self.record_usage(&task, usage.as_ref()).await;
                     self.post_event(&task, "error", format!("Could not prepare task: {e}"), None).await;
-                    self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, run.as_ref(), &active_dir).await;
+                    self.finish_attempt_in_dir(&task, "failed", None, Some(e.to_string()), false, None, run.as_ref(), &active_dir).await;
                     return false;
                 }
             }
@@ -396,7 +413,7 @@ impl HostRuntime {
 
         match outcome(&result, cancel.is_cancelled(), self.timeout, self.stall) {
             Outcome::Cancelled { summary } => {
-                self.finish_attempt_in_dir(&task, "cancelled", summary, Some("cancelled".into()), false, run.as_ref(), &active_dir).await;
+                self.finish_attempt_in_dir(&task, "cancelled", summary, Some("cancelled".into()), false, result.session_id.clone(), run.as_ref(), &active_dir).await;
                 false
             }
             Outcome::Question(q) => {
@@ -404,7 +421,7 @@ impl HostRuntime {
                 false
             }
             Outcome::Done { summary } => {
-                self.finish_attempt_in_dir(&task, "done", Some(summary), None, false, run.as_ref(), &active_dir).await;
+                self.finish_attempt_in_dir(&task, "done", Some(summary), None, false, result.session_id.clone(), run.as_ref(), &active_dir).await;
                 false
             }
             Outcome::Failed { error, summary, stopped } => {
@@ -418,7 +435,7 @@ impl HostRuntime {
                     self.mark_agent_signed_out(&task.agent).await;
                 }
                 self.post_event(&task, "error", error.clone(), None).await;
-                self.finish_attempt_in_dir(&task, "failed", summary, Some(error), stopped, run.as_ref(), &active_dir).await;
+                self.finish_attempt_in_dir(&task, "failed", summary, Some(error), stopped, result.session_id.clone(), run.as_ref(), &active_dir).await;
                 model_unavailable
             }
         }

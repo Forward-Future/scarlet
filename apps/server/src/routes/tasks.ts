@@ -433,10 +433,12 @@ export function taskRoutes(ctx: Ctx) {
       waiting += queued.filter(t => t.projectId === projectId && !["question", "review"].includes(wait(t)?.kind ?? "")).length;
     }
     // An export that has rendered and is still being saved to its file is one too: its owner lets go once it is saved.
+    // An active YouTube upload (rendering or uploading chunks) also resumes automatically across restart.
     return c.json({
       edits: count(`SELECT count(*) AS n FROM tasks WHERE ${runs} AND state IN ('claimed','running')`),
       queued: waiting,
-      exports: count(`SELECT count(*) AS n FROM renders WHERE ${live} AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL`),
+      exports: count(`SELECT count(*) AS n FROM renders WHERE ${live} AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL`)
+        + count(`SELECT count(*) AS n FROM youtube_uploads WHERE ${live} AND state IN ('queued','rendering','uploading')`),
     });
   });
 

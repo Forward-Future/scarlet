@@ -206,7 +206,8 @@ export function perceptionRoutes(ctx: Ctx) {
     // No recording named is the edit, as watch takes it.
     const heardVoice: "me" | "other voices" | undefined = voice === "me" || voice === "other voices" ? voice : undefined;
     const ask = { ...(mediaId ? { mediaId } : { version: version || "head" }), from, to, voice: heardVoice, question };
-    return c.json(await listenFor(ctx, taskId, ask, wait, again === true));
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
+    return c.json(await listenFor(ctx, taskId, ask, wait, again === true, signal));
   });
 
   // Have a model that watches video watch a stretch of a recording or of the edit for a request whose own model can't,
@@ -222,7 +223,8 @@ export function perceptionRoutes(ctx: Ctx) {
     if (question.length > 2000) throw badRequest("bad_request", "Ask in up to 2,000 characters.");
     requireActiveAttempt(ctx, requestAttempt(c.req.raw), c.req.param("projectId"), taskId);
     const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 60)) * 1000;
-    return c.json(await watchFor(ctx, taskId, { ...(mediaId && { mediaId }), ...(version && { version }), from, to, ...(slow !== undefined && { slow }), question }, wait, again === true));
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
+    return c.json(await watchFor(ctx, taskId, { ...(mediaId && { mediaId }), ...(version && { version }), from, to, ...(slow !== undefined && { slow }), question }, wait, again === true, signal));
   });
 
   // Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds (default
@@ -236,8 +238,9 @@ export function perceptionRoutes(ctx: Ctx) {
     if (typeof brief === "string" && brief.length > 8000) throw badRequest("bad_request", "Brief in up to 8,000 characters.");
     requireActiveAttempt(ctx, requestAttempt(c.req.raw), c.req.param("projectId"), taskId);
     const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 120)) * 1000;
+    const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
     return c.json(await handOff(ctx, taskId, { type: typeof type === "string" ? type : undefined, brief: typeof brief === "string" ? brief : undefined,
-      handoffId: typeof handoffId === "string" ? handoffId : undefined }, wait));
+      handoffId: typeof handoffId === "string" ? handoffId : undefined }, wait, signal));
   });
 
   return r;

@@ -85,13 +85,13 @@ export interface ExportFile {
 }
 
 /** What the app says of a save when the engine stopped answering or sending: not there, or cut off part-way. */
-const ENGINE_WENT = /^Not connected to the engine$|^The export stopped arriving from the engine\.$|^error (sending request|decoding response body)|request or response body error|could not deliver the file \(50[23]/;
+const ENGINE_WENT = /^Not connected to the engine$|^The export stopped arriving from the engine\.$|^error (sending request|decoding response body)|request or response body error|could not deliver the file \(50[234]|Scarlet isn’t responding right now\.|That computer isn’t reachable right now\.|Couldn’t reach the device\.|Failed to fetch|Load failed|NetworkError/;
 
 /** How often a save is tried while the engine keeps going away under it. */
 const SAVE_ATTEMPTS = 4;
 
 /** The engine was unreachable, as it is while Scarlet quits or restarts its engine. */
-const unreachable = (err: unknown) => !(err instanceof ScarletApiError) || err.status === 503;
+const unreachable = (err: unknown) => !(err instanceof ScarletApiError) || err.status === 502 || err.status === 503 || err.status === 504;
 
 export function exportFile(project: ProjectData, file: ExportFile) {
   const version = project.project.head;
@@ -202,7 +202,11 @@ async function run(projectId: string, file: ExportFile, context: string, version
     }
     let url: () => string;
     // Waits until the engine answers again.
-    let engineBack = async () => {};
+    let engineBack = async () => {
+      while (!cancelled && !await api.me().then(() => true, err => { if (unreachable(err)) return false; return true; })) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    };
     if (file.format === "otio") {
       url = () => api.otioUrl(projectId, version);
     } else if (file.format === "srt" || file.format === "vtt") {
