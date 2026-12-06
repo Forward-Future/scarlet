@@ -55,6 +55,8 @@ export interface RunAgentOptions {
   instruction: string;
   /** Continue this CLI session (it asked the question `instruction` answers). */
   resumeSession?: string;
+  /** Request extended (1-hour) prompt-cache TTL on harnesses that support it (Claude `ENABLE_PROMPT_CACHING_1H=1`). */
+  extendedCacheTtl?: boolean;
   /** Launch the CLI with its own to-do tool on. The engine decides (`plan` in the task's prompt). */
   plan?: boolean;
   /** The engine's words for the turn after Scarlet refused a tool, `{tool}` standing for its name (`refusedTool`). */

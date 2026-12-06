@@ -105,7 +105,9 @@ const KNOWN: Record<string, AgentCapabilities> = {
   // codex exec has a writable workspace. It forwards MCP audio blocks, but only some models hear them (`HEARING_MODELS`).
   // Plan: Codex 0.166 has update_plan only with tools.update_plan.enabled, and reports it as `todo_list` items.
   // Resume: a Codex run keeps its thread in a private Codex home beside its task folder, out of the user's own list.
-  codex: { images: true, audio: false, files: true, plan: false, toolWaitSeconds: 240, resume: true },
+  // Brief tools: Codex has no built-in deferred tool search like Claude Code; sending all ~80 full tool schemas
+  // upfront costs ~55k tokens per session before the first turn, while `briefTools` cuts the listing to ~4.3k tokens.
+  codex: { images: true, audio: false, files: true, plan: false, briefTools: true, toolWaitSeconds: 240, resume: true },
   // agy acp then runs with Scarlet's permission handler allowing only Scarlet MCP tools (no file tools); audio forwarding from MCP is unverified. Its runner reads no plan.
   // Brief tools: agy 1.x keeps about 60 KB of MCP tool definitions a session and drops the largest past it, listing
   // nothing in their place. On 2026-11-19 it dropped seven of Scarlet's 50 (117 KB), timeline_propose and

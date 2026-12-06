@@ -39,7 +39,8 @@ async function attach(name: string, content: string, type = "text/plain") {
   return (await res.json() as { attachment: TaskAttachment }).attachment;
 }
 async function prompt(task: Task) {
-  return (await (await api("GET", `/tasks/${task.id}/prompt`)).json() as TaskPrompt).systemPrompt;
+  const p = await (await api("GET", `/tasks/${task.id}/prompt`)).json() as TaskPrompt;
+  return [p.systemPrompt, p.instruction].filter(Boolean).join("\n\n");
 }
 
 const LOWER_THIRD = `<!doctype html><html><head><style>html,body{margin:0;width:100%;height:100%;background:transparent}

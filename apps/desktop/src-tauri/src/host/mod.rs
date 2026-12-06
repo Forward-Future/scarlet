@@ -32,6 +32,7 @@ mod tests;
 pub mod types;
 pub mod update;
 pub mod usage;
+pub mod usage_steps;
 mod workspace;
 
 pub use catalog::McpLauncher;
@@ -111,8 +112,8 @@ struct RunningTask {
     seq: u64,
     /// Set when a newer claim for the same task id replaces this attempt in `running`.
     superseded: AtomicBool,
-    /// The folder it works in. Every attempt at one run shares it.
-    run_dir: PathBuf,
+    /// The folder it works in. Every attempt at one run shares it; warm follow-ups update it when reusing an earlier folder.
+    run_dir: StdMutex<PathBuf>,
     /// A side check, counted in the side-check slots rather than the request slots.
     side_check: bool,
 }
@@ -126,7 +127,7 @@ impl RunningTask {
             started: std::time::Instant::now(),
             seq: NEXT_RUN_SEQ.fetch_add(1, Ordering::SeqCst),
             superseded: AtomicBool::new(false),
-            run_dir,
+            run_dir: StdMutex::new(run_dir),
             side_check: false,
         }
     }
@@ -207,6 +208,8 @@ pub struct HostRuntime {
     on_host_id: HostIdSink,
     /// Shared by every runtime the manager starts: one stopping hands its completions to the next.
     undelivered: Arc<Undelivered>,
+    /// Delayed CLI session cleanup tasks for warm follow-up folders, keyed by folder path.
+    warm_cleanups: StdMutex<HashMap<PathBuf, tokio::task::JoinHandle<()>>>,
 }
 
 impl HostRuntime {

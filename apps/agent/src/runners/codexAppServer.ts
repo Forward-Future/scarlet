@@ -8,6 +8,7 @@ import { COMPACTED, COMPACTING, DEFAULT_STALL_MS, isAuthError, nextPlanEvent, ty
 import { asRecord, jsonLine, runnerLog, spawnLines } from "./spawn.js";
 import { clip } from "../logText.js";
 import { codexUsage, createUsageReporter, tokenCount } from "./usage.js";
+import { cacheMiss, reportSteps, stepsReport, stepTokensFromUsage, type StepTokens } from "./usageSteps.js";
 import { codexResult, newCodexState, parseCodexEvent, type CodexItem } from "./codexParse.js";
 import type { AgentUsage, PlanStep } from "@scarlet/shared";
 
@@ -125,6 +126,8 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
 
   let compactionItems = false;
   let baseline: Breakdown | undefined;
+  let lastTotalKey: string | undefined;
+  const steps: StepTokens[] = [];
   const reportUsage = createUsageReporter(opts.onUsage, opts.model);
   const notify = (method: string, params: Record<string, unknown>) => {
     const eventTurn = string(params.turnId) ?? string(asRecord(params.turn)?.id);
@@ -132,6 +135,24 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
     switch (method) {
       case "thread/tokenUsage/updated": {
         if (opts.resumeSession) baseline ??= resumedBaseline(params.tokenUsage);
+        const totalBreakdown = breakdown(asRecord(params.tokenUsage)?.total);
+        const totalKey = totalBreakdown ? JSON.stringify(totalBreakdown) : undefined;
+        if (totalKey && totalKey !== lastTotalKey) {
+          lastTotalKey = totalKey;
+          const lastRaw = breakdown(asRecord(params.tokenUsage)?.last);
+          const lastUsage = lastRaw && codexUsage({
+            input_tokens: lastRaw.inputTokens, cached_input_tokens: lastRaw.cachedInputTokens,
+            cache_write_input_tokens: lastRaw.cacheWriteInputTokens, output_tokens: lastRaw.outputTokens,
+            reasoning_output_tokens: lastRaw.reasoningOutputTokens,
+          });
+          if (lastUsage && lastUsage.inputTokens + lastUsage.cacheReadTokens + lastUsage.cacheWriteTokens > 0) {
+            const step = stepTokensFromUsage(lastUsage, steps.length + 1);
+            const before = steps.at(-1);
+            const miss = before && cacheMiss(before, step);
+            steps.push(step);
+            if (miss) runLog(`cache miss at step ${miss.step ?? "?"}: read ${miss.cached} of the ${miss.context} tokens the step before sent`);
+          }
+        }
         const usage = serverUsage(params.tokenUsage, model, baseline);
         if (!usage) break;
         state.usage = usage;
@@ -247,10 +268,11 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
         send({ method: "initialized" });
         pending = 2;
         // The thread is kept in the run's private Codex home, so a run cut short or paused on a question resumes it.
-        const instructions = withoutMxc ? { developerInstructions: opts.systemPrompt } : {};
+        // Deliver the static system prompt via `developerInstructions` on `thread/start` (not `AGENTS.md`, which Codex
+        // wraps with the unique per-task cwd) and omit it on `thread/resume` so the resumed thread keeps its cached prefix.
         send(opts.resumeSession
-          ? { id: 2, method: "thread/resume", params: { threadId: opts.resumeSession, model, serviceTier, ...instructions } }
-          : { id: 2, method: "thread/start", params: { ephemeral: false, model, serviceTier, ...instructions, ...(withoutMxc && { environments: [] }) } });
+          ? { id: 2, method: "thread/resume", params: { threadId: opts.resumeSession, model, serviceTier } }
+          : { id: 2, method: "thread/start", params: { ephemeral: false, model, serviceTier, developerInstructions: opts.systemPrompt, ...(withoutMxc && { environments: [] }) } });
       } else if (id === 2) {
         const thread = asRecord(result?.thread);
         threadId = string(thread?.id);
@@ -291,6 +313,7 @@ export async function runCodexServer(opts: RunAgentOptions, env: NodeJS.ProcessE
     if (opts.resumeSession) return { ok: false, summary: "", resumeFailed: true, error: `Codex could not resume its thread (${startupFailure ?? "app_server_unavailable"})` };
     return undefined;
   }
+  reportSteps(stepsReport(steps), opts.onEvent, runLog);
   return codexResult(state, outcome, state.lastMessage, model, state.turnCompleted, threadId);
 }
 

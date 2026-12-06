@@ -2,7 +2,7 @@
  * Codex's event stream, as `codex exec --json` writes it and the App Server's notifications are turned into it, and
  * the result a Codex run ends with.
  */
-import { briefInput, COMPACTED, COMPACTING, isAuthError, isQuestionTool, nextPlanEvent, questionText, type RunAgentResult, type RunnerEvent } from "./types.js";
+import { briefInput, COMPACTED, COMPACTING, isAuthError, isQuestionTool, nextPlanEvent, questionText, toolCallTarget, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
 import { asRecord, earlyResult, exitError, jsonLine, tailSummary, type SpawnOutcome } from "./spawn.js";
 import { addUsage, codexUsage, usageWithModel } from "./usage.js";
@@ -107,7 +107,11 @@ export function parseCodexEvent(msg: Record<string, unknown>, st: CodexParseStat
           }
           break;
         case "mcp_tool_call": {
-          const name = `${item.server ?? "mcp"}.${item.tool ?? "?"}`;
+          const rawName = `${item.server ?? "mcp"}.${item.tool ?? "?"}`;
+          // Brief tools dispatch most Scarlet tools through `tool_call`; unwrap so logs and history record the real tool.
+          const through = toolCallTarget(rawName, item.arguments);
+          const name = through ? `scarlet.${through.name}` : rawName;
+          const args = through ? through.input : item.arguments;
           const text = isQuestionTool(item.tool) ? questionText(item.arguments) : undefined;
           if (text !== undefined) {
             // Held from the start, should the CLI stop before its result, and said once the engine has it.
@@ -115,11 +119,11 @@ export function parseCodexEvent(msg: Record<string, unknown>, st: CodexParseStat
             if (completed) {
               const refused = item.status === "failed" || Boolean(item.error) || asRecord(item.result)?.isError === true;
               const posted = settleQuestion(st, item.id, refused);
-              if (posted !== undefined) events.push({ type: "question", text: posted, data: { tool: name, itemId: item.id } });
-              else if (refused) events.push({ type: "error", text: `${name} failed: ${briefInput(item.error ?? item.result, 400)}` });
+              if (posted !== undefined) events.push({ type: "question", text: posted, data: { tool: rawName, itemId: item.id } });
+              else if (refused) events.push({ type: "error", text: `${rawName} failed: ${briefInput(item.error ?? item.result, 400)}` });
             }
           } else if (type === "item.started") {
-            events.push({ type: "tool", text: `${name} ${briefInput(item.arguments)}`.trim(), data: { tool: name, input: item.arguments, itemId: item.id } });
+            events.push({ type: "tool", text: `${name} ${briefInput(args)}`.trim(), data: { tool: name, input: args, itemId: item.id } });
           } else if (completed && (item.status === "failed" || item.error)) {
             events.push({ type: "error", text: `${name} failed: ${briefInput(item.error ?? item.result, 400)}` });
           }

@@ -42,6 +42,9 @@ pub struct CompletionAck {
     /// The engine handed this attempt's CLI session to a later attempt (a pause): the session stays for it.
     #[serde(default)]
     pub session_carries_on: Option<bool>,
+    /// ISO timestamp until which the completed session stays warm on its host for a follow-up request.
+    #[serde(default)]
+    pub session_warm_until: Option<String>,
 }
 
 #[derive(Clone)]

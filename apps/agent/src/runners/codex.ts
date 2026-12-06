@@ -66,7 +66,7 @@ function codexExecutable(bin: string): string | undefined {
 /** Codex features a side check runs without. A request's agent keeps its shell and its look at pictures it made. */
 const CODEX_OFF = ["computer_use", "multi_agent", "plugins", "apps", "hooks"];
 
-function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, executable: string | undefined, mxcFallback = false): string[] {
+function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, executable: string | undefined, mxcFallback = false, disableProjectDocs = mxcFallback): string[] {
   // Forward slashes keep the TOML readable and work for node on Windows.
   const toToml = (p: string) => p.replace(/\\/g, "/");
   const ws = opts.workspace;
@@ -90,9 +90,10 @@ function codexConfig(opts: Pick<RunAgentOptions, "mcp" | "plan" | "workspace">, 
     "-c", "analytics.enabled=false",
     // A request's agent searches the live web; a side check has none.
     "-c", `web_search=${ws ? '"live"' : '"disabled"'}`,
-    // Codex otherwise reads only the first 32 KiB of AGENTS.md. The prompt lists every clip ahead of the task, the
-    // editor's notes, their earlier answers and their skills, so on a long timeline those would be cut off.
-    "-c", mxcFallback ? "project_doc_max_bytes=0" : "project_doc_max_bytes=4194304",
+    // App Server receives the static system prompt via `developerInstructions` (so Codex never injects a unique-cwd
+    // `# AGENTS.md instructions for <cwd>` header that busts cross-task caching). `codex exec` still reads AGENTS.md
+    // unless MXC fallback is active, and raises Codex's 32 KiB cap so full prompts aren't truncated.
+    "-c", disableProjectDocs ? "project_doc_max_bytes=0" : "project_doc_max_bytes=4194304",
     // Codex's own to-do tool, which it reports as `todo_list` items. A Codex without this key refuses it under --strict-config.
     ...(opts.plan ? ["-c", "tools.update_plan.enabled=true"] : []),
     "-c", 'default_permissions="scarlet"',
@@ -125,7 +126,7 @@ function codexModelConfig(opts: Pick<RunAgentOptions, "effort" | "serviceTier" |
 
 /** The `app-server` command line `runCodexServer` launches. */
 function codexServerArgs(opts: RunAgentOptions, executable: string | undefined, mxcFallback = false): string[] {
-  return ["app-server", "--strict-config", ...codexConfig({ mcp: opts.mcp, workspace: opts.workspace }, executable, mxcFallback),
+  return ["app-server", "--strict-config", ...codexConfig({ mcp: opts.mcp, workspace: opts.workspace }, executable, mxcFallback, true),
     "-c", "project_root_markers=[]", "-c", 'cli_auth_credentials_store="file"',
     "-c", `tools.update_plan.enabled=${!!opts.plan}`, "-c", "tools.experimental_request_user_input.enabled=false", "--disable", "goals",
     ...codexModelConfig({ effort: opts.effort })];
@@ -239,7 +240,6 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   // Scarlet's server reads its variables from Codex's; the shell never gets them (`shell_environment_policy`).
   const env = { ...workspaceEnv(opts.env ?? process.env, opts.workspace), ...opts.mcp.env };
   const bin = await resolveCli("codex", opts.bin, env);
-  await writePrivateFile(join(opts.cwd, "AGENTS.md"), opts.systemPrompt);
   const runLog = runnerLog(opts, "codex");
   let withoutMxc = false;
   const switchToNoShell = async () => {
@@ -251,7 +251,6 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
     });
     if (told) {
       opts = { ...opts, ...told };
-      await writePrivateFile(join(opts.cwd, "AGENTS.md"), told.systemPrompt);
     }
   };
   const isolation = await isolatedCodexHome(opts.cwd, env, runLog).catch((err) => {
@@ -280,6 +279,7 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
   let execStarted = false;
   const runExec = async (): Promise<RunAgentResult> => {
     const cmd = buildCodexCommand(opts, bin, tmpDir, withoutMxc);
+    for (const [filePath, content] of Object.entries(cmd.files)) await writePrivateFile(filePath, content);
     const st = newCodexState();
     // Lines that weren't one JSON object: passed on as they are, and counted here for the host's log.
     let notJson = 0;
