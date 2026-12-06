@@ -1820,11 +1820,6 @@ export function Workspace() {
     [pass, passThread?.id, focusThread, threadEdits, threadTimeline.rejected, threadTimeline.keptCalls],
   );
   const asksEditor = (run?: { state: Task["state"] }) => run?.state === "waiting_for_user";
-  // Needs review holds every request's rows, and ↑ ↓ step through them all: a flagged edit's place and the total are the
-  // column's own, so the card and the column's count agree.
-  const railWaits = railView.sections.you.filter(row => row.countsAsNeed);
-  const editPlace = reviewingEdit && waitingEdit(reviewingEdit) ? railWaits.findIndex(row => row.key === openRailRow?.key) : -1;
-  const flaggedCount = railWaits.length;
   const closeEdit = () => { clearSpotlight(); player.pause(); threadTimeline.clear(); setFocus(undefined); };
   // Every row of a request's lists is under exactly one tab (`rowPlace`), and the stops below are those rows as ↑ ↓
   // and Keep go through them: the chat draws its tabs by the same rule, so both agree on a tab's rows. A request that
@@ -2380,15 +2375,13 @@ export function Workspace() {
   }, [cardActionsInRail, ordered, unified]);
 
   // The open edit's card sits right on top of the timeline, above the passage it cut, so watching the join and deciding
-  // happen in one place. It is one row: how many still wait, Scarlet's note as a small caption, then the controls. Its
+  // happen in one place: what the edit did and Scarlet's note on top, then the controls. Its
   // words open under that row, behind Show transcript. Keys show on hover, not in boxes.
   const removedLength = beforeCut ? beforeCut.removed.end - beforeCut.removed.start : 0;
   // Before was reached by a click on the timeline, in this cut's passage or another's.
   const cutSwitched = shownSide?.side === "before" && shownSide.at !== undefined;
-  // A marker left for the editor changed nothing in the video: its card says what it is, and has nothing to compare or keep.
+  // A marker left for the editor changed nothing in the video: its card has nothing to compare or keep.
   const shownMarker = !!reviewingEdit?.marker;
-  const shownKind = reviewingEdit && (shownMarker ? "To do" : reviewingEdit.onlyCheck ? (reviewRange ? undefined : "Check") : openContinuousBroll ? "B-roll"
-    : (reviewingEdit.kind === "transition" ? editTransitionWord(reviewingEdit, shownChange ?? threadTimeline.originalChange, timeline) : undefined) ?? editKindWord(reviewingEdit));
   // The card's first line says exactly what the edit did: a cut's words in red (with no strikethrough), or for any other edit what its steps
   // set (a caption's words, the file laid over the picture, how far a zoom goes). A moment holds several edits, and a
   // spot marked for the editor changed nothing, so neither has one.
@@ -2515,15 +2508,15 @@ export function Workspace() {
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={reviewingEdit}
-        editPlace={editPlace} flaggedCount={flaggedCount} editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
-        shownKind={shownKind} shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={threadTimeline.playCheck} visiting={visiting}
+        editDid={editDid} selectedMoment={threadTimeline.selectedMoment}
+        shownMarker={shownMarker} reviewRange={reviewRange} onPlayCheck={threadTimeline.playCheck} visiting={visiting}
         beforeCut={beforeCut} cutBeforeTimeline={cutBefore.timeline} cutBeforeError={cutBefore.error} onRetryCutBefore={cutBefore.retry}
         media={media} removedLength={removedLength} otherCuts={otherCuts} scriptKey={scriptKey} scriptOpen={scriptOpen}
         onToggleScript={() => setScriptFor(scriptOpen ? undefined : scriptKey)} shownSource={shownSource} sourceKey={sourceKey}
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
-        onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} madeBy={shownChange.handedOff} asking={editAsks && { run: editAsks, answer: answerEdit }}
+        onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} asking={editAsks && { run: editAsks, answer: answerEdit }}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.
