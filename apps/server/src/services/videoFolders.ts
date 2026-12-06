@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Dirent } from "node:fs";
 import { createReadStream } from "node:fs";
-import { link, lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { link, lstat, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { basename, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import type { FolderVideoItem, VideoFolderEntry, VideoFoldersResponse } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
@@ -12,31 +11,8 @@ import { errorMessage } from "../util.js";
 import { isVideoFile } from "./folderMedia.js";
 import { isEditorMedia } from "./libraryMedia.js";
 import { cloneOrSteadyCopy, tryCloneFile } from "./steadyCopy.js";
+import { filesInVideoFolders, isInsideDir, samePathKey, type AllowedVideoFolderRoot } from "./videoFolderScan.js";
 
-const IGNORED_DIRS = new Set([
-  "__macosx",
-  "$recycle.bin",
-  "system volume information",
-  "node_modules",
-  ".git",
-  ".trash",
-  ".trashes",
-]);
-const BUNDLE_DIR_EXTS = new Set([
-  ".app",
-  ".photoslibrary",
-  ".fcpbundle",
-  ".imovielibrary",
-  ".logicx",
-  ".pkg",
-  ".framework",
-  ".bundle",
-  ".xcodeproj",
-  ".xcworkspace",
-]);
-
-const MAX_DEPTH = 6;
-const MAX_ENTRIES_PER_FOLDER = 5_000;
 const MAX_VIDEOS = 500;
 const PROBE_BUDGET_MS = 1_500;
 const PROBE_MAX_NEW = 24;
@@ -54,13 +30,6 @@ interface FolderVideoRecord {
   hash?: string;
 }
 
-export interface AllowedVideoFolderRoot {
-  path: string;
-  realPath: string;
-  name: string;
-  isDefaultFolder: boolean;
-}
-
 const registries = new WeakMap<Ctx, Map<string, FolderVideoRecord>>();
 const metaTablesReady = new WeakSet<Ctx>();
 
@@ -68,6 +37,10 @@ function registryFor(ctx: Ctx): Map<string, FolderVideoRecord> {
   let map = registries.get(ctx);
   if (!map) registries.set(ctx, map = new Map());
   return map;
+}
+
+export function hasFolderMetaTable(ctx: Ctx): boolean {
+  return Boolean(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
 }
 
 function ensureMetaTable(ctx: Ctx) {
@@ -80,17 +53,6 @@ function ensureMetaTable(ctx: Ctx) {
     hash TEXT
   )`);
   metaTablesReady.add(ctx);
-}
-
-/** Whether `candidate` is equal to or strictly inside `root` (both canonicalized paths). */
-export function isInsideDir(root: string, candidate: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-export function samePathKey(p: string, platform: NodeJS.Platform = process.platform): string {
-  const normalized = resolve(p);
-  return platform === "darwin" || platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
 function folderVideoId(realPath: string): string {
@@ -431,93 +393,27 @@ export async function listFolderVideos(
   const seenFiles = new Set<string>();
   const records: FolderVideoRecord[] = [];
 
-  for (const root of roots) {
-    opts.signal?.throwIfAborted();
-    if (records.length >= MAX_VIDEOS) break;
-    const visitedDirs = new Set<string>();
-    const skipLibrary = !isInsideDir(libraryReal, root.realPath);
-    let scannedEntries = 0;
+  for await (const { root, realPath, name, info } of filesInVideoFolders(roots, libraryReal, opts.signal)) {
+    const fileKey = samePathKey(realPath);
+    if (seenFiles.has(fileKey) || !(await isVideoFile(realPath))) continue;
 
-    const walk = async (dir: string, depth: number): Promise<void> => {
+    seenFiles.add(fileKey);
+    const cached = readMeta(ctx, realPath, info.size, info.mtimeMs);
+    records.push({
+      id: folderVideoId(realPath),
+      path: realPath,
+      name,
+      folderName: root.name,
+      isDefaultFolder: root.isDefaultFolder,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ...(cached?.duration !== undefined && cached.duration >= 0 && { duration: cached.duration }),
+      ...(cached?.hash && { hash: cached.hash }),
+    });
+    if (records.length >= MAX_VIDEOS) {
       opts.signal?.throwIfAborted();
-      if (depth > MAX_DEPTH || scannedEntries >= MAX_ENTRIES_PER_FOLDER || records.length >= MAX_VIDEOS) return;
-      const dirReal = await realpath(dir).catch(() => null);
-      if (!dirReal || !isInsideDir(root.realPath, dirReal)) return;
-      // Never walk inside Scarlet's own private library data directory if a user adds a parent folder.
-      if (skipLibrary && isInsideDir(libraryReal, dirReal)) return;
-      const dirKey = samePathKey(dirReal);
-      if (visitedDirs.has(dirKey)) return;
-      visitedDirs.add(dirKey);
-
-      let entries: Dirent[];
-      try {
-        entries = await readdir(dirReal, { withFileTypes: true });
-      } catch {
-        return;
-      }
-
-      const subdirs: string[] = [];
-      for (const entry of entries) {
-        opts.signal?.throwIfAborted();
-        if (scannedEntries >= MAX_ENTRIES_PER_FOLDER || records.length >= MAX_VIDEOS) break;
-        scannedEntries++;
-        if (entry.name.startsWith(".")) continue;
-        const lower = entry.name.toLowerCase();
-        const full = join(dirReal, entry.name);
-
-        if (entry.isDirectory()) {
-          if (IGNORED_DIRS.has(lower) || BUNDLE_DIR_EXTS.has(extname(lower))) continue;
-          subdirs.push(full);
-          continue;
-        }
-
-        let fileReal: string | null = null;
-        let info: Awaited<ReturnType<typeof stat>> | null = null;
-        if (entry.isFile()) {
-          fileReal = full;
-          info = await stat(full).catch(() => null);
-        } else if (entry.isSymbolicLink()) {
-          const target = await realpath(full).catch(() => null);
-          if (!target || !isInsideDir(root.realPath, target)) continue;
-          const targetInfo = await stat(target).catch(() => null);
-          if (!targetInfo) continue;
-          if (targetInfo.isDirectory()) {
-            if (!IGNORED_DIRS.has(lower) && !BUNDLE_DIR_EXTS.has(extname(lower))) subdirs.push(target);
-            continue;
-          }
-          if (targetInfo.isFile()) {
-            fileReal = target;
-            info = targetInfo;
-          }
-        }
-
-        if (!fileReal || !info?.isFile()) continue;
-        const fileKey = samePathKey(fileReal);
-        if (seenFiles.has(fileKey)) continue;
-        if (!(await isVideoFile(fileReal))) continue;
-
-        seenFiles.add(fileKey);
-        const cached = readMeta(ctx, fileReal, info.size, info.mtimeMs);
-        records.push({
-          id: folderVideoId(fileReal),
-          path: fileReal,
-          name: entry.name,
-          folderName: root.name,
-          isDefaultFolder: root.isDefaultFolder,
-          size: info.size,
-          mtimeMs: info.mtimeMs,
-          ...(cached?.duration !== undefined && cached.duration >= 0 && { duration: cached.duration }),
-          ...(cached?.hash && { hash: cached.hash }),
-        });
-      }
-
-      for (const sub of subdirs) {
-        if (scannedEntries >= MAX_ENTRIES_PER_FOLDER || records.length >= MAX_VIDEOS) break;
-        await walk(sub, depth + 1);
-      }
-    };
-
-    await walk(root.realPath, 0);
+      break;
+    }
   }
 
   // Newest modified videos first, with Scarlet's default folder winning ties.
