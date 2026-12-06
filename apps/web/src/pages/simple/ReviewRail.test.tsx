@@ -480,3 +480,35 @@ it("keeps a Done row in place and the total stable through Keep and undo", async
     store.dispose();
   }
 });
+
+it("keeps a loaded poster mounted across version updates and recovers after a failed frame", async () => {
+  const store = new RailStore();
+  try {
+    store.report("t1", {
+      you: 0, optional: 1, working: 0, done: 0, threadOrder: 0, listLoaded: true,
+      rows: [graphic(0, 10, "NSA advisory")],
+    });
+    const render = (url: string) => act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={() => {}}
+        conversations={{ rows: [], open: vi.fn(), close: vi.fn(), thumbnail: () => url, threadForRow: () => undefined }} />,
+    ));
+    await render("/projects/p/versions/v1/frame?frame=300");
+    const firstImg = container.querySelector<HTMLImageElement>(".review-poster img")!;
+    firstImg.dispatchEvent(new Event("load"));
+    expect(firstImg.hasAttribute("data-loaded")).toBe(true);
+    // Version bump updates src on the same <img> so the thumbnail doesn't flash blank.
+    await render("/projects/p/versions/v2/frame?frame=300");
+    const updatedImg = container.querySelector<HTMLImageElement>(".review-poster img")!;
+    expect(updatedImg).toBe(firstImg);
+    expect(updatedImg.getAttribute("src")).toBe("/projects/p/versions/v2/frame?frame=300");
+    expect(updatedImg.hasAttribute("data-loaded")).toBe(true);
+    // A failed frame hides cleanly and recovers once a later version succeeds.
+    await act(async () => { updatedImg.dispatchEvent(new Event("error")); });
+    expect(container.querySelector(".review-poster img")).toBeNull();
+    await render("/projects/p/versions/v3/frame?frame=300");
+    expect(container.querySelector<HTMLImageElement>(".review-poster img")?.getAttribute("src"))
+      .toBe("/projects/p/versions/v3/frame?frame=300");
+  } finally {
+    store.dispose();
+  }
+});

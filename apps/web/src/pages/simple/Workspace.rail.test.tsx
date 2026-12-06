@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADD_MESSAGE, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
-import { applyOps, makeMediaClip, makeTrack } from "@scarlet/timeline";
+import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
@@ -4684,5 +4684,47 @@ describe("the workspace and its column of edits", () => {
     } finally {
       stopRing();
     }
+  });
+
+  it("renders edit row and revising bar thumbnails from the composited timeline frame instead of only the top graphic clip", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const overlayAsset = { ...data.media[0]!, id: "med_overlay_gfx", kind: "image" as const, name: "nsa-advisory.png", hasAlpha: true, hasAudio: false };
+    const baseVideo = data.timeline!.tracks[0]!;
+    const graphicTrack = { ...makeTrack("video", "Graphics"), clips: [makeMediaClip(overlayAsset.id, 0, 8, 0)] };
+    const timeline = { ...data.timeline!, tracks: [baseVideo, graphicTrack] };
+    const duration = timelineDuration(timeline);
+    const media = [...data.media, overlayAsset];
+    const project = { ...data.project, media };
+    const edits = [
+      { changeId: change.id, spot: 0, label: "NSA advisory", range: { start: 0, end: 8 }, previous: [] },
+      { changeId: change.id, spot: 1, label: "Outro trim", range: { start: duration, end: duration }, previous: [] },
+    ];
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: timeline.version, edits: id === change.id ? edits : [],
+    }));
+    useProjectStore.setState({ current: { ...data, project, media, timeline, changes: [change], tasks: [], notes: [] } });
+    useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
+    const doneImgs = [...container.querySelectorAll<HTMLImageElement>('.review-sec-body[aria-label="Done"] .review-poster img')];
+    expect(doneImgs).toHaveLength(2);
+    const { width, height, fps } = project.settings;
+    const expectedPath = `/projects/${encodeURIComponent(project.id)}/versions/${encodeURIComponent(timeline.version)}/frame`;
+    const firstUrl = new URL(doneImgs[0]!.getAttribute("src")!, window.location.href);
+    expect(firstUrl.pathname).toContain(expectedPath);
+    expect(firstUrl.pathname).not.toContain(`/media/${overlayAsset.id}/frame`);
+    expect(firstUrl.searchParams.get("frame")).toBe("0");
+    expect(firstUrl.searchParams.get("format")).toBe(`${width}x${height}@${fps}`);
+    expect(firstUrl.searchParams.get("priority")).toBe("timeline");
+    // End-of-video edit clamps to the last valid frame.
+    const lastUrl = new URL(doneImgs[1]!.getAttribute("src")!, window.location.href);
+    expect(lastUrl.pathname).toContain(expectedPath);
+    expect(lastUrl.searchParams.get("frame")).toBe(String(Math.floor((duration - 1 / fps) * fps + 1e-7)));
+    expect(lastUrl.searchParams.get("priority")).toBe("timeline");
+    // Selecting the edit puts the exact same composited frame thumbnail in the Revising bar.
+    await act(async () => container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Done"] button.simple-edit')!.click());
+    const revisingImg = container.querySelector<HTMLImageElement>(".composer-aim-rowcopy .review-poster img")!;
+    expect(revisingImg.getAttribute("src")).toBe(doneImgs[0]!.getAttribute("src"));
   });
 });

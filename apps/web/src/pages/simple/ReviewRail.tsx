@@ -99,11 +99,12 @@ function InterruptedConversation({ projectId, notice, label, opened, asks, open 
 }
 
 function ReviewPoster({ src, chat, kept }: { src?: string; chat?: boolean; kept?: boolean }) {
+  const [failed, setFailed] = useState<string>();
   return <span className="review-poster" aria-hidden="true">
     <Icon name={chat ? "chat" : "film"} size={19} />
-    {src && <img key={src} src={src} loading="lazy" alt=""
+    {src && failed !== src && <img src={src} loading="lazy" alt=""
       onLoad={e => { e.currentTarget.dataset.loaded = ""; }}
-      onError={e => { e.currentTarget.hidden = true; }} />}
+      onError={() => setFailed(src)} />}
     {kept && <span className="review-poster-kept"><Icon name="check" size={22} /></span>}
   </span>;
 }
