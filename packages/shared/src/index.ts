@@ -60,6 +60,7 @@ export {
   IN_PROGRESS_STATES,
   openDialogueReview,
   PENDING_STATES,
+  projectQueue,
   queueAdmission,
   queueBlocker,
   queueOrder,
