@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { TaskEvent } from "@scarlet/shared";
-import { runNow, STARTING } from "./runNow";
+import { runNow, STARTING, waitingOnHandOff } from "./runNow";
 
 const tool = (name: string, input?: unknown): TaskEvent => ({ type: "tool", text: name, data: { tool: `scarlet.${name}`, input } as TaskEvent["data"] });
 const log = (text: string, data?: TaskEvent["data"]): TaskEvent => ({ type: "log", text, ...(data && { data }) });
@@ -86,4 +86,16 @@ it("passes over a wait whose end came later and still says one for another file"
   const wait = (mediaId: string, done?: boolean) => log("Waiting for the transcript", { kind: "media_wait", wait: "transcript", mediaId, ...(done && { done }) });
   expect(runNow([tool("project_get"), wait("cam"), wait("cam", true)])).toBe("Looking at the project");
   expect(runNow([tool("project_get"), wait("mic"), wait("cam", true)])).toBe("Waiting for the transcript");
+});
+
+it("names hand-offs, graphics, and edits clearly instead of falling back to Thinking", () => {
+  expect(said("hand_off", { type: "Motion graphics" })).toBe("Working on motion graphics");
+  expect(said("hand_off", { handoffId: "tsk_ho_1" })).toBe("Working on handed-off edit");
+  expect(runNow([log("(thinking)", { kind: "reasoning" }), tool("hand_off", { handoffId: "tsk_ho_1" })])).toBe("Working on handed-off edit");
+  expect(said("graphic_render", { name: "Google DeepMind working paper" })).toBe("Drawing “Google DeepMind working paper”");
+  expect(said("graphic_render", { name: "Nadim Kobeissi Tweet Side-Rail (Smooth Slide)" })).toBe("Drawing “Nadim Kobeissi Tweet Side-Rail…”");
+  expect(said("graphic_render", {})).toBe("Drawing a graphic");
+  expect(said("timeline_propose", { description: "Placed Anthropic lattice paper" })).toBe("Saving “Placed Anthropic lattice paper”");
+  expect(waitingOnHandOff([log("(thinking)", { kind: "reasoning" }), tool("hand_off", { handoffId: "tsk_ho_1" })])).toBe(true);
+  expect(waitingOnHandOff([tool("hand_off", { handoffId: "tsk_ho_1" }), tool("dialogue_scan", { from: 10 })])).toBe(false);
 });

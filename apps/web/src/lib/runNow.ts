@@ -1,6 +1,6 @@
 import type { TaskEvent } from "@scarlet/shared";
 import { clock } from "./format";
-import { pendingMediaWaits, taskActivityLabel, TIDYING, toolName, waitingFor } from "./taskActivity";
+import { pendingMediaWaits, readsPlain, taskActivityLabel, TIDYING, toolName, waitingFor } from "./taskActivity";
 import { noteText } from "./taskRun";
 
 /**
@@ -72,6 +72,26 @@ export function runNow(events: readonly TaskEvent[], aim?: string, callTime?: Ca
 /** What a run says before its first call. */
 export const STARTING = "Getting started";
 
+/** True when the run's latest meaningful action is starting or polling a hand-off. */
+export function waitingOnHandOff(events: readonly TaskEvent[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.type === "tool") return toolName(event) === "hand_off";
+    if (event.type === "log") {
+      const kind = event.data?.kind;
+      if (kind === "reasoning" || kind === "usage" || kind === "compaction") continue;
+      if (kind === "editor_progress") {
+        if (event.data?.activity === "Handing off" || /^Handed .+ to /i.test(event.text.trim())) return true;
+        if (event.data?.scanPage || typeof event.data?.reviewCounter === "string") continue;
+        return false;
+      }
+      continue;
+    }
+    if (event.type === "change" || event.type === "answer" || event.type === "question") return false;
+  }
+  return false;
+}
+
 /** The number of the call Scarlet made about a pass's cut, when it has asked the editor about that cut. */
 /** Where a call of the waiting pass is in the video, as its row and its tag say it. A cut Scarlet hasn't asked about has none. */
 export type CallTime = (changeId: unknown, index: number) => number | undefined;
@@ -85,6 +105,19 @@ function spoken(text: string, aim?: string) {
 const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 const field = (input: object, key: string) => key in input ? (input as Record<string, unknown>)[key] : undefined;
 const count = (value: unknown) => Array.isArray(value) ? value.length : undefined;
+
+/** Clip a quoted title cleanly at a word boundary so live status never cuts off mid-word. */
+function clipQuoted(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  let clipped = space > max * 0.5 ? cut.slice(0, space) : cut;
+  const openParen = clipped.lastIndexOf("(");
+  if (openParen > max * 0.4 && clipped.lastIndexOf(")") < openParen) clipped = clipped.slice(0, openParen);
+  clipped = clipped.replace(/[\s([,;:\-–—]+$/, "");
+  return `${clipped || cut.trim()}…`;
+}
 
 /** A span of the recording, "1:02–1:10", or the moment it starts at. */
 function span(input: object, from = "start", to = "end") {
@@ -158,7 +191,24 @@ function toolWords(name: string, raw: unknown, callTime?: CallTime): string | un
     case "dialogue_revise_cut": return "Moving the cut";
     case "timeline_get": case "timeline_summary": case "timeline_at": return "Looking at the timeline";
     case "timeline_transcript": return "Reading the video’s words";
-    case "timeline_propose": return "Making the edit";
+    case "timeline_propose": {
+      const label = field(input, "description");
+      return typeof label === "string" && label.trim() && readsPlain(label)
+        ? `Saving “${clipQuoted(label, 48)}”`
+        : "Making the edit";
+    }
+    case "graphic_render": {
+      const label = field(input, "name");
+      return typeof label === "string" && label.trim() && readsPlain(label)
+        ? `Drawing “${clipQuoted(label, 40)}”`
+        : "Drawing a graphic";
+    }
+    case "hand_off": {
+      const kind = field(input, "type");
+      return typeof kind === "string" && kind.trim() && readsPlain(kind)
+        ? `Working on ${kind.trim().toLowerCase()}`
+        : "Working on handed-off edit";
+    }
     case "timeline_sync_multicam": return "Syncing cameras and audio";
     case "timeline_switch_cameras": return "Switching camera angles";
     case "multicam_analyze": return "Matching speakers to cameras";

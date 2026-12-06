@@ -57,28 +57,32 @@ it("labels token counts at a glance and breaks them down without cost", () => {
     `${(1200).toLocaleString()} input · ${(3000).toLocaleString()} output · ${(44_000).toLocaleString()} cache read · 5 cache write · 2 runs`);
 });
 
-it("shows one current stage, keeps Stop working, and folds earlier results only in an open conversation", () => {
+it("shows concise stages with titles, results, expandable history, and Stop only in an open conversation", () => {
   const onStop = vi.fn();
+  const onExpandHistory = vi.fn();
   const headings = ["Cold open", "Voice level", "Guest names", "Theme music", "End credits"];
   const events: TaskEvent[] = headings.map(stage => ({
     type: "log", text: "Checking the guest spelling.", data: { kind: "editor_progress", stage, stageResult: `Finished the ${stage.toLowerCase()}.` },
   }));
-  const props = { task: { ...task, state: "running" as const }, events, changes: [], onStop };
+  const props = { task: { ...task, state: "running" as const }, events, changes: [], onStop, onExpandHistory };
   const view = render(<RunBundle {...props} showStages />);
   const results = headings.slice(0, -1).map(stage => `Finished the ${stage.toLowerCase()}.`);
   const stages = () => [...view.host.querySelectorAll(".completed-result")].map(n => n.textContent);
   expect(stages()).toEqual(results.slice(1));
-  expect(view.host.querySelectorAll(".stage-heading")).toHaveLength(1);
+  // Completed stages keep their title quietly while only the active stage has a bold heading and Stop.
+  expect([...view.host.querySelectorAll(".stage-title")].map(n => n.textContent)).toEqual(headings.slice(1, -1));
+  expect(view.host.querySelectorAll(".stage-heading strong")).toHaveLength(1);
   expect(view.host.querySelector(".stage-heading strong")?.textContent).toBe("End credits");
   expect(view.host.querySelector(".completed-result")?.getAttribute("title")).toBe(results[1]);
-  expect(view.host.textContent).not.toContain("Finished the end credits.");
+  // The active stage preserves its reported result alongside the live step.
+  expect(view.host.querySelector("[aria-current=step] .stage-result")?.textContent).toBe("Finished the end credits.");
   expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Checking the guest spelling.");
   expect(view.host.querySelectorAll(".req-mark[data-state=working]")).toHaveLength(1);
-  const more = view.host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  const more = view.host.querySelector<HTMLButtonElement>(".request-stages > button[aria-expanded]")!;
   expect(more.textContent).toBe("1 earlier stage");
   act(() => more.click());
   expect(stages()).toEqual(results);
-  expect(view.host.querySelectorAll(".stage-heading")).toHaveLength(1);
+  expect(view.host.querySelectorAll(".stage-heading strong")).toHaveLength(1);
   act(() => more.click());
   expect(stages()).toEqual(results.slice(1));
   expect(view.host.querySelectorAll(".run-stop")).toHaveLength(1);
@@ -87,8 +91,69 @@ it("shows one current stage, keeps Stop working, and folds earlier results only 
   view.rerender(<RunBundle {...props} />);
   expect(stages()).toEqual([]);
   expect(view.host.querySelector(".req-now")).toBeTruthy();
+  // Once finished, stages fold behind a quiet Progress toggle that opens the full history on click.
   view.rerender(<RunBundle {...props} showStages task={task} />);
   expect(view.host.querySelector(".request-stages, .run-stop")).toBeNull();
+  const historyToggle = view.host.querySelector<HTMLButtonElement>(".progress-history-toggle")!;
+  expect(historyToggle.textContent).toBe("Progress · 5 stages");
+  act(() => historyToggle.click());
+  expect(onExpandHistory).toHaveBeenCalledOnce();
+  expect(view.host.querySelectorAll(".request-stages.is-history ol > li")).toHaveLength(5);
+  view.unmount();
+});
+
+it("surfaces handed-off work as an active stage with live steps and capped recent updates", () => {
+  const running: Task = { ...task, state: "running", summary: null, finishedAt: undefined };
+  const handOff: Task = {
+    ...running, id: "tsk_ho_1", kind: "hand_off", agent: "codex", model: "gpt-6.2-sol",
+    context: { checksTaskId: running.id, handOff: { typeId: "graphics", name: "Motion graphics", brief: "Build graphics" } },
+    createdAt: "2026-12-05T23:06:31.424Z", startedAt: "2026-12-05T23:06:31.424Z",
+  };
+  const handOffEvents: TaskEvent[] = [
+    { id: "h1", type: "change", at: "2026-12-05T23:11:00.000Z", text: "Applied change chg_1: Placed NSA advisory" },
+    { id: "h2", type: "change", at: "2026-12-05T23:12:00.000Z", text: "Applied change chg_2: Placed Anthropic lattice paper" },
+    { id: "h3", type: "change", at: "2026-12-05T23:13:00.000Z", text: "Applied change chg_3: Framed Matt beside the DeepMind paper" },
+    { id: "h4", type: "change", at: "2026-12-05T23:14:00.000Z", text: "Applied change chg_4: Placed Google DeepMind working paper" },
+    { id: "h5", type: "tool", at: "2026-12-05T23:15:00.000Z", text: "scarlet.graphic_render", data: { tool: "scarlet.graphic_render", input: { name: "CIRG" } } },
+  ];
+  const parentEvents: TaskEvent[] = [
+    { id: "p1", type: "log", at: "2026-12-05T23:05:00.000Z", text: "Done cutting.", data: { kind: "editor_progress", stage: "Sync and dialogue cut", stageResult: "Cut 41m down to 12m." } },
+    { id: "p2", type: "log", at: "2026-12-05T23:06:31.200Z", text: "Placed segue.", data: { kind: "editor_progress", stage: "Sponsor segue and sound", stageResult: "Placed sponsor segue and leveled mic." } },
+    { id: "p3", type: "log", at: "2026-12-05T23:08:28.000Z", text: "(thinking) waiting", data: { kind: "reasoning" } },
+    { id: "p4", type: "tool", at: "2026-12-05T23:16:07.000Z", text: "scarlet.hand_off", data: { tool: "scarlet.hand_off", input: { handoffId: handOff.id } } },
+  ];
+  useProjectStore.setState({
+    current: { id: "prj_1", tasks: [running], handOffs: [handOff], taskEvents: { [running.id]: parentEvents, [handOff.id]: handOffEvents } } as unknown as ProjectData,
+  });
+  const view = render(<RunBundle task={running} events={parentEvents} changes={[]} showStages onStop={() => {}} />);
+  expect([...view.host.querySelectorAll(".stage-title")].map(n => n.textContent)).toEqual(["Sync and dialogue cut", "Sponsor segue and sound"]);
+  expect(view.host.querySelector("[aria-current=step] .stage-heading strong")?.textContent).toBe("Motion graphics");
+  expect(view.host.querySelector("[aria-current=step] .stage-model")?.textContent).toBe("· gpt-6.2-sol");
+  // Live step shows the handed-off model's actual work, never stuck on Thinking.
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Drawing “CIRG”");
+  // Active stage shows latest 3 milestones with a toggle for earlier ones.
+  const shownMilestones = () => [...view.host.querySelectorAll("[aria-current=step] .milestone-text")].map(n => n.textContent);
+  expect(shownMilestones()).toEqual([
+    "Placed Anthropic lattice paper",
+    "Framed Matt beside the DeepMind paper",
+    "Placed Google DeepMind working paper",
+  ]);
+  const expandBtn = view.host.querySelector<HTMLButtonElement>(".stage-more-updates")!;
+  expect(expandBtn.textContent).toBe("+1 earlier update");
+  act(() => expandBtn.click());
+  expect(shownMilestones()).toHaveLength(4);
+  // Doesn't duplicate an edit milestone immediately above an identical Saving “...” live line.
+  const savingEvents: TaskEvent[] = [
+    { id: "s1", type: "log", at: "2026-12-05T23:05:00.000Z", text: "Matching visuals.", data: { kind: "editor_progress", stage: "Sources and graphics" } },
+    { id: "s2", type: "change", at: "2026-12-05T23:06:00.000Z", text: "Applied change chg_w: What to update", data: { changeId: "chg_w" } },
+    { id: "s3", type: "tool", at: "2026-12-05T23:06:01.000Z", text: "scarlet.timeline_propose", data: { tool: "scarlet.timeline_propose", input: { description: "What to update" } } },
+  ];
+  act(() => {
+    useProjectStore.setState({ current: { id: "prj_1", tasks: [running], handOffs: [], taskEvents: { [running.id]: savingEvents } } as unknown as ProjectData });
+  });
+  view.rerender(<RunBundle task={running} events={savingEvents} changes={[]} showStages onStop={() => {}} />);
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Saving “What to update”");
+  expect(shownMilestones()).not.toContain("What to update");
   view.unmount();
 });
 
@@ -885,4 +950,22 @@ it("places a reply trail on its own row below the text, never folds when full is
   } finally {
     tooLong.mockRestore();
   }
+});
+
+it("stays stable when a matching hand-off has no loaded events yet", () => {
+  const running: Task = { ...task, id: "tsk_parent_empty_ho", state: "running", summary: null, finishedAt: undefined };
+  const handOff: Task = {
+    ...running,
+    id: "tsk_ho_unloaded",
+    kind: "hand_off",
+    model: "gpt-6.2-sol",
+    context: { branch: "main", checksTaskId: running.id, handOff: { typeId: "motion_graphics", name: "Motion graphics", brief: "Add graphics." } },
+  };
+  useProjectStore.setState({
+    current: { id: "prj_1", tasks: [running], handOffs: [handOff], taskEvents: {} } as unknown as ProjectData,
+  });
+  const view = render(<RunBundle task={running} events={[]} changes={[]} showStages onStop={() => {}} />);
+  expect(view.host.querySelector(".stage-heading strong")?.textContent).toBe("Motion graphics");
+  expect(view.host.querySelector("[aria-current=step] [role=status]")?.textContent).toBe("Working on motion graphics");
+  view.unmount();
 });

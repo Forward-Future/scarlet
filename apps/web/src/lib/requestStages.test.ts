@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
-import type { TaskEvent } from "@scarlet/shared";
-import { requestStages, stageActivity } from "./requestStages";
+import type { Task, TaskEvent } from "@scarlet/shared";
+import type { Change } from "@scarlet/timeline";
+import { requestProgress, requestStages, stageActivity } from "./requestStages";
 
-const log = (stage: string, stageResult?: string): TaskEvent => ({
-  type: "log", text: "Checking the opening.", data: { kind: "editor_progress", stage, stageResult },
+const log = (stage: string, stageResult?: string, text = "Checking the opening.", at?: string): TaskEvent => ({
+  type: "log", ...(at && { at }), text, data: { kind: "editor_progress", stage, stageResult },
 });
 
 it("keeps the latest result for each part of a request across resumes and revisits", () => {
@@ -43,4 +44,99 @@ it("shows new live words only once", () => {
   expect(stageActivity(current, "Added both names")).toBeUndefined();
   expect(stageActivity(current, "timeline_get")).toBeUndefined();
   expect(stageActivity(current, "Checking the spelling.")).toBe("Checking the spelling.");
+});
+
+it("interleaves handed-off work as its own stage, cleans change milestones, and collapses duplicates", () => {
+  const handOffTask: Task = {
+    id: "tsk_ho_1", projectId: "prj_1", kind: "hand_off", agent: "codex", model: "gpt-6.2-sol",
+    instruction: "Build motion graphics",
+    context: { checksTaskId: "tsk_parent", handOff: { typeId: "graphics", name: "Motion graphics", brief: "Build graphics" } },
+    state: "running", createdBy: { type: "human", name: "Editor" }, hostId: null, changeIds: [],
+    question: null, summary: null, createdAt: "2026-12-05T23:06:31.424Z", startedAt: "2026-12-05T23:06:31.424Z",
+  };
+  const parentEvents: TaskEvent[] = [
+    log("Sync and dialogue cut", undefined, "Checking the two recordings to align sync.", "2026-12-05T22:54:12.000Z"),
+    { id: "e1", type: "log", at: "2026-12-05T22:57:00.000Z", text: "I’m applying the dialogue decisions to the timeline.", data: { kind: "editor_progress" } },
+    { id: "e2", type: "change", at: "2026-12-05T22:57:01.000Z", text: "Applied change chg_1: Sync camera and screen onto aligned tracks", data: { changeId: "chg_1" } },
+    { id: "e3", type: "change", at: "2026-12-05T22:57:02.000Z", text: "Review 1 optional dialogue cut", data: { changeId: "chg_opt" } },
+    log("Sync and dialogue cut", "Cut the 41-minute recording down to 12 minutes.", "Finished the dialogue cut.", "2026-12-05T23:05:23.000Z"),
+    log("Sponsor segue and sound", "Placed the sponsor segue and leveled mic to -14 LUFS.", "Placed sponsor segue.", "2026-12-05T23:06:31.200Z"),
+    { id: "e4", type: "tool", at: "2026-12-05T23:06:31.400Z", text: "scarlet.hand_off", data: { tool: "scarlet.hand_off", input: { type: "Motion graphics" } } },
+    { id: "e5", type: "log", at: "2026-12-05T23:08:21.000Z", text: "Handed motion graphics to gpt-6.2-sol.", data: { kind: "editor_progress", activity: "Handing off" } },
+    { id: "e6", type: "log", at: "2026-12-05T23:08:28.000Z", text: "(thinking) waiting", data: { kind: "reasoning" } },
+    { id: "e7", type: "tool", at: "2026-12-05T23:16:07.000Z", text: "scarlet.hand_off", data: { tool: "scarlet.hand_off", input: { handoffId: "tsk_ho_1" } } },
+  ];
+  const handOffEvents: TaskEvent[] = [
+    { id: "h1", type: "change", at: "2026-12-05T23:11:19.000Z", text: "Applied change chg_g1: Placed NSA advisory", data: { changeId: "chg_g1" } },
+    { id: "h2", type: "change", at: "2026-12-05T23:12:13.000Z", text: "Applied change chg_g2: Framed Matt beside the sources", data: { changeId: "chg_g2" } },
+    { id: "h3", type: "change", at: "2026-12-05T23:15:38.000Z", text: "Applied change chg_g3: Framed Matt beside the sources", data: { changeId: "chg_g3" } },
+    { id: "h4", type: "tool", at: "2026-12-05T23:18:45.000Z", text: "scarlet.graphic_render", data: { tool: "scarlet.graphic_render", input: { name: "CIRG" } } },
+  ];
+  const progress = requestProgress({
+    events: parentEvents,
+    handOffs: [{ task: handOffTask, model: "GPT-6.2-Sol", events: handOffEvents }],
+    working: true,
+  });
+  expect(progress.stages.map(s => ({ stage: s.stage, state: s.state, model: s.model, result: s.stageResult, live: s.live }))).toEqual([
+    { stage: "Sync and dialogue cut", state: "done", model: undefined, result: "Cut the 41-minute recording down to 12 minutes.", live: undefined },
+    { stage: "Sponsor segue and sound", state: "done", model: undefined, result: "Placed the sponsor segue and leveled mic to -14 LUFS.", live: undefined },
+    { stage: "Motion graphics", state: "working", model: "GPT-6.2-Sol", result: undefined, live: "Drawing “CIRG”" },
+  ]);
+  // Boilerplate dialogue apply & optional-cut noise are omitted from milestones.
+  expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual([
+    "Checking the two recordings to align sync.",
+    "Sync camera and screen onto aligned tracks",
+    "Finished the dialogue cut.",
+  ]);
+  // Hand-off duplicates are collapsed with a repeat count.
+  expect(progress.stages[2]!.milestones.map(m => [m.text, m.count ?? 1])).toEqual([
+    ["Placed NSA advisory", 1],
+    ["Framed Matt beside the sources", 2],
+  ]);
+  expect(progress.parentFinishing).toBe(false);
+});
+
+it("summarizes a completed hand-off from its saved changes even before hand-off events are loaded", () => {
+  const doneHandOff: Task = {
+    id: "tsk_ho_done", projectId: "prj_1", kind: "hand_off", agent: "codex", model: "gpt-6.2-sol",
+    instruction: "Build motion graphics",
+    context: { checksTaskId: "tsk_parent", handOff: { typeId: "graphics", name: "Motion graphics", brief: "Build graphics" } },
+    state: "done", createdBy: { type: "human", name: "Editor" }, hostId: null, changeIds: [],
+    question: null, summary: "Saved chg_g1 and chg_g2.", createdAt: "2026-12-05T23:06:31.000Z", finishedAt: "2026-12-05T23:20:00.000Z",
+  };
+  const changes = [
+    { id: "chg_g1", description: "Placed NSA advisory", state: "approved", createdAt: "2026-12-05T23:11:00.000Z", handedOff: { taskId: "tsk_ho_done", name: "Motion graphics", agent: "codex" } },
+    { id: "chg_g2", description: "Placed DeepMind paper", state: "approved", createdAt: "2026-12-05T23:18:00.000Z", handedOff: { taskId: "tsk_ho_done", name: "Motion graphics", agent: "codex" } },
+  ] as unknown as Change[];
+  const progress = requestProgress({
+    events: [log("Dialogue cut", "Cut to 12 minutes.", "Done.", "2026-12-05T23:05:00.000Z")],
+    changes,
+    handOffs: [{ task: doneHandOff, model: "GPT-6.2-Sol", events: [] }],
+    working: true,
+  });
+  expect(progress.stages[1]).toMatchObject({
+    stage: "Motion graphics",
+    model: "GPT-6.2-Sol",
+    state: "done",
+    stageResult: "Saved 2 motion graphics edits.",
+  });
+  expect(progress.stages[1]!.milestones.map(m => m.text)).toEqual(["Placed NSA advisory", "Placed DeepMind paper"]);
+  expect(progress.parentFinishing).toBe(true);
+});
+
+it("filters internal Vision/Hearing pings and rolls dialogue cut batches into one concise milestone", () => {
+  const events: TaskEvent[] = [
+    log("Tighten the dialogue", undefined, "Keeping the finished lines.", "2026-12-05T04:20:00.000Z"),
+    { id: "v1", type: "log", at: "2026-12-05T04:21:00.000Z", text: "Vision · Gemini 4 Neon.", data: { kind: "editor_progress" } },
+    { id: "h1", type: "log", at: "2026-12-05T04:22:00.000Z", text: "Hearing · Gemini 4 Neon.", data: { kind: "editor_progress" } },
+    { id: "c1", type: "change", at: "2026-12-05T04:23:00.000Z", text: "Cut 73.04 s across 11 cuts.", data: { changeId: "chg_1" } },
+    { id: "c2", type: "change", at: "2026-12-05T04:24:00.000Z", text: "Cut 99.1 s across 11 cuts.", data: { changeId: "chg_2" } },
+    log("Tighten the dialogue", "Cut retries and dead air.", "Done cutting.", "2026-12-05T04:25:00.000Z"),
+  ];
+  const progress = requestProgress({ events, working: false });
+  expect(progress.stages[0]!.milestones.map(m => m.text)).toEqual([
+    "Keeping the finished lines.",
+    "Cut 2:52 across 22 cuts",
+    "Done cutting.",
+  ]);
 });

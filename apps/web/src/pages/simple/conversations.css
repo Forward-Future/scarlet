@@ -167,21 +167,76 @@
   [data-conversations] .simple-rail > .chat-divider { display: none; }
 }
 
-/* The conversation keeps each reported result and a single live line under the current heading. */
-.request-stages { padding: 9px 0 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+/* The conversation keeps concise stages, handed-off work, and expandable progress history. */
+.request-stages { padding: 9px 0 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.request-stages.is-history { padding: 8px 0 6px; }
 .request-stages > button { margin-bottom: 12px; }
 .request-stages ol { list-style: none; margin: 0; padding: 0; }
-.request-stages li { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 11px; position: relative; }
-.request-stages li:not(:last-child) { padding-bottom: 14px; }
-.request-stages li:not(:last-child)::before {
-  content: ""; position: absolute; top: 22px; bottom: 2px; left: 8.5px; width: 1px; background: #363636;
+.request-stages ol > li { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 11px; position: relative; }
+.request-stages ol > li:not(:last-child) { padding-bottom: 14px; }
+.request-stages ol > li:not(:last-child)::before {
+  content: ""; position: absolute; top: 22px; bottom: 2px; left: 8.5px; width: 1px; background: #333;
 }
 .request-stages .stage-mark { display: grid; place-items: center; width: 18px; height: 18px; margin-top: 1px; }
-.request-stages li:not(:last-child) .stage-mark { border-radius: 50%; background: #2d2d2d; color: #c4c4c4; }
-.request-stages .stage-heading { display: flex; gap: 8px; align-items: center; min-height: 20px; }
-.request-stages strong { font-weight: 600; color: #e7e7e7; }
-.request-stages .completed-result { color: #c8c8c8; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.request-stages ol > li[data-stage-state="done"] .stage-mark { border-radius: 50%; background: #2b2b2b; color: #c0c0c0; }
+.request-stages .stage-mark-dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
+.request-stages .stage-mark-dot.is-failed { background: var(--color-danger, #e05d5d); }
+.request-stages .stage-body { min-width: 0; }
+.request-stages .stage-heading { display: flex; gap: 6px; align-items: center; min-height: 20px; min-width: 0; }
+.request-stages .stage-heading strong { font-weight: 600; color: #ececec; }
+.request-stages .stage-title { font-weight: 500; color: #d4d4d4; }
+.request-stages .stage-model { font-size: 12px; font-weight: 400; color: #8c8c8c; white-space: nowrap; }
+.request-stages .stage-updates-toggle {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 5px; border-radius: 5px; color: #848484; font-size: 12px; line-height: 18px; white-space: nowrap;
+}
+.request-stages .stage-updates-toggle:is(:hover, :focus-visible) { color: #d8d8d8; background: rgb(255 255 255 / 6%); }
+.request-stages .stage-updates-toggle svg { transition: transform 140ms ease-out; }
+.request-stages .stage-updates-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.request-stages .completed-result {
+  display: block; margin-top: 2px; color: #a8a8a8; font-size: 12.5px; line-height: 1.45;
+}
+.request-stages .stage-result {
+  margin: 3px 0 0; color: #c2c2c2; font-size: 12.5px; line-height: 1.45;
+}
 .request-stages .req-now-text { width: fit-content; max-width: 100%; margin-top: 6px; }
+.request-stages .req-now-text.is-inline { margin-top: 0; }
+
+.request-milestones-lead { margin: 4px 0 6px; padding-left: 26px; }
+.stage-milestones { margin-top: 6px; }
+.stage-milestones.is-history { margin-top: 7px; }
+.stage-more-updates {
+  display: inline-block; margin-bottom: 4px; padding: 0; color: #828282; font-size: 11.5px; line-height: 16px;
+}
+.stage-more-updates:is(:hover, :focus-visible) { color: #cfcfcf; text-decoration: underline; }
+.stage-milestones ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.stage-milestones:is(.is-history, .is-expanded) ul { max-height: 320px; overflow-y: auto; padding-right: 4px; }
+.stage-milestones li {
+  display: grid; grid-template-columns: 10px minmax(0, 1fr); column-gap: 7px; align-items: start;
+  font-size: 12px; line-height: 1.45; color: #969696;
+}
+.stage-milestones li[data-kind="edit"] { color: #a8a8a8; }
+.stage-milestones .milestone-mark {
+  width: 4px; height: 4px; border-radius: 50%; margin-top: 6.5px; justify-self: center; background: #545454;
+}
+.stage-milestones li[data-kind="edit"] .milestone-mark { background: #787878; }
+.stage-milestones .milestone-text { min-width: 0; overflow-wrap: anywhere; }
+.stage-milestones .milestone-count {
+  margin-left: 5px; font-size: 11px; color: #787878; font-family: var(--font-time); font-variant-numeric: tabular-nums;
+}
+
+.progress-history { margin: 4px 0 6px; }
+.progress-history-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 7px 3px 4px; margin-left: -4px;
+  border-radius: 6px; color: #8c8c8c; font-size: 12.5px; font-weight: 500; line-height: 18px;
+}
+.progress-history-toggle:is(:hover, :focus-visible) { color: #dedede; background: rgb(255 255 255 / 6%); }
+.progress-history-toggle svg { transition: transform 140ms ease-out; color: #787878; }
+.progress-history-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) {
+  .request-stages .stage-updates-toggle svg,
+  .progress-history-toggle svg { transition: none; }
+}
 
 [data-conversations] .undo-explanation { margin: 15px 0 0; color: #c8c8c8; font-size: 13.5px; line-height: 1.55; }
 [data-conversations] .undo-outcome { display: flex; align-items: center; gap: 7px; font-weight: 550; color: var(--color-fg); }

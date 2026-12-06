@@ -388,11 +388,14 @@ describe("the workspace and its column of edits", () => {
     expect(shown().textContent).toContain(sync.text);
     await act(async () => useProjectStore.getState().applyEvent({ type: "task.event", taskId: task.id, projectId: PRJ, event: join }));
     expect(shown().textContent).toContain(sync.data.stageResult);
-    expect(shown().textContent).not.toContain(sync.data.stage);
-    expect(shown().textContent).not.toContain(join.data.stageResult);
+    expect(shown().textContent).toContain(sync.data.stage);
+    expect(shown().textContent).toContain(join.data.stageResult);
     expect(shown().textContent).not.toContain(sync.text);
     expect(shown().textContent).not.toContain(captions.data.stage);
     expect(shown().querySelector("[role=status]")?.textContent).toBe(join.text);
+    // Expanding a completed stage reveals its concise update history.
+    await act(async () => shown().querySelector<HTMLButtonElement>(".stage-updates-toggle")!.click());
+    expect(shown().textContent).toContain(sync.text);
     await click('[aria-label="Back to Edits"]');
     expect(container.querySelector(row(task.id))?.textContent).toContain(join.text);
     await click(row(other.id));
@@ -401,7 +404,7 @@ describe("the workspace and its column of edits", () => {
     expect(shown().textContent).not.toContain(sync.data.stage);
     await click('[aria-label="Back to Edits"]');
     await click(row(task.id));
-    expect(shown().querySelectorAll("li")).toHaveLength(2);
+    expect(shown().querySelectorAll("ol > li")).toHaveLength(2);
   });
 
   it("keeps an edit question, its answer and a later conversation follow-up in order", async () => {
