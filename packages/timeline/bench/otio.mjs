@@ -1,6 +1,6 @@
-// Time the public interchange functions with and without Scarlet metadata.
+// Time the public OTIO export function.
 import assert from "node:assert/strict";
-import { createProject, timelineFromKeepRanges, toOtio, fromOtio } from "../dist/index.js";
+import { createProject, timelineFromKeepRanges, toOtio } from "../dist/index.js";
 
 const count = Number(process.argv[2] ?? 2400);
 const sources = Number(process.argv[3] ?? 1);
@@ -21,22 +21,3 @@ function measure(label, run) {
   console.log(label, samples.sort((a, b) => a - b)[3].toFixed(2), "ms");
 }
 measure("OTIO export", () => toOtio(project, tl));
-const doc = toOtio(project, tl);
-function check() {
-  const clips = fromOtio(doc, project, tl).tracks[0].clips;
-  assert.equal(clips.length, count);
-  assert.equal(clips.at(-1).id, tl.tracks[0].clips.at(-1).id);
-  return clips;
-}
-measure("OTIO import with metadata", check);
-for (const track of doc.tracks.children) for (const item of track.children) {
-  delete item.metadata?.scarlet;
-  const ref = item.media_references?.DEFAULT_MEDIA;
-  if (ref?.metadata) delete ref.metadata.scarlet;
-}
-measure("OTIO import with clip names", check);
-const linked = structuredClone(doc.tracks.children[0]);
-linked.kind = "Audio";
-delete linked.metadata?.scarlet;
-doc.tracks.children.push(linked);
-measure("OTIO import with linked camera audio", check);

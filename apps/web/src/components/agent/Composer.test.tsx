@@ -24,7 +24,6 @@ import { useUiStore, type AgentContext } from "../../stores/ui";
 import { NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
 import { Composer, NEW_EDIT_HINT } from "./Composer";
-import { NotePopover } from "./NotePopover";
 import { ProjectLayout } from "../shell/ProjectLayout";
 
 const stores = [useProjectStore.getState(), useUiStore.getState(), usePlayerStore.getState(), useHostsStore.getState(), useSkillsStore.getState(),
@@ -611,79 +610,6 @@ it("prompts for a fix and sends feedback on the failed attempt", async () => {
   expect(useProjectStore.getState().revise).toHaveBeenCalledWith(failed.id, expect.objectContaining({ text: "Use the original audio" }));
 });
 
-it("names the selected model once in an assigned note", async () => {
-  useUiStore.getState().openNotePopover(3);
-  await act(async () => root.render(<MemoryRouter><NotePopover /></MemoryRouter>));
-  const dialog = container.querySelector("dialog")!;
-  const toggle = dialog.querySelector<HTMLButtonElement>('[role="switch"]')!;
-  if (toggle.getAttribute("aria-checked") === "false") await act(async () => toggle.click());
-  expect(dialog.querySelector('[aria-label^="Model:"]')).toBeTruthy();
-  expect(toggle.closest("label")?.textContent?.trim()).toBe("Send to");
-  await act(async () => toggle.click());
-  expect(toggle.closest("label")?.textContent?.trim()).toBe("Just a note");
-  expect(dialog.querySelector('[aria-label^="Model:"]')).toBeNull();
-});
-
-it("submits a timestamped note once when Enter repeats while saving", async () => {
-  let finish!: () => void;
-  const createNote = vi.fn(() => new Promise<{ note: typeof db.notes[number] }>(resolve => { finish = () => resolve({ note: db.notes[0]! }); }));
-  useProjectStore.setState({ createNote });
-  useUiStore.getState().openNotePopover(3);
-  await act(async () => root.render(<MemoryRouter><NotePopover /></MemoryRouter>));
-  const field = container.querySelector("textarea")!;
-  await act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Shorten this pause");
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await act(() => {
-    for (const repeat of [false, true]) field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true }));
-  });
-  expect(createNote).toHaveBeenCalledTimes(1);
-  await act(async () => finish());
-  expect(container.querySelector("dialog")).toBeNull();
-});
-
-it("holds a note open while it saves, so a failure is said and a typed note keeps its text", async () => {
-  let micProps!: ComponentProps<typeof mic.MicButton>;
-  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
-  let fail!: (e: Error) => void;
-  const pending = () => new Promise<never>((_, reject) => { fail = reject; });
-  const createNote = vi.fn(pending), createVoiceNote = vi.fn(pending);
-  useProjectStore.setState({ createNote, createVoiceNote });
-  useUiStore.getState().openNotePopover(3);
-  await act(async () => root.render(<MemoryRouter><NotePopover /></MemoryRouter>));
-  const dialog = () => container.querySelector("dialog");
-  const field = container.querySelector("textarea")!;
-  await act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Shorten this pause");
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  const dismissBoth = async () => {
-    await act(async () => dialog()!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
-    expect(dialog()).not.toBeNull();
-    await act(async () => { dialog()!.dispatchEvent(new Event("cancel", { cancelable: true })); });
-    expect(dialog()).not.toBeNull();
-  };
-  // A typed note: × and Esc wait for the save, and a failure leaves the text to send again.
-  await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-  expect(createNote).toHaveBeenCalledTimes(1);
-  await dismissBoth();
-  expect(localStorage.getItem(`scarlet.noteDraft.v1/${PRJ}`)).toBe("Shorten this pause");
-  await act(async () => fail(new Error("Engine restarting")));
-  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("Engine restarting");
-  expect(container.querySelector("textarea")!.value).toBe("Shorten this pause");
-  // A voice note is transcribed inside the request, which takes seconds: its failure is said too.
-  await act(async () => { micProps.onResult({ blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" }); });
-  expect(createVoiceNote).toHaveBeenCalledTimes(1);
-  await dismissBoth();
-  await act(async () => fail(new Error("No speech was heard.")));
-  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("No speech was heard.");
-  // Settled, × closes and forgets the draft.
-  await act(async () => dialog()!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
-  expect(dialog()).toBeNull();
-  expect(localStorage.getItem(`scarlet.noteDraft.v1/${PRJ}`)).toBeNull();
-});
-
 it("clears only the sent draft if the editor switches projects before the request finishes", () => {
   const ui = useUiStore.getState();
   ui.openDraft("one", "review");
@@ -726,8 +652,6 @@ it("keeps unsent drafts on this computer, so a quit doesn't lose a message being
 it("dictates into the box aimed at the explicitly attached moment or open thread, and sends on Enter", async () => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
-  const createVoiceNote = vi.fn();
-  useProjectStore.setState({ createVoiceNote });
   vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Keep the last word" });
   const input = () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
   await show();
@@ -740,7 +664,6 @@ it("dictates into the box aimed at the explicitly attached moment or open thread
   expect(micProps.review).toBe(true);
   expect(input().value).toBe("Keep the last word");
   expect(useUiStore.getState().agentContext).toMatchObject({ time: 3.5 });
-  expect(createVoiceNote).not.toHaveBeenCalled();
   expect(useProjectStore.getState().createNote).not.toHaveBeenCalled();
   await submit();
   expect(useProjectStore.getState().createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ time: 3.5, text: "Keep the last word" }));
@@ -759,14 +682,11 @@ it("dictates into the box aimed at the explicitly attached moment or open thread
   await submit();
   expect(useProjectStore.getState().revise).toHaveBeenCalledWith(ready.latest!.id,
     expect.objectContaining({ assignTo: "claude:fable", text: "Keep the last word" }));
-  expect(createVoiceNote).not.toHaveBeenCalled();
 });
 
 it("leaves what was said in the box after the draft, aimed where it was, and sends nothing until Enter", async () => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
-  const createVoiceNote = vi.fn();
-  useProjectStore.setState({ createVoiceNote });
   const { createTask, createNote, revise, answerTask } = useProjectStore.getState();
   vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Keep the last word" });
   const recording = { blob: new Blob(["voice"]), seconds: 1, mimeType: "audio/mp4" };
@@ -783,11 +703,10 @@ it("leaves what was said in the box after the draft, aimed where it was, and sen
   expect(document.activeElement).toBe(input());
   expect(input().selectionStart).toBe(input().value.length);
   expect(useUiStore.getState().agentContext).toBe(point);
-  for (const sent of [createVoiceNote, createTask, createNote, revise, answerTask]) expect(sent).not.toHaveBeenCalled();
+  for (const sent of [createTask, createNote, revise, answerTask]) expect(sent).not.toHaveBeenCalled();
   // Enter sends it as typed words, to the moment it was said about.
   await act(async () => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   expect(createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ time: 3.5, text: "Tighten this, Keep the last word" }));
-  expect(createVoiceNote).not.toHaveBeenCalled();
 
   // A reply said into an open edit waits in its box too, and goes to that edit once sent.
   const ready = buildThreads(current).find(t => t.needs === "decision")!;
@@ -1481,8 +1400,6 @@ it("keeps an explicit range or whole-video choice when text is erased", async ()
 it("dictates for the whole video with no moment picked, including after an abandoned hold", async () => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
-  const createVoiceNote = vi.fn();
-  useProjectStore.setState({ createVoiceNote });
   vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Fix the levels throughout" });
   await show();
   await act(async () => { micProps.onStart?.(); });
@@ -1498,7 +1415,6 @@ it("dictates for the whole video with no moment picked, including after an aband
   expect(useProjectStore.getState().createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
     instruction: "Fix the levels throughout", context: { branch: "main", version: project.head },
   }));
-  expect(createVoiceNote).not.toHaveBeenCalled();
 });
 
 it("says it is still connecting, not to sign in, when Enter is pressed while Scarlet is still finding its models", async () => {
@@ -1994,8 +1910,6 @@ it("sends a message about a moment that carries files as a request about that mo
 it("carries attached files and marked frames when sending a dictated request about a moment", async () => {
   let micProps!: ComponentProps<typeof mic.MicButton>;
   vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
-  const createVoiceNote = vi.fn();
-  useProjectStore.setState({ createVoiceNote });
   const upload = vi.spyOn(api, "uploadAttachment").mockResolvedValue({ attachment: { id: "att_logo", name: "logo.png", size: 3 } });
   vi.spyOn(api, "speechToText")
     .mockResolvedValueOnce({ text: "Put this logo in the corner here" })
@@ -2008,7 +1922,6 @@ it("carries attached files and marked frames when sending a dictated request abo
   await selectPoint({ time: 11, clipIds: [] });
   await act(async () => dropTargets.get(container.querySelector(".composer-dock")!)!.drop(["/Users/me/logo.png"]));
   await act(async () => { micProps.onStart?.(); await micProps.onResult(recording); });
-  expect(createVoiceNote).not.toHaveBeenCalled();
   expect(useProjectStore.getState().createTask).not.toHaveBeenCalled();
   expect(useUiStore.getState().agentDraft).toBe("Put this logo in the corner here");
   expect(container.querySelector(".composer-files")).not.toBeNull();
@@ -2029,7 +1942,6 @@ it("carries attached files and marked frames when sending a dictated request abo
   await act(async () => {
     container.querySelector<HTMLButtonElement>(".composer-input button.btn-primary")!.click();
   });
-  expect(createVoiceNote).not.toHaveBeenCalled();
   await act(async () => {
     finishUpload({ attachment: { id: "att_slide", name: "slide.png", size: 5 } });
   });
@@ -2051,7 +1963,6 @@ it("carries attached files and marked frames when sending a dictated request abo
   await act(async () => { micProps.onStart?.(); await micProps.onResult(recording); });
   expect(useUiStore.getState().agentDraft).toBe("Blur the marked area here");
   await submit();
-  expect(createVoiceNote).not.toHaveBeenCalled();
   expect(useProjectStore.getState().createTask).toHaveBeenLastCalledWith(PRJ, expect.objectContaining({
     instruction: "Blur the marked area here",
     context: expect.objectContaining({

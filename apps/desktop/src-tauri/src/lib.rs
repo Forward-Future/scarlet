@@ -198,7 +198,6 @@ pub fn run() {
             commands::finish_text_export,
             commands::reveal_path,
             commands::pick_files,
-            commands::pick_folder,
             commands::desktop_log,
             commands::desktop_info,
             commands::save_editor_model,

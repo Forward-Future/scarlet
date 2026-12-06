@@ -141,12 +141,6 @@ describe("a request", () => {
     }
     expect(names).toEqual(["speech.webm", "speech.m4a", "speech.m4a", "speech.ogg", "speech.wav", "speech.mp3", "speech.webm"]);
     expect(calls[0]!.headers).toEqual({ Authorization: "Bearer secret" });
-    await client.createVoiceNote("p1", new Blob(["x"], { type: "audio/mp4" }), { time: 12.5, end: 14, branch: "Short", branchId: "mix_short", clipIds: ["c1"], skillIds: ["s1"], mediaId: "camera", changeId: "chg_1" });
-    const form = calls.at(-1)!.body as FormData;
-    expect((form.get("audio") as File).name).toBe("note.m4a");
-    const fields: Record<string, unknown> = {};
-    form.forEach((value, key) => { if (key !== "audio") fields[key] = value; });
-    expect(fields).toEqual({ time: "12.5", end: "14", branch: "Short", branchId: "mix_short", clipIds: '["c1"]', skillIds: '["s1"]', mediaId: "camera", changeId: "chg_1" });
   });
 
   it("returns nothing for a reply with no content", async () => {
@@ -308,7 +302,6 @@ describe("a query", () => {
     expect(await paths(c => c.skills())).toEqual(["/skills"]);
     expect(await paths(c => c.skills({ projectId: "p1", view: "assistant", taskId: undefined }))).toEqual(["/skills?projectId=p1&view=assistant"]);
     expect(await paths(c => c.activity("p1", { before: undefined, limit: 0, type: "edit" }))).toEqual(["/projects/p1/activity?limit=0&type=edit"]);
-    expect(await paths(c => c.serverActivity())).toEqual(["/activity"]);
     expect(await paths(c => c.taskPrompt("t1"))).toEqual(["/tasks/t1/prompt"]);
     expect(await paths(c => c.taskPrompt("t1", { workDir: "/tmp/run 1", fresh: true }))).toEqual(["/tasks/t1/prompt?workDir=%2Ftmp%2Frun+1&fresh=1"]);
     // A run with a time cap asks for a prompt that names it.

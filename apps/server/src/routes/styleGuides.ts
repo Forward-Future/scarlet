@@ -5,13 +5,11 @@ import { basename, isAbsolute } from "node:path";
 import { Hono } from "hono";
 import { z } from "zod/v3";
 import {
-  BUILT_IN_STYLE_SOUNDS,
   CreateStyleGuideRequest,
   EditStyleGuideRequest,
   ImportStyleGuideMediaRequest,
   ImportStyleGuideSoundRequest,
   SetStyleGuidePreviewBackdropRequest,
-  StyleGuideFromGraphicRequest,
   StyleGuideGraphic,
   StyleGuidePreviewRenderRequest,
   TaskStyleGuideDraft,
@@ -30,7 +28,6 @@ import {
   builtInStyleSoundWav,
   clearStyleGuidePreviewBackdrop,
   createStyleGuide,
-  createStyleGuideFromGraphic,
   deleteStyleGuide,
   deleteStyleGuideAsset,
   exportStyleGuideDefinition,
@@ -81,18 +78,6 @@ export function styleGuideRoutes(ctx: Ctx) {
   r.post("/style-guides", async (c) => {
     const body = await jsonBody(c, CreateStyleGuideRequest);
     const styleGuide = ctx.db.transaction(() => createStyleGuide(ctx, c.var.user, body), "immediate")();
-    return c.json({ styleGuide }, 201);
-  });
-
-  r.post("/style-guides/from-graphic", async (c) => {
-    const body = await jsonBody(c, StyleGuideFromGraphicRequest);
-    requireProjectHeader(ctx, body.projectId);
-    const styleGuide = await createStyleGuideFromGraphic(
-      ctx,
-      c.var.user,
-      body,
-      AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
-    );
     return c.json({ styleGuide }, 201);
   });
 
@@ -147,10 +132,6 @@ export function styleGuideRoutes(ctx: Ctx) {
       signal: AbortSignal.any([ctx.shutdown, c.req.raw.signal]),
     });
     return c.json(result, result.imported ? (styleGuideId ? 200 : 201) : 200);
-  });
-
-  r.get("/style-guides/sounds/builtin", (c) => {
-    return c.json({ sounds: BUILT_IN_STYLE_SOUNDS });
   });
 
   r.get("/style-guides/sounds/builtin/:soundId", (c) => {

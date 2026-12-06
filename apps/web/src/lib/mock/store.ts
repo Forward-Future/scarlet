@@ -1,6 +1,5 @@
-import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, countReviewDecisions, type Learning, type AgentId, type ProjectSummary, type Render, type Skill, type Task, type TaskEvent, type User, type WsEvent, type ActivityEntry } from "@scarlet/shared";
+import { dialogueCommand, AGENT_LABEL, ScarletApiError, isProjectEditTask, countReviewDecisions, type Learning, type AgentId, type ProjectSummary, type Render, type Skill, type Task, type TaskEvent, type User, type WsEvent } from "@scarlet/shared";
 import { canApproveSpots, newId, timelineDuration, TimelineOp, type Author, type Change, type Project, type Timeline } from "@scarlet/timeline";
-import { seedActivity } from "./activitySeed";
 import { Emitter } from "./emitter";
 import { buildDb, type MockDb } from "./fixtures";
 import { fullRenderKey } from "./renders";
@@ -11,7 +10,6 @@ import { isFinished, notFound, now } from "./util";
 export class MockStore {
   readonly events = new Emitter();
   readonly db: MockDb;
-  readonly activityLog: ActivityEntry[];
   private readonly branchMap = new Map<string, Array<{ branchId: string; name: string; head: string | null; settings: Project["settings"] }>>();
   readonly renderOwners = new Map<string, Set<string>>();
 
@@ -25,16 +23,10 @@ export class MockStore {
       const base = this.db.timelines[change.fromVersion];
       change.canApproveSpots = !!base && canApproveSpots(base, change.ops as TimelineOp[] | undefined, change.ranges, this.projectById(change.projectId).settings.fps);
     }
-    this.activityLog = seedActivity(this.db);
   }
 
   get token(): string | undefined {
     return this.tokenSource();
-  }
-  log(projectId: string | null, type: string, summary: string, data: Record<string, unknown> = {}, actor?: Author) {
-    const entry: ActivityEntry = { id: newId("act"), projectId, actor: actor ?? this.human(), type, summary, data, createdAt: now() };
-    this.activityLog.unshift(entry);
-    this.emit({ type: "activity.added", projectId, entry });
   }
   requireAuth() {
     if (!this.token) throw new ScarletApiError(401, "unauthorized", "Missing access token");

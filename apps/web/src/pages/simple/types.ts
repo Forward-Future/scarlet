@@ -22,9 +22,6 @@ export const LANDING_SHOWS = 4000;
 export const KEPT_TIMELINES = 6;
 export { PAUSED_HINT } from "../../lib/taskRun";
 
-/** ↑ ↓ step between the cuts or edits that are open one at a time. ← → are always the player's: they skip. */
-export const stepOf = (key: string): 1 | -1 | undefined => key === "ArrowUp" ? -1 : key === "ArrowDown" ? 1 : undefined;
-
 export type Side = "before" | "after";
 /**
  * `take` counts presses of Before and After, so pressing the shown side again plays it from the top. `key` names the

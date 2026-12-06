@@ -1,6 +1,6 @@
-import { AGENT_LABEL, ScarletApiError, SkillSlug, isSkillEdit, ReviseLearningRequest, type ApproveLearningRequest, type EditSkillRequest, type Learning, type AgentId, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
+import { AGENT_LABEL, ScarletApiError, isSkillEdit, ReviseLearningRequest, type ApproveLearningRequest, type EditSkillRequest, type Learning, type Skill, type UpsertSkillRequest } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
-import { skillFromChangeContent, withEditorRequest, withLearning } from "./skillText";
+import { withEditorRequest, withLearning } from "./skillText";
 import type { MockStore } from "./store";
 import { agentAuthor } from "./tasks";
 import { isFinished, notFound, now, sleep } from "./util";
@@ -66,50 +66,6 @@ export function updateSkill(store: MockStore, skillId: string, body: Partial<Ups
   }
   store.emit({ type: "skill.updated", skill: { ...skill } });
   return { skill };
-}
-
-export function skillFromChange(store: MockStore, changeId: string, name: string, agent?: string) {
-  const change = store.changeById(changeId);
-  store.projectById(change.projectId);
-  if (!SkillSlug.safeParse(name).success) throw new ScarletApiError(400, "invalid_skill_name", "Invalid skill name");
-  if (change.state !== "approved") throw new ScarletApiError(409, "change_not_approved", "Only approved changes can be saved as skills");
-  const teamSkillExists = () => store.db.skills.some((s) => s.scope === "team" && s.name === name);
-  if (teamSkillExists()) throw new ScarletApiError(409, "skill_exists", `A team skill named "${name}" already exists`);
-  const version = change.appliedVersion ?? change.toVersion;
-  const task = store.makeTask(change.projectId, {
-    kind: "skill_from_change",
-    agent: (agent as AgentId | undefined) ?? store.db.settings.defaultAgent,
-    instruction: `Write the skill "${name}" from change ${changeId}: the editorial choices its approved edits made, said so they can be repeated on other projects. Only the edits the editor approved count.`,
-    context: { changeId, version, skillName: name },
-  });
-  const isCancelled = () => task.state === "cancelled";
-  void (async () => {
-    await sleep(800);
-    if (isCancelled()) return;
-    if (store.failWithoutHost(task)) return;
-    store.updateTask(task, { state: "running", startedAt: now() });
-    store.pushEvent(task, "tool", `change.get ${changeId}`);
-    await sleep(1600);
-    if (isCancelled()) return;
-    store.pushEvent(task, "log", "Drafting SKILL.md from the approved change");
-    await sleep(1800);
-    if (isCancelled()) return;
-    if (!store.db.projects.some((p) => p.id === task.projectId) || change.state !== "approved" || (change.appliedVersion ?? change.toVersion) !== version) {
-      store.failTask(task, "The source change is no longer approved at the requested version.");
-      return;
-    }
-    if (teamSkillExists()) {
-      store.failTask(task, `A team skill named "${name}" already exists.`);
-      return;
-    }
-    const content = skillFromChangeContent(name, changeId, change);
-    const skill: Skill = { id: newId("skl"), name, description: change.description, content, scope: "team", ownerId: null, projectId: null, agents: [], enabled: true, version: 1, createdAt: now(), updatedAt: now(), source: `change:${changeId}` };
-    store.db.skills.push(skill);
-    store.db.skillVersions[skill.id] = [{ version: 1, content, author: agentAuthor(task), createdAt: now() }];
-    store.emit({ type: "skill.updated", skill });
-    store.updateTask(task, { state: "done", resultSkillId: skill.id, summary: `Saved skill “${name}” (team scope).`, finishedAt: now() });
-  })();
-  return { task };
 }
 
 function pendingLearning(store: MockStore, projectId: string, learningId: string): Learning {
