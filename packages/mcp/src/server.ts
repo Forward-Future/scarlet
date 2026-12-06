@@ -14,6 +14,7 @@ import {
   apiPathId,
   isProjectEditTask,
   ScarletApiError,
+  SOURCE_AUDIO_MOST,
   taskDialogueOperation,
   toolWait,
   workspaceCapabilities,
@@ -99,7 +100,12 @@ const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learn
 const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
   "source_audio", "transcript_get"]);
 /** Only read the finished edit. The engine flags unfixed watch findings or leaves To dos. */
-const WATCH_REVIEW_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "source_audio"]);
+/**
+ * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and
+ * skills ask, and answers in words: it changes nothing.
+ */
+const WATCH_REVIEW_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
+  "media_frame", "frame_contact_sheet", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
 /** A layer check reads one request and the skills it names, and answers in words. */
 const LAYER_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
@@ -227,7 +233,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
   const harness = ctx.capabilities ?? agentCapabilities(ctx.agent, undefined, ctx.author?.model);
   // A listen has its harness's file tools too, since Gemini hears a passage only by opening its file (`taskPrompt`). A
   // hand-off edits the video for its request, with the tools a request has.
-  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
+  const caps = ctx.task && (isProjectEditTask(ctx.task) || ctx.task.kind === "listen_check" || ctx.task.kind === "watch_review_check" || ctx.task.kind === "hand_off" || ctx.task.kind === "learn_from_video") ? workspaceCapabilities(harness) : harness;
 
   const authoring = ctx.task?.kind === "skill_from_change" ? ctx.task.context : undefined;
   const server = new McpServer(
@@ -247,7 +253,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         : ctx.task?.kind === "instruction_check"
         ? "Scarlet exposes read-only tools for checking the finished edit against the recording."
         : ctx.task?.kind === "watch_review_check"
-        ? "Scarlet exposes read-only tools for verifying watch-through findings against the finished edit."
+        ? "Scarlet exposes read-only tools for watching, hearing and checking the finished edit."
         : ctx.task?.kind === "layer_check"
         ? "Scarlet exposes the tool for reading the editor’s skills; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
@@ -502,7 +508,14 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       tool, client, projectId, caps, task: ctx.task, session, errors,
     });
 
+    // The longest passage of the edit this run hears at once: its own ears, a model that listens for it, or a clip it
+    // watches with sound. The closing check lists the joins it hasn't heard.
+    const hears = listening(caps, true);
+    const listenSeconds = hears && offers("source_audio") ? hears.most
+      : ctx.listener && ctx.taskId && ctx.task && isProjectEditTask(ctx.task) ? SOURCE_AUDIO_MOST
+      : watching(caps, true) && offers("watch_video") ? SOURCE_AUDIO_MOST : undefined;
     registerDialogueTools({
+      listenSeconds,
       tool, client, projectId, taskId: ctx.taskId, taskStartedAt: ctx.taskStartedAt,
       task: ctx.task, author: ctx.author, caps, joinWaitMs: ctx.joinWaitMs, evidence, session,
       errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft, finished,

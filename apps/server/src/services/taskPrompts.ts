@@ -164,7 +164,8 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   // own two, and a skill edit changes no video: none is given the tool or asked, so each runs exactly as it did.
   const plans = task.kind !== "skill_from_change" && !isAsideTask(task) && !taskRunKind(task)
     && agentCapabilities(task.agent, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).plan;
-  const listens = isListenCheck(task) || isLearnFromVideo(task);
+  // The final review hears and watches the edit through files it opens, as a listen does.
+  const listens = isListenCheck(task) || isLearnFromVideo(task) || task.kind === "watch_review_check";
   const told = { ...task, instruction };
   const activeSkills = aside ? [] : taskSkills(ctx, task);
   const systemPrompt = buildSystemPrompt({
@@ -219,7 +220,7 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
     })()),
     // The kinds of work the editor gave other models, for a request to hand off; what a hand-off is doing, for one.
     ...(handOff && c.handOff ? { handOff: { name: c.handOff.name, description: c.handOff.description,
-      request: requestText(requestOf(ctx, task)) } }
+      request: requestText(requestOf(ctx, task)), ...unknownGraphics(ctx, task, activeSkills) } }
       : { taskModels: handOffTypes(ctx, task) }),
     hasListener: !aside && Boolean(listenerFor(ctx, task)),
   });
@@ -244,6 +245,18 @@ export function taskPrompt(ctx: Ctx, task: Task, opts: { workDir?: string; fresh
   }
   // Every reader takes the prompt: the desktop host's JSON reader refuses a message with half a character in it.
   return { systemPrompt: wellFormed(systemPrompt), instruction: wellFormed(firstMessage(instruction.trim())), ...launch };
+}
+
+/**
+ * Graphics a hand-off's brief names by id that none of its styles has. A brief once named `gfx_mb_split`, a layout its
+ * style didn't have and ruled out, and half the graphics were made in it (2026-12-05).
+ */
+function unknownGraphics(ctx: Ctx, task: Task, activeSkills: readonly Skill[]): { unknownGraphics?: string[] } {
+  const named = [...new Set(task.instruction.match(/\bgfx_[A-Za-z0-9_-]+/g) ?? [])];
+  if (!named.length) return {};
+  const known = new Set(resolvePromptStyleGuides(ctx, task, activeSkills).flatMap(g => g.graphics.map(gr => gr.id)));
+  const unknown = named.filter(id => !known.has(id));
+  return unknown.length ? { unknownGraphics: unknown } : {};
 }
 
 /**

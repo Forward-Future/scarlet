@@ -107,6 +107,8 @@ export interface DialogueToolsDeps {
   prepareReview(changeId: string): Promise<StagedReview | undefined>;
   writeArtifact?(path: string, data: Uint8Array): Promise<string>;
   getPerception(): PerceptionApi;
+  /** The longest passage of the edit this run hears at once, when it hears at all. */
+  listenSeconds?: number;
 }
 
 export function registerDialogueTools(deps: DialogueToolsDeps) {
@@ -173,6 +175,8 @@ Repeats: an independent speech reading lists repeated phrases, both occurrences 
 \`readBack\`: each played join is also heard as the finished edit plays it, a few seconds either side transcribed afresh, and listed when that doesn't say what the readings above say it plays: \`heard\` and \`expected\` with ‖ at the join, \`missing\` the words beside the join the read-back didn't hear, \`extra\` those it heard there that the reading doesn't have. The transcript's word times can be wrong where the read-back's words are right: check the join, then repair it (put back what the sentence needs with timeline_propose \`restoreCut\`/\`adjustCut\` at \`at\`, or take out stray words) or keep it with what it plays. \`readBackUnread\` says why joins weren't read back.
 
 \`joins\`: the same reading hears each played join letter by letter from the sound: an edge that cuts through a kept word (issue clipped: heard is what plays, expected the transcript's word) or plays a sound outside the kept words (issue fragment: a leftover take, a sigh, a breath, with keptWord, which plays whole, and keptWordAt where it starts or ends), with the side (out = before the join, in = after) and where it starts in the recording. To take a clipped word in whole, move its edge out with timeline_propose \`adjustCut\` at \`at\` (\`sourceOut\`/\`sourceIn\` or \`deltaStart\`/\`deltaEnd\`). To take a fragment out, move the edge past it toward keptWordAt; or keep it with why. \`unheardJoins\` counts, per recording, joins with a side in a language this reading can't hear, between from and to (timeline seconds): measure them with timeline_join_audit.
+
+\`notHeard\`, for a run that hears: how many joins read here you haven't heard the edit play (on this version, or an earlier one that played the same join), how many you have, and \`listen\`, passages in timeline seconds that hold the rest. A transcript reads a join whole where an ear hears a word cut off or a first try left in: hear each passage of the edit (source_audio without mediaId, or listen) before you finish, then repair what plays wrong, flag what you doubt, or keep it. A join you heard stays heard while it plays the same.
 
 \`unrecommended\`: cuts this pass staged for review with no recommendation saved yet, by changeId and index (\`held\` when Scarlet held the join for a closer look). Each goes to the editor as a call once the run ends; dialogue_review_inspect shows one, and dialogue_review_save records cut, keep or ask for it. \`openFlags\`: doubts this run raised with edit_flag that still hold their edits in Needs review; when a later save of yours settled one, take it back with edit_flag withdraw. Neither counts in \`remaining\`.
 
