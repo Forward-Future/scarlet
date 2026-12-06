@@ -334,6 +334,37 @@ it("keeps playing from the last rapid click even before the window reports Play"
   expect(usePlayerStore.getState().playing).toBe(true);
 });
 
+it("keeps a newer click playing while it buffers if the previous play is interrupted", async () => {
+  let interrupt!: (error: Error) => void;
+  const firstPlay = new Promise<void>((_, reject) => { interrupt = reject; });
+  const play = video.play.bind(video);
+  vi.spyOn(video, "play").mockImplementationOnce(() => {
+    void play();
+    return firstPlay;
+  });
+  let ready!: () => void;
+  const nextBuffer = new Promise<void>(resolve => { ready = resolve; });
+  const bufferThrough = vi.fn().mockResolvedValueOnce(undefined).mockReturnValue(nextBuffer);
+  player.detach();
+  player.attach(video, {
+    duration: 120, prepare() {}, seek() {},
+    startBuffer: () => ({ start: video.currentTime, end: video.currentTime + 1 }),
+    bufferThrough,
+  });
+  player.play();
+  await Promise.resolve();
+  expect(video.paused).toBe(false);
+  press(42);
+  expect(bufferThrough).toHaveBeenCalledTimes(2);
+  interrupt(new DOMException("The seek interrupted playback", "AbortError"));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(player.isPlaying()).toBe(true);
+  expect(usePlayerStore.getState().playing).toBe(true);
+  ready();
+  await nextBuffer;
+  expect([video.paused, video.currentTime]).toEqual([false, 42]);
+});
+
 it("stays paused when the editor clicks before the window reports Pause", () => {
   const heard = windowTiming();
   player.play();

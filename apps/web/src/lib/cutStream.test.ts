@@ -65,6 +65,63 @@ it("requests an unbuffered keyboard selection immediately and coalesces a moving
   } finally { player.detach(); stream.dispose(); }
 });
 
+it.each(["play", "pause", "seek"])("prepares an imminent missing section before starting, with %s as the last request", async action => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  vi.spyOn(video, "paused", "get").mockReturnValue(true);
+  const play = vi.spyOn(video, "play").mockResolvedValue();
+  const ranges = [0, 4, 8].map(start => ({ start, end: start + 4 }));
+  let release!: (data: ArrayBuffer) => void;
+  const next = new Promise<ArrayBuffer>(resolve => { release = resolve; });
+  const setPriority = vi.fn();
+  const load = Object.assign(async (r: { start: number }) => r.start === 4 ? next : new ArrayBuffer(1), { setPriority });
+  const stream = openCutStream(video, ranges, 0, load, vi.fn());
+  player.attach(video, { ...stream, duration: 12, prepare() {} });
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    player.seek(3.75);
+    await vi.advanceTimersByTimeAsync(0);
+    // The video itself can supply the selected frame without a separate still.
+    expect(setPriority).toHaveBeenLastCalledWith(expect.any(AbortSignal), "next");
+    player.play();
+    expect(setPriority).toHaveBeenLastCalledWith(expect.any(AbortSignal), "playback");
+    expect(player.isPlaying()).toBe(true);
+    expect(play).not.toHaveBeenCalled();
+    expect(stream.waitingState?.()).toMatchObject({ first: 0, last: 1 });
+    if (action === "pause") player.pause();
+    if (action === "seek") player.seek(9);
+    release(new ArrayBuffer(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(play).toHaveBeenCalledTimes(action === "pause" ? 0 : 1);
+    if (action === "play") {
+      expect(fixture.offsets).toContain(4);
+      expect(stream.startBuffer?.()).toBeUndefined();
+    }
+    if (action === "seek") expect(video.currentTime).toBe(9);
+  } finally { player.detach(); stream.dispose(); }
+});
+
+it("waits only for a missing section on the actual path within one second of watching", () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  const ranges = [0, 4, 8].map(start => ({ start, end: start + 4 }));
+  let end: number | undefined, jump: number | undefined;
+  const stream = openCutStream(video, ranges, 2.5, async () => new ArrayBuffer(1), vi.fn(), undefined, undefined,
+    { end: () => end, resume: () => jump });
+  try {
+    expect(stream.startBuffer?.()).toBeUndefined();
+    video.playbackRate = 2;
+    expect(stream.startBuffer?.()).toEqual({ start: 2.5, end: 8 });
+    end = 3.5;
+    expect(stream.startBuffer?.()).toBeUndefined();
+    end = undefined;
+    jump = 9;
+    expect(stream.startBuffer?.()).toBeUndefined();
+    stream.seek(11.8);
+    expect(stream.startBuffer?.()).toBeUndefined();
+  } finally { stream.dispose(); }
+});
+
 it("uses a spare request for the next second only after release, then promotes that same request on Play", async () => {
   const fixture = mediaFixture();
   const { video } = fixture;

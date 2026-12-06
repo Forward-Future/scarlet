@@ -12,6 +12,7 @@ import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
 let video: HTMLVideoElement | null = null;
 interface StreamControls {
   prepare(): void;
+  startBuffer?(): TimeRange | undefined;
   bufferThrough?(start: number, end: number, signal: AbortSignal): Promise<void> | undefined;
   seek(time: number, previewFrame?: boolean): boolean | void;
   finishSeek?(): void;
@@ -576,11 +577,17 @@ export const player = {
     if (!el) return;
     const refused = (error: unknown) => logPlayRefusal(el, "transport", error);
     const at = usePlayerStore.getState().time;
-    if (audition && (clock || audition.bufferBeforePlay) && stream?.bufferThrough && el.paused && at >= audition.start && at < audition.end) {
+    let buffer: TimeRange | undefined;
+    if (el.paused && stream?.bufferThrough) {
+      if (audition && (clock || audition.bufferBeforePlay) && at >= audition.start && at < audition.end) {
+        const start = this.mediaTime(at);
+        // A scrub may extend the audition far beyond its original cut. Keep preroll bounded on that timeline too.
+        buffer = { start, end: Math.min(this.mediaTime(audition.end), start + 5) };
+      } else buffer = stream.startBuffer?.();
+    }
+    if (buffer && stream?.bufferThrough) {
+      const { start, end } = buffer;
       const controller = new AbortController();
-      const start = this.mediaTime(at);
-      // A scrub may extend the audition far beyond its original cut. Keep preroll bounded on that timeline too.
-      const end = Math.min(this.mediaTime(audition.end), start + 5);
       const ready = stream.bufferThrough(start, end, controller.signal);
       if (ready) {
         pendingPlay = controller;
@@ -592,7 +599,8 @@ export const player = {
         }).catch(error => {
           if (controller.signal.aborted) return;
           if (pendingPlay === controller) pendingPlay = undefined;
-          if (el === video && el.paused) usePlayerStore.getState().setPlaying(false);
+          // An interrupted play can reject after a newer click has started buffering on this same paused video.
+          if (el === video && !isPlaying()) usePlayerStore.getState().setPlaying(false);
           refused(error);
         });
         return;
