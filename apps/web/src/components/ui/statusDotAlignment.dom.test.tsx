@@ -131,23 +131,25 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
       </div>
     </div>
     <div id="project-info-fixture">
-      <div className="project-info-menu-head" data-state="online">
-        <div className="project-info-menu-title">Demo project</div>
-        <div className="project-info-menu-device">
-          <span className="project-info-menu-device-name"><ComputerIcon device={studio} size={13} />{studio.name}</span>
+      <dl className="project-info-kv">
+        <div className="project-info-kv-row is-device" data-state="online">
+          <dt>Computer</dt>
+          <dd className="project-info-menu-device">
+            <span className="project-info-menu-device-name"><ComputerIcon device={studio} size={13} />{studio.name}</span>
+          </dd>
         </div>
-      </div>
-      <div className="project-info-menu-head" data-state="offline">
-        <div className="project-info-menu-title">Demo project</div>
-        <div className="project-info-menu-device">
-          <span className="project-info-menu-device-name"><ComputerIcon device={studio} size={13} />{studio.name}</span>
-          <span className="project-info-menu-device-sep" aria-hidden="true">·</span>
-          <span className="project-info-menu-device-detail">
-            <span className="project-info-dot is-bad" aria-hidden="true" />
-            Offline
-          </span>
+        <div className="project-info-kv-row is-device" data-state="offline">
+          <dt>Computer</dt>
+          <dd className="project-info-menu-device">
+            <span className="project-info-menu-device-name"><ComputerIcon device={studio} size={13} />{studio.name}</span>
+            <span className="project-info-menu-device-sep" aria-hidden="true">·</span>
+            <span className="project-info-menu-device-detail">
+              <span className="project-info-dot is-bad" aria-hidden="true" />
+              Offline
+            </span>
+          </dd>
         </div>
-      </div>
+      </dl>
     </div>
     <div id="shortcuts-fixture">
       <ShortcutsSettings />
@@ -166,7 +168,8 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
     <style>${baseCss}\n${simpleCss}\n${workspaceCss}
       body { margin: 20px; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); font-size: 13px; }
       #updates-fixture { position: static; width: 380px; }
-      #pills-fixture, #menu-device-fixture, #project-info-fixture { width: 280px; }
+      #pills-fixture, #menu-device-fixture { width: 280px; }
+      #project-info-fixture { width: 310px; }
       #shortcuts-fixture { width: 700px; }
       #export-notice-fixture { width: 640px; }
     </style>${el.innerHTML}`;
@@ -221,15 +224,15 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
       };
     });
 
-    const projectInfoHeads = [...document.querySelectorAll("#project-info-fixture .project-info-menu-head")].map(head => {
-      const title = head.querySelector(".project-info-menu-title").getBoundingClientRect();
-      const icon = head.querySelector(".computer-icon svg").getBoundingClientRect();
-      const name = textRect(head.querySelector(".project-info-menu-device-name"));
-      const dotEl = head.querySelector(".project-info-dot");
+    const projectInfoRows = [...document.querySelectorAll("#project-info-fixture .project-info-kv-row")].map(row => {
+      const label = row.querySelector("dt").getBoundingClientRect();
+      const icon = row.querySelector(".computer-icon svg").getBoundingClientRect();
+      const name = textRect(row.querySelector(".project-info-menu-device-name"));
+      const dotEl = row.querySelector(".project-info-dot");
       const dot = dotEl ? dotEl.getBoundingClientRect() : null;
       return {
-        titleLeft: title.left, iconLeft: icon.left, nameLeft: name.left, nameRight: name.right,
-        dotLeft: dot ? dot.left : null,
+        labelLeft: label.left, iconLeft: icon.left, nameLeft: name.left, nameRight: name.right, nameMid: mid(name),
+        dotLeft: dot ? dot.left : null, dotMid: dot ? mid(dot) : null,
       };
     });
 
@@ -246,7 +249,7 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
       updateRows,
       pills,
       menuDevices,
-      projectInfoHeads,
+      projectInfoRows,
       shortcuts: {
         keepLeft: keepName.left,
         rejectLeft: rejectName.left,
@@ -270,12 +273,12 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
 
   type UpdateRow = { rowLeft: number; iconLeft: number; nameLeft: number; nameRight: number; nameMid: number; infoLeft: number; dotLeft: number | null; dotMid: number | null };
   type PillRow = { iconLeft: number; iconMid: number; nameLeft: number; nameRight: number; nameMid: number; dotLeft: number | null; dotMid: number | null };
-  type InfoHead = { titleLeft: number; iconLeft: number; nameLeft: number; nameRight: number; dotLeft: number | null };
+  type InfoRow = { labelLeft: number; iconLeft: number; nameLeft: number; nameRight: number; nameMid: number; dotLeft: number | null; dotMid: number | null };
   const m = JSON.parse(output) as {
     updateRows: UpdateRow[];
     pills: PillRow[];
     menuDevices: PillRow[];
-    projectInfoHeads: InfoHead[];
+    projectInfoRows: InfoRow[];
     shortcuts: { keepLeft: number; rejectLeft: number; rejectRight: number; rejectMid: number; dotLeft: number; dotMid: number };
     exportNotice: { nameRight: number; nameMid: number; dotLeft: number; dotMid: number };
   };
@@ -306,12 +309,12 @@ it("keeps icons, labels, and version lines vertically aligned across status dots
   expect(connMenu!.dotLeft!).toBeGreaterThan(connMenu!.nameRight);
   expect(Math.abs(connMenu!.dotMid! - connMenu!.nameMid), "simple-menu-device: dot vs name midpoint").toBeLessThanOrEqual(1);
 
-  // 4. ProjectInfoPill menu header: offline dot never shifts computer icon/name away from the title column.
-  const [onlineHead, offlineHead] = m.projectInfoHeads;
-  expect(Math.abs(onlineHead!.iconLeft - offlineHead!.iconLeft), "project-info: online vs offline iconLeft").toBeLessThanOrEqual(0.5);
-  expect(Math.abs(onlineHead!.nameLeft - offlineHead!.nameLeft), "project-info: online vs offline nameLeft").toBeLessThanOrEqual(0.5);
-  expect(Math.abs(offlineHead!.iconLeft - offlineHead!.titleLeft), "project-info: icon aligns under title").toBeLessThanOrEqual(0.5);
-  expect(offlineHead!.dotLeft!).toBeGreaterThan(offlineHead!.nameRight);
+  // 4. ProjectInfoPill Computer row: label stays flush-left, icon sits directly before the name, and offline dot sits beside Offline after the name.
+  const [onlineInfo, offlineInfo] = m.projectInfoRows;
+  expect(Math.abs(onlineInfo!.labelLeft - offlineInfo!.labelLeft), "project-info: online vs offline labelLeft").toBeLessThanOrEqual(0.5);
+  expect(offlineInfo!.iconLeft, "project-info: icon sits before computer name").toBeLessThan(offlineInfo!.nameLeft);
+  expect(offlineInfo!.dotLeft!).toBeGreaterThan(offlineInfo!.nameRight);
+  expect(Math.abs(offlineInfo!.dotMid! - offlineInfo!.nameMid), "project-info: offline dot vs name midpoint").toBeLessThanOrEqual(1);
 
   // 5. ShortcutsSettings: customized dot sits after the action name, keeping all row labels flush-left aligned.
   expect(Math.abs(m.shortcuts.keepLeft - m.shortcuts.rejectLeft), "shortcuts: unmodified vs customized left").toBeLessThanOrEqual(0.5);
