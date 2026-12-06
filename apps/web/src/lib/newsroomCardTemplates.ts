@@ -3,7 +3,7 @@ import type { StyleGuideGraphic } from "@scarlet/shared";
 interface TickerBackdropSpec {
   /** Repeating uppercase keyword or phrase slowly scrolling across the backdrop. */
   tickerText: string;
-  /** CSS region styling: right ~30% (1/3) overlapping FF Charcoal fluted rail or full-bleed FF Charcoal stage. */
+  /** CSS region styling: right-side soft dark edge fade or full-bleed matte FF Charcoal stage. */
   mode: "rail-right" | "full";
   /** Row count filling the 1080px height. */
   rows?: number;
@@ -56,32 +56,20 @@ function buildTickerMarkup(spec: TickerBackdropSpec): string {
         </div>
       </div>`;
   }).join("\n      ");
-  const fluteCols = spec.mode === "full" ? 16 : 8;
-  const fluteMarkup = Array.from({ length: fluteCols }, (_, i) =>
-    `<div class="ff-flute" data-flute="${i}"><div class="ff-ribbon"></div></div>`,
-  ).join("");
-  const seamMarkup = spec.mode === "rail-right"
-    ? `<div class="ff-seam"><div class="ff-seam-prism" id="ff-seam-prism"></div></div>`
-    : "";
   return `<div class="ff-backdrop is-${spec.mode}" id="ff-backdrop" aria-hidden="true">
-    <div class="ff-glow ff-glow-warm" id="ff-glow-warm"></div>
-    <div class="ff-glow ff-glow-violet" id="ff-glow-violet"></div>
-    <div class="ff-flutes" id="ff-flutes">${fluteMarkup}</div>
     <div class="ff-ticker-grid">
       ${rowMarkup}
     </div>
-    <div class="ff-steps"></div>
-    ${seamMarkup}
   </div>`;
 }
 
 /**
  * Assemble a self-contained 1920x1080 Forward Future editorial card motion graphic.
- * Follows the Forward Future Brand Guide with restrained FF Orange usage:
- * - Primary surfaces: FF Charcoal (#101010 / #191918) & FF Light (#FAF8F7)
+ * Follows the Forward Future palette with restrained FF Orange usage:
+ * - Primary surfaces: soft dark edge fade on side-by-side cards, clean matte FF Charcoal (#101010) on full-screen stages, & FF Light (#FAF8F7) cards
  * - Primary brand accent: FF Violet (#CCA5FF), paired with Butter (#FDF3BA) for tweet highlights
- * - Sparing brand spark: FF Orange (#FF5033) reserved strictly for tiny intentional touches (tag square & short rule tip)
- * - Sharp 0px architectural geometry, 8px grid, subtle stepped horizon motif, sentence-case bold sans + mono labels
+ * - Sparing brand spark: FF Orange (#FF5033) reserved strictly for tiny intentional touches (leading bar, tag square & short rule tip)
+ * - Sharp 0px architectural geometry, 8px grid, sentence-case bold sans + mono labels
  * - Seamless infinite slow-scrolling background ticker text driven deterministically by `window.scarletSeek(seconds)`
  * - Generic system font stacks first so headless Chrome renders cleanly on macOS, Windows, and Linux with zero missing fonts.
  */
@@ -134,7 +122,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     overflow: hidden;
   }
 
-  /* Forward Future architectural Charcoal backdrops with subtle moving smoked flutes and spectrum seam line */
+  /* Soft dark edge fade for side-by-side cards and clean matte Charcoal for full-screen stages */
   .ff-scrim {
     position: absolute;
     inset: 0;
@@ -165,18 +153,23 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     top: 0;
     bottom: 0;
     overflow: hidden;
-    will-change: transform, opacity;
+    will-change: opacity;
   }
   .ff-backdrop.is-rail-right {
-    left: 1344px;
-    width: 576px;
-    background: var(--ff-charcoal);
-    box-shadow: -24px 0 58px rgba(0, 0, 0, 0.48);
+    left: 1024px;
+    width: 896px;
+    background: linear-gradient(
+      90deg,
+      rgba(12, 12, 12, 0) 0%,
+      rgba(12, 12, 12, 0.58) 38%,
+      rgba(12, 12, 12, 0.88) 72%,
+      rgba(12, 12, 12, 0.94) 100%
+    );
   }
   .ff-backdrop.is-full {
     left: 0;
     width: 1920px;
-    background: var(--ff-charcoal);
+    background: linear-gradient(180deg, #141414 0%, #0e0e0e 100%);
   }
   .ff-backdrop.is-full::before {
     content: "";
@@ -189,96 +182,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     z-index: 3;
   }
 
-  /* Super subtle ambient warmth & smoked vertical flutes echoing Forward Future Brand Guidelines pp. 35–38 */
-  .ff-glow {
-    position: absolute;
-    border-radius: 50%;
-    pointer-events: none;
-    z-index: 0;
-    will-change: transform;
-  }
-  .ff-glow-warm {
-    left: 22%;
-    top: -200px;
-    width: 118%;
-    height: 780px;
-    background: radial-gradient(ellipse at center, rgba(255, 80, 51, 0.105) 0%, rgba(255, 80, 51, 0.032) 44%, transparent 72%);
-  }
-  .ff-glow-violet {
-    left: -18%;
-    top: 400px;
-    width: 108%;
-    height: 760px;
-    background: radial-gradient(ellipse at center, rgba(204, 165, 255, 0.065) 0%, rgba(192, 216, 216, 0.022) 45%, transparent 72%);
-  }
-  .ff-flutes {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    pointer-events: none;
-    z-index: 0;
-  }
-  .ff-flute {
-    position: relative;
-    flex: 1 1 0;
-    height: 100%;
-    overflow: hidden;
-    background: linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0%, rgba(255, 255, 255, 0.003) 20%, rgba(0, 0, 0, 0) 64%, rgba(0, 0, 0, 0.17) 96%, rgba(255, 255, 255, 0.011) 100%);
-  }
-  .ff-ribbon {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 960px;
-    will-change: transform;
-  }
-  .ff-backdrop.is-full .ff-ribbon {
-    opacity: 0.62;
-  }
-
-  /* Forward Future vertical spectrum seam line along the overlapping 1/3 rail (Brand Guidelines p. 60) */
-  .ff-seam {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 3px;
-    height: 1080px;
-    overflow: hidden;
-    z-index: 3;
-    pointer-events: none;
-    background: linear-gradient(180deg, rgba(255, 80, 51, 0.34) 0%, rgba(255, 80, 51, 0.68) 46%, rgba(255, 80, 51, 0.30) 100%);
-  }
-  .ff-seam-prism {
-    position: absolute;
-    left: 0;
-    top: 40px;
-    width: 3px;
-    height: 380px;
-    background: linear-gradient(180deg, transparent 0%, rgba(204, 165, 255, 0.94) 18%, rgba(192, 216, 216, 0.92) 34%, rgba(253, 243, 186, 0.95) 52%, rgba(255, 80, 51, 0.98) 70%, transparent 100%);
-    will-change: transform;
-  }
-
-  /* Signature stepped corner in understated FF Orange (sparing, clean, clear of scrolling text) */
-  .ff-steps {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    pointer-events: none;
-    z-index: 2;
-    background: linear-gradient(315deg, rgba(255, 80, 51, 0.24) 0%, rgba(255, 80, 51, 0.09) 62%, rgba(204, 165, 255, 0.04) 100%);
-    clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);
-  }
-  .ff-backdrop.is-rail-right .ff-steps {
-    width: 176px;
-    height: 162px;
-  }
-  .ff-backdrop.is-full .ff-steps {
-    width: 248px;
-    height: 228px;
-  }
-
-  /* Seamlessly looping whisper-quiet mono uppercase background text, masked cleanly away from the stepped corner */
+  /* Seamlessly looping whisper-quiet mono uppercase background text */
   .ff-ticker-grid {
     position: absolute;
     inset: -8px 0;
@@ -289,12 +193,8 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     z-index: 1;
   }
   .ff-backdrop.is-rail-right .ff-ticker-grid {
-    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 172px, #000 256px);
-    mask-image: linear-gradient(315deg, transparent 0px, transparent 172px, #000 256px);
-  }
-  .ff-backdrop.is-full .ff-ticker-grid {
-    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 234px, #000 340px);
-    mask-image: linear-gradient(315deg, transparent 0px, transparent 234px, #000 340px);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, transparent 44%, #000 72%);
+    mask-image: linear-gradient(90deg, transparent 0%, transparent 44%, #000 72%);
   }
   .ff-ticker-row {
     width: 100%;
@@ -626,34 +526,8 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 
   const scrim = document.getElementById("ff-scrim");
   const backdrop = document.getElementById("ff-backdrop");
-  const glowWarm = document.getElementById("ff-glow-warm");
-  const glowViolet = document.getElementById("ff-glow-violet");
-  const seamPrism = document.getElementById("ff-seam-prism");
   const card = document.getElementById("ff-card");
   const hlLines = Array.from(document.querySelectorAll(".ff-hl-line"));
-
-  // Prepare subtle moving Forward Future smoked vertical flutes
-  const fluteSpecs = [
-    ["rgba(255,80,51,.10)", "rgba(255,162,115,.032)", 0.48, 0.2, 220, 40],
-    ["rgba(204,165,255,.072)", "rgba(255,80,51,.026)", 0.39, 1.5, 200, 120],
-    ["rgba(255,80,51,.078)", "rgba(253,243,186,.026)", 0.54, 2.7, 240, -40],
-    ["rgba(192,216,216,.052)", "rgba(204,165,255,.042)", 0.35, 3.9, 185, 150],
-    ["rgba(255,80,51,.108)", "rgba(204,165,255,.034)", 0.46, 5.0, 230, 20],
-    ["rgba(255,162,115,.064)", "rgba(255,80,51,.034)", 0.42, 0.8, 210, 160],
-    ["rgba(204,165,255,.080)", "rgba(192,216,216,.028)", 0.52, 2.1, 225, -20],
-    ["rgba(255,80,51,.090)", "rgba(253,243,186,.028)", 0.40, 3.4, 205, 100],
-  ];
-  const fluteRibbons = [];
-  if (backdrop) {
-    const ribbonEls = Array.from(backdrop.querySelectorAll(".ff-ribbon"));
-    for (let i = 0; i < ribbonEls.length; i++) {
-      const sp = fluteSpecs[i % fluteSpecs.length];
-      ribbonEls[i].style.top = sp[5] + "px";
-      ribbonEls[i].style.background =
-        "linear-gradient(180deg,transparent 0%,transparent 12%," + sp[1] + " 32%," + sp[0] + " 50%," + sp[1] + " 68%,transparent 88%,transparent 100%)";
-      fluteRibbons.push([ribbonEls[i], sp[2], sp[3], sp[4]]);
-    }
-  }
 
   // Prepare seamlessly looping slow-scrolling ticker tracks (even if edited to a short phrase)
   const rowMeta = [];
@@ -700,30 +574,14 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
       scrim.style.opacity = String(clamp01(scrimIn * 1.25) * (1 - exitP));
     }
 
-    // 1. Backdrop entrance + super subtle deterministic fluted drift & slow ticker (holds to the cut unless EXIT_DUR > 0)
+    // 1. Backdrop fade-in + slow ticker (holds to the cut unless EXIT_DUR > 0)
     if (backdrop) {
       if (BACKDROP_MODE === "rail-right") {
         const bgIn = easeOutCubic(t / 0.34);
-        const shift = (1 - bgIn) * 580 + exitP * 580;
-        backdrop.style.transform = "translate3d(" + shift.toFixed(2) + "px, 0, 0)";
-        backdrop.style.opacity = String(clamp01(bgIn * 1.4) * (1 - exitP));
+        backdrop.style.opacity = String(clamp01(bgIn * 1.25) * (1 - exitP));
       } else {
         const bgIn = easeOutCubic(t / 0.28);
         backdrop.style.opacity = String(bgIn * (1 - exitP * 0.85));
-      }
-      if (glowWarm) {
-        glowWarm.style.transform = "translate3d(" + (Math.sin(t * 0.42) * 38).toFixed(2) + "px," + (Math.cos(t * 0.32) * 58).toFixed(2) + "px,0)";
-      }
-      if (glowViolet) {
-        glowViolet.style.transform = "translate3d(" + (Math.cos(t * 0.35) * 32).toFixed(2) + "px," + (Math.sin(t * 0.28) * 50).toFixed(2) + "px,0)";
-      }
-      for (let i = 0; i < fluteRibbons.length; i++) {
-        const item = fluteRibbons[i];
-        const y = Math.sin(t * item[1] + item[2]) * item[3] + Math.cos(t * item[1] * 0.53 + item[2] * 1.7) * (item[3] * 0.32);
-        item[0].style.transform = "translate3d(0," + y.toFixed(2) + "px,0)";
-      }
-      if (seamPrism) {
-        seamPrism.style.transform = "translate3d(0," + (Math.sin(t * 0.48) * 140 + 60).toFixed(2) + "px,0)";
       }
       for (let i = 0; i < rowMeta.length; i++) {
         const m = rowMeta[i];
@@ -988,12 +846,12 @@ function buildFloatingPhotoCardHtml(opts: {
 
 /**
  * Ready-to-use, editable Forward Future HTML motion graphic templates for tweets, social posts, and articles.
- * Anchored in FF Charcoal & FF Light with a light sprinkling of Forward Future brand design: dark smoked vertical
- * flutes with super subtle ambient movement, vertical Forward Future spectrum seam line, understated stepped corner,
- * and whisper-quiet scrolling mono ticker text.
+ * Anchored in FF Charcoal & FF Light with clean soft dark edge fades on side-by-side cards (no vertical fluted
+ * stripes, hard seam, or pixel-step corners), calm matte Charcoal on full-screen stages, and whisper-quiet scrolling
+ * mono ticker text.
  * Covers three dynamic framing options:
- * - Overlapping 1/3 side-rail cards (speaker left, right 1/3 FF Charcoal moving fluted rail + spectrum seam, card bridging the seam so it reads larger)
- * - Background-free over-the-shoulder floating card directly over live camera (no background panel)
+ * - Side-rail cards over a soft dark edge fade (speaker shifted gently left full-bleed, soft dark gradient dimming the studio edge behind a large readable card)
+ * - Over-the-shoulder floating cards directly over live camera with a soft edge wash
  * - Full-screen editorial stages (for longer readings or dense passages that genuinely need the whole frame)
  */
 export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
@@ -1006,8 +864,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "right 1/3 rail (overlapping)",
-    usageRule: "Overlap a large FF Light tweet card across the subtle moving Forward Future 1/3 fluted right rail while the speaker stays on the left",
+    placement: "right side (soft dark edge fade)",
+    usageRule: "Place a large FF Light tweet card over a soft dark edge fade beside the left-shifted full-bleed speaker (no hard seam or stripes)",
     html: buildEditorialCardHtml({
       title: "Forward Future side-rail tweet",
       duration: 6,
@@ -1062,7 +920,7 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     height: 1080,
     hasAlpha: false,
     placement: "full screen",
-    usageRule: "Full-bleed FF Charcoal stage with slowly scrolling mono text, clean FF Orange stepped corner triangle, centered FF Light tweet card, and animated highlight sweep",
+    usageRule: "Full-bleed matte FF Charcoal stage with slowly scrolling mono text, centered FF Light tweet card, and animated highlight sweep",
     html: buildEditorialCardHtml({
       title: "Forward Future full-screen tweet",
       duration: 7,
@@ -1126,8 +984,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "right 1/3 rail (overlapping)",
-    usageRule: "Overlap a large FF Light article clipping across the subtle moving Forward Future 1/3 fluted right rail beside the left-framed speaker",
+    placement: "right side (soft dark edge fade)",
+    usageRule: "Place a large FF Light article clipping over a soft dark edge fade beside the left-shifted full-bleed speaker (no hard seam or stripes)",
     html: buildEditorialCardHtml({
       title: "Forward Future side-rail article",
       duration: 7,
