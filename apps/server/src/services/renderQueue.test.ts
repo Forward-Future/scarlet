@@ -347,7 +347,7 @@ it("serves the visible frame before two earlier waits, then the next section, th
   expect(order).toEqual([0, 12, 8, 4]);
 });
 
-it("never interrupts a full cache for standby, but a promoted viewer can take its slot from lookahead", async () => {
+it.each(["ahead", "next"] as const)("keeps passive reads behind a full cache and lets playback preempt %s", async priority => {
   const { ctx } = workspace;
   ctx.repos.settings.update({ render: { concurrency: 1 } });
   const input = { projectId: project.id, version, quality: "preview" } as const;
@@ -367,10 +367,11 @@ it("never interrupts a full cache for standby, but a promoted viewer can take it
   ctx.renders.request({ ...input, kind: "full", range: null }, "cache");
   const wait = (start: number) => ctx.renders.request({ ...input, kind: "playback", range: { start, end: start + 4 }, playbackPriority: "standby" }, String(start));
   const next = wait(4), visible = wait(8);
+  ctx.renders.setPlaybackPriority(next.id, "4", "next");
   try { expect(full.mock.calls[0]![4].signal!.aborted).toBe(false); } finally { finish(); }
   await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
-  ctx.renders.setPlaybackPriority(next.id, "4", "ahead");
-  ctx.renders.setPlaybackPriority(visible.id, "8", "ahead");
+  ctx.renders.setPlaybackPriority(next.id, "4", priority);
+  ctx.renders.setPlaybackPriority(visible.id, "8", priority);
   expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
   ctx.renders.setPlaybackPriority(visible.id, "8", "playback");
   expect(draw.mock.calls[0]![5].signal!.aborted).toBe(true);
@@ -469,7 +470,7 @@ it("lets the playhead pass a pending neighbor, keeps the neighbor when another s
     } else await new Promise<void>(resolve => { releasePlay = resolve; });
     if (!opts.signal!.aborted) writeFileSync(file, "fragment");
   });
-  ctx.renders.request({ ...input(0), playbackPriority: "ahead" }, "next");
+  const neighbor = ctx.renders.request({ ...input(0), playbackPriority: "ahead" }, "next");
   const standby = ctx.renders.request({ ...input(4), playbackPriority: "standby" }, "parked");
   expect(background()).toBe(false);
   ctx.renders.request(input(8), "play");
@@ -480,6 +481,12 @@ it("lets the playhead pass a pending neighbor, keeps the neighbor when another s
   expect(draw.mock.calls[0]![5].signal!.aborted).toBe(false);
   releaseStandby();
   await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(3));
+  // A still on screen can spare time for its neighbor. An explicit Play that
+  // still needs the current video gives that video the processor back first.
+  ctx.renders.setPlaybackPriority(neighbor.id, "next", "next");
+  expect(background()).toBe(false);
+  ctx.renders.setPlaybackPriority(neighbor.id, "next", "ahead");
+  expect(background()).toBe(true);
   releasePlay();
   await vi.waitFor(() => expect(background()).toBe(false));
   releaseAhead();
@@ -565,13 +572,19 @@ it("promotes a parked HTTP read in place, scopes tickets to the project, and ret
     expect((await reprioritize("standby", 0)).status).toBe(400);
     expect((await post()).status).toBe(409);
     expect(background()).toBe(true);
-    expect((await reprioritize("ahead", 1)).status).toBe(204);
+    // The selected picture is visible. Its immediate neighbor keeps its spare
+    // queue slot, but the running encoder can now use normal process priority.
+    expect((await reprioritize("next", 1)).status).toBe(204);
     expect(background()).toBe(false);
-    expect((await reprioritize("playback", 2)).status).toBe(204);
+    expect((await reprioritize("standby", 2)).status).toBe(204);
+    expect(background()).toBe(true);
+    expect((await reprioritize("ahead", 3)).status).toBe(204);
+    expect(background()).toBe(false);
+    expect((await reprioritize("playback", 4)).status).toBe(204);
     const shared = ctx.renders.request({ projectId: project.id, version, kind: "playback", quality: "preview",
       range: { start: 0, end: 4 } }, "other viewer");
-    expect((await reprioritize("standby", 4)).status).toBe(204);
-    expect((await reprioritize("playback", 3)).status).toBe(204);
+    expect((await reprioritize("standby", 6)).status).toBe(204);
+    expect((await reprioritize("playback", 5)).status).toBe(204);
     expect(background()).toBe(false);
     ctx.renders.release(shared.id, "other viewer");
     expect(background()).toBe(true);
@@ -975,6 +988,7 @@ it.each([
   ["full", "preview", "unstamped"], ["full", "preview", "stamped"], ["full", "preview", "pts1"], ["full", "preview", "changed"],
   ["segment", "preview", "stamped"], ["full", "delivery", "mix4"],
   ["full", "delivery", "stamped"], ["export", "preview", "stamped"], ["export", "delivery", "mix3"],
+  ["full", "preview", "mix6"], ["full", "delivery", "mix6"], ["segment", "preview", "mix6"], ["export", "delivery", "mix6"],
 ] as const)("retires an old %s %s assembly and validates its %s recovery", async (kind, quality, legacy) => {
   const revision = `-mix${DELIVERY_AUDIO_REVISION}`;
   const { ctx } = workspace;
@@ -1472,6 +1486,33 @@ it("retires unversioned delivery sections after a sound change", async () => {
   ctx.repos.renders.put({ ...old, key: old.key.replace(/-mix\d+$/, "") });
   expect(ctx.renders.request(section()).id).not.toBe(first.id);
   await settle();
+});
+
+it.each(["same", "changed", "missing stamp"] as const)("rechecks a mix6 playback fragment before rebuilding its sound (%s)", async state => {
+  const { ctx } = workspace;
+  const timeline = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }]);
+  timeline.audioEffects = [{ type: "loudnorm", enabled: true, params: {} }];
+  const v = storeVersion(ctx, project.id, timeline, { parent: version }).version;
+  const input = { ...section(), version: v, kind: "playback", quality: "preview" } as const;
+  const draw = vi.spyOn(ctx.render, "renderPlaybackSegment");
+  const job = ctx.renders.request(input);
+  await settle();
+  const current = ctx.repos.renders.get(job.id)!;
+  const earlier = (key: string) => key.replace(`-mix${DELIVERY_AUDIO_REVISION}`, "-mix6");
+  const old = ctx.repos.renders.put({ ...current, key: earlier(current.key),
+    previewContentKey: state === "missing stamp" ? undefined : earlier(current.previewContentKey!) });
+  expect(await ctx.renders.coveringPreview(ctx.repos.projects.get(project.id)!, v, input.range, 0)).toBeUndefined();
+  ctx.repos.renders.put({ ...old, state: "queued", path: null, queuePid: undefined });
+  if (state === "changed") {
+    ctx.paths.ensureProject(project.id);
+    writeFileSync(join(ctx.paths.media(project.id), "camera.mp4"), "different recording");
+  }
+  ctx.renders.recover();
+  await settle();
+  expect(ctx.repos.renders.get(job.id)).toMatchObject(state === "same"
+    ? { state: "done", key: current.key, previewContentKey: current.previewContentKey }
+    : { state: "failed", error: expect.stringMatching(/source changed|couldn’t be verified/) });
+  expect(draw).toHaveBeenCalledTimes(state === "same" ? 2 : 1);
 });
 
 it("reconstructs both mix5 fingerprints for fractional sound entering a playback section", () => {

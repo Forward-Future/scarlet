@@ -21,6 +21,7 @@ import { now } from "../../db.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
 import type { BusEvents } from "../../events.js";
 import { clip } from "../../logText.js";
+import type { VersionRow } from "../../repo/versions.js";
 import { errorMessage } from "../../util.js";
 import { actorFor, authorName, logActivity, quote } from "../activity.js";
 import { proposalAfterRevisions, resumeReviewState } from "../revisionState.js";
@@ -211,7 +212,11 @@ export function changeBranch(ctx: Ctx, change: Change, requested?: string): stri
  * onto it through the footage; if they touch the same moments, the change goes
  * back to its agent to redo on the current cut instead of failing.
  */
-export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean; branch?: string }): ApproveResult {
+export function approveChange(ctx: Ctx, user: User, change: Change,
+  opts: { spots?: number[]; restoredCuts?: number[]; automatic?: boolean; branch?: string },
+  // Only the proposal being applied in the same transaction. The versions cache fills after commit.
+  proposed?: { base: Timeline; savedVersion: VersionRow },
+): ApproveResult {
   const automaticBranch = opts.automatic && change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : undefined;
   const targetBranch = changeBranch(ctx, change, opts.branch ?? automaticBranch);
   if (change.state === "approved") {
@@ -228,7 +233,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
   }
   const project = ensureBranchHead(ctx, change.projectId, targetBranch);
   const head = project.head;
-  const headTl = resolveTimeline(ctx, project);
+  const headTl = proposed?.base.version === head ? proposed.base : resolveTimeline(ctx, project);
   if (alternativeAlreadyChosen(ctx, change, head)) throw conflict("alternative_chosen", "Another version of this edit is already in the video. Reject that one first.");
   // Older assessments recorded the first preview as their only indication that the pass had published a call.
   const reviewTask = change.assessedForReview || change.firstDecisionPreview ? latestAttempt(ctx, change.taskId) : undefined;
@@ -270,7 +275,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
   let { target } = resolved;
   const { outcome, appliedReview, appliedJoinFades } = resolved;
 
-  const snapshot = ctx.repos.versions.get(project.id, target)!;
+  const snapshot = proposed?.savedVersion.version === target ? proposed.savedVersion : ctx.repos.versions.get(project.id, target)!;
   if (opts.automatic && head !== change.fromVersion && target !== head && !change.cutReasons?.length && change.taskId) {
     const task = ctx.repos.tasks.get(change.taskId);
     if (task) assertStagedCallsStand(ctx, project, task, headTl, snapshot.timeline);
@@ -301,7 +306,7 @@ export function approveChange(ctx: Ctx, user: User, change: Change, opts: { spot
     restoredCuts: opts.restoredCuts,
     appliedReview,
     appliedJoinFades,
-    leftOut: appliedReview ? undefined : leftOutOf(ctx, project, change),
+    leftOut: appliedReview ? undefined : leftOutOf(ctx, project, change, headTl, snapshot.timeline),
   });
   // A finished pass whose calls the editor has just made stays finished: each call played its join for them as they
   // decided it. Checking the video again afterwards once started the pass back up after the editor's last Approve and

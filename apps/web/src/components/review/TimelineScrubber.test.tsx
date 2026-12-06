@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { createStore } from "zustand";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyOps, emptyTimeline, makeMediaClip } from "@scarlet/timeline";
@@ -7,7 +8,7 @@ import { useHotkeys } from "../../lib/hotkeys";
 import { buildDisplayClock } from "../../lib/timelineDisplayClock";
 import { matchesShortcut } from "../../stores/shortcuts";
 import { TimelineRuler } from "./TimelineRuler";
-import { TimelineScrubber, type TimelineGap } from "./TimelineScrubber";
+import { EditHoverContext, TimelineScrubber, type TimelineGap } from "./TimelineScrubber";
 import { useEditCardShortcuts } from "../../pages/simple/workspaceHooks";
 
 /** The timeline by itself, a thousand pixels wide, with no pictures or sound to draw. */
@@ -119,6 +120,63 @@ it("opens a dotted cut on click (including a narrow unlabeled sliver) while stil
   expect(seeks.at(-1)).toBeCloseTo(104.6, 5);
   expect(picks).toEqual([104.6]);
   expect(released).toHaveBeenCalledTimes(1);
+});
+
+it("moves the hover between cuts without laying out unrelated labels and keeps the chat highlight through a redraw", async () => {
+  const hover = createStore<number | undefined>(() => undefined);
+  const readLabel = vi.fn(() => "Other cut");
+  const readCurrent = vi.fn(() => false);
+  const gaps = [
+    { start: 10, end: 12, title: "", label: "", skipped: true },
+    { start: 20, end: 22, title: "", label: "", skipped: true },
+    { start: 30, end: 32, title: "", get label() { return readLabel(); }, skipped: true },
+  ];
+  const marks = [{ time: 10, title: "" }, { time: 20, title: "" }, { time: 30, title: "", get current() { return readCurrent(); } }];
+  const draw = (selected = false) => act(async () => root.render(<EditHoverContext.Provider value={hover}>
+    <TimelineScrubber duration={100} gaps={gaps} marks={[{ ...marks[0]!, current: selected }, ...marks.slice(1)]}
+      onGap={() => {}} frameAt={() => undefined} onSeek={() => {}} />
+  </EditHoverContext.Provider>));
+  await draw();
+  readLabel.mockClear();
+  readCurrent.mockClear();
+  const hot = (kind: string) => [...container.querySelectorAll<HTMLElement>(`.simple-timeline-${kind}.is-hot`)].map(el => el.style.left);
+  await pointer("pointermove", 110);
+  expect(hot("gap")).toEqual(["10%"]);
+  await pointer("pointermove", 210);
+  expect(hot("gap")).toEqual(["20%"]);
+  await act(async () => { hover.setState(10); });
+  const move = (x: number) => act(async () => {
+    container.querySelector(".simple-timeline-hover")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: x }));
+  });
+  await move(200);
+  expect(hot("mark")).toEqual(["10%", "20%"]);
+  expect(readLabel).not.toHaveBeenCalled();
+  expect(readCurrent).not.toHaveBeenCalled();
+  // Selecting the first marker replaces its class while both the pointer and chat still highlight edits.
+  await draw(true);
+  expect(hot("mark")).toEqual(["10%", "20%"]);
+  await move(100);
+  expect(hot("mark")).toEqual(["10%"]);
+  await act(async () => { hover.setState(undefined); });
+  expect(hot("mark")).toEqual(["10%"]);
+  await move(800);
+  expect(hot("mark")).toEqual([]);
+  expect(hot("gap")).toEqual([]);
+});
+
+it("lets the next pointer move highlight a cut when an edit removes the last marker under the pointer", async () => {
+  const draw = (marked: boolean) => act(async () => root.render(
+    <TimelineScrubber duration={100} marks={marked ? [{ time: 10, title: "", open: () => {} }] : []}
+      gaps={[{ start: 10, end: 12, title: "", label: "", skipped: true }]} onGap={() => {}}
+      frameAt={() => undefined} onSeek={() => {}} />));
+  await draw(true);
+  const layer = container.querySelector(".simple-timeline-hover")!;
+  await act(async () => { layer.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 100 })); });
+  expect(layer.classList.contains("is-aimed")).toBe(true);
+  await draw(false); // Removing the hovered element doesn't dispatch pointerleave.
+  expect(layer.isConnected).toBe(false);
+  await pointer("pointermove", 110);
+  expect(container.querySelector(".simple-timeline-gap.is-hot")).not.toBeNull();
 });
 
 it("follows a drag across the stretch it began in", async () => {

@@ -216,6 +216,19 @@ function sortClips(track: Track) {
   track.clips.sort((a, b) => a.timelineIn - b.timelineIn);
 }
 
+// Adds and property edits address clips by id. With fixed start times, sorting each touched
+// track once preserves the same stacking order at ties as sorting it after every operation.
+function clipBatch(tl: Timeline, ops: TimelineOp[]) {
+  if (ops.length < 2 || !ops.every(op => op.op === "addClip" ||
+      (op.op === "updateClip" && op.patch && !Object.hasOwn(op.patch, "timelineIn")))) return;
+  const locations = new Map<string, { track: Track; index: number }>();
+  for (const track of tl.tracks) for (const [index, clip] of track.clips.entries()) {
+    if (locations.has(clip.id)) return; // On older timelines with duplicate ids, sorting can change the first match.
+    locations.set(clip.id, { track, index });
+  }
+  return { locations, touched: new Set<Track>() };
+}
+
 /** Apply ops to a timeline and return a new validated timeline. */
 export function applyOps(timeline: Timeline, ops: TimelineOp[]): Timeline {
   return WritableTimeline.parse(replayOnCopy(timeline, ops));
@@ -229,7 +242,9 @@ export function replayOnCopy(timeline: Timeline, ops: TimelineOp[]): Timeline {
     return tl;
   }
   // Effect parameters can contain arbitrary nested data shared by multiple ops.
-  for (const op of ops) tl = applyToDraft(tl, structuredClone(op));
+  const batch = clipBatch(tl, ops);
+  for (const op of ops) tl = applyToDraft(tl, structuredClone(op), freshClipId, batch);
+  if (batch) for (const track of batch.touched) sortClips(track);
   return tl;
 }
 
@@ -327,17 +342,21 @@ function applyDescendingCuts(tl: Timeline, ops: Removal[]) {
   }
 }
 
-function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Timeline {
+function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId, batch?: ReturnType<typeof clipBatch>): Timeline {
   switch (op.op) {
     case "addClip": {
       const track = tl.tracks.find((t) => t.id === op.trackId);
       if (!track) throw new OpError(`track ${op.trackId} not found`, op);
-      if (findClipLocation(tl, op.clip.id)) throw new OpError(`clip ${op.clip.id} already exists`, op);
+      if (batch ? batch.locations.has(op.clip.id) : findClipLocation(tl, op.clip.id)) throw new OpError(`clip ${op.clip.id} already exists`, op);
       if (!clipFitsTrack(op.clip, track)) {
         throw new OpError(`clip kind ${op.clip.kind} cannot go on ${track.kind} track`, op);
       }
-      track.clips.push(Clip.parse(op.clip));
-      sortClips(track);
+      const clip = Clip.parse(op.clip);
+      track.clips.push(clip);
+      if (batch) {
+        batch.locations.set(clip.id, { track, index: track.clips.length - 1 });
+        batch.touched.add(track);
+      } else sortClips(track);
       return tl;
     }
     case "removeClip": {
@@ -347,12 +366,12 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
       return tl;
     }
     case "updateClip": {
-      const found = findClipLocation(tl, op.clipId);
+      const found = batch ? batch.locations.get(op.clipId) : findClipLocation(tl, op.clipId);
       if (!found) throw new OpError(`clip ${op.clipId} not found`, op);
       const patch = { ...op.patch };
       delete patch.id;
       delete patch.kind;
-      const next: Record<string, unknown> = { ...found.clip, ...patch };
+      const next: Record<string, unknown> = { ...found.track.clips[found.index], ...patch };
       // A null transition takes the transition off: the join is a straight cut again.
       if (next.transitionIn === null) delete next.transitionIn;
       // A null split edit says the sound cuts with its picture again.
@@ -366,7 +385,8 @@ function applyToDraft(tl: Timeline, op: TimelineOp, splitId = freshClipId): Time
       if (next.freezeFrame === null) delete next.freezeFrame;
       const merged = Clip.parse(next);
       found.track.clips[found.index] = merged;
-      sortClips(found.track);
+      if (batch) batch.touched.add(found.track);
+      else sortClips(found.track);
       return tl;
     }
     case "moveClip": {

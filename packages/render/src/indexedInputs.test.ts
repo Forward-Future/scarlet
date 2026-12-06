@@ -104,6 +104,47 @@ it("seeks AVC and AAC from MP4 indices with the same pixels, timestamps and samp
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+it("reads verified QuickTime AVC pictures by index without changing pixels, timestamps or mixed audio reads", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-mov-index-"));
+  const ffmpeg = resolveFfmpeg(), file = join(dir, "camera.mov"), fps = 24000 / 1001;
+  try {
+    await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=24000/1001:d=2",
+      "-f", "lavfi", "-i", "sine=sample_rate=48000:d=2", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16be", file]);
+    const meta = await probeMedia(file), project = createProject("QuickTime", { width: 320, height: 180, fps });
+    project.media.push({ id: "cam", path: file, name: "Camera", kind: "video", ...probeToAssetFields(meta),
+      originalPlaybackType: 'video/quicktime; codecs="avc1,pcm_s16be"', previewClock: meta.previewClock });
+    const cut = timelineFromKeepRanges(project.id, "cam", [{ start: 4 / fps, end: 16 / fps }, { start: 22 / fps, end: 34 / fps }]);
+    async function graph(options: Partial<GraphOptions>, patch: Partial<ProbeResult> = {}) {
+      return buildFilterGraph(project, cut, { start: 0, end: (options.singleFrame ? 1 : 24) / fps }, {
+        mediaRoot: dir, indexedInputs: true, probes: new Map([["cam", { ...meta, ...patch }]]), ...options,
+      });
+    }
+    for (const singleFrame of [false, true]) {
+      async function pictures(indexedInputs: boolean) {
+        const g = await graph({ indexedInputs, singleFrame, pictureOnly: !singleFrame });
+        try {
+          expect(g.args.includes("-nofind_stream_info")).toBe(indexedInputs);
+          if (!singleFrame) expect(g.inputs).toHaveLength(indexedInputs ? 1 : 2);
+          return (await runCapture(ffmpeg, ["-v", "error", ...g.args, "-c:v", "rawvideo",
+            ...(singleFrame ? ["-frames:v", "1"] : []), "-f", "framemd5", "-"])).stdout;
+        } finally { await g.cleanup(); }
+      }
+      expect(await pictures(true)).toEqual(await pictures(false));
+    }
+    const mixed = await graph({});
+    try { expect(mixed.args).not.toContain("-nofind_stream_info"); }
+    finally { await mixed.cleanup(); }
+    for (const patch of [{ displayMatrix: true }, { videoStreamCount: 2 }, { videoStart: 0.1 }, { previewClock: undefined },
+      { videoCodecTag: "avc3" }, { fps: 25 }, { formatName: "matroska,webm" }]) {
+      const g = await graph({ pictureOnly: true }, patch);
+      try {
+        expect(g.args).not.toContain("-nofind_stream_info");
+        expect(g.inputs).toHaveLength(2);
+      } finally { await g.cleanup(); }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 it("shares nearby frame-aligned picture reads without changing decoded frames or effect timing", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-shared-gop-"));
   const ffmpeg = resolveFfmpeg(), fps = 30000 / 1001;

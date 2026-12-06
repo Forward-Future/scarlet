@@ -224,6 +224,25 @@ it("shows the last frame for a time past the end of a video, not an engine error
   expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
 });
 
+it("uses a verified QuickTime index for raw review pictures and rechecks a replaced file", async () => {
+  const { ctx } = workspace;
+  ctx.paths.ensureProject(project.id);
+  const file = join(ctx.paths.media(project.id), "clip.mov");
+  const write = (rate: number) => ffmpeg(["-f", "lavfi", "-i", `testsrc2=size=160x90:rate=${rate}:duration=1`,
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", file]);
+  await write(25);
+  const meta = await ctx.render.probeMedia(file);
+  ctx.repos.projects.putMedia(project.id, { id: "clip", name: "Clip", path: "clip.mov", ...meta }, "ready");
+  const decode = vi.spyOn(ctx.render, "extractFrame");
+  expect((await api("POST", `/projects/${project.id}/media/import-frame`, { path: file })).status).toBe(200);
+  expect(decode.mock.calls.at(-1)?.[2]?.indexedMp4).toBe(true);
+  expect((await api("GET", "/media/clip/frame?t=0.2&w=160")).status).toBe(200);
+  expect(decode.mock.calls.at(-1)?.[2]?.indexedMp4).toBe(true);
+  await write(30);
+  expect((await api("GET", "/media/clip/frame?t=0.4&w=160")).status).toBe(200);
+  expect(decode.mock.calls.at(-1)?.[2]?.indexedMp4).toBe(false);
+});
+
 it("lets a scrub take over a queued timeline thumbnail before any background decoder finishes", async () => {
   const { ctx } = workspace;
   ctx.paths.ensureProject(project.id);

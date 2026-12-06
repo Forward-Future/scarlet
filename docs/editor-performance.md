@@ -2,6 +2,22 @@
 
 The [native 4K playback measurements](native-playback-benchmarks.md) cover scrub-to-picture latency, stalls across edit boundaries, and dropped frames during caching.
 
+## Comparing edits, review and delivery
+
+Build both checkouts before comparing them. Use the same machine, recording, encoder and quality. Alternate the order and keep other render jobs idle during timing. Run these from the candidate checkout, with the two shell variables pointing to your baseline checkout and a local camera recording.
+
+```sh
+node apps/server/scripts/bench-applied-edits.mjs "$baseline/apps/server/dist" 9 50
+node apps/server/scripts/bench-applied-edits.mjs "$baseline/apps/server/dist" 9 600 --detached
+node apps/server/scripts/bench-shifted-stills.mjs "$baseline/apps/server/dist" "$recording" 3
+pnpm --filter @scarlet/web exec vitest bench --run bench/timeline.bench.tsx
+node apps/server/scripts/bench-camera-export.mjs "$recording" "$baseline/packages/render/dist" 3
+```
+
+The save comparison fixes the editorial decisions and checks the resulting review data. The still comparison requests the same six source frames before and after an earlier trim. Each position gets a thumbnail and a monitor picture. It measures the engine. Use the native playback measurements above for jumps, visible pictures and stalls.
+
+For delivery, use at least five minutes of constant-rate footage with sound. Each run starts with an empty cache, exports 25 shots, then repeats, zooms one shot, changes its volume and removes half a second near the beginning. The comparison checks picture times, sound continuity and matching encoded audio. If the baseline loses sound, apply the same sound repairs to both builds before comparing speed. Set `SCARLET_BENCH_OUT` to a new directory to keep the first ten movies. Allow space for those full-size exports. Compare shots and sound at the cuts against the original, since matching two builds alone can miss a shared defect. Keep recordings and results local.
+
 ## Reusing stills after caption edits
 
 On the bundled sample, revisiting six positions outside a restyled caption took **563 ms before and 2.4 ms after**. A second run took **902 ms before and 6.6 ms after**. Each figure is the median of five alternating comparisons against `303fe9b84`. The engine returned the same bytes for all six thumbnails and six monitor pictures. These timings exclude display and continuous playback. Transitions still use the complete version.

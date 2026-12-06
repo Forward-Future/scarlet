@@ -22,19 +22,23 @@ beforeAll(async () => {
   await runFfmpeg(["-f", "lavfi", "-i", "color=size=16x16:duration=5:rate=10",
     "-itsoffset", "-0.023", "-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*(330*t+60*t*t)):s=48000:d=5",
     "-itsoffset", "0.371", "-f", "lavfi", "-i", "aevalsrc=0.2*sin(2*PI*(560*t+40*t*t)):s=44100:d=4",
-    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-c:a", "aac", join(dir, "camera.mp4")]);
+    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-g", "10", "-c:a", "aac", join(dir, "camera.mp4")]);
   await runFfmpeg(["-i", join(dir, "camera.mp4"), "-map", "0", "-c", "copy", "-output_ts_offset", "1.25", join(dir, "rounded.mkv")]);
   // The MP4 remux has a fine time base, but still carries the rounded packet times.
   await runFfmpeg(["-i", join(dir, "rounded.mkv"), "-map", "0", "-c", "copy", join(dir, "rounded.mp4")]);
+  await runFfmpeg(["-ss", "0.75", "-i", join(dir, "camera.mp4"), "-map", "0", "-c", "copy", join(dir, "trimmed.mp4")]);
 });
 afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
 
-it("leaves accurate clocks alone and shares one bounded probe across seeks", async () => {
+it("warms an accurate AAC decoder and shares one bounded probe across seeks", async () => {
   const file = join(dir, "camera.mp4");
   const before = spawnStats.ffprobe;
   const seeks = [1.2, 2.5, 3.75];
-  expect(await Promise.all(seeks.map(t => planAudioSeek(file, first, t, 0, {}))))
-    .toEqual(seeks.map(start => ({ start, skip: 0 })));
+  const reads = await Promise.all(seeks.map(t => planAudioSeek(file, first, t, 0, {})));
+  reads.forEach(({ start }, i) => {
+    expect(start).toBeLessThan(seeks[i]!);
+    expect(start).toBeGreaterThan(seeks[i]! - 0.5);
+  });
   await planAudioSeek(file, first, 1, 0, {});
   expect(spawnStats.ffprobe - before).toBe(1);
   const abort = new AbortController();
@@ -61,6 +65,12 @@ it("keeps one unchanged picture and sound read from zero on accurate same-rate A
     } finally { await graph.cleanup(); }
   }
   expect(graphs[1]).toBe(graphs[0]);
+  // A movie PCM seek also opens the picture and sound once, with the edit-list flag on that input.
+  const seek = await buildFilterGraph(project, timeline, { start: 0.5, end: 1 }, { mediaRoot: dir });
+  try {
+    expect(seek.inputs).toEqual([pcm]);
+    expect(seek.args).toContain("-flags2:a:0");
+  } finally { await seek.cleanup(); }
 });
 
 it("keeps a same-rate PCM read shared and does not require a local file for a virtual input", async () => {
@@ -133,6 +143,24 @@ function expectAligned(full: Float32Array, tail: Float32Array, start: number) {
   expect(error / energy).toBeLessThan(1e-5);
 }
 
+it("keeps the first AAC packet audible after an independent seek, even for a short tail", async () => {
+  // With no picture keyframe before the cut, a direct seek starts on the audio packet.
+  // Its decoder needs the previous packet to reconstruct these samples.
+  const file = join(dir, "ordinary.m4a");
+  // Turn off perceptual noise synthesis so separate decodes have identical noise.
+  await runFfmpeg(["-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*(560*t+40*t*t)):s=48000:d=2", "-c:a", "aac", "-aac_pns", "0", file]);
+  const { read } = await decodedSection(file, 0);
+  const full = (await read(0)).samples;
+  expect(full).toHaveLength(2 * rate);
+  for (const start of [3, 48 * 1024, rate + 321, full.length - 17]) {
+    const tail = (await read(start)).samples;
+    expect(tail).toHaveLength(full.length - start);
+    let maxError = 0;
+    for (let i = 0; i < tail.length; i++) maxError = Math.max(maxError, Math.abs(tail[i]! - full[start + i]!));
+    expect(maxError, `sample ${start}`).toBeLessThan(0.0001);
+  }
+});
+
 it("anchors fractional source trims once and keeps opposite sides of half a sample in different caches", async () => {
   const file = join(dir, "rounded.mkv");
   // Both in-points print as 1.000010 in the graph. The second belongs to the next sample.
@@ -182,7 +210,7 @@ it("aligns a rounded 11,025 Hz track alone and when mixing it with a 48 kHz trac
   }
 });
 
-it.each(["rounded.mkv", "rounded.mp4"])("keeps every sample aligned across independent seeks into %s", async name => {
+it.each(["camera.mp4", "trimmed.mp4", "rounded.mkv", "rounded.mp4"])("keeps every sample aligned across independent seeks into %s", async name => {
   const file = join(dir, name);
   const probe = await probeMedia(file);
   const project = createProject("Audio clock");

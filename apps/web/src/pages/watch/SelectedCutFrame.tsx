@@ -39,7 +39,7 @@ export function SelectedCutFrame({ url, time, fps }: { url: string; time: number
   const frame = useCutFrame(needed ? url : undefined);
   return needed && <img src={frame} alt="Selected edit frame" draggable={false}
     className="pointer-events-none absolute inset-0 h-full w-full rounded-[inherit] object-contain opacity-0"
-    onLoad={e => { e.currentTarget.style.opacity = "1"; }} />;
+    onLoad={e => { e.currentTarget.style.opacity = "1"; player.stillReady(time); }} />;
 }
 
 /** Mount the bounded file only before an audition starts or while its side is parked. Seeking

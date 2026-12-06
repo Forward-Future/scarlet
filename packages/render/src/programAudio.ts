@@ -4,11 +4,11 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { planSegments, sha256, stableStringify, timelineDuration } from "@scarlet/timeline";
+import { clipEnd, firstIndex, planSegments, sha256, stableStringify, timelineDuration } from "@scarlet/timeline";
 import type { Clip, Effect, MediaAsset, MediaClip, Project, Timeline, TimeRange, Track } from "@scarlet/timeline";
 import { audioEffectDelay, effectFilters, hasRevisedSound } from "./effects.js";
 import { BEST_AUDIO_BITRATE, COMPRESSED_AUDIO_BITRATE, PROGRAM_AUDIO_BITRATE } from "./encoder.js";
-import { fnum, logRender, runFfmpeg, sampleCount } from "./exec.js";
+import { fnum, logRender, resolveFfprobe, runCapture, runFfmpeg, sampleCount, withStreamInfoFallback } from "./exec.js";
 import { buildFilterGraph } from "./graph.js";
 import { clipPlacement } from "./graphTransform.js";
 import {
@@ -34,6 +34,10 @@ export interface ProgramAudioOptions extends RenderOptions {
   onMixWarning?: (warning: string) => void;
 }
 
+// AAC consumes exact sample positions. N/SR/TB can round just below an integer
+// at a lossless section boundary, moving several packet timestamps one sample early.
+const sampleClock = "asettb=1/sr,asetpts=N";
+
 /**
  * The caches for the lossless sections and complete program are identified by their inputs. `trim` keeps `samples`
  * after `skip` of them, after the effects on the whole mix: the sound around a part they hear (`sectionMixSpan`).
@@ -45,7 +49,10 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
   const masterEffects = masterSoundEffects(timeline);
   const clock = masterEffects.length && delayedMixClock(timeline, range, media);
   const samples = sampleCount(range.start, range.end, sampleRate);
-  const codec = output === "program" ? ["-c:a", "aac", "-b:a", bitrate] : ["-c:a", "alac"];
+  // The concat decoder uses the first ALAC section's bit depth for every packet.
+  // A single camera can negotiate 16 bits and a mix 24, silently losing later audio.
+  const codec = output === "program" ? ["-c:a", "aac", "-b:a", bitrate]
+    : output === "mix" ? ["-c:a", "alac", "-sample_fmt", "s32p"] : ["-c:a", "alac"];
   const key = sha256(stableStringify([
     `delivery-mix-${DELIVERY_AUDIO_REVISION}`, sampleRate, audioChannels, samples, inputs, codec,
     ...(masterEffects.length ? [masterEffects] : []),
@@ -54,7 +61,19 @@ function audioMixPlan(project: Project, timeline: Timeline, range: TimeRange, ca
     ...(trim ? [{ trim }] : []),
   ]));
   const file = path.join(cacheDir, output + "-" + key + ".m4a");
-  return { timeline, range, samples, codec, file, trim };
+  return { timeline, range, samples, codec, file, trim, output };
+}
+
+async function checkProgramLength(staged: string, sampleRate: number, samples: number, opts: RenderOptions) {
+  // A successful exit alone does not guarantee a complete soundtrack. Check the
+  // gapless MP4 clock before this file can be reused by playback or another export.
+  const { stdout } = await runCapture(resolveFfprobe(opts.ffprobePath), [
+    "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_pts,time_base,duration_ts", "-of", "json", staged,
+  ], { signal: opts.signal });
+  const audio = JSON.parse(stdout.toString()).streams?.[0];
+  if (audio?.time_base !== `1/${sampleRate}` || audio.start_pts !== 0 || audio.duration_ts !== samples) {
+    throw new Error("The finished soundtrack does not match the edit’s length. Scarlet stopped before saving it.");
+  }
 }
 
 const mixing = new Map<string, SharedAudio<string[]>>();
@@ -71,11 +90,15 @@ async function writeMix(project: Project, plan: ReturnType<typeof audioMixPlan>,
   const { sampleRate, audioChannels } = project.settings;
   if (await fileHasContent(file)) return [];
   return withStagedFile(file, "part.m4a", async temp => {
-    const graph = await buildFilterGraph(project, timeline, range, { ...opts, audioOnly: true, pictureOnly: false, audioSamples: samples,
-      audioFilter: trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},asetpts=N/SR/TB` : undefined });
+    const clock = plan.output === "program" ? sampleClock : "asetpts=N/SR/TB";
+    const audioFilter = trim ? `atrim=start_sample=${trim.skip}:end_sample=${trim.skip + trim.samples},${clock}`
+      : plan.output === "program" ? sampleClock : undefined;
+    const graph = await buildFilterGraph(project, timeline, range, { ...opts, indexedInputs: opts.indexedInputs ?? true,
+      audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter });
     try {
-      await runFfmpeg(["-y", ...graph.args, "-map_chapters", "-1", ...codec, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), temp],
-        { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+      const args = ["-y", ...graph.args, "-map_chapters", "-1", ...codec, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), temp];
+      await withStreamInfoFallback(args, opts.signal, actual => runFfmpeg(actual, { ffmpegPath: opts.ffmpegPath, signal: opts.signal }));
+      if (plan.output === "program") await checkProgramLength(temp, sampleRate, trim?.samples ?? samples, opts);
       await publishRenderFile(temp, file, "cache", opts.signal);
       return graph.warnings;
     } finally {
@@ -93,7 +116,19 @@ const countClips = (timeline: Timeline) => timeline.tracks.reduce((n, track) => 
  */
 function sectionMixes(project: Project, audible: Timeline, duration: number, cacheDir: string, media: Map<string, MediaAsset>, mixed?: TimeRange) {
   const raw: Timeline = audible.audioEffects?.length ? { ...audible, audioEffects: undefined } : audible;
-  const ranges = exportSegments(planSegments(project, raw, 10, duration), mixed);
+  // Use the planner's allowance for a nearby cut, with no extra source anchors.
+  // If every section holds complete clips, a ripple can reuse their sound without
+  // opening another decoder halfway through a take. Preserve the usual boundaries
+  // when any take or effect would have to restart inside a clip.
+  const cuts = planSegments(project, raw, 10, duration, []);
+  const rate = project.settings.sampleRate;
+  const joins = cuts.slice(1).map(cut => Math.round(cut.start * rate));
+  const wholeClips = raw.tracks.every(track => track.clips.every(clip => {
+    const start = Math.round(clip.timelineIn * rate);
+    const next = joins[firstIndex(joins, t => t > start)];
+    return next === undefined || next >= Math.round(clipEnd(clip) * rate);
+  }));
+  const ranges = exportSegments(wholeClips ? cuts : planSegments(project, raw, 10, duration), mixed);
   const parts = segmentTimelines(raw, ranges);
   return ranges.map((range, i) => audioMixPlan(project, parts[i]!, range, cacheDir, "mix", media));
 }
@@ -191,13 +226,14 @@ async function mixProgram(project: Project, timeline: Timeline, cacheDir: string
     const afChain = chain.length || trim
       ? [
           ...chain,
-          ...(skip > 0 ? [`atrim=start_sample=${skip}`, "asetpts=N/SR/TB"] : []),
-          `apad,atrim=end_sample=${trim?.samples ?? totalSamples},asetpts=N/SR/TB`,
+          ...(skip > 0 ? [`atrim=start_sample=${skip}`, sampleClock] : []),
+          `apad,atrim=end_sample=${trim?.samples ?? totalSamples},${sampleClock}`,
         ].join(",")
-      : "asetpts=N/SR/TB";
-    await runFfmpeg(["-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
+      : sampleClock;
+    await runFfmpeg(["-y", "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-map_chapters", "-1",
       "-af", afChain, "-c:a", "aac", "-b:a", bitrate, "-ar", String(sampleRate), "-ac", String(audioChannels), "-movie_timescale", String(sampleRate), staged],
       { ffmpegPath: opts.ffmpegPath, signal: opts.signal });
+    await checkProgramLength(staged, sampleRate, trim?.samples ?? totalSamples, opts);
     await publishRenderFile(staged, file, "cache", opts.signal);
     return file;
   }));
@@ -421,9 +457,10 @@ async function measure(project: Project, audible: Timeline, range: TimeRange, du
   const ebur128 = "ebur128=framelog=quiet";
   let stderr: string;
   if (countClips(audible) <= 16) {
-    const graph = await buildFilterGraph(project, audible, range, { ...opts, audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter: ebur128 });
+    const graph = await buildFilterGraph(project, audible, range, { ...opts, indexedInputs: opts.indexedInputs ?? true, audioOnly: true, pictureOnly: false, audioSamples: samples, audioFilter: ebur128 });
     try {
-      ({ stderr } = await runFfmpeg([...loud, ...graph.args, "-f", "null", "-"], { ffmpegPath: opts.ffmpegPath, signal: opts.signal }));
+      ({ stderr } = await withStreamInfoFallback([...loud, ...graph.args, "-f", "null", "-"], opts.signal,
+        args => runFfmpeg(args, { ffmpegPath: opts.ffmpegPath, signal: opts.signal })));
     } finally {
       await graph.cleanup();
     }
@@ -435,8 +472,8 @@ async function measure(project: Project, audible: Timeline, range: TimeRange, du
     stderr = await withTempDir(opts.tempDir, "scarlet-loudness-", async temp => {
       const list = path.join(temp, "sound.txt");
       await fs.writeFile(list, mixes.map(mix => concatFile(mix.file)).join("\n") + "\n");
-      const chain = [...masterChain(effects, project, opts), `apad,atrim=end_sample=${samples},asetpts=N/SR/TB`, ebur128];
-      return (await runFfmpeg([...loud, "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-af", chain.join(","), "-f", "null", "-"],
+      const chain = [...masterChain(effects, project, opts), `apad,atrim=end_sample=${samples},${sampleClock}`, ebur128];
+      return (await runFfmpeg([...loud, "-xerror", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:a:0", "-af", chain.join(","), "-f", "null", "-"],
         { ffmpegPath: opts.ffmpegPath, signal: opts.signal })).stderr;
     });
   }

@@ -3,6 +3,7 @@ import { contentHash, emptyTimeline, sameContent, stableStringify, Id, WritableT
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
+import type { VersionRow } from "../repo/versions.js";
 
 /** Version id: first 16 hex of sha256 of the stable JSON of the timeline content. */
 function versionIdFor(tl: Timeline): string {
@@ -17,11 +18,11 @@ type VersionMeta = { parent: string | null; author?: Author; changeId?: string |
  * existing version is returned untouched (first writer wins on parent).
  */
 export function storeVersion(ctx: Ctx, projectId: string, input: Timeline, meta: VersionMeta): Timeline {
-  return storeValidatedVersion(ctx, WritableTimeline.parse({ ...input, projectId }), meta);
+  return storeValidatedVersion(ctx, WritableTimeline.parse({ ...input, projectId }), meta).timeline;
 }
 
 /** The proposal path has already applied WritableTimeline validation. Hash its result once. */
-export function storeValidatedVersion(ctx: Ctx, normalized: Timeline, meta: VersionMeta, differentFrom?: Timeline): Timeline {
+export function storeValidatedVersion(ctx: Ctx, normalized: Timeline, meta: VersionMeta, differentFrom?: Timeline): VersionRow {
   const { projectId } = normalized;
   if (differentFrom && normalized.name === differentFrom.name && normalized.markers.length === differentFrom.markers.length &&
       sameContent(normalized, differentFrom))
@@ -32,7 +33,7 @@ export function storeValidatedVersion(ctx: Ctx, normalized: Timeline, meta: Vers
     ? contentHash({ content, parent: meta.parent, changeId: meta.changeId }).slice(0, 16)
     : content;
   const existing = ctx.repos.versions.get(projectId, version);
-  if (existing) return existing.timeline;
+  if (existing) return existing;
   const tl = { ...normalized, version, parent: Id.nullable().parse(meta.parent), createdAt: now() };
   return ctx.repos.versions.insert({
     version,
@@ -43,7 +44,7 @@ export function storeValidatedVersion(ctx: Ctx, normalized: Timeline, meta: Vers
     changeId: meta.changeId ?? null,
     description: meta.description,
     createdAt: tl.createdAt!,
-  }, true).timeline;
+  }, true);
 }
 
 /** Resolve "head" / a version id / undefined to a timeline. No head → emptyTimeline. */

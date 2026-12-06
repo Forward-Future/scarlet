@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // Run from apps/web with pnpm exec vitest bench --run bench/timeline.bench.tsx.
+import { act } from "react";
 import { bench, describe, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -171,5 +172,81 @@ describe("a densely edited timeline", () => {
       if (container.querySelectorAll(".simple-timeline-gap").length !== gaps.length) throw new Error("Missing cut gaps");
     },
     teardown() { root.unmount(); },
+  });
+});
+
+// Mounted React updates only. Each move commits independently, excluding native paint and decoding.
+describe("moving across edits on the mounted timeline", () => {
+  const bounds = new DOMRect(0, 0, 800, 60);
+  for (const [length, count] of [[300, 30], [3600, 360]] as const) {
+    const gaps = Array.from({ length: count }, (_, i) => ({
+      start: i * 10, end: i * 10 + 2, title: "Other cut", label: "Cut", shortLabel: "Cut", skipped: true,
+    }));
+    const marks = gaps.map(gap => ({ time: gap.start, title: "Edit", open() {} }));
+    for (const kind of ["gap", "mark"]) {
+      let root: Root, target: HTMLElement, targets: HTMLElement[];
+      const container = document.createElement("div");
+      bench(`60 pointer moves over ${kind}s on a ${count}-edit timeline`, () => {
+        for (let i = 0; i < 30; i++) {
+          const clientX = kind === "mark" ? parseFloat(targets[i % targets.length]!.style.left) * bounds.width / 100 : bounds.width * (gaps[i]!.start + 1) / length;
+          // Pass beside the target as well, exercising the cursor change when there is space.
+          for (const x of [clientX + 12, clientX]) {
+            act(() => { target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: x })); });
+          }
+        }
+        if (!targets[29 % targets.length]?.classList.contains("is-hot")) throw Error("Highlight did not move");
+      }, {
+        ...options,
+        setup() {
+          vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(bounds.width);
+          vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(bounds);
+          document.body.append(container);
+          root = createRoot(container);
+          flushSync(() => root.render(<PlayerTimeline duration={length} gaps={kind === "gap" ? gaps : undefined}
+            marks={marks} frameAt={() => undefined} onSeek={() => {}} onGap={() => {}} />));
+          target = container.querySelector<HTMLElement>(kind === "gap" ? '[role="slider"]' : ".simple-timeline-hover")!;
+          targets = Array.from(container.querySelectorAll<HTMLElement>(".simple-timeline-" + kind));
+          vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+        },
+        teardown() { vi.unstubAllGlobals(); root.unmount(); container.remove(); vi.restoreAllMocks(); },
+      });
+    }
+  }
+});
+
+describe("panning a five-minute timeline with 30 edits", () => {
+  const clips = Array.from({ length: 30 }, (_, i) => makeMediaClip("video", i * 11, i * 11 + 10, i * 10));
+  const edit = { ...timeline, tracks: [{ ...track, clips }] };
+  const marks = clips.map(clip => ({ time: clip.timelineIn, title: "Cut" }));
+  const container = document.createElement("div");
+  let root: Root, lane: HTMLElement;
+  bench("60 wheel updates with markers, loaded thumbnails and a waveform", () => {
+    for (let i = 0; i < 60; i++) {
+      act(() => { lane.dispatchEvent(new WheelEvent("wheel", { deltaX: i < 30 ? 10 : -10, bubbles: true, cancelable: true })); });
+      if (i === 29 && (!container.querySelector(".timeline-filmstrip.is-moving") || !container.querySelector(".timeline-waveform path[d]")))
+        throw Error("Timeline did not pan with its waveform");
+    }
+    if (!container.querySelector(".timeline-waveform path[d]") || !container.querySelector(".timeline-filmstrip img[data-loaded]"))
+      throw Error("Missing timeline media");
+  }, {
+    ...options,
+    async setup() {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1280);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(45);
+      vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to, points) => ({
+        mediaId, from, to, peaks: Array(points).fill(.5), rms: Array(points).fill(.2),
+      }));
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () => root.render(<PlayerTimeline duration={300} marks={marks} waveform={{ timeline: edit, media }}
+        highlight={{ view: { start: 0, end: 110 } }} frameAt={time => `/frame/${time}`} onSeek={() => {}} />));
+      lane = container.querySelector<HTMLElement>(".timeline-track")!;
+      // Sixteen slots, two requests in flight at a time.
+      for (let i = 0; i < 8; i++) act(() => {
+        for (const img of container.querySelectorAll("img[src]:not([data-loaded])")) img.dispatchEvent(new Event("load"));
+      });
+    },
+    teardown() { vi.unstubAllGlobals(); root.unmount(); container.remove(); vi.restoreAllMocks(); },
   });
 });

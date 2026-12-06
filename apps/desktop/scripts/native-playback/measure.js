@@ -27,8 +27,50 @@
   }
   const transport = () => monitor()?.querySelector('.monitor-playback button');
   const selectedStill = () => monitor()?.querySelector('img[alt="Selected edit frame"],img[alt="Selected cut frame"]');
-  function visibleStill(img) {
-    return img?.isConnected && img.complete && img.naturalWidth > 0 && getComputedStyle(img).opacity === "1" && img.getBoundingClientRect().width > 0;
+  // The monitor creates separate object URLs from one fetched frame for its
+  // selected still and loading overlay. Keep only frame numbers in this run.
+  const frames = new Map();
+  function frameOf(src) {
+    if (!src) return null;
+    if (frames.has(src)) return frames.get(src);
+    const url = new URL(src, location.href);
+    return url.pathname.endsWith("/frame") ? url.searchParams.get("frame") : null;
+  }
+  function traceStills() {
+    const blobs = new WeakMap();
+    const read = Response.prototype.blob, create = URL.createObjectURL;
+    Response.prototype.blob = async function(...args) {
+      const blob = await read.apply(this, args);
+      const frame = frameOf(this.url);
+      if (frame !== null) blobs.set(blob, frame);
+      return blob;
+    };
+    URL.createObjectURL = function(blob) {
+      const url = create.call(this, blob);
+      if (blobs.has(blob)) frames.set(url, blobs.get(blob));
+      return url;
+    };
+    return () => {
+      Response.prototype.blob = read;
+      URL.createObjectURL = create;
+      frames.clear();
+    };
+  }
+  function visible(el) {
+    if (!el || el.getBoundingClientRect().width <= 0) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && Number(style.opacity) >= 0.5;
+  }
+  function coveringPicture() {
+    const overlay = monitor()?.querySelector(".monitor-load");
+    if (visible(overlay)) {
+      const still = overlay.querySelector(".monitor-load-still");
+      if (visible(still)) return still;
+      const held = overlay.querySelector(".monitor-load-held");
+      if (held) return held;
+    }
+    const selected = selectedStill();
+    return visible(selected) ? selected : null;
   }
   function seekPresentation(observation, frame, fps, down, input) {
     for (const sample of observation.samples) {
@@ -144,7 +186,7 @@
   }
   async function scrub(track, requested, fps, timeoutMs, nativePointer) {
     const observation = observeFrames();
-    let paint, stillSeen, stillTime, stillRegistered, stillLoaded;
+    let paint, stillSeen, stillTime, stillOpacity, stillRegistered, stillLoaded;
     try {
       // Aim inside a frame. Native media timescales may round a boundary seek
       // down by a fraction of a millisecond and correctly show its predecessor.
@@ -152,26 +194,35 @@
       const { input, down, trusted, target } = await scrubTo(track, aim, nativePointer);
       const frame = Math.floor(target * fps + 1e-7);
       const checkPaint = () => {
-        const img = selectedStill();
-        if (img && Number(new URL(img.src).searchParams.get("frame")) === frame) {
-          stillRegistered ??= clock()-input;
-          if (visibleStill(img)) stillLoaded ??= clock()-input;
-        }
-        const match = visibleStill(img) && Number(new URL(img.currentSrc || img.src).searchParams.get("frame")) === frame;
+        const img = coveringPicture();
+        const targetStill = frameOf(img?.currentSrc || img?.src) === String(frame);
+        if (targetStill) stillRegistered ??= clock()-input;
+        const match = targetStill && img.complete && img.naturalWidth > 0;
+        if (match) stillLoaded ??= clock()-input;
         // A decoded image visible across consecutive animation callbacks is
         // a renderer paint estimate. Native window pixels are sampled separately.
-        if (match && img === stillSeen) { stillTime = clock(); return; }
+        if (match && img === stillSeen) {
+          stillTime = clock();
+          stillOpacity = getComputedStyle(img).opacity;
+          return;
+        }
         stillSeen = match ? img : undefined;
         paint = requestAnimationFrame(checkPaint);
       };
       paint = requestAnimationFrame(checkPaint);
-      let picture;
+      let picture, videoReady;
       const end = input + timeoutMs;
       while (clock() < end) {
         const candidate = seekPresentation(observation, frame, fps, down, input);
-        const img = selectedStill();
-        if (candidate && (!visibleStill(img) || Number(new URL(img.src).searchParams.get("frame")) === frame)) picture = candidate;
-        if (picture || stillTime) break;
+        // Keep the next input (or Play) anchored to video readiness even if a
+        // still wins. A callback under a held picture cannot prove presentation.
+        if (candidate) {
+          if (!coveringPicture()) {
+            picture = videoReady ? { at: clock(), endpoint: "videoRevealEstimate" } : candidate;
+          }
+          videoReady ??= candidate;
+          if (picture || stillTime) break;
+        }
         await sleep(4);
       }
       const done = Math.min(picture?.at ?? Infinity, stillTime ?? Infinity);
@@ -185,7 +236,9 @@
         inputMs: input-down, videoWidth: el?.videoWidth, readyState: el?.readyState, stillRegisteredMs:stillRegistered,
         stillLoadedMs:stillLoaded, videoTime:el?.currentTime, observed:observation.samples.length,
         nearestPTS:nearest?.media, nearestFrameOffset:nearest ? nearest.media*fps-frame : null,
-        stillFrame:img ? new URL(img.src).searchParams.get("frame") : null, stillOpacity:img ? getComputedStyle(img).opacity : null,
+        stillFrame:stillTime ? String(frame) : frameOf(img?.currentSrc || img?.src),
+        stillOpacity:stillOpacity ?? (img ? getComputedStyle(img).opacity : null),
+        stillPaintMs:stillTime ? stillTime-input : null, videoLatencyMs:videoReady ? videoReady.at-input : null,
         targetBuffered: el ? Array.from({length:el.buffered.length},(_,i)=>[el.buffered.start(i),el.buffered.end(i)]).some(([a,b])=>target>=a && target<b) : false,
         source: el?.currentSrc?.startsWith("blob:") ? "segments" : el?.currentSrc ? "file" : "poster",
         resources: resourceTimings(down, clock()) };
@@ -262,6 +315,7 @@
       timelineCuts:config.timelineCuts ?? cutTimes, scrub: [], cuts: [], cacheSamples: [], sustained: [] };
     window.scarletPlaybackBench.partial = result;
     const sampleCache = async stage => { result.cacheSamples.push({ stage, time: clock(), sources: await cacheSnapshot() }); };
+    const restore = traceStills();
     try {
       performance.setResourceTimingBufferSize(2048);
       await sampleCache("start");
@@ -281,7 +335,7 @@
       }
       await sampleCache("end");
       return result;
-    } finally { video()?.pause(); }
+    } finally { restore(); video()?.pause(); }
   }
   window.scarletPlaybackBench = { run };
 })();

@@ -14,6 +14,7 @@ interface StreamControls {
   bufferThrough?(start: number, end: number, signal: AbortSignal): Promise<void> | undefined;
   seek(time: number, previewFrame?: boolean): boolean | void;
   finishSeek?(): void;
+  stillReady?(time: number): void;
   pause?(): void;
   sourceTime?(): number;
   duration?: number;
@@ -519,6 +520,7 @@ export const player = {
     if (resume) this.play();
   },
   prepare() { stream?.prepare(); },
+  stillReady(time: number) { stream?.stillReady?.(this.mediaTime(time)); },
   play() {
     suppressPauseClock = null;
     // A passage played to the end of the video plays again from its top. Anywhere else, Play carries on.

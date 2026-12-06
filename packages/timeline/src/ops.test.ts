@@ -20,6 +20,35 @@ function cut(): Timeline {
 const ids = (tl: Timeline, track: number) => tl.tracks[track]!.clips.map(c => c.id);
 const spans = (tl: Timeline, track: number) => tl.tracks[track]!.clips.map(c => [c.id, c.timelineIn, clipEnd(c)]);
 
+describe("adding and updating clips together", () => {
+  it("matches one edit at a time, including repeated updates, unsorted tracks and equal start times", () => {
+    const base = cut();
+    base.tracks[0]!.clips.reverse();
+    const ops: TimelineOp[] = [
+      { op: "addClip", trackId: "v1", clip: card("first", 0, 2) },
+      { op: "updateClip", clipId: "first", patch: { opacity: 0.5 } },
+      { op: "updateClip", clipId: "b", patch: { volume: 0.8 } },
+      { op: "addClip", trackId: "v1", clip: card("second", 0, 1) },
+      { op: "updateClip", clipId: "first", patch: { color: "red" } },
+      { op: "updateClip", clipId: "line", patch: { text: "New" } },
+    ];
+    const result = applyOps(base, ops);
+    expect(result).toEqual(ops.reduce(applyOp, base));
+    expect(ids(result, 0)).toEqual(["a", "first", "second", "b"]);
+    expect(() => applyOps(base, [...ops, ops[0]!])).toThrow("clip first already exists");
+    expect(ids(base, 0)).toEqual(["b", "a"]);
+  });
+
+  it("preserves intermediate layer order when a clip moves away and back", () => {
+    const result = applyOps(cut(), [
+      { op: "addClip", trackId: "v1", clip: card("front", 0, 2) },
+      { op: "updateClip", clipId: "a", patch: { timelineIn: 1 } },
+      { op: "updateClip", clipId: "a", patch: { timelineIn: 0 } },
+    ]);
+    expect(ids(result, 0)).toEqual(["front", "a", "b"]);
+  });
+});
+
 describe("moveClip", () => {
   it("moves a clip in time at its own length and keeps the track in time order", () => {
     const moved = applyOps(cut(), [{ op: "moveClip", clipId: "a", timelineIn: 25 }]);

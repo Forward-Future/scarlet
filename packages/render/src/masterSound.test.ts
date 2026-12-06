@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project, type Timeline } from "@scarlet/timeline";
+import * as ffmpeg from "./exec.js";
 import { runCapture, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { loudnessReady, renderProgramAudio, renderSectionSound, resolveLoudness } from "./programAudio.js";
 import { sectionSoundKey } from "./masterSound.js";
@@ -49,6 +50,89 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(decoded.length).toBeLessThan(count + 1024);
     return decoded.subarray(0, count);
   }
+  it("keeps the entire soundtrack when a single camera section meets a section mixed from many cuts", async () => {
+    const file = path.join(dir, "camera.wav");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+      "-ac", "2", "-c:a", "pcm_s16le", file]);
+    const camera = createProject("Camera sound", { sampleRate: SR, audioChannels: 2 });
+    camera.media.push({ id: "cam", kind: "audio", name: "Camera", path: file, duration: 20, hasAudio: true });
+    const edit = emptyTimeline(camera.id);
+    // Without an explicit common format the first ALAC section is 16-bit and the second
+    // is 24-bit. A single decoder then drops or misreads samples at the boundary.
+    edit.tracks[1]!.clips = [makeMediaClip("cam", 0, 10, 0), ...Array.from({ length: 20 }, (_, i) =>
+      makeMediaClip("cam", i / 2, (i + 1) / 2, 10 + i / 2))];
+    const output = await renderProgramAudio(camera, edit, dir, { mediaRoot: dir });
+    const pcm = await excerptSamples(output, 20 * SR);
+    for (let second = 0; second < 20; second++) {
+      let crossings = 0;
+      for (let i = second * SR + 1; i < (second + 1) * SR; i++) {
+        if (pcm[i - 1]! < 0 && pcm[i]! >= 0) crossings++;
+      }
+      expect(Math.abs(crossings - 440)).toBeLessThan(3);
+    }
+  });
+
+  it("keeps whole takes together and reuses their sound after a trim moves the cuts", async () => {
+    const cache = path.join(dir, "shifted-sound"), file = path.join(dir, "takes.wav");
+    await fs.mkdir(cache);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=36", file]);
+    const camera = createProject("Takes", { fps: 30, sampleRate: SR, audioChannels: 1 });
+    camera.media.push({ id: "take", kind: "audio", name: "Takes", path: file, duration: 36, hasAudio: true });
+    const edit = emptyTimeline(camera.id);
+    // A dense opening forces section mixing. Each later take ends just past ten seconds.
+    const clips = edit.tracks[1]!.clips = [
+      ...Array.from({ length: 16 }, (_, i) => makeMediaClip("take", i / 2, (i + 1) / 2, i / 2)),
+      makeMediaClip("take", 9, 20, 8), makeMediaClip("take", 22, 33, 19),
+    ];
+    const render = () => renderProgramAudio(camera, edit, cache, { mediaRoot: dir });
+    const mixes = async () => (await fs.readdir(cache)).filter(file => file.startsWith("mix-"));
+    await render();
+    const before = await mixes();
+    expect(before).toHaveLength(3);
+    clips.shift();
+    for (const clip of clips) clip.timelineIn -= 0.5;
+    const output = await render();
+    expect((await mixes()).filter(name => !before.includes(name))).toHaveLength(1);
+    const pcm = await excerptSamples(output, 29.5 * SR);
+    for (const join of [7.5, 18.5]) expect(level(pcm, join * SR, join * SR + 480)).toBeGreaterThan(-30);
+  });
+
+  it("keeps AAC packet times on exact samples across fractional-rate mix sections", async () => {
+    const fps = 24000 / 1001;
+    const camera = { ...project, settings: { ...project.settings, fps } };
+    const edit = emptyTimeline(camera.id);
+    // At frame 192 the sample count is 384384. Dividing by the rate and then
+    // the time base can truncate this exact integer to 384383.
+    edit.tracks[1]!.clips = [
+      ...Array.from({ length: 16 }, (_, i) => makeMediaClip("tone", 0, 12 / fps, i * 12 / fps)),
+      makeMediaClip("tone", 0, 96 / fps, 192 / fps),
+      makeMediaClip("tone", 0, 96 / fps, 288 / fps),
+    ];
+    const file = await renderProgramAudio(camera, edit, dir, { mediaRoot: dir });
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-select_streams", "a:0",
+      "-show_entries", "packet=pts,duration", "-of", "json", file]);
+    const packets: { pts: number; duration: number }[] = JSON.parse(stdout.toString()).packets;
+    expect(packets.length).toBeGreaterThan(700);
+    for (const [i, packet] of packets.entries()) {
+      expect(packet.pts).toBe((i - 1) * 1024);
+      if (i < packets.length - 1) expect(packet.duration).toBe(1024);
+    }
+  });
+
+  it("rejects a successful but short encode before publishing it and retries cleanly", async () => {
+    const cache = path.join(dir, "short-program");
+    await fs.mkdir(cache);
+    const run = ffmpeg.runFfmpeg;
+    const spy = vi.spyOn(ffmpeg, "runFfmpeg").mockImplementationOnce((args, opts) =>
+      run([...args.slice(0, -1), "-t", "1", args.at(-1)!], opts));
+    const render = () => renderProgramAudio(project, withMaster([]), cache, { mediaRoot: dir });
+    try {
+      await expect(render()).rejects.toThrow("does not match the edit");
+      expect(await fs.readdir(cache)).toEqual([]);
+    } finally { spy.mockRestore(); }
+    await excerptSamples(await render(), 6 * SR);
+  });
+
   it("plays the same samples on both sides of a fractional cut as one continuous read", async () => {
     const timeline = withMaster([]);
     timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 5, 0.49 / SR)];

@@ -17,7 +17,7 @@ function percentile(values, p) {
   if (!values.length) return null;
   return round([...values].sort((a,b) => a-b)[Math.ceil(p*values.length)-1]);
 }
-function durations(rows) {
+function latencies(rows) {
   const completed = rows.filter(r => Number.isFinite(r.latencyMs));
   const lower = rows.map(r => r.latencyMs ?? r.timeoutMs);
   const upper = rows.map(r => r.latencyMs ?? Infinity);
@@ -25,9 +25,16 @@ function durations(rows) {
     const lo = percentile(lower,p), hi = percentile(upper,p);
     return lo === hi ? lo : { lowerBoundMs:lo, upperBoundMs:Number.isFinite(hi) ? hi : null };
   };
-  return { attempts:rows.length, timeouts:rows.length-completed.length, p50Ms:quantile(.5), p95Ms:quantile(.95),
+  return { attempts:rows.length, timeouts:rows.length-completed.length, p50Ms:quantile(.5), p95Ms:quantile(.95) };
+}
+function durations(rows) {
+  const completed = rows.filter(r => Number.isFinite(r.latencyMs));
+  const video = rows.filter(r => "videoLatencyMs" in r);
+  return { ...latencies(rows),
+    videoReadiness:video.length ? latencies(video.map(r => ({latencyMs:r.videoLatencyMs, timeoutMs:r.timeoutMs}))) : undefined,
     videoFrames:completed.filter(r => r.endpoint === "video" || r.endpoint === "videoCallback").length,
     observedAtCallback:completed.filter(r => r.endpoint === "videoCallback").length,
+    videoRevealEstimates:completed.filter(r => r.endpoint === "videoRevealEstimate").length,
     stillPaintEstimates:completed.filter(r => ["stillPaintEstimate","stillPaintUpperBound"].includes(r.endpoint)).length };
 }
 function drops(rows) {

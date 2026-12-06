@@ -26,6 +26,46 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+it("reviews the exact pieces just saved without loading the proposal again during approval", () => {
+  const { ctx } = workspace;
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
+  const read = vi.spyOn(ctx.repos.versions, "get");
+  const { change, timeline } = proposeChange(ctx, localUser(ctx), project.id, {
+    description: "Keep both answers", autoApprove: true, ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "one", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 5 } },
+      { op: "addClip", trackId: "v1", clip: { id: "two", kind: "media", mediaId: "cam", timelineIn: 5, sourceIn: 8, sourceOut: 12 } },
+    ],
+  });
+  expect(change.appliedVersion).toBe(timeline.version);
+  expect(change.leftOut?.joins).toEqual([{ at: 5, removed: { start: 5, end: 8 } }]);
+  // The first lookup checks whether the version exists. Approval must not read its whole document back.
+  expect(read.mock.calls.filter(([, version]) => version === timeline.version)).toHaveLength(1);
+  read.mockRestore();
+  expect(ctx.repos.versions.get(project.id, timeline.version)?.timeline).toEqual(timeline);
+});
+
+it("keeps review on the proposed pieces when approval also carries a newer edit forward", () => {
+  const { ctx } = workspace;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "cam", path: "cam.mp4", kind: "video", duration: 30 }, "ready");
+  const first = proposeChange(ctx, user, project.id, {
+    description: "Open", autoApprove: true, ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "one", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 5 } },
+    ],
+  });
+  proposeChange(ctx, user, project.id, { description: "Mark opening", autoApprove: true,
+    ops: [{ op: "addMarker", marker: { id: "note", time: 1, text: "Opening" } }] });
+  const { change, timeline } = proposeChange(ctx, user, project.id, {
+    description: "Append second answer", autoApprove: true, fromVersion: first.timeline.version, ops: [
+      { op: "addClip", trackId: "v1", clip: { id: "two", kind: "media", mediaId: "cam", timelineIn: 5, sourceIn: 8, sourceOut: 12 } },
+    ],
+  });
+  expect(change.appliedVersion).not.toBe(change.toVersion);
+  expect(timeline.markers).toMatchObject([{ id: "note" }]);
+  expect(change.leftOut?.joins).toEqual([{ at: 5, removed: { start: 5, end: 8 } }]);
+  expect(ctx.repos.versions.get(project.id, change.leftOut!.version!)!.timeline.markers).toEqual([]);
+});
+
 it("places an agent's later ripple removal on the footage it was written for, after an earlier one went onto whole frames", () => {
   const { ctx } = workspace;
   const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Cut the stumbles", createdBy: { type: "human", name: "Editor" } });

@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, lutFileStamps, mediaFilePath, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planPlaybackSegments, planSegments, planTransitions, snapToFrame, timelineDuration, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -26,8 +26,28 @@ import { transitionPackFileMap } from "../services/transitions.js";
 /** How long a still's caption font lookups are reused before the font folders are searched again. */
 const FRAME_FONT_RECHECK_MS = 2000;
 
+// A ripple trim changes the clip id, its ends and its position. A single untreated
+// shot on the recording's own frame grid still shows exactly the same source frame.
+// Keep the full layer key for partial frames, unknown clocks or time-dependent pictures.
+function plainSourceFrame(visible: Timeline["tracks"], range: TimeRange, fps: number, aligned: ReadonlySet<string>) {
+  const track = visible[0], clip = track?.clips[0];
+  if (visible.length !== 1 || track?.kind !== "video" || track.effects?.length || track.clips.length !== 1 ||
+      clip?.kind !== "media" || !aligned.has(clip.mediaId) || clip.speed !== 1 || clip.reverse || clip.freezeFrame ||
+      clip.speedKeyframes?.length || clip.keyframes?.length || clip.effects.length || clip.transform || clip.mask ||
+      clip.opacity !== 1 || (clip.blendMode && clip.blendMode !== "normal") || clip.videoFadeIn || clip.videoFadeOut ||
+      clip.timelineIn > range.start || clipEnd(clip) < range.end) return;
+  const onGrid = (tick: number) => Math.abs(tick - Math.round(tick)) < 1e-8;
+  const tick = (clip.sourceIn + (range.start - clip.timelineIn)) * fps;
+  if (onGrid(clip.timelineIn * fps) && onGrid(clip.sourceIn * fps) && onGrid(tick)) {
+    return { mediaId: clip.mediaId, frame: Math.round(tick) };
+  }
+}
+
 /** Index the visible layers once. Only files used at this frame can change its picture. */
 function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map<string, string>) {
+  const { fps } = project.settings;
+  const aligned = new Set(project.media.filter(asset => asset.kind === "video" && asset.hasAlpha === false && asset.fps === fps &&
+    asset.previewClock?.videoStart === 0 && asset.previewClock.startPts === 0 && parseRate(asset.previewClock.frameRate) === fps).map(asset => asset.id));
   const tracks = timeline.tracks.filter(track => !track.hidden && (track.kind === "video" || track.kind === "caption"))
     .map(track => ({ track, clipsIn: intervalCandidates(track.clips.filter(clip => clip.enabled), clip => clip.timelineIn, clipEnd) }));
   // Searching the font folders reads the disk while everything else waits: scrubbing through captions shares one search.
@@ -62,7 +82,7 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
         return { ...picture, original: effects.length > 0, effects: effects.filter(e => effectKind(e.type) !== "audio") };
       }),
     }));
-    return { layers, dependencies: [...stamps, ...luts, ...(captions ? [captions] : [])] };
+    return { layers, source: plainSourceFrame(visible, range, fps, aligned), dependencies: [...stamps, ...luts, ...(captions ? [captions] : [])] };
   };
 }
 
@@ -152,14 +172,16 @@ export function renderRoutes(ctx: Ctx) {
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
     const { read, transitionsAt } = sourcesAt;
     const transitions = transitionsAt(range.start, range.end).some(m => m.start < range.end && m.end > range.start);
-    const { layers, dependencies } = await read(range);
+    const { layers, dependencies, source } = await read(range);
     // The frame number fixes every animation's clock. Keep the ordered layers and
     // their full placement, style, transforms and effects, but ignore edits elsewhere
     // and sound-only changes. Transitions can depend on a neighbouring shot outside
     // this interval, so retain the complete version identity during the transition.
     const captionStyle = layers.some(layer => layer.kind === "caption") ? timeline.captionStyle : undefined;
     const composition = transitions ? version : [timeline.background, captionStyle, layers];
-    const key = frameKey([project.id, composition, frame, size, inputs, dependencies], transitions);
+    const key = source && !transitions
+      ? frameKey([project.id, [timeline.background, source.mediaId], source.frame, size, inputs, dependencies], false)
+      : frameKey([project.id, composition, frame, size, inputs, dependencies], transitions);
     const sameFormat = c.req.query("format") === `${width}x${height}@${fps}`;
     return requestFrame(c.req.raw, project.id, key, monitor ? "monitor" : framePriority(c.req.query("priority")), sameFormat ? "private, no-cache" : "no-store", async signal => {
       const time = frame / fps;
@@ -281,7 +303,7 @@ export function renderRoutes(ctx: Ctx) {
   const priority = z.enum(["standby", "ahead", "playback"]);
   const ticket = z.string().uuid();
   const waitOptions = z.object({ priority: priority.optional(), ticket: ticket.optional() });
-  const update = z.object({ ticket, priority, revision: z.number().int().positive().safe() });
+  const update = z.object({ ticket, priority: priority.or(z.literal("next")), revision: z.number().int().positive().safe() });
   type Demand = Pick<z.infer<typeof update>, "priority" | "revision">;
   type Reader = Demand & { owner: string; id?: string };
   const waiting = new Map<string, Reader>();

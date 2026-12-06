@@ -65,6 +65,81 @@ it("requests an unbuffered keyboard selection immediately and coalesces a moving
   } finally { player.detach(); stream.dispose(); }
 });
 
+it("uses a spare request for the next second only after release, then promotes that same request on Play", async () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  const paused = vi.spyOn(video, "paused", "get").mockReturnValue(true);
+  const ranges = Array.from({ length: 8 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const setPriority = vi.fn();
+  const load = Object.assign(vi.fn((_range: { start: number }, _signal: AbortSignal, _priority: string) =>
+    new Promise<ArrayBuffer>(() => {})), { setPriority });
+  const stream = openCutStream(video, ranges, 0, load, vi.fn());
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    stream.seek(15.89);
+    // A pause in the middle of a drag can ask for the pointed-at picture, but no extra work.
+    await vi.advanceTimersByTimeAsync(100);
+    const reads = () => load.mock.calls.map(([range, , priority]) => [range.start, priority]);
+    expect(reads()).toEqual([[0, "playback"], [12, "playback"]]);
+    stream.finishSeek();
+    expect(reads().at(-1)).toEqual([16, "standby"]);
+    const next = load.mock.calls.at(-1)![1];
+    // Only the original target is required to land the seek.
+    expect(stream.waitingState?.()).toMatchObject({ first: 3, last: 3 });
+    stream.stillReady?.(15.5); // A late picture from an earlier selection is irrelevant.
+    expect(setPriority).not.toHaveBeenCalledWith(next, "next");
+    stream.stillReady?.(15.89);
+    expect(setPriority).toHaveBeenLastCalledWith(next, "next");
+    // Give priority back immediately when the pointer moves, even if it returns.
+    stream.seek(15.89);
+    expect(setPriority).toHaveBeenLastCalledWith(next, "standby");
+    stream.stillReady?.(15.89);
+    expect(setPriority).toHaveBeenLastCalledWith(next, "standby");
+    stream.finishSeek();
+    expect(setPriority).toHaveBeenLastCalledWith(next, "next");
+    paused.mockReturnValue(false);
+    video.dispatchEvent(new Event("play"));
+    expect(setPriority).toHaveBeenCalledWith(next, "ahead");
+    expect(load).toHaveBeenCalledTimes(3);
+    stream.seek(25);
+    stream.finishSeek();
+    expect(next.aborted).toBe(true);
+  } finally { stream.dispose(); }
+});
+
+it("prepares only the next playable section near a committed seek, respecting speed, skips and review ends", () => {
+  const fixture = mediaFixture();
+  const { video } = fixture;
+  vi.spyOn(video, "paused", "get").mockReturnValue(true);
+  video.playbackRate = 2;
+  const ranges = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }));
+  const setPriority = vi.fn();
+  const load = Object.assign(vi.fn((_range: { start: number }, _signal: AbortSignal, _priority: string) =>
+    new Promise<ArrayBuffer>(() => {})), { setPriority });
+  const stream = openCutStream(video, ranges, 0, load, vi.fn(), undefined, undefined, {
+    end: () => 39.95, resume: (_, boundary) => boundary === 16 ? 28 : undefined,
+  });
+  try {
+    fixture.media.dispatchEvent(new Event("sourceopen"));
+    stream.seek(9.5);
+    stream.finishSeek();
+    expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 8]);
+    stream.seek(14.5);
+    stream.stillReady?.(14.5); // A cached frame arrives while the pointer is down.
+    stream.seek(14.5);
+    expect(setPriority).not.toHaveBeenCalled();
+    stream.finishSeek();
+    expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 8, 12, 28]);
+    const [, signal, priority] = load.mock.calls.at(-1)!;
+    expect(priority).toBe("standby"); // The initial request works with older engines.
+    expect(setPriority).toHaveBeenLastCalledWith(signal, "next");
+    stream.seek(39.9);
+    stream.finishSeek();
+    expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 8, 12, 28, 36]);
+  } finally { stream.dispose(); }
+});
+
+
 it("prepares sections concurrently, appends in order, and discards stale work after a seek", async () => {
   const fixture = mediaFixture();
   const { video, offsets, remove, revoke } = fixture;
