@@ -197,6 +197,19 @@ export function watcherFor(ctx: Ctx, task: Task): Listener | undefined {
   return named(agents, chooseWatcher(agents, ctx.settings().watching));
 }
 
+/**
+ * The model that gives a finished request its final review: one that watches the edit with its sound, so it hears every
+ * join and sees every picture. The request's own model when it does, else the editor's Vision model when one is online,
+ * else the request's own model with the tools it has.
+ */
+export function reviewerFor(ctx: Ctx, task: Task): Listener {
+  const env = (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS;
+  const caps = workspaceCapabilities(agentCapabilities(task.agent, env, task.model));
+  const own: Listener = { agent: task.agent, ...(task.model && { model: task.model }) };
+  if (caps.videoFiles && caps.files && canHear(caps)) return own;
+  return chooseWatcher(onlineAgents(ctx), ctx.settings().watching) ?? own;
+}
+
 const sameWatch = (a: WatchAsk, b: WatchAsk) => a.mediaId === b.mediaId && a.version === b.version
   && a.learnSessionId === b.learnSessionId && a.learnVideoId === b.learnVideoId
   && (a.slow ?? 1) === (b.slow ?? 1) && Math.abs(a.from - b.from) < 0.0005

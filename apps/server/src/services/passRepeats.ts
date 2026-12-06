@@ -1,5 +1,6 @@
-import { isHandOff, taskDialogueOperation, RepeatAuditRequest, type Task } from "@scarlet/shared";
-import { makeTimeMap, mergeRanges, TimeRange, type Change } from "@scarlet/timeline";
+import { CLOSING_LEFTOVERS_MOST, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
+  type QuietDialogue, type ReadBackJoin, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
+import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import { now } from "../db.js";
 import type { Ctx } from "../context.js";
@@ -11,6 +12,7 @@ import { appendTaskEvent, editsDialogue, saveTask } from "./tasks.js";
 import { resolveBranchHeader, resolveBranchProject } from "./branches.js";
 import { resolveTimeline } from "./timeline.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
+import { heardJoinKeys, listenWindows, type HeardStretch } from "./joinsHeard.js";
 
 /**
  * The staged cuts of a pass that leave their footage in as things stand, on its proposal's timeline: the editor's call
@@ -20,6 +22,56 @@ function staysIn(change: Change): TimeRange[] {
   const chosen = new Map(change.cutChoices?.map(c => [c.index, c]));
   const verdicts = (change.cutAssessments ?? []).filter(a => !a.provisional && a.verdict === "keep" && !chosen.has(a.index));
   return [...[...chosen.values()].filter(c => c.choice === "keep"), ...verdicts].map(({ start, end }) => ({ start, end }));
+}
+
+/** A picture finding in the editor's words. */
+const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
+  brief: "A picture shows for only a moment between two others",
+  returnFraming: "The framing changes right after an overlay ends",
+  graphicEndBeforeCut: "A graphic goes just before a cut instead of at it",
+  offPicture: "A recording leaves the picture while it still shows what it showed",
+  moveAcrossCut: "A zoom glides across a change of screen",
+  clippedText: "Text is cut off by the edge of the frame",
+  underCover: "Text is hidden under an inset",
+  smallText: "Text is too small to read",
+  blankScreen: "A blank or loading screen shows",
+  playerControls: "A video player's controls show",
+};
+
+/** The longest quote of what plays that a leftover's note carries. */
+const QUOTE = 90;
+const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QUOTE - 1).trimEnd()}…` : text}”`;
+const at3 = (n: number) => +n.toFixed(3);
+
+/**
+ * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept
+ * with the request so it reaches the editor (`repeatAudit.left`): the final review hears each one, and what it doesn't
+ * account for is flagged for the editor. A pass that finished with 17 of them unsaid left every one in the video
+ * (2026-12-05).
+ */
+export function leftovers(found: {
+  repeats: Array<Pick<RepeatEvidence, "id" | "phrase" | "first" | "second">>;
+  silences: Array<Pick<SilenceLeft, "id" | "start" | "end" | "seconds">>;
+  shortPieces: Array<Pick<ShortPiece, "id" | "from" | "to" | "seconds" | "plays">>;
+  quietPhrases: Array<Pick<QuietDialogue, "id" | "start" | "end" | "text">>;
+  fragments: Array<Pick<JoinFragment, "id" | "at" | "before" | "after">>;
+  readBack: Array<Pick<ReadBackJoin, "id" | "at" | "heard" | "expected">>;
+  pictures: Array<Pick<PictureCheckFinding, "id" | "kind" | "from" | "to">>;
+  joins: Array<Pick<JoinHearing, "at" | "side" | "issue" | "heard" | "expected" | "keptWord">>;
+}): ClosingLeftover[] {
+  const out: ClosingLeftover[] = [
+    ...found.repeats.map(r => ({ id: r.id, kind: "repeat" as const, start: at3(r.first.start), end: at3(r.second.end), what: `Plays twice: ${quoted(r.phrase)}` })),
+    ...found.joins.map(j => ({ id: `join-${at3(j.at)}-${j.side}`, kind: "join" as const, start: at3(j.at - 0.5), end: at3(j.at + 0.5),
+      what: j.issue === "clipped" ? `A word sounds cut off at the cut: ${quoted(j.heard)}${j.expected ? ` where ${quoted(j.expected)} is said` : ""}`
+        : `A leftover sound plays at the cut: ${quoted(j.heard)}${j.keptWord ? ` beside ${quoted(j.keptWord)}` : ""}` })),
+    ...found.readBack.map(r => ({ id: r.id, kind: "readBack" as const, start: at3(r.at - 1), end: at3(r.at + 1), what: `Heard ${quoted(r.heard)} at the cut, where ${quoted(r.expected)} was meant to play` })),
+    ...found.fragments.map(f => ({ id: f.id, kind: "fragment" as const, start: at3(f.at - 1), end: at3(f.at + 1), what: `A sentence is divided at the cut: ${quoted(`${f.before} ‖ ${f.after}`)}` })),
+    ...found.shortPieces.map(p => ({ id: p.id, kind: "shortPiece" as const, start: at3(p.from), end: at3(p.to), what: `A ${p.seconds.toFixed(1)} s piece between two cuts: ${quoted(p.plays)}` })),
+    ...found.quietPhrases.map(q => ({ id: q.id, kind: "quietPhrase" as const, start: at3(q.start), end: at3(q.end), what: `Said much quieter than the rest: ${quoted(q.text)}` })),
+    ...found.silences.map(s => ({ id: s.id, kind: "silence" as const, start: at3(s.start), end: at3(s.end), what: `${s.seconds.toFixed(1)} s with no words` })),
+    ...found.pictures.map(p => ({ id: p.id, kind: "picture" as const, start: at3(p.from), end: at3(p.to), what: PICTURE_SAID[p.kind] })),
+  ];
+  return out.sort((a, b) => a.start - b.start).slice(0, CLOSING_LEFTOVERS_MOST);
 }
 
 export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<typeof RepeatAuditRequest>, signal: AbortSignal) {
@@ -58,8 +110,9 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const attempts = ctx.repos.tasks.select(run.where, run.params);
     const ids = JSON.stringify(attempts.map(t => t.id));
     const rows = ctx.db.prepare(`SELECT json_extract(json,'$.data') AS data FROM task_events
-      WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') IN ('dialogue_preserved','repeat_kept')`).all(ids) as { data: string }[];
+      WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json,'$.data.kind') IN ('dialogue_preserved','repeat_kept','edit_heard')`).all(ids) as { data: string }[];
     const kept = new Set<string>();
+    const heardStretches: HeardStretch[] = [];
     const protectedRanges: TimeRange[] = [];
     const stagedRanges: TimeRange[] = [];
     /**
@@ -81,6 +134,8 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     for (const row of rows) {
       const data = JSON.parse(row.data);
       if (data.kind === "repeat_kept" && Array.isArray(data.ids)) for (const id of data.ids) kept.add(id);
+      if (data.kind === "edit_heard" && typeof data.version === "string" && Number.isFinite(data.from) && Number.isFinite(data.to))
+        heardStretches.push({ version: data.version, from: data.from, to: data.to });
       if (data.kind === "dialogue_preserved" && typeof data.version === "string") {
         const ranges = TimeRange.array().safeParse(data.ranges);
         if (ranges.success) mapRanges(data.version, ranges.data, protectedRanges);
@@ -171,12 +226,22 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const remaining = repeats.length + silences.length + shortPieces.length + quietPhrases.length + fragments.length + readBack.length + pictures.length;
     // A join inside a range staged for review isn't played yet; the review reads it.
     const joins = check.joins.filter(j => !stagedRanges.some(r => r.start - frame <= j.at && j.at <= r.end + frame));
+    // Every join this pass plays that the run hasn't heard the edit play: a transcript misses what an ear hears at a
+    // join (a word cut off, a restart's first try left in), and a pass that never listened left 17 of them in a
+    // 12-minute edit (2026-12-05). Only for a run that can hear, itself or through a model that listens for it.
+    const heardKeys = request.listenSeconds ? heardJoinKeys(heardStretches, v => v === tl.version ? tl : ctx.repos.versions.get(projectId, v)?.timeline) : undefined;
+    const notHeardAt = heardKeys ? check.played.filter(j => plays(j.at) && !heardKeys.has(j.key)).map(j => j.at) : [];
+    const notHeard = heardKeys && notHeardAt.length
+      ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
+      : undefined;
+    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, pictures, joins });
     const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !joins.length && !unheardJoins.length && !unavailable.length &&
       !pictureFindings.length;
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and
     // the evals. It holds nothing open: a pass that says it is done is done (2026-11-21). What an earlier engine noted of
     // sending the pass back for a closing check goes on as it was; the window names such a check while it runs.
     saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining, unavailable, noFindings, returns: last?.returns ?? 0,
+      ...(left.length && { left }), ...(heardKeys && { notHeard: notHeardAt.length }),
       ...(last?.totalReturns !== undefined && { totalReturns: last.totalReturns }), ...(last?.queuedAt && { queuedAt: last.queuedAt }) } });
     return { version: tl.version, ...(named !== tl.version && { readInsteadOf: named }), heard: check.repeats.length, staged: staged.length, remaining,
       // One offset pages the repeats, divided sentences, joins read back and picture findings together.
@@ -190,7 +255,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
       ...(readBackUnread && { readBackUnread }),
       ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
       ...(check.unavailable.length && { unavailable: check.unavailable }),
-      ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }),
+      ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }), ...(notHeard && { notHeard }),
       ...(unrecommended.length && { unrecommended: unrecommended.slice(0, 25) }),
       ...(request.offset < openFlags.length && { openFlags: openFlags.slice(request.offset, request.offset + 25) }) };
   }, "immediate")();

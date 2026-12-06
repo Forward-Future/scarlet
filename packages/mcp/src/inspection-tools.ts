@@ -373,6 +373,11 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     `Choose a passage of up to ${limit} s: ${what} ${from}–${to} is ${(to - from).toFixed(2)} s. ` +
     `Split a longer passage into consecutive windows of up to ${limit} s${canWatchTool ? `, or use ${canWatchTool} for a longer stretch` : ""}.`;
 
+  /** A stretch of the edit this run heard as the viewer will: the closing check sets the joins it held beside the pass's. */
+  const noteHeard = (version: string | undefined, from: number, to: number) => version
+    ? postEvent({ type: "log", text: "", data: { kind: "edit_heard", version, from, to } }).catch(() => undefined)
+    : undefined;
+
   /** The edit's own sound over a stretch of timeline seconds, as the viewer will hear it, or why it isn't ready yet. */
   async function editHeard(version: string | undefined, from: number, to: number): Promise<ToolResult["content"] | string> {
     const ask = { version: version && version !== "head" ? version : (await getHeader()).project.head ?? undefined, from, to };
@@ -387,6 +392,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
     }
     const stale = await reviewVersion(res.version);
     const meta = { clock: "edit", version: res.version, ...stale, from: res.from, to: res.to };
+    await noteHeard(res.version, res.from, res.to);
     if (task?.kind === "instruction_check") await postEvent({ type: "log", text: "", data: { kind: "instruction_evidence", clock: "edit", version: res.version, from: res.from, to: res.to } });
     if (listen?.by !== "file") return [{ type: "text", text: JSON.stringify(meta) }, { type: "audio", mimeType: "audio/wav", data: res.wav }];
     const file = await writeArtifact!(`listen/edit-${res.version}-${res.from.toFixed(2)}-${res.to.toFixed(2)}.wav`, Buffer.from(res.wav, "base64"));
@@ -443,6 +449,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const by = heard.state === "unavailable" ? undefined : modelDisplayName(heard.by);
       if (by && (heard.state === "heard" || heard.state === "listening")) await noteHelper("Hearing", by);
       const where = mediaId ? `${mediaId} ${from}–${to} s` : `the edit${pinned ? ` (version ${pinned})` : ""} ${from}–${to} s`;
+      if (heard.state === "heard" && !mediaId) await noteHeard(pinned, from, to);
       if (heard.state === "heard") return json({ ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }), from, to, heardBy: by, heard: heard.answer });
       if (heard.state === "listening") return text(`${by} is still listening to ${where}. Call listen again with the same passage and question for its answer.`);
       if (heard.state === "failed") return text(`${by} couldn't listen to ${where}: ${heard.error} Ask again to have it listen afresh.`);
@@ -490,6 +497,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const name = `watch/${clip.clock}-${clip.id}-${from.toFixed(2)}-${ends.toFixed(2)}${clip.slow > 1 ? `-slow${clip.slow}` : ""}.mp4`.replace(/[^\w./-]+/g, "-");
       const file = await writeArtifact!(name, Buffer.from(clip.mp4, "base64"));
       const plays = +watchPlays({ from, to: ends, slow: clip.slow }).toFixed(2);
+      if (clip.clock === "edit" && clip.sound && clip.slow <= 1) await noteHeard(clip.id, from, ends);
       return json({ watch: file, clock: clip.clock, ...(clip.clock === "source" ? { mediaId: clip.id } : { version: clip.id, ...await reviewVersion(clip.id) }), from, to: +ends.toFixed(3), seconds: +(ends - from).toFixed(2),
         ...(ends < to - 0.05 && { ends: `${clip.clock === "edit" ? "The edit" : "The recording"} ends at ${+ends.toFixed(2)} s.` }),
         ...(clip.slow > 1 && { slow: clip.slow, plays }),
@@ -522,6 +530,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const by = seen.state === "unavailable" ? undefined : modelDisplayName(seen.by);
       if (by && (seen.state === "seen" || seen.state === "watching")) await noteHelper("Vision", by);
       const where = watchTarget(mediaId, pinned, from, to);
+      if (seen.state === "seen" && !mediaId && !(slow && slow > 1)) await noteHeard(pinned, from, to);
       if (seen.state === "seen") return json({
         ...(mediaId ? { mediaId } : { version: pinned, ...await reviewVersion(pinned) }),
         from,
