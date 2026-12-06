@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Ctx } from "../context.js";
+import { INCOMING_SEND_STALE_MS } from "../devices/incomingSends.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -75,6 +76,32 @@ export function sweepLeftovers(ctx: Ctx, now = Date.now()): number {
   // A model or downloaded tool whose download was cut off starts again under a new name.
   sweep(join(ctx.paths.root, "models"), name => name.endsWith(".part"));
   sweep(join(ctx.paths.root, "tools"), name => name.endsWith(".part"));
+  // Staged resumable transfers from linked computers stay up to a week; untracked orphans go after a day.
+  const deviceSendsDir = join(ctx.paths.root, "device-sends");
+  if (lstatSync(deviceSendsDir, { throwIfNoEntry: false })?.isDirectory()) {
+    let trackedSend: ((id: string) => unknown) | undefined;
+    try {
+      const stmt = ctx.db.prepare("SELECT 1 FROM linked_incoming_sends WHERE id = ?");
+      trackedSend = (id: string) => stmt.get(id);
+    } catch { /* Table not created yet (e.g. engine without linked devices initialized). */ }
+    for (const name of readdirSync(deviceSendsDir)) {
+      const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.part$/i.exec(name);
+      if (!match) continue;
+      const file = join(deviceSendsDir, name);
+      try {
+        const info = lstatSync(file);
+        if (!info.isFile()) continue;
+        const tracked = !!trackedSend?.(match[1]!);
+        const maxAge = tracked ? INCOMING_SEND_STALE_MS : DAY;
+        if (now - info.mtimeMs < maxAge) continue;
+        rmSync(file, { force: true });
+        if (tracked) {
+          try { ctx.db.prepare("DELETE FROM linked_incoming_sends WHERE id = ?").run(match[1]!); } catch { /* Non-fatal. */ }
+        }
+        removed++;
+      } catch { /* Another engine removed it, or it can't be read. Leave it. */ }
+    }
+  }
   const projects = join(ctx.paths.root, "projects");
   if (!lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()) return removed;
   const known = ctx.db.prepare("SELECT 1 FROM media WHERE id = ?");

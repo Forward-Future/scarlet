@@ -16,6 +16,7 @@ import { PEER_HEADER } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
 import { ProjectMoves } from "./moves.js";
 import { FileArrivals } from "./arrivals.js";
+import { IncomingSends } from "./incomingSends.js";
 import { FileSends } from "./sends.js";
 import { receiveMediaReuse } from "./mediaReuse.js";
 import { DeviceHandoffs } from "./handoff.js";
@@ -63,6 +64,7 @@ function peerIdentity({ id, name, kind }: PeerRow): DeviceIdentity {
 const errorResponse = (err: unknown) => Response.json({ error: {
   code: err instanceof HttpError ? err.code : "linked_device",
   message: err instanceof Error ? err.message : "The computer couldn’t complete the request.",
+  ...(err instanceof HttpError && err.details !== undefined && { details: err.details }),
 } }, { status: err instanceof HttpError ? err.status : 400 });
 
 const smallJson = (req: Request) => readBoundedJson(req, 8192);
@@ -143,6 +145,7 @@ export class DeviceLinks {
   private kind?: Promise<ComputerKind | undefined>;
   readonly moves: ProjectMoves;
   readonly sends: FileSends;
+  readonly incomingSends: IncomingSends;
   readonly arrivals: FileArrivals;
   readonly library: SharedLibrary;
   readonly handoffs: DeviceHandoffs;
@@ -195,6 +198,7 @@ export class DeviceLinks {
     void this.handoffs.cleanup().catch(() => {});
     this.moves = new ProjectMoves(this);
     this.sends = new FileSends(this);
+    this.incomingSends = new IncomingSends(this);
     this.arrivals = new FileArrivals(this);
     this.library = new SharedLibrary(this);
     this.updates = new AppUpdates(this);
@@ -513,6 +517,7 @@ export class DeviceLinks {
       this.ctx.db.prepare("DELETE FROM device_peers WHERE removed=0").run();
     })();
     this.deviceId = nextId;
+    await this.incomingSends.dropAll().catch(() => {});
     this.stop();
     this.notifyChanged(true);
     return this.view();
@@ -528,10 +533,12 @@ export class DeviceLinks {
     return this.view();
   }
   private forget(node: string) {
+    const peer = this.rowByNode(node);
     this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL, installed_version=NULL WHERE node=?").run(node);
     this.health.delete(node);
     this.unreachable.delete(node);
     this.dropPeerConnections(node);
+    if (peer) void this.incomingSends.dropForPeer(peer.id).catch(() => {});
     this.notifyChanged(true);
   }
 
@@ -991,6 +998,7 @@ export class DeviceLinks {
       this.ctx.db.prepare("UPDATE device_peers SET removed=1, update_request=NULL, installed_version=NULL WHERE node=?").run(node);
       this.health.delete(node);
       this.unreachable.delete(node);
+      void this.incomingSends.dropForPeer(peerId).catch(() => {});
       this.notifyChanged(true);
       setImmediate(() => this.dropPeerConnections(node));
       return Response.json({ ok: true });
@@ -1011,6 +1019,7 @@ export class DeviceLinks {
       return Response.json(this.moves.cancel(DeviceId.parse(url.pathname.split("/").pop()), peerId));
     }
     if (url.pathname.startsWith("/move/")) return this.moves.receive(peerId, url.pathname, req);
+    if (url.pathname.startsWith("/send/")) return this.incomingSends.receive(peerId, url, req);
     // Files this computer is sending there, and files that one is sending here.
     if (url.pathname === "/files-on-the-way" && req.method === "GET") return Response.json({ sends: this.sends.goingTo(peerId) });
     if (url.pathname === "/files-on-the-way" && req.method === "POST") {
