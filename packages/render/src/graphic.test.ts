@@ -682,6 +682,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         unbackedImageStrips: seen.flatMap(s => s.unbackedImageStrips),
         skinnyImageCrops: seen.flatMap(s => s.skinnyImageCrops),
         invisibleHighlights: seen.flatMap(s => s.invisibleHighlights),
+        plainTextCards: seen.flatMap(s => s.plainTextCards),
       };
     };
 
@@ -697,11 +698,11 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     </body></html>`);
     expect(faintBg.unbackedText).toContainEqual({ text: "Too faint" });
 
-    // 3. Text on a frosted charcoal card -> clean.
+    // 3. Compact single-line badge on a frosted charcoal surface -> clean.
     const backed = await inspect("backed-card", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
       <div style="position:absolute;left:24px;top:40px;padding:8px 12px;background:rgba(16,16,16,0.86);color:#fff;font:700 20px Helvetica,Arial,sans-serif">Readable card</div>
     </body></html>`);
-    expect(backed).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [] });
+    expect(backed).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [], plainTextCards: [] });
 
     // 4. Detached multi-strip dark screenshot crops floating over transparent + multiply highlight over dark -> both caught!
     const brokenFloat = await inspect("broken-float", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
@@ -740,7 +741,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         window.scarletSeek(0);
       </script>
     </body></html>`);
-    expect(fixedRail).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [] });
+    expect(fixedRail).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [], plainTextCards: [] });
 
     // 6. Multiply highlight over a light page -> clean!
     const lightHighlight = await inspect("light-hl", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
@@ -749,7 +750,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         <div style="position:absolute;left:10px;top:20px;width:140px;height:24px;background:#dcc4ff;mix-blend-mode:multiply"></div>
       </div>
     </body></html>`);
-    expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [] });
+    expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [], plainTextCards: [] });
 
     // 7. Barely-visible faint <mark> over a dark card -> caught as low-contrast!
     const faintMark = await inspect("faint-mark", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
@@ -788,10 +789,11 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         res,
         bareArrowTextCards: seen.flatMap(s => s.bareArrowTextCards),
         flatDarkCards: seen.flatMap(s => s.flatDarkCards),
+        plainTextCards: seen.flatMap(s => s.plainTextCards),
       };
     };
 
-    // 10. Bare text-and-arrow flat dark box (like "Bitcoin ↓ / Cloudflare ↑") with broken scarletSeek -> caught on all 3 signals!
+    // 10. Bare text-and-arrow flat dark box (like "Bitcoin ↓ / Cloudflare ↑") with broken scarletSeek -> caught on all signals!
     const bareArrows = await inspectCraft("bare-arrows", `<!doctype html><html><head><style>
       body{margin:0;width:320px;height:180px;background:transparent}
       article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:34%;background:#101010;color:#faf8f7;padding:3%;border-radius:14px;font:600 12px Helvetica,Arial,sans-serif}
@@ -800,16 +802,18 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     </script></body></html>`);
     expect(bareArrows.bareArrowTextCards.length).toBeGreaterThan(0);
     expect(bareArrows.flatDarkCards.length).toBeGreaterThan(0);
+    expect(bareArrows.plainTextCards).toContainEqual(expect.objectContaining({ reason: "arrow-box" }));
     expect(bareArrows.res.hasAnimationHook).toBe(true);
     expect(bareArrows.res.identicalFrames).toBe(true);
 
-    // 11. Flat unseparated dark text rectangle without arrows -> caught by flatDarkCards only.
+    // 11. Flat unseparated dark text rectangle without arrows -> caught by flatDarkCards and plainTextCards.
     const flatDark = await inspectCraft("flat-dark", `<!doctype html><html><head><style>
       body{margin:0;width:320px;height:180px;background:transparent}
       article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:34%;background:#101010;color:#faf8f7;padding:4%;border-radius:14px;font:600 12px Helvetica,Arial,sans-serif}
     </style></head><body><article>Bitcoin dropped<br>Cloudflare jumped</article></body></html>`);
     expect(flatDark.bareArrowTextCards).toEqual([]);
     expect(flatDark.flatDarkCards.length).toBeGreaterThan(0);
+    expect(flatDark.plainTextCards).toContainEqual(expect.objectContaining({ reason: "text-only-card" }));
 
     // 12. Crafted two-row market card with inline SVG sparklines, 1px rim, soft shadow, edge scrim, and working animation -> clean!
     const crafted = await inspectCraft("crafted-markets", `<!doctype html><html><head><style>
@@ -832,7 +836,73 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     </body></html>`);
     expect(crafted.bareArrowTextCards).toEqual([]);
     expect(crafted.flatDarkCards).toEqual([]);
+    expect(crafted.plainTextCards).toEqual([]);
     expect(crafted.res.hasAnimationHook).toBe(true);
     expect(crafted.res.identicalFrames).toBe(false);
+
+    // 13. Floating dark quote box with typed-out text and no screenshot/picture -> caught as quote-box!
+    const quoteBox = await inspect("quote-box", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <article style="position:absolute;right:5%;top:50%;transform:translateY(-50%);width:42%;background:#101010;color:#faf8f7;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);box-shadow:0 8px 20px rgba(0,0,0,0.6);font:600 11px Helvetica,Arial,sans-serif">
+        Elon Musk
+        <section style="font:400 8px Helvetica,Arial,sans-serif;margin-top:6px">“I’ve heard this from a few people.”</section>
+      </article>
+    </body></html>`);
+    expect(quoteBox.plainTextCards).toContainEqual(expect.objectContaining({ reason: "quote-box" }));
+
+    // 14. Floating plain text summary box with no visual media -> caught as text-only-card!
+    const textOnlyBox = await inspect("text-only-box", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <article style="position:absolute;right:5%;top:50%;transform:translateY(-50%);width:42%;background:#101010;color:#faf8f7;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);box-shadow:0 8px 20px rgba(0,0,0,0.6);font:600 11px Helvetica,Arial,sans-serif">
+        RSA-2048
+        <section style="font:400 8px Helvetica,Arial,sans-serif;margin-top:6px">Rumor of an Anthropic breakthrough</section>
+      </article>
+    </body></html>`);
+    expect(textOnlyBox.plainTextCards).toContainEqual(expect.objectContaining({ reason: "text-only-card" }));
+
+    // 15. Bottom lower third (name + role) -> clean!
+    const lowerThird = await inspect("lower-third", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:16px;bottom:14px;padding:6px 10px;background:#101010;color:#faf8f7;border-radius:6px;font:600 10px Helvetica,Arial,sans-serif">
+        <div>Daniel Chen</div>
+        <div style="font:400 8px Helvetica,Arial,sans-serif;opacity:.75">Chief Scientist</div>
+      </div>
+    </body></html>`);
+    expect(lowerThird.plainTextCards).toEqual([]);
+
+    // 16. Single big hero number callout -> clean!
+    const heroStat = await inspect("hero-stat", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;right:16px;top:52px;padding:10px 14px;background:#101010;color:#faf8f7;border-radius:8px;font-family:Helvetica,Arial,sans-serif">
+        <div style="font-size:20px;font-weight:700;line-height:1">$4.2B</div>
+        <div style="font-size:8px;margin-top:4px;opacity:.8">Annual revenue</div>
+      </div>
+    </body></html>`);
+    expect(heroStat.plainTextCards).toEqual([]);
+
+    // 17. Floating card with a drawn SVG illustration (even while fading in on a later beat) -> clean!
+    const svgDiagram = await inspect("svg-diagram", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <main style="position:absolute;right:14px;top:28px;width:120px;padding:10px;background:#101010;color:#faf8f7;border-radius:8px;font:600 10px Helvetica,Arial,sans-serif">
+        <div>How encryption works</div>
+        <svg id="icon" viewBox="0 0 100 120" style="width:36px;height:42px;margin-top:6px;opacity:0">
+          <path d="M24 50V34a26 26 0 0 1 52 0v16" fill="none" stroke="#fff" stroke-width="8"/>
+          <rect x="6" y="46" width="88" height="67" rx="11" fill="#ff5033"/>
+        </svg>
+      </main>
+      <script>window.scarletSeek = (t) => { document.getElementById("icon").style.opacity = t >= 0.2 ? "1" : "0"; };</script>
+    </body></html>`);
+    expect(svgDiagram.plainTextCards).toEqual([]);
+
+    // 18. Full-screen opaque chapter card -> clean!
+    const fullScreenTitle = await inspect("fullscreen-title", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010;display:flex;align-items:center;justify-content:center;color:#faf8f7;font:700 14px Helvetica,Arial,sans-serif">
+      <div>Chapter 2<div style="font:400 10px Helvetica,Arial,sans-serif;margin-top:4px">How the rumor spread</div></div>
+    </body></html>`);
+    expect(fullScreenTitle.plainTextCards).toEqual([]);
+
+    // 19. SVG backdrop-only text wrapper with no real illustration -> still caught!
+    const svgTextOnly = await inspect("svg-text-only", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <svg style="position:absolute;right:12px;top:44px;width:140px;height:72px" viewBox="0 0 140 72">
+        <rect x="0" y="0" width="140" height="72" rx="8" fill="#101010"/>
+        <text x="12" y="24" fill="#fff" font-family="Helvetica,Arial,sans-serif" font-size="11" font-weight="700">Elon Musk</text>
+        <text x="12" y="44" fill="#ddd" font-family="Helvetica,Arial,sans-serif" font-size="8">“I’ve heard this from people.”</text>
+      </svg>
+    </body></html>`);
+    expect(svgTextOnly.plainTextCards).toContainEqual(expect.objectContaining({ reason: "quote-box" }));
   });
 });
