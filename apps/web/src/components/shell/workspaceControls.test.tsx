@@ -607,10 +607,11 @@ it("lists the projects in every linked computer's Trash, and restores and emptie
 });
 
 it("shows each trashed project's computer, dates, and space to be freed across linked computers in Empty Trash", async () => {
-  const now = Date.now();
-  const trashedToday = new Date(now - 10 * 60_000).toISOString();
-  const editedEarlier = new Date(now - 5 * 86_400_000).toISOString();
-  const purgeAt = new Date(now + 30 * 86_400_000).toISOString();
+  const todayNoon = new Date();
+  todayNoon.setHours(12, 0, 0, 0);
+  const trashedToday = todayNoon.toISOString();
+  const editedEarlier = new Date(todayNoon.getTime() - 5 * 86_400_000).toISOString();
+  const purgeAt = new Date(todayNoon.getTime() + 30 * 86_400_000).toISOString();
   const studio = { id: "dev_studio", name: "Mac Studio", kind: "mac-studio" as const };
   const here = { id: "dev_here", name: "MacBook Pro", kind: "laptop" as const };
   const remote = clientForDevice(studio.id);
