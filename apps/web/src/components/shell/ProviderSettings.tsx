@@ -20,6 +20,7 @@ function sameServer(a: string, b: string | null | undefined): boolean {
 
 /** What a custom endpoint's row says: it lists whatever models its server does, so none are left out for tools. */
 function customStatus(agent: AgentAvailability | undefined, view: ProviderSettingsView["custom"] | undefined): string {
+  if (view?.problem) return view.problem;
   const url = view?.url;
   if (!agent?.installed) return url ? `Couldn’t reach ${url}.` : "Add the address of a server or proxy that speaks Anthropic’s API.";
   if (agent.loggedIn === false) return view?.hasKey ? "The server didn’t accept this key." : "The server needs a key.";
@@ -141,12 +142,11 @@ export function ProviderSettings() {
     const value = draft.trim();
     const reenable = settings?.[id].disabled ? { disabled: false } : {};
     if (id === "custom") {
-      // The address as typed, unless it is the environment's left as it was; the key only when one was typed, so the
-      // saved one stays with its server.
+      // A new key always goes with the address the editor saw, even when the environment supplied it.
       const key = keyDraft.trim();
       const url = value || null;
       const fromEnv = !!settings?.custom.urlFromEnv && url === settings.custom.url;
-      void save({ provider: id, ...(fromEnv ? {} : { url }), ...(key ? { apiKey: key } : {}), ...reenable });
+      void save({ provider: id, ...(fromEnv && !key ? {} : { url }), ...(key ? { apiKey: key } : {}), ...reenable });
       return;
     }
     void save(id === "openrouter" ? { provider: id, apiKey: value || null, ...reenable } : { provider: id, url: value || null, ...reenable });
@@ -203,7 +203,7 @@ export function ProviderSettings() {
                   {!isKey && !isCustom && <p className="w-full text-[12px] text-dim">Only needed if {AGENT_LABEL[id]} runs on another computer or custom port. Leave empty for {PROVIDER_DEFAULT_URL[id]}.</p>}
                   {isCustom && settings?.custom.urlFromEnv && <p className="w-full text-[12px] text-dim">Using SCARLET_CUSTOM_URL from your environment until you save an address here.</p>}
                   {isCustom && settings?.custom.keyFromEnv && <p className="w-full text-[12px] text-dim">Using SCARLET_CUSTOM_API_KEY from your environment until you save a key here.</p>}
-                  {isCustom && <p className="w-full text-[12px] text-dim">It needs Anthropic’s /v1/messages and a model list at /v1/models. The key is sent to it and nowhere else. Leave the address empty to stop using it.</p>}
+                  {isCustom && <p className="w-full text-[12px] text-dim">It needs Anthropic’s /v1/messages and a model list at /v1/models. For a key on another computer, use an https:// address. Leave the address empty to stop using it.</p>}
                 </form>
               )}
             </li>

@@ -498,7 +498,7 @@ export async function ingestMedia(
       const saved = await saveTransferredVideoToDefaultFolder(ctx, dest, {
         name,
         hash,
-        duration: probe.duration,
+        probe,
         allowMove: source.type === "upload",
         signal,
       });

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket, type WebSocketServer } from "ws";
 import { createProject, type Project } from "@scarlet/timeline";
 import type { WsEvent } from "@scarlet/shared";
+import { PEER_HEADER } from "./devices/origin.js";
 import { createApp, type ScarletApp } from "./app.js";
 import { accessToken, editorToken } from "./auth.js";
 import { projectRows } from "./devices/projectSnapshot.js";
@@ -220,4 +221,20 @@ it("drops a client that stops answering the heartbeat, and keeps one that answer
   await closed;
   expect(ws().at(-1)).toBe("[ws] a client stopped answering and was dropped (1 open)");
   await answering.settled();
+});
+
+it("sends linked footage paths only to local subscribers", async () => {
+  const local = await client(), peer = await client(undefined, { [PEER_HEADER]: "1" });
+  for (const c of [local, peer]) {
+    c.say({ type: "subscribe", projectId: project.id });
+    await c.settled();
+  }
+  const media = { id: "med_camera", kind: "video" as const, name: "Camera.mov", storage: "linked" as const, path: "D:\\Private\\Camera.mov" };
+  workspace.ctx.bus.publish({ type: "media.updated", projectId: project.id, media });
+  workspace.ctx.bus.publish({ type: "project.updated", projectId: project.id, project: { ...project, media: [media] } });
+  await Promise.all([local.settled(), peer.settled()]);
+  for (const c of [local, peer]) {
+    const shown = { ...media, path: c === local ? media.path : "Camera.mov" };
+    expect(c.events().slice(-2)).toMatchObject([{ media: shown }, { project: { media: [shown] } }]);
+  }
 });

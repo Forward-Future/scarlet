@@ -1,83 +1,78 @@
-import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { realpath, rmdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isSea } from "node:sea";
+import { fileURLToPath } from "node:url";
 
-async function artifactPath(workDir: string, input: string, createParents: boolean): Promise<string> {
-  // Work from the configured root, including when the caller uses a relative path.
-  if (!(await lstat(workDir)).isDirectory()) throw new Error("Invalid task artifact directory");
-  const root = await realpath(workDir);
+// Resolve only the host-owned ancestors (including /var -> /private/var).
+// The helper opens the artifact directory itself without trusting links in it.
+async function artifactRoot(workDir: string): Promise<string> {
+  const dir = resolve(workDir);
+  return join(await realpath(dirname(dir)), basename(dir));
+}
+
+function artifactName(workDir: string, root: string, input: string): string {
   const target = resolve(workDir, input);
-  // On macOS the same workspace can be named through /var or /private/var.
-  // Accept our own returned canonical path on the next tool call as well.
-  const rel = [resolve(workDir), root].map((base) => relative(base, target))
-    .find((part) => part && part !== ".." && !part.startsWith(`..${sep}`) && !isAbsolute(part));
+  const rel = [resolve(workDir), root].map(base => relative(base, target))
+    .find(part => part && part !== ".." && !part.startsWith(`..${sep}`) && !isAbsolute(part));
   if (!rel) throw new Error("File must be inside the task artifact directory");
-  const parts = rel.split(sep);
-  if (parts.some((part) => part.startsWith(".") || (process.platform === "win32" && /[:]|[ .]$/.test(part)))) {
+  if (rel.split(sep).some(part => part.startsWith(".") || (process.platform === "win32" && /[:]|[ .]$/.test(part)))) {
     throw new Error("Invalid artifact path");
   }
-  // A private, host-created root is separate from the runner configs. Never
-  // follow a link in an agent-selected path, including during recursive mkdir.
-  let parent = root;
-  for (const part of parts.slice(0, -1)) {
-    parent = join(parent, part);
-    if (createParents) {
-      await mkdir(parent, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
-        if (err.code !== "EEXIST") throw err;
-      });
-    }
-    if (!(await lstat(parent)).isDirectory()) throw new Error("Artifact parent must be a directory, not a link");
-  }
-  return join(parent, basename(rel));
+  return rel;
+}
+
+// Node cannot anchor mkdir, open, rename and cleanup to directory handles on
+// every desktop. Use the same Go implementation in the app and standalone MCP.
+// Never fall back to a path-based operation or search the task's PATH.
+function run(operation: string[], data?: string | Uint8Array): Promise<Buffer<ArrayBuffer>> {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const program = isSea()
+    ? join(dirname(process.execPath), "scarlet-net" + ext)
+    : fileURLToPath(new URL("../dist/scarlet-artifacts" + ext, import.meta.url));
+  const args = isSea() ? ["artifact", ...operation] : operation;
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, {
+      windowsHide: true,
+      env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
+    });
+    const chunks: Buffer[] = [];
+    let error = "";
+    child.once("error", reject);
+    child.stdout.once("error", reject);
+    child.stderr.once("error", reject);
+    child.stdout.on("data", chunk => chunks.push(chunk));
+    child.stderr.setEncoding("utf8").on("data", line => { error += line; });
+    child.stdin.on("error", (err: NodeJS.ErrnoException) => {
+      // An early refusal closes stdin. Report its reason from stderr on close.
+      if (err.code !== "EPIPE") reject(err);
+    });
+    child.once("close", code => {
+      if (code === 0) resolve(Buffer.concat(chunks));
+      else reject(new Error(error.trim() || "Could not access the task artifact directory"));
+    });
+    child.stdin.end(data);
+  });
 }
 
 export async function readArtifact(workDir: string, input: string): Promise<Buffer<ArrayBuffer>> {
-  const path = await artifactPath(workDir, input, false);
-  if (!(await lstat(path)).isFile()) throw new Error("Artifact must be a regular file");
-  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Artifact must be a private regular file");
-    return await file.readFile();
-  } finally {
-    await file.close();
-  }
+  const root = await artifactRoot(workDir);
+  return run(["read", root, artifactName(workDir, root, input)]);
 }
 
 export async function writeArtifact(workDir: string, output: string, data: string | Uint8Array): Promise<string> {
-  const path = await artifactPath(workDir, output, true);
-  const existing = await lstat(path).catch((err: NodeJS.ErrnoException) => {
-    if (err.code !== "ENOENT") throw err;
-    return undefined;
-  });
-  if (existing && !existing.isFile()) throw new Error("Export destination must be a regular file");
-  // Replace the directory entry atomically without opening an existing link.
-  const temp = join(dirname(path), `.export-${randomUUID()}`);
-  try {
-    await writeFile(temp, data, { flag: "wx", mode: 0o600 });
-    await rename(temp, path);
-    return path;
-  } finally {
-    await rm(temp, { force: true });
-  }
+  const root = await artifactRoot(workDir);
+  const name = artifactName(workDir, root, output);
+  await run(["write", root, name, String(Buffer.byteLength(data))], data);
+  return join(root, name);
 }
 
-/**
- * Remove a session's own temporary folder when the session ends, all but the files in `keep` (as `writeArtifact`
- * returned them) and the folders that hold them. With nothing to keep, the folder goes too.
- */
+/** Remove the session's own files except the exports the editor was given. */
 export async function removeSessionFiles(dir: string, keep: ReadonlySet<string>): Promise<void> {
-  if (!keep.size) return rm(dir, { recursive: true, force: true });
-  const clear = async (folder: string): Promise<void> => {
-    for (const entry of await readdir(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      if (keep.has(path)) continue;
-      if (entry.isDirectory() && [...keep].some(file => file.startsWith(path + sep))) await clear(path);
-      else await rm(path, { recursive: true, force: true });
-    }
-  };
-  await clear(await realpath(dir));
+  const root = await artifactRoot(dir);
+  const names = [...keep].map(path => artifactName(dir, root, path));
+  await run(["clean", root], JSON.stringify(names));
+  if (!names.length) await rmdir(root);
 }
 
 export function guessKind(name: string): "video" | "audio" | "image" | "graphic" {

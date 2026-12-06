@@ -217,6 +217,8 @@ export function createTask(
   // "api" names the engine's own jobs, such as transcription. No host claims an editor's request for it.
   if (input.agent === "api" && input.createdBy.type === "human") throw badRequest("agent_unavailable", "Choose Claude, Codex or Gemini to run this request.");
   const id = newId("tsk");
+  // A later background check or hand-off can start after the originating HTTP request has ended.
+  const linked = fromLinkedComputer() || (input.context?.checksTaskId && ctx.repos.tasks.get(input.context.checksTaskId)?.context.fromLinkedComputer);
   const selected = input.context?.cutIndex !== undefined && input.context.changeId ? ctx.repos.changes.get(input.context.changeId) : undefined;
   const task = ctx.repos.tasks.put({
     id,
@@ -237,7 +239,7 @@ export function createTask(
     context: { ...input.context, ...(input.context?.time !== undefined && (!input.context.version || input.context.version === "head") &&
       { version: ctx.repos.projects.header(input.projectId)?.head ?? undefined }), ...(editsDialogue(input.kind) && { dialogueOperation: input.context?.dialogueOperation ??
       requestedDialogue(ctx, input.context?.message ?? input.instruction) ?? "none" }), branch: input.context?.branch ?? ctx.repos.projects.header(input.projectId)?.branch, threadId: input.context?.threadId ?? id,
-      ...(fromLinkedComputer() && { fromLinkedComputer: true }) },
+      ...(linked && { fromLinkedComputer: true }) },
     state: input.state ?? "queued",
     createdBy: input.createdBy,
     hostId: null,

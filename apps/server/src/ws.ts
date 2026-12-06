@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { WsClientMessage, type WsEvent } from "@scarlet/shared";
 import { bearerToken, isEditorSession, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
-import { PEER_HEADER } from "./devices/origin.js";
+import { PEER_HEADER, peerMediaValue } from "./devices/origin.js";
 import { throttledLog } from "./logText.js";
 
 interface Client {
@@ -112,16 +112,19 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   const onEvent = (event: WsEvent) => {
     const editorOnly = event.type.startsWith("youtube.") || (event.type === "activity.added" && event.entry.type === "youtube.published");
     const payload = JSON.stringify(event);
+    let remote: string | undefined;
     for (const client of clients) {
       if (client.ws.readyState !== client.ws.OPEN || (editorOnly && !client.editor)) continue;
       if (client.peer) {
         if (LOCAL_ONLY_WS_EVENTS.has(event.type)) continue;
         if ((event.type === "notification" || event.type === "activity.added") && (!event.projectId || !client.projects.has(event.projectId))) continue;
       }
+      const message = client.peer && (event.type === "media.updated" || event.type === "project.updated")
+        ? (remote ??= JSON.stringify(event, peerMediaValue)) : payload;
       if (event.type !== "notification" && "projectId" in event && event.projectId !== null) {
-        if (client.projects.has(event.projectId)) client.ws.send(payload);
+        if (client.projects.has(event.projectId)) client.ws.send(message);
       } else {
-        client.ws.send(payload);
+        client.ws.send(message);
       }
     }
   };

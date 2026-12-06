@@ -96,6 +96,15 @@ it("gives a hand-off the selected image, previous answers, notes, review choice 
   expect(prompt).toContain("Selected edit index: 0");
 });
 
+it("keeps a linked request’s origin when handing work off after the connection closes", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
+  hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);
+  const parent = request();
+  ctx.repos.tasks.put({ ...parent, context: { ...parent.context, fromLinkedComputer: true }, state: "running" });
+  await handOff(ctx, parent.id, { type: "Motion graphics", brief: "Add a title" }, 0);
+  expect(ctx.repos.tasks.select("kind = 'hand_off'")[0]?.context.fromLinkedComputer).toBe(true);
+});
+
 it("runs the hand-off beside the request with the editor's model, and its edits join the request with who made them", async () => {
   ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
   const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"], modelLabels: { "gemini-3-pro": "Gemini 3 Pro" } }]);

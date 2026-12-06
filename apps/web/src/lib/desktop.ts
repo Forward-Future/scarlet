@@ -49,7 +49,7 @@ export interface ProviderSettingsView {
   lmstudio: { url: string | null; disabled: boolean };
   openrouter: { hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
   /** Its address (saved, else SCARLET_CUSTOM_URL) and whether it has a key; never the key. */
-  custom: { url: string | null; urlFromEnv: boolean; hasKey: boolean; keyFromEnv: boolean; disabled: boolean };
+  custom: { url: string | null; urlFromEnv: boolean; hasKey: boolean; keyFromEnv: boolean; disabled: boolean; problem?: string };
 }
 
 export interface ProviderSettingsChange {

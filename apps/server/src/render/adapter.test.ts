@@ -48,7 +48,7 @@ async function lasts(path: string, seconds: number) {
 
 it("probes what a file is: footage, sound, or a still picture", async () => {
   expect(await adapter.probeMedia(file("red.mp4"))).toEqual({ duration: expect.closeTo(2, 1), fps: 25, width: 320, height: 180, hasAudio: true, hasAlpha: false,
-    kind: "video", originalPlaybackType: 'video/mp4; codecs="avc1,mp4a.40.2"' });
+    kind: "video", formatName: expect.stringContaining("mp4"), originalPlaybackType: 'video/mp4; codecs="avc1,mp4a.40.2"' });
   expect(await adapter.probeMedia(file("blue.mp4"))).toMatchObject({ kind: "video", hasAudio: false, originalPlaybackType: 'video/mp4; codecs="avc1"' });
   expect(await adapter.probeMedia(file("voice.wav"))).toEqual({ duration: expect.closeTo(2, 1), fps: undefined, width: undefined, height: undefined, hasAudio: true, hasAlpha: undefined,
     kind: "audio", originalPlaybackType: "audio/wav" });
