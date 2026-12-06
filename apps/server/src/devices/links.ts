@@ -17,6 +17,7 @@ import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type Ne
 import { ProjectMoves } from "./moves.js";
 import { FileArrivals } from "./arrivals.js";
 import { FileSends } from "./sends.js";
+import { receiveMediaReuse } from "./mediaReuse.js";
 import { DeviceHandoffs } from "./handoff.js";
 import { saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
@@ -1003,6 +1004,9 @@ export class DeviceLinks {
     if (url.pathname === "/files-on-the-way" && req.method === "POST") {
       this.arrivals.announced(peerId, await readBoundedJson(req, 1024 * 1024));
       return Response.json({ ok: true });
+    }
+    if (url.pathname === "/media/reuse" && req.method === "POST") {
+      return Response.json(await receiveMediaReuse(this.ctx, await readBoundedJson(req, 64 * 1024), req.signal));
     }
     if (url.pathname.startsWith("/handoff/") && req.method === "GET") return this.handoffs.read(peerId, url.pathname.slice(9));
     if (url.pathname === "/export/save" && req.method === "POST") return Response.json(await saveOnDevice(this.ctx, peerId, await smallJson(req)));

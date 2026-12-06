@@ -115,3 +115,21 @@ it("retries and dismisses only the send that failed, leaving the others going or
   await press("Dismiss");
   expect(changeFileSend.mock.calls).toEqual([["DELETE", "s1", undefined]]);
 });
+
+it("shows Already there for reused files and Checking… while verifying a match", async () => {
+  await show([{
+    ...send,
+    phase: "checking",
+    reusedFiles: 1,
+    reusedBytes: 3 * GB,
+    items: [
+      { name: "a.mov", size: 3 * GB, sent: 3 * GB, state: "done", reused: true },
+      { name: "b.mp4", size: 4 * GB, sent: 0, state: "sending" },
+    ],
+  }]);
+  const [first, second] = cards();
+  expect(first!.querySelector(".is-ready")!.textContent).toContain("Already there");
+  expect(first!.querySelector(".sending-card-meta")!.textContent).toBe("Already on Mac Studio · 3.00 GB");
+  expect(second!.querySelector(".is-state")!.textContent).toContain("Checking…");
+  expect(second!.querySelector(".sending-card-meta")!.textContent).toBe("Checking on Mac Studio… · 4.00 GB");
+});
