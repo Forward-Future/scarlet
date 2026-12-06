@@ -22,7 +22,7 @@ import {
   TALKING_TO_YOU_MAX,
   UpdateStyleGuideRequest,
   type AgentCapabilities,
-  type AgentId,
+  AgentId,
   type EditActionRequest,
   type ScarletClient,
   type ServerSettings,
@@ -56,13 +56,15 @@ function clipJson(payload: unknown, maxChars: number): string {
   return `${raw.slice(0, Math.max(200, maxChars - 80))}... [truncated; pass narrower filters, smaller limit, or offset]`;
 }
 
+/** Every agent a request can run on: the three harnesses and the providers run through one (`EXTRA_PROVIDERS`). */
+const RUNNABLE_AGENTS = AgentId.options.filter(id => id !== "api") as [AgentId, ...AgentId[]];
+const runnable = (agent: unknown): agent is AgentId => RUNNABLE_AGENTS.includes(agent as AgentId);
+
 async function resolveDefaultAgent(client: ScarletClient, task?: Task): Promise<AgentId> {
-  if (task?.agent === "claude" || task?.agent === "codex" || task?.agent === "gemini") return task.agent;
+  if (runnable(task?.agent)) return task.agent;
   try {
     const { settings } = await client.settings();
-    if (settings.defaultAgent === "claude" || settings.defaultAgent === "codex" || settings.defaultAgent === "gemini") {
-      return settings.defaultAgent;
-    }
+    if (runnable(settings.defaultAgent)) return settings.defaultAgent;
   } catch { /* fallback */ }
   return "claude";
 }
@@ -543,7 +545,7 @@ export function registerWorkspaceTools(deps: WorkspaceToolsDeps) {
       on: z.boolean().optional().describe("For continue_when_ready: true to resume when transcripts finish, false to cancel waiting (default true)"),
       branch: z.string().trim().min(1).max(80).optional().describe("For create: target mix name (defaults to current mix)"),
       skills: z.array(z.string().trim().min(1).max(80)).max(8).optional().describe("For reword or create: skill names or ids"),
-      agent: z.enum(["claude", "codex", "gemini"]).optional().describe("Optional agent override for retry, resume_editing, or create"),
+      agent: z.enum(RUNNABLE_AGENTS).optional().describe("Optional agent override for retry, resume_editing, or create"),
       model: z.string().trim().min(1).max(120).optional().describe("Optional model override for retry, resume_editing, or create"),
     },
     async (args) => {

@@ -480,9 +480,9 @@ describe("saying each thing once", () => {
     // A clear counts once the review heard it close up, and says every word it heard.
     expect(prompt).toContain("at most 20 s around it");
     expect(prompt).toContain("Look at each graphic in `graphics`");
-    expect(prompt).toContain("plain text-only floating box with just a few words");
-    expect(prompt).toContain("two separate points crammed into a single-stat card");
-    expect(prompt).toContain("repetitive brand bar stamped onto every graphic");
+    expect(prompt).toContain("each graphic whose layout the style doesn't have or rules out, or that plays broken");
+    // How a graphic should look is the skills' and style's, handed to the review as they are, not written here.
+    expect(prompt).not.toMatch(/brand bar|single-stat|text-only/);
     expect(prompt).toContain("the whole graphic or clip when the issue applies to all of it");
     for (const said of ["Punch in on every key point.", "Never use a split box.", "gfx_float", "Show the chart here", "Plays twice: “we strongly support”",
       "NSA advisory", "Use gfx_mb_split with Matt in the left 62%."]) expect(prompt).toContain(said);
@@ -565,7 +565,7 @@ describe("the model that listens or watches for one that can't", () => {
       expect(prompt).toMatch(/Each picture shows its time in its top-left corner, in (the recording's own seconds|seconds on the edit's timeline)\./);
       expect(prompt).toContain("what happens on screen and what is said, quoting speech and on-screen text word for word where it matters.");
       expect(prompt).toContain("read from the picture's corner. You take in one picture a second, so say so where something could have happened between them.");
-      expect(prompt).toContain("If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a stray mouse cursor frozen on a card or screenshot, choppy or awkwardly sped-up graphic motion, a low-craft or placeholder graphic such as a plain dark box with unstyled text and raw ↑/↓ arrows, a flat dark card melting into the background with no rim/separation or visual hierarchy, a mismatched template cramming two items into a single-stat card, a static multi-beat card that fails to animate or reveal with speech, or a repetitive brand bar stamped onto every card, long stretches of repeated full-screen slides hiding the speaker or stagnant stretches with no visual change, a jump, a sound that doesn't belong), say so too.");
+      expect(prompt).toContain("If you see or hear something wrong that the question didn't ask about (a picture that shows past its edge, text cut off or unreadable, a graphic over a face, a stray mouse cursor frozen on a card or screenshot, choppy or awkwardly sped-up graphic motion, a graphic that never moves where it should build, a jump, a sound that doesn't belong), say so too.");
       expect(prompt).toContain("watch_video");
       expect(prompt).not.toMatch(/motion graphics animations|reference video|learn_video_clip/);
     }

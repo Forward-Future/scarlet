@@ -95,7 +95,6 @@ it("tells a style_guide_edit run what a guide holds and what it has now, leaving
   });
   expect(prompt).toContain("captions, lower thirds, callout boxes, and motion graphics");
   expect(prompt).toContain("a chapter title, a callout box, a lower third and a caption sample");
-  expect(prompt).toContain("Keep brand bars, stripes, and logo motifs sparing across reusable graphic templates");
   expect(prompt).toContain("This style has no Graphics preview yet.");
   expect(prompt).toContain("Current caption style:");
   expect(prompt).toContain(`"fontWeight": "semibold"`);
@@ -135,31 +134,15 @@ it("names project media assets the editor dragged into the message with their me
   expect(prompt).toContain(`- Project media referenced by the editor: "brand-logo.png" (image, 1024×512), mediaId med_logo`);
 });
 
-it("states in the editing contract that graphics ending at or right before a cut survive at full presence up to the cut", () => {
-  const prompt = buildSystemPrompt({ project: { project, timeline: null }, task, skills: [] });
-  expect(prompt).toContain("When a graphic ends at or right before a cut, hold it at full presence right up to the cut so the cut takes it off");
-  expect(prompt).toContain("Never float bare text or detached screenshot strips over transparent video");
-  expect(prompt).toContain("keep every highlight clearly visible against its surface");
-  expect(prompt).toContain("Keep brand bars and accent marks sparing rather than stamping one onto every graphic");
-  expect(prompt).toContain("never cram two peer items into a single-stat card, never settle for a bare text-and-arrow box");
-  expect(prompt).toContain("flat unstyled dark text rectangle");
-  expect(prompt).toContain("Always prefer a high-resolution, easy-to-read actual screenshot of the article, tweet, post, or chart");
-  expect(prompt).toContain("avoid falling back to plain text-only floating boxes with just a few words");
-
-  const watchPrompt = buildSystemPrompt({
-    project: "",
-    skills: [],
-    watchCheck: { version: "v1", from: 0, to: 29, question: "How does this opening play?" },
-  });
-  expect(watchPrompt).toContain("low-craft or placeholder graphic");
-  expect(watchPrompt).toContain("raw ↑/↓ arrows");
-
-  const handOffPrompt = buildSystemPrompt({
-    project: "",
-    skills: [],
-    handOff: { name: "Motion graphics", request: "Add visuals" },
-  });
-  expect(handOffPrompt).toContain("Never fall back to a copy-pasted flat dark box");
-  expect(handOffPrompt).toContain("exitDuration: 0");
-  expect(handOffPrompt).toContain("Always prefer a high-resolution, easy-to-read real screenshot of the article, tweet, post, or chart");
+it("leaves how graphics look to the skills and style, in every prompt Scarlet writes", () => {
+  // Taste is the editor's, in a skill or style they can change (docs/AI-AGENTS.md rule 3): none of Scarlet's own
+  // prompts says how a graphic should look. Each phrase below was once repeated across them (2026-12-05 to 12-06).
+  const looks = /brand bar|edge.?fade|drop shadow|1px|backing (card|surface)|↑|text-and-arrow|flat (unstyled )?dark|low-craft|plain text-only|high-resolution, easy-to-read|full presence/i;
+  const prompts = [
+    buildSystemPrompt({ project: { project, timeline: null }, task, skills: [] }),
+    buildSystemPrompt({ project: "", skills: [], watchCheck: { version: "v1", from: 0, to: 29, question: "How does this opening play?" } }),
+    buildSystemPrompt({ project: "", skills: [], handOff: { name: "Motion graphics", request: "Add visuals" } }),
+  ];
+  for (const prompt of prompts) expect(prompt).not.toMatch(looks);
+  expect(prompts[0]).toContain("What goes on it, how it looks and how long it stays are the editor's skills' and style's to say.");
 });

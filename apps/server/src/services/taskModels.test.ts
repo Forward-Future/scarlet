@@ -270,10 +270,16 @@ it("includes the matching enabled motion-graphics skill in full on motion-graphi
     content: "---\nname: custom-talking-head\n---\nEdit the talking head video.", enabled: true, version: 1,
     createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
   });
+  // The skill names the kind of work it guides in its header, so it reaches the hand-off under any name of its own.
   ctx.repos.skills.put({
-    id: "skl_mg", name: "motion-graphics", description: "Motion graphics craft", scope: "team", ownerId: null, projectId: null,
-    content: "---\nname: motion-graphics\n---\nNever ship a flat dark box or bare text-and-arrow card.", enabled: true, version: 1,
-    source: "bundled", bundledName: "motion-graphics",
+    id: "skl_mg", name: "my-graphics", description: "Motion graphics craft", scope: "team", ownerId: null, projectId: null,
+    content: "---\nname: my-graphics\nruns: motion-graphics\n---\nNever ship a flat dark box or bare text-and-arrow card.", enabled: true, version: 1,
+    createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
+  });
+  // A skill that only shares the kind's id as its name isn't one the hand-off carries.
+  ctx.repos.skills.put({
+    id: "skl_named", name: "motion-graphics", description: "Named like the kind", scope: "team", ownerId: null, projectId: null,
+    content: "---\nname: motion-graphics\n---\nOnly named like the kind.", enabled: true, version: 1,
     createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
   });
   const project = ctx.repos.projects.insert(createProject("Talking Head"));
@@ -287,8 +293,9 @@ it("includes the matching enabled motion-graphics skill in full on motion-graphi
   const promptWithSkill = taskPrompt(ctx, runWithSkill!, { workDir: "/tmp/run1" }).systemPrompt;
   expect(promptWithSkill).toContain("Edit the talking head video.");
   expect(promptWithSkill).toContain("Never ship a flat dark box or bare text-and-arrow card.");
+  expect(promptWithSkill).not.toContain("Only named like the kind.");
 
-  // Even when the parent chose no explicit skillIds, a stock motion-graphics skill is expanded in full for the hand-off.
+  // Even when the parent chose no explicit skillIds, the skill that guides the kind is expanded in full for the hand-off.
   const project2 = ctx.repos.projects.insert(createProject("Talking Head 2"));
   const parentNoSkill = createTask(ctx, {
     projectId: project2.id, kind: "edit", agent: "claude", instruction: "Add visuals",

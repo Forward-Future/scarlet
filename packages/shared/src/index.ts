@@ -47,6 +47,7 @@ export {
   skillCommands,
   skillExtends,
   skillOperation,
+  skillGuides,
   skillRuns,
   taskDialogueOperation,
   taskRunKind,

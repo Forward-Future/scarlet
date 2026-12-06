@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, commandGuides, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillExtends, skillGuides, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -311,8 +311,8 @@ const MADE_WITH = "The editor made this video with this skill. What it says they
 /**
  * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
  * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
- * fix and asked for again (2026-12-03). A hand-off whose kind matches an enabled skill (such as `motion-graphics`) also
- * carries that skill in full so delegated runs never miss its craft rules.
+ * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
+ * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
  */
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {
   const ran = ctx.repos.tasks.select(`project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
@@ -320,11 +320,11 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
   [task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS]).flatMap(t => t.context.skillIds ?? []);
   const all = ctx.repos.skills.select("1=1", [], "name ASC");
   const handOffType = task.kind === "hand_off" ? task.context.handOff?.typeId?.trim().toLowerCase() : undefined;
-  const handOffSkill = handOffType ? all.find(s => s.enabled && s.name.toLowerCase() === handOffType) : undefined;
+  const handOffSkills = handOffType ? all.filter(s => s.enabled && skillGuides(s).includes(handOffType)).map(s => s.id) : [];
   const selected = task.context.skillIds?.length
-    ? (handOffSkill && !task.context.skillIds.includes(handOffSkill.id) ? [...task.context.skillIds, handOffSkill.id] : task.context.skillIds)
+    ? [...new Set([...task.context.skillIds, ...handOffSkills])]
     : task.context.skillIds;
-  const expandFull = !selected?.length && handOffSkill ? new Set([handOffSkill.id]) : undefined;
+  const expandFull = !selected?.length && handOffSkills.length ? new Set(handOffSkills) : undefined;
   return assistantSkills(all, selected, true, new Set(ran), expandFull);
 }
 

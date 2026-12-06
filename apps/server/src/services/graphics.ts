@@ -490,70 +490,48 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
 }
 
-/** Reject bare transparent text, detached unbacked screenshot strips, skinny headline-only ribbons, invisible highlights, and low-craft custom bare-arrow / flat unseparated dark cards before adding the graphic; warn on other custom plain text-only floating boxes so real high-resolution screenshots or pictures are preferred without blocking valid text overlays. */
-function checkGraphicLegibility(
-  sample: GraphicLegibilitySample,
-  opts?: { isCustom?: boolean; warnPlainText?: (reason: GraphicLegibilitySample["plainTextCards"][number]["reason"], message: string) => void },
-) {
-  const issues: string[] = [];
-  let code = "";
+/**
+ * What a drawn page shows over the footage. A highlight nobody can see is refused: no editor chooses it. How a graphic
+ * sits on the footage (text with nothing behind it, a thin strip of a page, a box of words, a dark card with no edge) is
+ * taste, so each is reported for the model to weigh against the editor's skills and style (`docs/AI-AGENTS.md` rule 5;
+ * these were refusals from 2026-12-05 to 12-06).
+ */
+export function checkGraphicLegibility(sample: GraphicLegibilitySample, opts: { isCustom: boolean; report: (key: string, message: string) => void }) {
+  const { report } = opts;
+  if (sample.invisibleHighlights.length) {
+    const multiplyDark = sample.invisibleHighlights.some(h => h.reason === "multiply-on-dark");
+    throw badRequest("graphic_invisible_highlight", multiplyDark
+      ? `A highlight uses multiply/darken blending over a dark surface, which makes the highlight bar invisible. Use a dark-surface highlight mode (such as screen or normal blending, ink="dark" or "underline" in a saved design, or a light-mode capture) so the highlight shows.`
+      : "A highlight has too little contrast against its background to be seen. Use a brighter colour or a blend mode that shows on that surface.");
+  }
+  const decide = "Whether that suits this video is the editor's skills' and style's call: render it again if they ask for otherwise.";
   if (sample.unbackedText.length) {
-    code ||= "graphic_transparent_text";
     const labels = sample.unbackedText.slice(0, 3).map(t => quote(t.text)).join(", ");
-    issues.push(`Text (${labels}) sits on a transparent background with no backing card, pill, or panel. Always place text over a visible solid or frosted backing surface rather than floating bare text over footage.`);
+    report("unbacked-text", `Text (${labels}) sits straight on the footage with nothing behind it. ${decide}`);
   }
   if (sample.unbackedImageStrips.length) {
-    code ||= "graphic_unbacked_crops";
     const first = sample.unbackedImageStrips[0]!;
     const name = basename(picturePath(first.path)) || "the screenshot";
-    issues.push(`${first.count} cropped strips from ${name} float over a transparent background with gaps between them and no backing card or panel. Place split crops on a backing card, side-rail panel, or full-screen stage (or keep a single intact card crop).`);
+    report("unbacked-crops", `${first.count} cropped strips of ${name} sit apart over the footage, with the footage showing between them. ${decide}`);
   }
   if (sample.skinnyImageCrops?.length) {
-    code ||= "graphic_skinny_crop";
     const first = sample.skinnyImageCrops[0]!;
     const name = basename(picturePath(first.path)) || "the screenshot";
-    issues.push(`${name} is cropped into a thin horizontal strip (${first.width}×${first.height} px, ${first.aspect}:1) from a much taller page. A narrow headline-only ribbon reads too small and loses article context. Frame a fuller article card (publication masthead/header, headline, and opening lines) and for web articles recapture with web_capture at a narrower width (480–560 CSS px, leaving scale omitted for 4× sharpness) so the text renders large and easy to read.`);
+    report("skinny-crop", `${name} shows as a thin strip (${first.width}×${first.height} px, ${first.aspect}:1) of a much taller page. ${decide}`);
   }
-  if (opts?.isCustom && sample.plainTextCards?.length && opts?.warnPlainText) {
-    const first = sample.plainTextCards[0]!;
-    const snippet = quote(first.text.slice(0, 80));
-    if (first.reason === "quote-box") {
-      opts.warnPlainText(
-        first.reason,
-        `This floating card (${snippet}) only displays typed-out quoted text in a plain box with no real screenshot or picture. Always prefer a high-resolution, easy-to-read screenshot of the actual tweet, post, or article (search project screen recordings with screen_text and pull a full-res frame with media_frame, or capture the live page at narrow readable width via web_capture) or a real photo/portrait — or leave the beat on clean camera if it doesn't need a graphic. Keep this only if floating text is genuinely the right choice here.`,
-      );
-    } else if (first.reason === "arrow-box") {
-      opts.warnPlainText(
-        first.reason,
-        `This floating card (${snippet}) is a plain text-and-arrow box with no real chart or visual. Prefer a high-resolution, easy-to-read screenshot of the real chart (media_frame or web_capture) or a drawn vector chart/sparkline (<svg>/<canvas>), or leave the beat on clean camera. Keep this only if a simple text callout is genuinely the right choice here.`,
-      );
-    } else {
-      opts.warnPlainText(
-        first.reason,
-        `This floating card (${snippet}) only shows plain text in a box with no real screenshot, photo, or drawn visual. Prefer a high-resolution, easy-to-read screenshot of the article, tweet, post, or chart (screen_text + media_frame, or web_capture at 480–560 CSS px), a real picture/portrait/logo, or a drawn SVG/canvas diagram — or leave the beat on clean camera if it doesn't need a graphic. Keep this only when floating text is genuinely the right choice for the moment.`,
-      );
-    }
+  if (!opts.isCustom) return;
+  const plain = sample.plainTextCards?.[0];
+  const arrows = sample.bareArrowTextCards?.slice(0, 3).map(t => quote(t.text)).join(", ");
+  if (arrows || plain?.reason === "arrow-box") {
+    report("plain-card", `${arrows || quote(plain!.text.slice(0, 80))} is text with arrow characters and no chart or picture. ${decide}`);
+  } else if (plain) {
+    const what = plain.reason === "quote-box" ? "typed-out quoted words in a box, not a picture of the post or page" : "a box of text with no picture or drawing in it";
+    report("plain-card", `${quote(plain.text.slice(0, 80))} is ${what}. ${decide}`);
   }
-  if (sample.invisibleHighlights.length) {
-    code ||= "graphic_invisible_highlight";
-    const multiplyDark = sample.invisibleHighlights.some(h => h.reason === "multiply-on-dark");
-    issues.push(
-      multiplyDark
-        ? `A highlight uses multiply/darken blending over a dark surface, which makes the highlight bar invisible. Use a dark-surface highlight mode (such as screen or normal blending, ink="dark" or "underline" in a saved design, or a light-mode capture) so the highlight stands out clearly.`
-        : "A highlight has too little contrast against its background to be clearly visible. Use a brighter, higher-contrast highlight color or blend mode that stands out unmistakably over the surface.",
-    );
-  }
-  if (opts?.isCustom && sample.bareArrowTextCards?.length) {
-    code ||= "graphic_bare_arrow_card";
-    const labels = sample.bareArrowTextCards.slice(0, 3).map(t => quote(t.text)).join(", ");
-    issues.push(`This custom graphic (${labels}) uses plain text with raw Unicode arrows (↑/↓) instead of a real visual. Never ship a bare text-and-arrow box: either show a real chart/source capture, use a fitting saved style template, or build a genuine custom visual with crisp inline SVG sparklines or vector trend indicators, equal row hierarchy, restrained semantic color, subtle rim/shadow separation, and speech-synced staggered animation (or stay on clean camera).`);
-  }
-  if (opts?.isCustom && sample.flatDarkCards?.length) {
-    code ||= "graphic_flat_dark_card";
+  if (sample.flatDarkCards?.length) {
     const labels = sample.flatDarkCards.slice(0, 3).map(t => quote(t.text)).join(", ");
-    issues.push(`This custom dark card (${labels}) is a flat text-only rectangle floating over video with no rim/border, drop shadow, backdrop blur, gradient edge fade, or visual element, so it melts into dark footage and looks unfinished. Either use a fitting saved style template or give the custom card real visual craft: a soft dark gradient edge fade behind its side of the frame, a subtle 1px light rim and soft drop shadow, clear typographic hierarchy, and purposeful inline SVG icons/visuals or speech-synced reveals (or leave clean camera if no graphic earns its place).`);
+    report("flat-dark-card", `The dark card (${labels}) has no edge, shadow, blur or fade setting it apart from the footage, so it can merge into dark footage. ${decide}`);
   }
-  if (issues.length) throw badRequest(code, issues.join(" "));
 }
 
 interface ScreenshotAssetMeta {
@@ -1111,8 +1089,7 @@ function executePreparedGraphic(
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
 
-      let plainTextNotice: { priority: number; message: string } | undefined;
-      const plainTextPriority = { "text-only-card": 1, "arrow-box": 2, "quote-box": 3 } as const;
+      const noticed = new Map<string, string>();
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         checkImages: (samples: GraphicImageSample[]) => {
@@ -1120,13 +1097,7 @@ function executePreparedGraphic(
           readability.observeImages(samples);
         },
         checkLegibility: (sample: GraphicLegibilitySample) => {
-          checkGraphicLegibility(sample, {
-            isCustom: !design,
-            warnPlainText: (reason, message) => {
-              const priority = plainTextPriority[reason];
-              if (!plainTextNotice || priority > plainTextNotice.priority) plainTextNotice = { priority, message };
-            },
-          });
+          checkGraphicLegibility(sample, { isCustom: !design, report: (key, message) => { if (!noticed.has(key)) noticed.set(key, message); } });
           readability.observeLegibility(sample);
         },
         onProgress: hooks?.onProgress,
@@ -1137,7 +1108,7 @@ function executePreparedGraphic(
           `This custom graphic defines animation (window.scarletSeek or CSS/Web Animations), but every frame across its ${duration.toFixed(1)} s duration rendered identically. Fix its selectors and cue timings so the graphic actually enters and animates within 0–${duration.toFixed(1)} s (avoid querying missing elements or scheduling cues past ${duration.toFixed(1)} s).`,
         );
       }
-      if (plainTextNotice) notices.push(plainTextNotice.message);
+      notices.push(...noticed.values());
       const readabilityWarnings = drawn.missingFonts.length ? [] : readability.warnings();
       if (readabilityWarnings.length) notices.push(...readabilityWarnings);
       const identicalFrames = Boolean(design && drawn.identicalFrames);
