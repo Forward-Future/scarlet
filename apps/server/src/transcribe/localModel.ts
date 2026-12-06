@@ -136,6 +136,8 @@ export interface LocalModelOptions {
   renameRetries?: number;
   /** Base delay in ms between rename retries (default 250). */
   renameDelayMs?: number;
+  /** Engine shutdown signal: preserve valid partial downloads on shutdown so the next launch resumes with HTTP Range. */
+  shutdown?: AbortSignal;
 }
 
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -248,6 +250,7 @@ export class LocalWhisperModel {
   }
 
   get(signal: AbortSignal): Promise<string> {
+    const effective = this.options.shutdown ? AbortSignal.any([signal, this.options.shutdown]) : signal;
     return this.requests.get(this.model.name, async demand => {
       this.failed = false;
       this.transfer = { state: "checking" };
@@ -259,7 +262,7 @@ export class LocalWhisperModel {
       } finally {
         this.transfer = undefined;
       }
-    }, { signal });
+    }, { signal: effective });
   }
 
   private async cachedState(signal?: AbortSignal): Promise<"ready" | "missing" | "invalid"> {
@@ -384,9 +387,9 @@ export class LocalWhisperModel {
           // A download that fails on its first bytes ends while its file is still being opened. Removed before the file
           // was there, it stayed behind empty, so wait until the file is closed.
           if (saving && !saving.closed) await new Promise<void>(resolve => saving!.once("close", () => resolve()));
-          // Keep valid partial bytes on transient disconnects/stalls so the next attempt (or a later retry) resumes
-          // with HTTP Range instead of discarding hundreds of megabytes. Always remove on cancel, overflow or corrupt data.
-          const keepPartial = !signal.aborted && isRetryableDownloadError(failure, signal)
+          // Keep valid partial bytes on transient disconnects/stalls or engine shutdown so the next attempt or restart
+          // resumes with HTTP Range instead of discarding hundreds of megabytes. Always remove on explicit cancel, overflow or corrupt data.
+          const keepPartial = (Boolean(this.options.shutdown?.aborted) || (!signal.aborted && isRetryableDownloadError(failure, signal)))
             && progress.received > 0 && progress.received < expected;
           if (!keepPartial) await rm(partial, { force: true });
           if (attempt < maxAttempts && isRetryableDownloadError(failure, signal)) {

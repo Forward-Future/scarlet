@@ -1,6 +1,6 @@
 import { hasInitialTimeline, ProjectSettings, videoFormat, type MediaAsset, type Project } from "@scarlet/timeline";
 import { useProjectStore } from "../stores/project";
-import { errorMessage } from "./client";
+import { engineUnavailable, errorMessage } from "./client";
 import { clearSetsFormat, pendingImports } from "./pendingImports";
 
 type Snapshot = Pick<Project, "id" | "settings" | "head">;
@@ -45,13 +45,15 @@ function matcher(project: Snapshot, quiet: boolean): FormatMatch {
   return {
     add,
     async settle() {
+      let transient = false;
       try {
         if (best) await useProjectStore.getState().updateProject({ settings: best, expectedFormat: { settings: project.settings, head: project.head } }, project.id);
       } catch (error) {
+        transient = engineUnavailable(error);
         if (!quiet) throw new Error(`Couldn’t set the project’s format from its videos: ${errorMessage(error)}`);
       } finally {
-        // The first files have had their say, so a file still waiting never sets the format at a later launch.
-        clearSetsFormat(project.id);
+        // Keep the first-file marks if the engine dropped out mid-settle so reconnect/relaunch retries setting the format.
+        if (!transient) clearSetsFormat(project.id);
       }
     },
   };

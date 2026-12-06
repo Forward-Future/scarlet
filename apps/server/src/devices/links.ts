@@ -268,7 +268,15 @@ export class DeviceLinks {
       h.lastSeenSavedAt = now;
       try { this.ctx.db.prepare("UPDATE device_peers SET seen=? WHERE node=?").run(now, node); } catch { /* Closed during shutdown. */ }
     }
-    if (wasDown) this.notifyChanged();
+    if (wasDown) {
+      this.notifyChanged();
+      const row = this.rowByNode(node);
+      if (row && !row.removed && this.enabled()) {
+        this.sends.wakePeer(row.id);
+        void this.moves.recover().catch(() => {});
+        this.arrivals.checkNow();
+      }
+    }
   }
 
   private noteConfirmedOffline(node: string) {
@@ -574,6 +582,10 @@ export class DeviceLinks {
     if (this.fastStartupTimer) {
       clearInterval(this.fastStartupTimer);
       this.fastStartupTimer = undefined;
+    }
+    if (!wasRunning) {
+      this.sends.recover();
+      void this.moves.recover().catch(() => {});
     }
     const now = Date.now();
     const netPeersByNode = new Map<string, NetPeer>();

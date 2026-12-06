@@ -133,7 +133,7 @@ function protectedRenderNames(ctx: Ctx, id: string): Set<string> {
   const uploading = activeProjectUpload(ctx, id)?.renderId ?? null;
   const rows = ctx.db.prepare(`SELECT id, key, json_extract(json, '$.path') AS path
     FROM renders
-    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR id = ?)`).all(id, uploading) as
+    WHERE project_id = ? AND (state IN ('queued', 'running') OR json_extract(json, '$.export.owner') IS NOT NULL OR json_extract(json, '$.youtubeUploadId') IS NOT NULL OR id = ?)`).all(id, uploading) as
     Array<{ id: string; key: string; path: string | null }>;
   const keep = new Set<string>();
   for (const row of rows) {

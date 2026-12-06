@@ -12,6 +12,7 @@ import type { RenderEncoding } from "../render/adapter.js";
 import { recordRenderFinished } from "../telemetry/events.js";
 import { errorMessage } from "../util.js";
 import { logActivity } from "./activity.js";
+import { autoSaveHostRender } from "../devices/export.js";
 import { editorFirst } from "./editorFirst.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { PlaybackLevels } from "./playbackLevels.js";
@@ -131,8 +132,11 @@ export class RenderQueue {
   constructor(private readonly ctx: Ctx) {
     this.levels = new PlaybackLevels(ctx);
     ctx.shutdown.addEventListener("abort", () => {
-      // An export waits for the next launch. Playback fragments and preview caches end with their viewer.
-      for (const id of this.owners.keys()) if (!this.ctx.repos.renders.get(id)?.export) this.cancel(id);
+      // Exports and YouTube uploads wait for the next launch. Playback fragments and preview caches end with their viewer.
+      for (const id of this.owners.keys()) {
+        const render = this.ctx.repos.renders.get(id);
+        if (!render?.export && !render?.youtubeUploadId) this.cancel(id);
+      }
       for (const job of this.queue.splice(0)) this.releaseWorker(job.id);
     }, { once: true });
   }
@@ -198,9 +202,9 @@ export class RenderQueue {
   recover(inherited = false): void {
     const alive = (pid?: number) => !(inherited && pid === process.pid) && workerAlive(this.ctx, pid);
     const pending = this.ctx.db.prepare(`SELECT id, json_extract(json,'$.queuePid') AS queuePid, json_extract(json,'$.demandPid') AS demandPid,
-      json_extract(json,'$.export.owner') AS owner FROM renders WHERE state IN ('queued','running') ORDER BY created_at`).all() as
-      { id: string; queuePid?: number; demandPid?: number; owner?: string }[];
-    const candidates = pending.filter(r => !alive(r.owner ? r.queuePid ?? undefined : r.queuePid ?? r.demandPid ?? undefined));
+      json_extract(json,'$.export.owner') AS owner, json_extract(json,'$.youtubeUploadId') AS youtubeUploadId FROM renders WHERE state IN ('queued','running') ORDER BY created_at`).all() as
+      { id: string; queuePid?: number; demandPid?: number; owner?: string; youtubeUploadId?: string }[];
+    const candidates = pending.filter(r => !alive(r.owner || r.youtubeUploadId ? r.queuePid ?? undefined : r.queuePid ?? r.demandPid ?? undefined));
     if (!candidates.length) return;
     this.ctx.db.transaction(() => {
       for (const candidate of candidates) {
@@ -208,8 +212,9 @@ export class RenderQueue {
         let render = this.ctx.repos.renders.get(candidate.id);
         if (!render || (render.state !== "queued" && render.state !== "running") || alive(workerPid(render))) continue;
         const project = this.ctx.repos.projects.header(render.projectId);
-        const pausedCache = project?.mediaPaused && isFullPreview(render) && !render.export;
-        if (!project || pausedCache || (render.demandPid && !render.export)) {
+        const durable = Boolean(render.export || render.youtubeUploadId);
+        const pausedCache = project?.mediaPaused && isFullPreview(render) && !durable;
+        if (!project || pausedCache || (render.demandPid && !durable)) {
           this.cancel(render.id, true);
           const target = `render=${logId(render.id)} project=${logId(render.projectId)}`;
           const reason = !project ? "project_unavailable" : pausedCache ? "media_paused" : "viewer_gone";
@@ -246,7 +251,7 @@ export class RenderQueue {
             continue;
           }
         }
-        const owner = render.demandPid && render.export?.owner;
+        const owner = render.demandPid ? render.export?.owner ?? render.youtubeUploadId : undefined;
         const queued = this.ctx.repos.renders.put({ ...render, state: "queued", progress: 0, queuePid: process.pid, ...(owner && { demandPid: process.pid }) });
         this.ctx.db.afterCommit(() => {
           this.ctx.log(`[render] recovered render=${logId(queued.id)} project=${logId(queued.projectId)} outcome=queued reason=worker_gone`);
@@ -408,12 +413,13 @@ export class RenderQueue {
   }
 
   /** Enqueue (or return the existing equivalent render). */
-  request(input: RenderInput, owner?: string, destination?: Omit<NonNullable<Render["export"]>, "owner"> | "youtube"): Render {
+  request(input: RenderInput, owner?: string, destination?: Omit<NonNullable<Render["export"]>, "owner"> | { youtubeUploadId: string } | "youtube"): Render {
     if (input.temporaryLevels && (input.quality !== "preview" || !input.range || (input.kind !== "playback" && input.kind !== "segment") || destination))
       throw new Error("Temporary levels are only for interactive previews.");
     const project = this.projectFor(input);
     if (!project) throw new Error(`project ${input.projectId} not found`);
-    const kept = owner && destination && destination !== "youtube" ? { ...destination, owner } : undefined;
+    const youtubeUploadId = typeof destination === "object" && destination && "youtubeUploadId" in destination ? destination.youtubeUploadId : undefined;
+    const kept = owner && destination && destination !== "youtube" && !("youtubeUploadId" in destination) ? { ...destination, owner } : undefined;
     if (project.mediaPaused && isFullPreview(input) && !(owner && destination)) throw conflict("media_paused", "Resume caching to cache this edit.");
     if (input.audioOnly) {
       if (input.kind !== "segment" || input.quality !== "preview" || !input.range || destination)
@@ -426,11 +432,11 @@ export class RenderQueue {
     const format = renderOutputFormat(this.ctx, project, input);
     const key = this.keyFor(project, input, format);
     const previewContentKey = this.renderContentKey(project, input, format);
-    const enqueue = () => this.enqueue(project, input, format, key, readerPriority(input, !!destination), previewContentKey, owner, kept);
+    const enqueue = () => this.enqueue(project, input, format, key, readerPriority(input, !!destination), previewContentKey, owner, kept, youtubeUploadId);
     return this.ctx.db.inTransaction ? enqueue() : this.ctx.db.transaction(enqueue, "immediate")();
   }
 
-  private enqueue(project: Project, input: RenderInput, format: RenderFormat, key: string, priority: Priority, previewContentKey?: string, owner?: string, kept?: Render["export"]): Render {
+  private enqueue(project: Project, input: RenderInput, format: RenderFormat, key: string, priority: Priority, previewContentKey?: string, owner?: string, kept?: Render["export"], youtubeUploadId?: string): Render {
     const existing = this.ctx.repos.renders.select("key = ? AND version = ? AND state IN ('queued','running','done')", [key, input.version], "created_at DESC");
     const found = existing.find(r =>
       (!r.demandPid || r.state === "done" || this.owners.has(r.id)) &&
@@ -441,7 +447,14 @@ export class RenderQueue {
     if (found) {
       // The export follows whichever render supplies its file, including one already finished.
       const newExport = Boolean(kept) && !(found.export?.owner === kept!.owner && found.export?.ticket === kept!.ticket);
-      const same = kept ? this.ctx.repos.renders.put({ ...found, export: kept }) : found;
+      const patched = {
+        ...found,
+        ...(kept && { export: kept }),
+        ...(youtubeUploadId && { youtubeUploadId }),
+      };
+      const same = kept || (youtubeUploadId && found.youtubeUploadId !== youtubeUploadId)
+        ? this.ctx.repos.renders.put(patched)
+        : found;
       // A finished local export can acquire a verified hash after the import completes.
       const updated = same.previewContentKey !== previewContentKey
         ? this.ctx.repos.renders.put({ ...same, previewContentKey })
@@ -487,6 +500,7 @@ export class RenderQueue {
       ...(input.audioOnly && { audioOnly: true }),
       exportOptions: input.exportOptions,
       export: kept,
+      ...(youtubeUploadId && { youtubeUploadId }),
       projectSettings: project.settings,
       hwaccel,
       range: input.range,
@@ -533,7 +547,9 @@ export class RenderQueue {
   /** The owner no longer needs this render: it saved the file, gave up, or the editor cancelled. */
   release(id: string, owner: string) {
     const owners = this.owners.get(id);
-    const hadExportOwner = this.ctx.repos.renders.get(id)?.export?.owner === owner;
+    const current = this.ctx.repos.renders.get(id);
+    const hadExportOwner = current?.export?.owner === owner;
+    const hadYouTubeOwner = current?.youtubeUploadId === owner;
     // Cancel before clearing `export` when the last owner leaves so cancellation telemetry knows this was an export.
     if (owners?.delete(owner)) {
       if (!owners.size) {
@@ -543,12 +559,20 @@ export class RenderQueue {
         else if (!this.drain(id)) this.cancel(id);
         return;
       }
-      if (hadExportOwner) this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
+      if (hadExportOwner || hadYouTubeOwner) {
+        this.update(id, r => ({
+          ...(r.export?.owner === owner ? { export: undefined } : {}),
+          ...(r.youtubeUploadId === owner ? { youtubeUploadId: undefined } : {}),
+        }));
+      }
       this.pump();
       return;
     }
-    if (hadExportOwner) {
-      this.update(id, r => r.export?.owner === owner ? { export: undefined } : undefined);
+    if (hadExportOwner || hadYouTubeOwner) {
+      this.update(id, r => ({
+        ...(r.export?.owner === owner ? { export: undefined } : {}),
+        ...(r.youtubeUploadId === owner ? { youtubeUploadId: undefined } : {}),
+      }));
     }
   }
 
@@ -562,7 +586,7 @@ export class RenderQueue {
     const worker = this.running.get(id);
     if (!worker?.drain || worker.assembling || worker.finishing || worker.draining || worker.controller.signal.aborted) return false;
     const render = this.ctx.repos.renders.get(id);
-    if (!render || !isFullPreview(render) || render.export || render.state !== "running") return false;
+    if (!render || !isFullPreview(render) || render.export || render.youtubeUploadId || render.state !== "running") return false;
     worker.draining = true;
     worker.release?.();
     worker.release = undefined;
@@ -582,7 +606,7 @@ export class RenderQueue {
     const uploadRender = previewsOnly ? activeProjectUpload(this.ctx, projectId)?.renderId : undefined;
     const jobs = this.ctx.repos.renders.select("project_id = ? AND state IN ('queued','running')", [projectId]);
     for (const job of jobs) {
-      if (!previewsOnly || (isFullPreview(job) && !job.export && job.id !== uploadRender)) this.cancel(job.id);
+      if (!previewsOnly || (isFullPreview(job) && !job.export && !job.youtubeUploadId && job.id !== uploadRender)) this.cancel(job.id);
     }
     // A cache already let go of finishes its batches only while the project's media may be prepared.
     for (const worker of this.running.values()) {
@@ -610,7 +634,7 @@ export class RenderQueue {
   private finish(id: string, outcome: Partial<Render> & { state: "done" | "failed" | "cancelled" }): Render | null {
     const hadExport = Boolean(this.ctx.repos.renders.get(id)?.export);
     const saved = this.update(id, () => ({ ...outcome, remainingSeconds: undefined, queuePid: undefined, demandPid: undefined,
-      ...(outcome.state === "cancelled" && { export: undefined }) }));
+      ...(outcome.state === "cancelled" && { export: undefined, youtubeUploadId: undefined }) }));
     // A completion listener may ask for the next section before this worker's finally returns its slot.
     const worker = this.running.get(id);
     if (worker) worker.finishing = true;
@@ -625,7 +649,10 @@ export class RenderQueue {
     this.ctx.bus.publish({ type: "render.updated", projectId: saved.projectId, render: saved });
     this.ctx.bus.renderFinished({ renderId: saved.id, projectId: saved.projectId, state: outcome.state });
     recordRenderFinished(this.ctx, saved, { exported: hadExport });
-    if (outcome.state === "done" && saved.export) this.recordExportActivity(saved);
+    if (outcome.state === "done" && saved.export) {
+      this.recordExportActivity(saved);
+      if (saved.export.onHost) autoSaveHostRender(this.ctx, saved);
+    }
     return saved;
   }
 

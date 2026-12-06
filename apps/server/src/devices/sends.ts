@@ -16,6 +16,7 @@ import { tryReuseRemoteMedia } from "./mediaReuse.js";
 
 const RETRY_MS = 5_000;
 const STALL_MS = 8_000;
+const CHUNK_BYTES = 4 * 1024 * 1024;
 const isLink = (source: string) => /^https?:\/\//i.test(source);
 const itemName = (source: string) => isLink(source) ? source : basename(source);
 
@@ -91,6 +92,9 @@ export class FileSends {
   constructor(private links: DeviceLinks) {
     const { db, shutdown } = links.ctx;
     db.exec("CREATE TABLE IF NOT EXISTS linked_sends (id TEXT PRIMARY KEY, job TEXT NOT NULL, worker INTEGER)");
+    if (links.ctx.inheritedEnginePid) {
+      db.prepare("UPDATE linked_sends SET worker=NULL WHERE worker=?").run(process.pid);
+    }
     const timer = setInterval(() => this.recover(), 15_000);
     timer.unref();
     shutdown.addEventListener("abort", () => {
@@ -99,7 +103,7 @@ export class FileSends {
       // The next engine takes them up at once.
       db.prepare("UPDATE linked_sends SET worker=NULL WHERE worker=?").run(process.pid);
     }, { once: true });
-    this.recover();
+    if (links.enabled()) this.recover();
   }
   private get db() { return this.links.ctx.db; }
 
@@ -219,8 +223,50 @@ export class FileSends {
   cancel(id: string) {
     const job = this.jobs.get(id);
     job?.controller.abort();
+    if (job) {
+      for (const item of job.items) {
+        if (!item.done && !isLink(item.source)) {
+          void this.discardRemoteChunk(job.destination, job.projectId, item.importId);
+        }
+      }
+    }
     this.forget(id);
     return { sends: this.list() };
+  }
+
+  /** Immediately wake any transfers waiting on `peerId` when that computer comes back online. */
+  wakePeer(peerId: string) {
+    for (const job of this.jobs.values()) {
+      if (job.destination === peerId && job.waiting && !job.paused) {
+        job.bell.emit("wake");
+      }
+    }
+    this.recover();
+  }
+
+  private async discardRemoteChunk(destination: string, projectId: string, importId: string) {
+    try {
+      const res = await this.links.request(
+        destination,
+        `/api/projects/${projectId}/media/chunks/${importId}`,
+        { method: "DELETE", signal: AbortSignal.timeout(4_000) },
+        { skipOfflineMark: true },
+      );
+      await res.body?.cancel();
+    } catch { /* best-effort cleanup */ }
+  }
+
+  private async waitRetry(job: Job, signal: AbortSignal) {
+    const wake = new AbortController();
+    const onWake = () => wake.abort();
+    job.bell.once("wake", onWake);
+    try {
+      await delay(RETRY_MS, undefined, { signal: AbortSignal.any([signal, wake.signal]), ref: false });
+    } catch {
+      if (signal.aborted) throw signal.reason;
+    } finally {
+      job.bell.off("wake", onWake);
+    }
   }
 
   private forget(id: string) {
@@ -273,18 +319,24 @@ export class FileSends {
             signal.throwIfAborted();
             // The project or that computer is gone, so there is nowhere to send the rest.
             if (error instanceof HttpError && error.status === 404) { this.forget(job.id); return; }
-            // Out of reach, asleep or restarting: the file goes again once it answers.
-            if (!(error instanceof HttpError) || [502, 503, 504].includes(error.status)) {
-              job.current = 0;
+            // Out of reach, asleep, restarting, or truncated upload stream: resume once it answers.
+            const retryable = !(error instanceof HttpError)
+              || [408, 499, 502, 503, 504].includes(error.status)
+              || (error.status === 400 && error.code === "bad_upload")
+              || (error.status === 500 && job.retries < 5);
+            if (retryable) {
               job.rate = undefined;
               job.waiting = true;
               job.retries += 1;
               job.phase = isLink(item.source) ? "downloading" : "connecting";
               job.lastChunkAt = 0;
-              await delay(RETRY_MS, undefined, { signal, ref: false });
-            } else item.error = error.message;
+              await this.waitRetry(job, signal);
+            } else {
+              job.current = 0;
+              item.error = error.message;
+            }
           } finally {
-            job.current = 0;
+            if (item.done || item.error) job.current = 0;
             job.rate = undefined;
             job.lastChunkAt = 0;
           }
@@ -309,12 +361,24 @@ export class FileSends {
     job.sample = { at: Date.now(), bytes: 0 };
     let refreshedRoute = false;
     try {
-      if (!link && !job.reuseUnsupported) {
+      if (link) {
+        const init = { ...jsonRequest({ url: item.source, importId: item.importId }), signal };
+        await readReply(await this.links.request(job.destination,
+          `/api/projects/${job.projectId}/media/import`, init, { skipOfflineMark: true }));
+        job.waiting = false;
+        return;
+      }
+
+      const size = initial!.size;
+      const mtimeMs = initial!.mtimeMs;
+      item.size = size;
+
+      if (!job.reuseUnsupported) {
         const result = await tryReuseRemoteMedia(this.links, job.destination, job.projectId, item.source, {
           importId: item.importId,
           signal,
           onChecking: () => { job.phase = "checking"; },
-          onSize: size => { item.size = size; },
+          onSize: s => { item.size = s; },
           beforeChunk: () => this.resumed(job, signal),
         });
         if (result.reused) {
@@ -326,40 +390,152 @@ export class FileSends {
         if (result.unsupported) job.reuseUnsupported = true;
         await this.resumed(job, signal);
         const current = await regularFile(item.source);
-        if (current.size !== initial!.size || Math.abs(current.mtimeMs - initial!.mtimeMs) > 1) throw fileChanged();
+        if (current.size !== size || Math.abs(current.mtimeMs - mtimeMs) > 1) throw fileChanged();
         job.phase = "connecting";
       }
-      const init = link ? { ...jsonRequest({ url: item.source, importId: item.importId }), signal }
-        : await fileUpload(item.source, {
-          signal,
-          onChunk: async (bytes, size) => {
-            // Measured again for each try, so the progress is of the file as it is now.
-            item.size = size;
-            // Nothing more is read while paused: the other computer holds what it has and waits for the rest.
-            await this.resumed(job, signal);
-            const now = Date.now();
-            job.phase = "sending";
-            job.waiting = false;
-            job.lastChunkAt = now;
-            job.current = Math.min(size, job.current + bytes);
-            job.sample.bytes += bytes;
-            if (!refreshedRoute && !this.links.peerRoute(job.destination)) {
-              refreshedRoute = true;
-              void this.links.refresh().catch(() => {});
+
+      // Probe whether the peer supports byte-offset resumable chunks; fall back transparently to multipart for older peers.
+      const chunkPath = `/api/projects/${job.projectId}/media/chunks/${item.importId}`;
+      const probeRes = await this.links.request(job.destination, chunkPath, { method: "GET", signal }, { skipOfflineMark: true });
+      let supportsChunks = false;
+      let offset = 0;
+      if (probeRes.ok) {
+        const probed = await probeRes.json() as { complete?: boolean; offset?: number };
+        if (probed.complete) {
+          job.current = size;
+          job.waiting = false;
+          return;
+        }
+        supportsChunks = true;
+        offset = Math.min(size, Math.max(0, Number(probed.offset ?? 0) || 0));
+        job.current = offset;
+      } else {
+        const body = await probeRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+        if ((probeRes.status === 404 && body?.error?.message?.startsWith("no route")) || probeRes.status === 405) {
+          supportsChunks = false;
+        } else {
+          throw new HttpError(probeRes.status, body?.error?.code ?? "device_error", body?.error?.message ?? `Peer returned ${probeRes.status}`);
+        }
+      }
+
+      if (supportsChunks) {
+        const encodedName = encodeURIComponent(basename(item.source));
+        let sentEmpty = false;
+        while (offset < size || (size === 0 && !sentEmpty)) {
+          await this.resumed(job, signal);
+          signal.throwIfAborted();
+          const currentStat = await regularFile(item.source);
+          if (currentStat.size !== size || Math.abs(currentStat.mtimeMs - mtimeMs) > 1) {
+            await this.discardRemoteChunk(job.destination, job.projectId, item.importId);
+            throw fileChanged();
+          }
+          const chunkLen = Math.min(CHUNK_BYTES, size - offset);
+          const isLast = offset + chunkLen === size;
+          const chunkStart = offset;
+          const self = this;
+          const body = chunkLen > 0
+            ? Readable.toWeb(Readable.from((async function* () {
+                let read = 0;
+                for await (const piece of createReadStream(item.source, { start: chunkStart, end: chunkStart + chunkLen - 1, signal })) {
+                  const buf = piece as Buffer;
+                  read += buf.length;
+                  if (read > chunkLen) throw fileChanged();
+                  await self.resumed(job, signal);
+                  const now = Date.now();
+                  job.phase = "sending";
+                  job.waiting = false;
+                  job.lastChunkAt = now;
+                  job.current = Math.min(size, job.current + buf.length);
+                  job.sample.bytes += buf.length;
+                  if (!refreshedRoute && !self.links.peerRoute(job.destination)) {
+                    refreshedRoute = true;
+                    void self.links.refresh().catch(() => {});
+                  }
+                  const seconds = (now - job.sample.at) / 1000;
+                  if (seconds >= 1) {
+                    const rate = job.sample.bytes / seconds;
+                    job.rate = job.rate ? job.rate * 0.8 + rate * 0.2 : rate;
+                    job.sample = { at: now, bytes: 0 };
+                  }
+                  yield buf;
+                }
+                if (read !== chunkLen) throw fileChanged();
+                if (isLast) {
+                  job.phase = "finishing";
+                  job.rate = undefined;
+                }
+              })())) as ReadableStream<Uint8Array>
+            : undefined;
+          sentEmpty = true;
+          const res = await this.links.request(
+            job.destination,
+            chunkPath,
+            {
+              method: "PUT",
+              body,
+              signal,
+              headers: {
+                "content-type": "application/octet-stream",
+                "content-length": String(chunkLen),
+                "x-scarlet-offset": String(chunkStart),
+                "x-scarlet-total": String(size),
+                "x-scarlet-filename": encodedName,
+              },
+            },
+            { skipOfflineMark: true },
+          );
+          if (res.status === 409) {
+            const payload = await res.json().catch(() => null) as { offset?: number; error?: { code?: string; message?: string } } | null;
+            if (typeof payload?.offset === "number") {
+              offset = Math.min(size, Math.max(0, payload.offset));
+              job.current = offset;
+              continue;
             }
-            const seconds = (now - job.sample.at) / 1000;
-            if (seconds < 1) return;
-            const rate = job.sample.bytes / seconds;
-            job.rate = job.rate ? job.rate * 0.8 + rate * 0.2 : rate;
-            job.sample = { at: now, bytes: 0 };
-          },
-          onDone: () => {
-            job.phase = "finishing";
-            job.rate = undefined;
-          },
-        });
+            throw new HttpError(409, payload?.error?.code ?? "conflict", payload?.error?.message ?? "Conflict while sending file.");
+          }
+          const reply = await readReply<{ offset?: number }>(res);
+          if (res.status === 201) {
+            offset = size;
+            job.current = size;
+            break;
+          }
+          offset = typeof reply?.offset === "number" ? Math.min(size, reply.offset) : chunkStart + chunkLen;
+          job.current = offset;
+        }
+        job.waiting = false;
+        return;
+      }
+
+      const init = await fileUpload(item.source, {
+        signal,
+        onChunk: async (bytes, totalSize) => {
+          // Measured again for each try, so the progress is of the file as it is now.
+          item.size = totalSize;
+          // Nothing more is read while paused: the other computer holds what it has and waits for the rest.
+          await this.resumed(job, signal);
+          const now = Date.now();
+          job.phase = "sending";
+          job.waiting = false;
+          job.lastChunkAt = now;
+          job.current = Math.min(totalSize, job.current + bytes);
+          job.sample.bytes += bytes;
+          if (!refreshedRoute && !this.links.peerRoute(job.destination)) {
+            refreshedRoute = true;
+            void this.links.refresh().catch(() => {});
+          }
+          const seconds = (now - job.sample.at) / 1000;
+          if (seconds < 1) return;
+          const rate = job.sample.bytes / seconds;
+          job.rate = job.rate ? job.rate * 0.8 + rate * 0.2 : rate;
+          job.sample = { at: now, bytes: 0 };
+        },
+        onDone: () => {
+          job.phase = "finishing";
+          job.rate = undefined;
+        },
+      });
       await readReply(await this.links.request(job.destination,
-        `/api/projects/${job.projectId}/media${link ? "/import" : "?importId=" + item.importId}`, init, { skipOfflineMark: true }));
+        `/api/projects/${job.projectId}/media?importId=${item.importId}`, init, { skipOfflineMark: true }));
       job.waiting = false;
     } finally { attempt.abort(); }
   }

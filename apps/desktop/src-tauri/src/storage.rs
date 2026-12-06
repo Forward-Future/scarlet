@@ -13,6 +13,36 @@ use crate::AppState;
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const MOVE_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
 const LIBRARY_SUBDIR_NAME: &str = "Scarlet Library";
+const MOVE_JOURNAL_NAME: &str = ".scarlet-library-move.json";
+const MOVE_INCOMPLETE_MARKER: &str = ".scarlet-move-incomplete";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingLibraryMove {
+    source: PathBuf,
+    destination: PathBuf,
+    is_default: bool,
+    /// "copying" while copying files & switching config, "cleaning_source" once config points at destination.
+    phase: String,
+}
+
+fn move_journal_path(config_file: &Path) -> PathBuf {
+    config_file.parent().unwrap_or_else(|| Path::new(".")).join(MOVE_JOURNAL_NAME)
+}
+
+fn write_move_journal(config_file: &Path, entry: &PendingLibraryMove) -> io::Result<()> {
+    let bytes = serde_json::to_vec(entry).map_err(io::Error::other)?;
+    crate::util::write_file_atomic(&move_journal_path(config_file), &bytes, true)
+}
+
+fn read_move_journal(config_file: &Path) -> Option<PendingLibraryMove> {
+    let raw = fs::read(move_journal_path(config_file)).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn clear_move_journal(config_file: &Path) {
+    let _ = fs::remove_file(move_journal_path(config_file));
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,6 +337,9 @@ fn is_scarlet_library(dir: &Path) -> bool {
     if !plain_dir(dir).unwrap_or(false) {
         return false;
     }
+    if dir.join(MOVE_INCOMPLETE_MARKER).symlink_metadata().is_ok() {
+        return false;
+    }
     let db = dir.join("scarlet.db");
     if !has_sqlite_header(&db) {
         return false;
@@ -542,6 +575,8 @@ fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
     }
     let copy = (|| {
         crate::config::private_directory(dst).map_err(io::Error::other)?;
+        let marker = dst.join(MOVE_INCOMPLETE_MARKER);
+        let _ = fs::write(&marker, b"in-progress");
         visit_library(src, Path::new(""), &mut |path, meta| {
             let from = src.join(path);
             let to = dst.join(path);
@@ -561,9 +596,12 @@ fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
             Ok(())
         })?;
         verify_copied_library(src, dst)?;
-        copied.verify_source()
+        copied.verify_source()?;
+        let _ = fs::remove_file(&marker);
+        Ok(())
     })();
     if let Err(error) = copy {
+        let _ = fs::remove_file(dst.join(MOVE_INCOMPLETE_MARKER));
         for (file, written) in files {
             if check_unchanged(&file, &written).is_ok() { let _ = fs::remove_file(file); }
         }
@@ -571,6 +609,187 @@ fn copy_library_dir(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
         return Err(error);
     }
     Ok(copied)
+}
+
+/// Remove leftover `.tmp*` files left by an interrupted copy in `dir` recursively.
+fn clean_partial_temps(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if linked(&meta) { continue; }
+        if meta.is_dir() {
+            clean_partial_temps(&path);
+        } else if meta.is_file() && entry.file_name().to_string_lossy().starts_with(".tmp") {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Resume copying `src` into a partially-copied `dst` after an interrupted library move: skips regular files that
+/// already arrived with matching size (always re-copying SQLite database files), verifies the result, and clears the
+/// incomplete marker.
+fn copy_library_dir_resuming(src: &Path, dst: &Path) -> io::Result<LibraryCopy> {
+    let root = fs::symlink_metadata(src)?;
+    if !root.is_dir() || linked(&root) {
+        return Err(io::Error::other("The original library folder is unavailable."));
+    }
+    let mut originals = vec![(src.to_owned(), root)];
+    let shm = src.join("scarlet.db-shm");
+    match fs::symlink_metadata(&shm) {
+        Ok(meta) if meta.is_file() && !linked(&meta) => originals.push((shm, meta)),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut copied = LibraryCopy { originals };
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+    builder.create(dst)?;
+    crate::config::private_directory(dst).map_err(io::Error::other)?;
+    let marker = dst.join(MOVE_INCOMPLETE_MARKER);
+    let _ = fs::write(&marker, b"in-progress");
+    clean_partial_temps(dst);
+    visit_library(src, Path::new(""), &mut |path, meta| {
+        let from = src.join(path);
+        let to = dst.join(path);
+        if meta.is_dir() {
+            if !plain_dir(&to)? {
+                builder.create(&to)?;
+            }
+        } else {
+            let is_db = path.parent().is_none_or(|p| p.as_os_str().is_empty())
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "scarlet.db" || n == "scarlet.db-wal");
+            let already_copied = !is_db
+                && fs::symlink_metadata(&to).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == meta.len());
+            if !already_copied {
+                if let Some(parent) = to.parent() {
+                    builder.create(parent)?;
+                }
+                let temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+                if fs::copy(&from, temp.path())? != meta.len() {
+                    return Err(io::Error::other(format!("{} changed while it was being copied.", from.display())));
+                }
+                temp.persist(&to).map_err(|e| e.error)?;
+            }
+        }
+        copied.originals.push((from, meta.clone()));
+        Ok(())
+    })?;
+    verify_copied_library(src, dst)?;
+    copied.verify_source()?;
+    let _ = fs::remove_file(&marker);
+    Ok(copied)
+}
+
+/// Remove only files in `src` that are already safely verified in `dst` (same byte length), plus empty directories.
+fn remove_verified_source_after_move(src: &Path, dst: &Path) -> io::Result<()> {
+    if !plain_dir(src)? {
+        return Ok(());
+    }
+    let mut dirs = vec![src.to_path_buf()];
+    let mut files = Vec::new();
+    let shm = src.join("scarlet.db-shm");
+    if fs::symlink_metadata(&shm).is_ok_and(|m| m.is_file() && !linked(&m)) {
+        let _ = fs::remove_file(&shm);
+    }
+    visit_library(src, Path::new(""), &mut |path, meta| {
+        if meta.is_dir() {
+            dirs.push(src.join(path));
+        } else {
+            let dst_file = dst.join(path);
+            if fs::symlink_metadata(&dst_file).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == meta.len()) {
+                files.push(src.join(path));
+            }
+        }
+        Ok(())
+    })?;
+    for file in files {
+        let _ = fs::remove_file(file);
+    }
+    for dir in dirs.into_iter().rev() {
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(())
+}
+
+/// Resume a library move interrupted by a crash or power cut before starting the engine.
+pub(crate) fn resume_pending_library_move(paths: &crate::config::Paths, config: &mut crate::config::AppConfig) {
+    let Some(journal) = read_move_journal(&paths.config_file) else { return };
+    log::info!(
+        "storage: resuming interrupted library move phase={} from={} to={}",
+        journal.phase,
+        journal.source.display(),
+        journal.destination.display()
+    );
+    let location = (!journal.is_default).then(|| journal.destination.to_string_lossy().into_owned());
+    if journal.phase == "cleaning_source" {
+        if is_scarlet_library(&journal.destination) {
+            if config.data_dir != location {
+                let mut next = config.clone();
+                next.data_dir = location;
+                if next.save(&paths.config_file).is_ok() {
+                    *config = next;
+                }
+            }
+            paths.set_data_dir(journal.destination.clone());
+            if let Err(e) = remove_verified_source_after_move(&journal.source, &journal.destination) {
+                log::warn!("storage: could not finish cleaning previous library folder {}: {e}", journal.source.display());
+            }
+            clear_move_journal(&paths.config_file);
+        } else {
+            log::warn!("storage: destination library {} unavailable during move cleanup; leaving move journal", journal.destination.display());
+        }
+        return;
+    }
+
+    // phase == "copying"
+    if !plain_dir(&journal.source).unwrap_or(false) {
+        if is_scarlet_library(&journal.destination) {
+            let mut next = config.clone();
+            next.data_dir = location;
+            if next.save(&paths.config_file).is_ok() {
+                *config = next;
+                paths.set_data_dir(journal.destination.clone());
+            }
+        }
+        clear_move_journal(&paths.config_file);
+        return;
+    }
+    let Some(parent) = journal.destination.parent() else {
+        clear_move_journal(&paths.config_file);
+        return;
+    };
+    if !plain_dir(parent).unwrap_or(false) {
+        log::warn!("storage: destination drive {} not mounted yet; keeping original library and retrying next launch", parent.display());
+        return;
+    }
+    match copy_library_dir_resuming(&journal.source, &journal.destination) {
+        Ok(copy) => {
+            let mut next = config.clone();
+            next.data_dir = location;
+            if let Err(e) = next.save(&paths.config_file) {
+                log::warn!("storage: resumed library copy succeeded but saving config failed: {e}");
+                return;
+            }
+            *config = next;
+            paths.set_data_dir(journal.destination.clone());
+            let _ = write_move_journal(&paths.config_file, &PendingLibraryMove {
+                phase: "cleaning_source".into(),
+                ..journal.clone()
+            });
+            if let Err(e) = copy.remove_source() {
+                log::warn!("storage: resumed library move finished, but some files were kept in {}: {e}", journal.source.display());
+            }
+            clear_move_journal(&paths.config_file);
+            log::info!("storage: resumed interrupted library move to {}", journal.destination.display());
+        }
+        Err(e) => {
+            log::warn!("storage: could not resume interrupted library move yet ({e}); keeping original library");
+        }
+    }
 }
 
 fn verify_copied_library(src: &Path, dst: &Path) -> io::Result<()> {
@@ -677,6 +896,9 @@ pub async fn change_library_location(
     let copy_src = current.clone();
     let copy_dst = target_path.clone();
     let home = state.paths.home.clone();
+    let is_default = canonical_best_effort(&target_path) == canonical_best_effort(&default_dir);
+    let journal_config = state.paths.config_file.clone();
+    let is_move = mode == "move";
 
     let prepared = tauri::async_runtime::spawn_blocking(move || {
         if mode == "reset" {
@@ -684,7 +906,19 @@ pub async fn change_library_location(
             return Ok(None);
         }
         if mode == "move" {
-            prepare_library_move(&copy_src, &copy_dst, &home).map(Some)
+            let _ = write_move_journal(&journal_config, &PendingLibraryMove {
+                source: copy_src.clone(),
+                destination: copy_dst.clone(),
+                is_default,
+                phase: "copying".into(),
+            });
+            match prepare_library_move(&copy_src, &copy_dst, &home) {
+                Ok(copy) => Ok(Some(copy)),
+                Err(err) => {
+                    clear_move_journal(&journal_config);
+                    Err(err)
+                }
+            }
         } else {
             prepare_library_switch(&copy_dst).map(|_| None)
         }
@@ -705,20 +939,32 @@ pub async fn change_library_location(
     state.paths.set_data_dir(target_path.clone());
     state.engine.restart_with_data_dir().await;
     let status = state.engine.wait_ready(Duration::from_secs(65)).await;
-    let is_default = canonical_best_effort(&target_path) == canonical_best_effort(&default_dir);
     let location = (!is_default).then(|| target_path.to_string_lossy().into_owned());
     let config = state.config.clone();
     let config_file = state.paths.config_file.clone();
+    let move_src_for_journal = current.clone();
+    let move_dst_for_journal = target_path.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
         if let Some(copy) = &copied {
             copy.verify_source().map_err(|e| format!("Couldn’t finish the move. Your original library was kept: {e}"))?;
         }
         save_open_library(status, &mut config.lock().unwrap(), &config_file, location)?;
+        if is_move {
+            let _ = write_move_journal(&config_file, &PendingLibraryMove {
+                source: move_src_for_journal,
+                destination: move_dst_for_journal,
+                is_default,
+                phase: "cleaning_source".into(),
+            });
+        }
         Ok(copied)
     }).await.unwrap_or_else(|e| Err(e.to_string()));
     let copied = match saved {
         Ok(copied) => copied,
         Err(err) => {
+            if is_move {
+                clear_move_journal(&state.paths.config_file);
+            }
             log::warn!("storage: kept the original library: {err}");
             state.paths.set_data_dir(current);
             state.engine.restart_with_data_dir().await;
@@ -727,10 +973,12 @@ pub async fn change_library_location(
     };
 
     if let Some(copy) = copied {
+        let config_file_cleanup = state.paths.config_file.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
             if let Err(e) = copy.remove_source() {
                 log::warn!("storage: library moved, but some files were kept in {}: {e}", current.display());
             }
+            clear_move_journal(&config_file_cleanup);
         }).await;
     }
 
@@ -1142,5 +1390,77 @@ mod tests {
         let shown = serde_json::to_value(&listed[1]).unwrap();
         assert_eq!((&shown["kind"], &shown["files"]), (&serde_json::json!("cargo"), &serde_json::json!(2)));
         assert!(shown.get("path").is_some() && shown.get("bytes").is_some() && shown.get("links").is_none());
+    }
+
+    #[test]
+    fn resumes_an_interrupted_library_move_across_copying_and_cleaning_phases() {
+        use crate::config::{AppConfig, Paths};
+        let tmp = tempfile::tempdir().unwrap();
+        let config_file = tmp.path().join("config/desktop.json");
+        fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+        let src = tmp.path().join("old-library");
+        let dst = tmp.path().join("new-library");
+        let mut db_bytes = SQLITE_HEADER.to_vec();
+        db_bytes.extend_from_slice(b"real-db-payload");
+        write_synced(&src.join("scarlet.db"), &db_bytes);
+        write_synced(&src.join("projects/p1/media/clip1.mp4"), b"first-clip-bytes");
+        write_synced(&src.join("projects/p1/media/clip2.mp4"), b"second-clip-bytes");
+        fs::create_dir_all(src.join("tmp")).unwrap();
+        fs::create_dir_all(src.join("skills")).unwrap();
+
+        // Simulate a crash mid-copy: clip1 arrived, a half-written .tmp file was left, and the incomplete marker stands.
+        write_synced(&dst.join("scarlet.db"), &db_bytes);
+        write_synced(&dst.join("projects/p1/media/clip1.mp4"), b"first-clip-bytes");
+        write_synced(&dst.join("projects/p1/media/.tmpCrashed"), b"partial");
+        write_synced(&dst.join(MOVE_INCOMPLETE_MARKER), b"in-progress");
+        fs::create_dir_all(dst.join("tmp")).unwrap();
+        fs::create_dir_all(dst.join("skills")).unwrap();
+
+        // While the incomplete marker is present, the folder must never be mistaken for an existing complete library.
+        assert!(!is_scarlet_library(&dst));
+
+        write_move_journal(&config_file, &PendingLibraryMove {
+            source: src.clone(),
+            destination: dst.clone(),
+            is_default: false,
+            phase: "copying".into(),
+        }).unwrap();
+        let mut config = AppConfig { data_dir: Some(src.to_string_lossy().into_owned()), ..Default::default() };
+        config.save(&config_file).unwrap();
+        let paths = Paths::new(config_file.clone(), src.clone(), src.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
+
+        resume_pending_library_move(&paths, &mut config);
+        assert_eq!(paths.data_dir(), dst);
+        assert_eq!(config.data_dir.as_deref(), Some(dst.to_string_lossy().as_ref()));
+        assert!(is_scarlet_library(&dst));
+        assert!(!dst.join(MOVE_INCOMPLETE_MARKER).exists());
+        assert!(!dst.join("projects/p1/media/.tmpCrashed").exists());
+        assert_eq!(fs::read(dst.join("projects/p1/media/clip2.mp4")).unwrap(), b"second-clip-bytes");
+        assert!(!src.exists());
+        assert!(!move_journal_path(&config_file).exists());
+
+        // Simulate a crash during `cleaning_source`: config already points at dst2, some verified files remain in src2,
+        // and one unverified new file was written to src2 (which must be preserved).
+        let src2 = tmp.path().join("src2");
+        let dst2 = tmp.path().join("dst2");
+        write_synced(&src2.join("scarlet.db"), &db_bytes);
+        write_synced(&src2.join("projects/p1/media/clip1.mp4"), b"first-clip-bytes");
+        write_synced(&src2.join("projects/p1/media/extra-only-in-src.mp4"), b"keep-me");
+        write_synced(&dst2.join("scarlet.db"), &db_bytes);
+        write_synced(&dst2.join("projects/p1/media/clip1.mp4"), b"first-clip-bytes");
+        fs::create_dir_all(dst2.join("tmp")).unwrap();
+        fs::create_dir_all(dst2.join("skills")).unwrap();
+        write_move_journal(&config_file, &PendingLibraryMove {
+            source: src2.clone(),
+            destination: dst2.clone(),
+            is_default: false,
+            phase: "cleaning_source".into(),
+        }).unwrap();
+        let mut config2 = AppConfig { data_dir: Some(dst2.to_string_lossy().into_owned()), ..Default::default() };
+        let paths2 = Paths::new(config_file.clone(), src2.clone(), dst2.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
+        resume_pending_library_move(&paths2, &mut config2);
+        assert!(!src2.join("projects/p1/media/clip1.mp4").exists());
+        assert_eq!(fs::read(src2.join("projects/p1/media/extra-only-in-src.mp4")).unwrap(), b"keep-me");
+        assert!(!move_journal_path(&config_file).exists());
     }
 }

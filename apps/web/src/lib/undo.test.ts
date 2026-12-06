@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Task } from "@scarlet/shared";
+import { ScarletApiError, type Task } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
 import { api } from "./client";
@@ -315,4 +315,18 @@ it("leaves out a reason that is a command, a path or a code when an undo fails",
   recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_9" });
   await undoLast("prj", { changes: [], tasks: [] }, async () => { throw new Error("ENOENT: no such file or directory, open '/Users/x/lib.db'"); });
   expect(useUndoStore.getState().error?.text).toBe("Couldn’t undo reject.");
+});
+
+it("keeps an undo step on the stack when a transient disconnect interrupts it so the next ⌘Z succeeds", async () => {
+  recordUndo({ kind: "revision", word: "Reject", projectId: "prj", version: "ver_keep" });
+  const revert = vi.fn()
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockRejectedValueOnce(new ScarletApiError(503, "unavailable", "Engine restarting"))
+    .mockResolvedValueOnce(undefined);
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toBeUndefined();
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ version: "ver_keep" });
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toBeUndefined();
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toMatchObject({ version: "ver_keep" });
+  expect(await undoLast("prj", { changes: [], tasks: [] }, revert)).toMatchObject({ version: "ver_keep" });
+  expect(lastStep(useUndoStore.getState().steps, "prj")).toBeUndefined();
 });

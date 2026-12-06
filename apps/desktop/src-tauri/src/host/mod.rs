@@ -318,27 +318,53 @@ impl HostRuntime {
     }
 
     /// Send the completions the host before this one couldn't, as soon as this one has registered, and those it
-    /// hands over later, as its runs wind down. The engine resumes a run cut short as soon as it hears of it.
+    /// hands over later, as its runs wind down or hit a brief engine blip. Retries with exponential backoff while
+    /// completions remain pending so none deadlock waiting for another item to be added.
     async fn deliver_loop(self: Arc<Self>) {
+        let mut backoff = Duration::from_secs(1);
         loop {
             if self.cancel.is_cancelled() {
                 return;
             }
             let completions = std::mem::take(&mut *self.undelivered.completions.lock().unwrap());
+            let mut retry = Vec::new();
+            let mut any_ok = false;
             for (task_id, body) in completions {
                 match self.api.complete_task(&task_id, &body).await {
-                    Ok(ack) => log_completion(&task_id, &body, Some(&ack), 0),
-                    // Gone again: the host started for the next engine sends it.
-                    Err(e) if e.status.is_none() => {
+                    Ok(ack) => {
+                        any_ok = true;
+                        log_completion(&task_id, &body, Some(&ack), 0);
+                    }
+                    // Gone again or transiently unavailable: keep trying with backoff (and carry over to the next engine).
+                    Err(e) if e.status.is_none() || matches!(e.status, Some(408 | 429 | 500 | 502 | 503 | 504)) => {
                         log::warn!("complete failed for task {task_id}: {e}");
-                        self.undelivered.completions.lock().unwrap().push((task_id, body));
+                        retry.push((task_id, body));
                     }
                     Err(e) => log::warn!("complete failed for task {task_id}: {e}"),
                 }
             }
-            tokio::select! {
-                _ = self.cancel.cancelled() => return,
-                _ = self.undelivered.added.notified() => {}
+            if !retry.is_empty() {
+                let mut guard = self.undelivered.completions.lock().unwrap();
+                retry.extend(guard.drain(..));
+                *guard = retry;
+            }
+            let pending = !self.undelivered.completions.lock().unwrap().is_empty();
+            if any_ok || !pending {
+                backoff = Duration::from_secs(1);
+            }
+            if pending {
+                tokio::select! {
+                    _ = self.cancel.cancelled() => return,
+                    _ = self.undelivered.added.notified() => {}
+                    _ = tokio::time::sleep(backoff) => {
+                        backoff = (backoff * 2).min(Duration::from_secs(15));
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = self.cancel.cancelled() => return,
+                    _ = self.undelivered.added.notified() => {}
+                }
             }
         }
     }

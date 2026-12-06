@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { type AddressInfo } from "node:net";
-import { ScarletClient, type Task, type TaskEvent } from "@scarlet/shared";
+import { ScarletApiError, ScarletClient, type Task, type TaskEvent } from "@scarlet/shared";
 import * as mock from "@scarlet/mcp/mock";
 import { AgentHost, type HostOptions } from "./host.js";
 import type { AgentConfig } from "./config.js";
@@ -1559,3 +1559,39 @@ it("keeps a warm completed task workspace alive for a follow-up sessionWorkspace
   expect(resumes).toEqual([undefined, "sess_warm_1"]);
   expect(ttls).toEqual([true, true]);
 });
+
+it("retries undelivered completions with backoff after transient outages and includes sessionId", async () => {
+  const srv = await startServer();
+  let completeAttempts = 0;
+  let receivedBody: Record<string, unknown> | undefined;
+  let delivered!: () => void;
+  const donePromise = new Promise<void>(resolve => { delivered = resolve; });
+  const t = { ...task };
+  srv.queue.splice(0, srv.queue.length, t);
+  // Fail the first 3 immediate completion attempts with 503, then accept on the background retry!
+  const client = new ScarletClient({ baseUrl: srv.server.url, token: "t" });
+  const realComplete = client.completeTask.bind(client);
+  vi.spyOn(client, "completeTask").mockImplementation(async (id, body) => {
+    completeAttempts++;
+    if (completeAttempts <= 3) throw new ScarletApiError(503, "unavailable", "Engine restarting");
+    receivedBody = body as unknown as Record<string, unknown>;
+    const res = await realComplete(id, body);
+    delivered();
+    return res;
+  });
+  const host = new AgentHost({
+    client,
+    config: { server: srv.server.url, token: "t", hostId: "host_1" },
+    workRoot,
+    runner: async () => ({ ok: true, summary: "Finished cut.", sessionId: "sess_retry_1" }),
+    detect: async () => [{ id: "claude", installed: true, loggedIn: true }],
+    ws: false,
+    heartbeatMs: 60_000,
+    claimWaitSeconds: 1,
+    idlePollMs: 5,
+    log: () => undefined,
+  });
+  await startHostAndWait(host, donePromise);
+  expect(completeAttempts).toBe(4);
+  expect(receivedBody).toMatchObject({ state: "done", summary: "Finished cut.", sessionId: "sess_retry_1" });
+}, 15_000);

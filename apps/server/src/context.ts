@@ -59,9 +59,20 @@ export function noteEngineStart(ctx: Pick<Ctx, "db" | "log">): boolean {
     if (!noted) return false;
     ctx.db.prepare("UPDATE media SET ingest_pid = NULL WHERE ingest_pid = ?").run(process.pid);
     ctx.db.prepare("UPDATE source_cache_requests SET worker_pid = NULL WHERE worker_pid = ?").run(process.pid);
+    for (const sql of [
+      "UPDATE youtube_uploads SET worker_pid = NULL WHERE worker_pid = ?",
+      "UPDATE url_imports SET worker_pid = NULL WHERE worker_pid = ?",
+      "UPDATE linked_sends SET worker = NULL WHERE worker = ?",
+      "UPDATE linked_outgoing SET worker = NULL WHERE worker = ?",
+    ]) {
+      try { ctx.db.prepare(sql).run(process.pid); } catch { /* Table created lazily when feature starts. */ }
+    }
     return true;
   }, "immediate")();
-  if (inherited) ctx.log(`[engine] the last engine with this process id (${process.pid}) was killed: what it left claimed is taken up`);
+  if (inherited) {
+    if ("inheritedEnginePid" in ctx) (ctx as Partial<Ctx>).inheritedEnginePid = true;
+    ctx.log(`[engine] the last engine with this process id (${process.pid}) was killed: what it left claimed is taken up`);
+  }
   return inherited;
 }
 
@@ -185,6 +196,8 @@ export interface Ctx {
   telemetry: Telemetry;
   /** Background promises to await on shutdown/in tests. */
   pending: Set<Promise<unknown>>;
+  /** True when this engine inherited the PID of a previously killed engine process. */
+  inheritedEnginePid?: boolean;
   shutdown: AbortSignal;
   /** Stops when the project goes to Trash or the engine quits. For work the editor or a running edit asked for. */
   projectSignal(projectId: string): AbortSignal;
@@ -310,8 +323,8 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     speakers: new RecordingSpeakers(paths.root),
     spotChecks: new AnalysisCache(owners => (owners?.length ?? 0) * 8, 1024 * 1024, 1),
     reviewDrafts: new Map(),
-    whisperModel: new LocalWhisperModel(join(paths.root, "models")),
-    dictationModel: new LocalWhisperModel(join(paths.root, "models"), dictationWhisperModel),
+    whisperModel: new LocalWhisperModel(join(paths.root, "models"), undefined, undefined, { shutdown: shutdown.signal }),
+    dictationModel: new LocalWhisperModel(join(paths.root, "models"), dictationWhisperModel, undefined, { shutdown: shutdown.signal }),
     projectWorkPending(projectId) {
       return projectWork.has(projectId);
     },

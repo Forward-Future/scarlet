@@ -7,8 +7,10 @@
 import { isProjectEditTask, taskModelChoice, type AgentEffort, type AgentId, type AgentOptionId, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
+import { waitFor } from "../events.js";
 import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
+import { runAttemptIds, runRoot } from "./runAttempts.js";
 import { FINISHED_TASK, createTask } from "./tasks.js";
 
 /** How long since a host's last heartbeat it still counts as online (`ONLINE_WINDOW_MS` in routes/hosts.ts). */
@@ -113,11 +115,15 @@ export interface HandOffAsk {
  * what it saved and said. Asked again with the same kind and brief, the request waits on the run already at work or
  * hears what it said; with `handoffId`, it waits on that one.
  */
-export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs: number): Promise<HandOffResult> {
+export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs: number, signal?: AbortSignal): Promise<HandOffResult> {
   const asker = ctx.repos.tasks.get(askerId);
   if (!asker || !isProjectEditTask(asker)) throw badRequest("invalid_task", "Only a request that edits the video can hand work off.");
-  const mine = () => ctx.repos.tasks.select("project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?",
-    [asker.projectId, asker.id], "created_at DESC, rowid DESC");
+  const attempts = runAttemptIds(asker.projectId, runRoot(asker));
+  const mine = () => ctx.repos.tasks.select(
+    `project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql})`,
+    [asker.projectId, ...attempts.params],
+    "created_at DESC, rowid DESC",
+  );
   let run: Task | undefined;
   if (ask.handoffId) {
     run = mine().find(t => t.id === ask.handoffId);
@@ -132,7 +138,7 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     if (!signedIn(ctx, by)) return { state: "unavailable", reason: `${by.model ?? by.agent}, the model the editor chose for ${type.name}, isn't signed in on this computer. Do it yourself, and say so in your closing words.` };
     const brief = ask.brief?.trim();
     if (!brief) throw badRequest("bad_request", "Say what the model should do in `brief`.");
-    // A hand-off that failed is asked again; one done or under way serves this call.
+    // A hand-off that failed without auto-resuming is asked again; one done or under way (including from an earlier attempt) serves this call.
     run = mine().find(t => t.context.handOff?.typeId === type.id && t.context.handOff.brief === brief && t.state !== "failed" && t.state !== "cancelled");
     if (!run) {
       const tuning = resolvedTuning(ctx, by);
@@ -156,15 +162,29 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
   });
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const now = ctx.repos.tasks.get(run.id);
-    if (!now || now.state === "cancelled") return { state: "failed", handoffId: run.id, error: "The hand-off was stopped.", by };
-    if (now.state === "failed") return { state: "failed", handoffId: run.id, error: now.error ?? "The model couldn't finish.", by };
-    if (now.state === "done") {
-      const changeIds = ctx.repos.changes.select("project_id = ? AND json_extract(json, '$.handedOff.taskId') = ?", [now.projectId, now.id], "created_at, rowid").map(c => c.id);
-      return { state: "done", handoffId: run.id, summary: now.summary?.trim() || "It finished without saying what it did.", changeIds, by };
+    let current = ctx.repos.tasks.get(run.id);
+    // Follow an auto-resumed hand-off retry chain seamlessly.
+    const seen = new Set<string>(current ? [current.id] : []);
+    while (current?.retryTaskId && !seen.has(current.retryTaskId)) {
+      seen.add(current.retryTaskId);
+      const next = ctx.repos.tasks.get(current.retryTaskId);
+      if (!next) break;
+      run = next;
+      current = next;
     }
-    if (FINISHED_TASK.has(now.state) || Date.now() >= deadline) return { state: "working", handoffId: run.id, by };
-    await new Promise(done => setTimeout(done, 500));
+    if (!current || current.state === "cancelled") return { state: "failed", handoffId: run.id, error: "The hand-off was stopped.", by };
+    if (current.state === "failed") return { state: "failed", handoffId: run.id, error: current.error ?? "The model couldn't finish.", by };
+    if (current.state === "done") {
+      const handOffAttempts = runAttemptIds(current.projectId, runRoot(current));
+      const changeIds = ctx.repos.changes.select(
+        `project_id = ? AND json_extract(json, '$.handedOff.taskId') IN (${handOffAttempts.sql})`,
+        [current.projectId, ...handOffAttempts.params],
+        "created_at, rowid",
+      ).map(c => c.id);
+      return { state: "done", handoffId: run.id, summary: current.summary?.trim() || "It finished without saying what it did.", changeIds, by };
+    }
+    if (FINISHED_TASK.has(current.state) || signal?.aborted || Date.now() >= deadline) return { state: "working", handoffId: run.id, by };
+    await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => e.type === "task.updated" && e.task.id === run!.id, signal);
   }
 }
 

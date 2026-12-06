@@ -704,3 +704,62 @@ it("no longer says a run is reconnecting once it is back, so its question's answ
   expect(answered.retryAfter).toBeUndefined();
   expect((await prompt((await claim(task.id))!.id)).instruction).toMatch(/^The editor answered: "The second\."/);
 });
+
+it("persists sessionId on completion and auto-retries a host-stalled run with backoff", async () => {
+  const first = await request("Tighten the intro", "claude");
+  const stalled = (await end(first, {
+    state: "failed",
+    interrupted: true,
+    error: "stalled: the agent wrote nothing for 10 minutes",
+    sessionId: "sess_stall_1",
+  })).body.task;
+  expect(stalled).toMatchObject({
+    state: "failed",
+    interrupted: true,
+    sessionCarriesOn: true,
+    session: { agent: "claude", id: "sess_stall_1" },
+  });
+  expect(stalled.retryTaskId).toBeDefined();
+  const retry = get(stalled.retryTaskId!);
+  expect(retry).toMatchObject({
+    state: "queued",
+    session: { agent: "claude", id: "sess_stall_1" },
+  });
+  expect(Date.parse(retry.retryAfter!)).toBeGreaterThan(Date.now());
+});
+
+it("auto-retries skill_edit, style_guide_edit, learn_from_video, and active hand_off runs on transient network drops, and cancels superseded tasks on heartbeat", async () => {
+  const networkError = "There was a network issue connecting to the server, please try again.";
+  for (const kind of ["skill_edit", "style_guide_edit", "learn_from_video"] as const) {
+    const t = createTask(app.ctx, { projectId: project.id, kind, agent: "gemini", instruction: "Update it", createdBy: editor });
+    const claimed = (await claim(t.id))!;
+    const ended = (await end(claimed, { state: "failed", error: networkError })).body.task;
+    expect(ended.retryTaskId).toBeDefined();
+    const retry = get(ended.retryTaskId!);
+    expect(retry.state).toBe("queued");
+    await api("POST", `/tasks/${retry.id}/cancel`);
+  }
+
+  // An active parent task's hand_off retries on transient drop; once parent ends, a superseded task is returned on heartbeat.
+  const parent = await request("Add a lower third", "claude");
+  const handOff = createTask(app.ctx, {
+    projectId: project.id,
+    kind: "hand_off",
+    agent: "gemini",
+    instruction: "Build lower third",
+    context: { checksTaskId: parent.id },
+    createdBy: scarlet,
+  });
+  const claimedHandOff = (await claim(handOff.id))!;
+  const droppedHandOff = (await end(claimedHandOff, { state: "failed", error: networkError })).body.task;
+  expect(droppedHandOff.retryTaskId).toBeDefined();
+  expect(get(droppedHandOff.retryTaskId!).state).toBe("queued");
+
+  // Heartbeat tells a reconnecting host to stop any task the server already marked failed or done.
+  const hb = await api<{ cancelled: string[] }>("POST", `/hosts/${hostId}/heartbeat`, {
+    agents: ["claude", "codex", "gemini"].map(id => ({ id, installed: true })),
+    running: [droppedHandOff.id, parent.id],
+  });
+  expect(hb.status).toBe(200);
+  expect(hb.body.cancelled).toEqual([droppedHandOff.id]);
+});

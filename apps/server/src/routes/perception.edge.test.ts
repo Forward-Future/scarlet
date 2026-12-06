@@ -302,9 +302,9 @@ it("listens only for a request at work in this project, for itself", async () =>
   const { task, headers } = runningRequest();
   const ask = { taskId: task.id, mediaId: "voice", from: 0, to: 60.04, question: "Who laughs here?" };
   expect(await post("/listen", { ...ask, voice: "me" }, headers)).toMatchObject({ status: 200, body: { answer: "The guest laughs at 3 s." } });
-  expect(engine.listenFor.mock.calls[0]!.slice(1)).toEqual([task.id, { mediaId: "voice", from: 0, to: 60.04, voice: "me", question: "Who laughs here?" }, 60_000, false]);
+  expect(engine.listenFor.mock.calls[0]!.slice(1)).toEqual([task.id, { mediaId: "voice", from: 0, to: 60.04, voice: "me", question: "Who laughs here?" }, 60_000, false, expect.any(AbortSignal)]);
   await post("/listen?wait=300", { ...ask, voice: "other voices", again: true }, headers);
-  expect(engine.listenFor.mock.calls[1]!.slice(2)).toEqual([expect.objectContaining({ voice: "other voices" }), 240_000, true]);
+  expect(engine.listenFor.mock.calls[1]!.slice(2)).toEqual([expect.objectContaining({ voice: "other voices" }), 240_000, true, expect.any(AbortSignal)]);
   // A voice it doesn't know is left out.
   await post("/listen?wait=2", { ...ask, voice: "the guest" }, headers);
   expect(engine.listenFor.mock.calls[2]![2].voice).toBeUndefined();
@@ -335,9 +335,9 @@ it("hands work off for a request at work, or waits on a hand-off it started", as
   const { task, headers } = runningRequest();
   expect(await post("/hand-off", { taskId: task.id, type: "Motion graphics", brief: "A lower third for Ana" }, headers))
     .toMatchObject({ status: 200, body: { state: "working", handoffId: "tsk_run" } });
-  expect(engine.handOff.mock.calls[0]!.slice(1)).toEqual([task.id, { type: "Motion graphics", brief: "A lower third for Ana", handoffId: undefined }, 120_000]);
+  expect(engine.handOff.mock.calls[0]!.slice(1)).toEqual([task.id, { type: "Motion graphics", brief: "A lower third for Ana", handoffId: undefined }, 120_000, expect.any(AbortSignal)]);
   await post("/hand-off?wait=1000", { taskId: task.id, handoffId: "tsk_run", type: 5 }, headers);
-  expect(engine.handOff.mock.calls[1]!.slice(2)).toEqual([{ type: undefined, brief: undefined, handoffId: "tsk_run" }, 240_000]);
+  expect(engine.handOff.mock.calls[1]!.slice(2)).toEqual([{ type: undefined, brief: undefined, handoffId: "tsk_run" }, 240_000, expect.any(AbortSignal)]);
   await post("/hand-off?wait=-1", { taskId: task.id, handoffId: "tsk_run" }, headers);
   expect(engine.handOff.mock.calls[2]![3]).toBe(0);
   expect(await post("/hand-off", { taskId: task.id, handoffId: "tsk_run" })).toMatchObject({ status: 409, code: "inactive_task_attempt" });

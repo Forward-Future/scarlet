@@ -9,9 +9,14 @@ import { followThisComputer, reconnectRealtime, startRealtime } from "../../lib/
 import { useAuthStore } from "../../stores/auth";
 import { showThisComputer } from "../../stores/computerScope";
 import { useHostsStore } from "../../stores/hosts";
+import { useLearnStore } from "../../stores/learn";
+import { useLutsStore } from "../../stores/luts";
 import { useProjectStore } from "../../stores/project";
+import { useSkillsStore } from "../../stores/skills";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
+import { useYouTubeStore } from "../../stores/youtube";
+import { resumeAllImports } from "../media/importQueue";
 import { scheduleStorageScan } from "../../lib/storage";
 import { ExportStarNotice } from "./ExportStarNotice";
 import { ShortcutsModal } from "./ShortcutsModal";
@@ -114,8 +119,8 @@ export function AppShell() {
       if (!active) return;
       if (engine.state === "ready") {
         void bootstrap();
-        // An engine that came back on the same address changes nothing bootstrap can see. Live updates still need a new socket.
-        reconnectRealtime();
+        // An engine that came back on the same address changes nothing bootstrap can see. Live updates still need a fresh socket.
+        reconnectRealtime(connectedOnce);
       } else if (engine.error) {
         // The engine crashed or can't start: the window says so until it is back, where each action would fail
         // without a word. A restart Scarlet asked for, to load a dev rebuild, carries no error and is over in a moment.
@@ -153,13 +158,34 @@ export function AppShell() {
   useEffect(() => {
     if (status !== "ready") return;
     let active = true;
-    void computerApi().settings().then(({ settings }) => {
-      if (active) useUiStore.getState().setDefaultAgent(settings.defaultAgent);
-    }).catch(() => undefined);
-    void useHostsStore.getState().load();
-    void useProjectStore.getState().loadList();
-    void useStyleGuidesStore.getState().load();
-    return () => { active = false; };
+    const syncLoaded = () => {
+      void computerApi().settings().then(({ settings }) => {
+        if (active) useUiStore.getState().setDefaultAgent(settings.defaultAgent);
+      }).catch(() => undefined);
+      void useHostsStore.getState().load();
+      void useProjectStore.getState().loadList();
+      void useStyleGuidesStore.getState().load();
+      if (useSkillsStore.getState().status !== "idle") void useSkillsStore.getState().load();
+      if (useLearnStore.getState().status !== "idle") void useLearnStore.getState().load();
+      if (useLutsStore.getState().status !== "idle") void useLutsStore.getState().load();
+      const yt = useYouTubeStore.getState();
+      if (yt.loaded) void yt.loadStatus();
+      const openProject = useProjectStore.getState().current;
+      if (openProject) void yt.loadProjectUploads(openProject.id);
+    };
+    syncLoaded();
+    const onReconnected = () => {
+      if (!active) return;
+      syncLoaded();
+      window.dispatchEvent(new Event("scarlet:device-change"));
+      void import("../../lib/exportJobs").then(jobs => jobs.resumeExports()).catch(() => undefined);
+      void resumeAllImports().catch(() => undefined);
+    };
+    window.addEventListener("scarlet:reconnected", onReconnected);
+    return () => {
+      active = false;
+      window.removeEventListener("scarlet:reconnected", onReconnected);
+    };
   }, [status]);
 
   useHotkeys((e) => {

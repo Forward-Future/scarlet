@@ -693,6 +693,8 @@ export const CompleteTaskRequest = z.object({
   summary: z.string().optional(),
   error: z.string().optional(),
   changeIds: z.array(Id).optional(),
+  /** Last observed CLI session id for this attempt, preserved if an earlier init event failed to land. */
+  sessionId: z.string().min(1).max(200).optional(),
 });
 export type CompleteTaskRequest = z.infer<typeof CompleteTaskRequest>;
 

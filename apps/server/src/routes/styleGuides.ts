@@ -343,7 +343,8 @@ export function styleGuideRoutes(ctx: Ctx) {
           },
           { signal: AbortSignal.any([ctx.shutdown, c.req.raw.signal]), author },
         );
-    saveTask(ctx, { ...task, resultStyleGuideId: styleGuide.id });
+    // Changing the design preview backdrop is an intermediate step, not the finished style edit;
+    // keep `resultStyleGuideId` unset so an interruption here still resumes the rest of the edit.
     return c.json({ styleGuide });
   });
 
