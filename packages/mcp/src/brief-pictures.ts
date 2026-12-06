@@ -1,7 +1,7 @@
 import { applyOps, clipDuration, clipEnd, sourceToTimeline, type MediaAsset, type MediaClip, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { round3 } from "./analysis.js";
-import { pictureBox, type Box } from "./framing.js";
+import { maskRectAt, pictureBox, type Box } from "./framing.js";
 
 /** Pictures on screen for less than this between two others are reported. How long one should hold is the skill's call. */
 export const BRIEF_PICTURE_SECONDS = 1;
@@ -537,18 +537,28 @@ export interface GraphicEndBeforeCut {
   videoFadeOut?: number;
 }
 
-/**
- * Where a graphic or image fades out (via `videoFadeOut` or a baked-in HTML/CSS/JS exit fade) or ends early right
- * before a visible cut (jump cut, framing/punch-in cut, shot switch, or hard cut to opaque B-roll/screen).
- * A graphic should survive at full presence right up to the cut so the cut itself takes it off; short transition
- * stings straddling a cut and mid-shot exits far from any cut are left alone.
- */
-export function graphicEndsBeforeCut(
+export interface GraphicHoldsDuringReturn {
+  clip: string;
+  mediaId: string;
+  graphicEnd: number;
+  moveFrom: number;
+  moveTo: number;
+  underClip: string;
+  underMediaId: string;
+}
+
+interface UnderlyingFramingExit {
+  moveFrom: number;
+  moveTo: number;
+  underClip: string;
+  underMediaId: string;
+}
+
+function collectGraphicExitContext(
   timeline: Timeline,
   media: readonly MediaAsset[],
   canvas: { width: number; height: number },
-  existingBrief?: readonly BriefPicture[],
-): GraphicEndBeforeCut[] {
+) {
   const assets = new Map(media.map(m => [m.id, m]));
   const opaqueLayers: Layer[] = [];
   const graphics: Array<{ clip: MediaClip; order: number; asset: MediaAsset; end: number }> = [];
@@ -572,7 +582,6 @@ export function graphicEndsBeforeCut(
       }
     }
   }
-  if (!graphics.length || timelineEnd <= 0.1) return [];
 
   opaqueLayers.sort((a, b) => b.order - a.order);
   const opaqueEnds = opaqueLayers.map(l => clipEnd(l.clip));
@@ -600,6 +609,100 @@ export function graphicEndsBeforeCut(
     }
     return shown;
   }
+
+  const isHardCutToIncomingOpaque = (first: number, clip: MediaClip, gOrder: number): boolean =>
+    opaqueLayers.some(l =>
+      l.order >= gOrder &&
+      l.clip.id !== clip.id &&
+      near(l.clip.timelineIn, first, 0.002) &&
+      !l.clip.transitionIn &&
+      !clipFadesIn(l.clip, assets.get(l.clip.mediaId)) &&
+      fills({ clip: l.clip, order: l.order, box: pictureBox(l.clip, 0, l.source, canvas) }));
+
+  /**
+   * Detects when a transparent or partial-frame overlay (such as a 1/3 side-rail card or floating screenshot) ends
+   * while the underlying camera smoothly animates back to full screen or away from a shifted/split layout.
+   */
+  function findUnderlyingFramingExit(entry: { clip: MediaClip; order: number; asset: MediaAsset; end: number }): UnderlyingFramingExit | null {
+    const { clip, order, asset, end: gEnd } = entry;
+    const clipDur = gEnd - clip.timelineIn;
+    if (clipDur <= STING_MAX_SECONDS || gEnd >= timelineEnd - 0.05) return null;
+    if (isOpaqueAsset(asset)) {
+      const src = { width: asset.width || canvas.width, height: asset.height || canvas.height };
+      const localEnd = Math.max(0, clipDur - 1e-3);
+      const box = pictureBox(clip, localEnd, src, canvas);
+      const mask = maskRectAt(clip, localEnd);
+      if (!mask && fills({ clip, order, box })) return null;
+    }
+    if (isHardCutToIncomingOpaque(gEnd, clip, order)) return null;
+
+    const minMoveStart = clip.timelineIn + Math.min(0.25, clipDur * 0.25);
+    for (let i = 0; i < opaqueLayers.length; i++) {
+      const l = opaqueLayers[i]!;
+      if (l.order >= order) continue;
+      const lEnd = opaqueEnds[i]!;
+      if (l.clip.timelineIn >= gEnd - 0.02 || lEnd <= Math.max(clip.timelineIn, gEnd - 2.0)) continue;
+      const kfs = [...(l.clip.keyframes ?? [])].sort((a, b) => a.time - b.time);
+      if (kfs.length < 2) continue;
+      const times = [...new Set(kfs.map(k => k.time))];
+      for (let j = 0; j < times.length - 1; j++) {
+        const localA = times[j]!, localB = times[j + 1]!;
+        const holdAll = kfs.filter(k => Math.abs(k.time - localA) < 1e-6).every(k => (k.ease ?? "linear") === "hold");
+        if (holdAll) continue;
+        const moveFrom = l.clip.timelineIn + localA;
+        const moveTo = l.clip.timelineIn + localB;
+        const moveDur = moveTo - moveFrom;
+        if (moveDur <= 0.05 || moveDur > 2.5) continue;
+        if (moveFrom < minMoveStart || moveFrom >= gEnd - 0.05 || gEnd - moveFrom > 2.5) continue;
+        if (moveTo < gEnd - 1.2 || moveTo > gEnd + 1.0) continue;
+
+        const ovStart = Math.max(moveFrom, l.clip.timelineIn, clip.timelineIn);
+        const ovEnd = Math.min(moveTo, lEnd, gEnd);
+        if (ovEnd <= ovStart + 1e-4) continue;
+        if (!pictureBelow((ovStart + ovEnd) / 2, order).some(s => s.clip.id === l.clip.id)) continue;
+
+        const boxA = pictureBox(l.clip, localA, l.source, canvas);
+        const boxB = pictureBox(l.clip, localB, l.source, canvas);
+        const wA = Math.max(1e-4, boxA[2] - boxA[0]), wB = Math.max(1e-4, boxB[2] - boxB[0]);
+        const cxA = (boxA[0] + boxA[2]) / 2, cyA = (boxA[1] + boxA[3]) / 2;
+        const cxB = (boxB[0] + boxB[2]) / 2, cyB = (boxB[1] + boxB[3]) / 2;
+        const maskA = maskRectAt(l.clip, localA), maskB = maskRectAt(l.clip, localB);
+        const zoomOut = wB <= wA * 0.96;
+        const shifted = Math.abs(cxB - cxA) >= 0.04 || Math.abs(cyB - cyA) >= 0.04;
+        const maskMoved = Boolean(maskA) !== Boolean(maskB)
+          || (maskA !== null && maskB !== null && maskA.some((v, idx) => Math.abs(v - maskB[idx]!) >= 0.03));
+        if (!zoomOut && !shifted && !maskMoved) continue;
+
+        return {
+          moveFrom: round3(moveFrom),
+          moveTo: round3(moveTo),
+          underClip: l.clip.id,
+          underMediaId: l.clip.mediaId,
+        };
+      }
+    }
+    return null;
+  }
+
+  return { assets, opaqueLayers, graphics, timelineEnd, pictureBelow, isHardCutToIncomingOpaque, findUnderlyingFramingExit };
+}
+
+/**
+ * Where a graphic or image fades out (via `videoFadeOut` or a baked-in HTML/CSS/JS exit fade) or ends early right
+ * before a visible cut (jump cut, framing/punch-in cut, shot switch, or hard cut to opaque B-roll/screen).
+ * A graphic should survive at full presence right up to a hard cut so the cut itself takes it off; short transition
+ * stings straddling a cut, mid-shot exits far from any cut, and transparent/partial overlays exiting smoothly during
+ * an underlying camera transition back to full screen are left alone.
+ */
+export function graphicEndsBeforeCut(
+  timeline: Timeline,
+  media: readonly MediaAsset[],
+  canvas: { width: number; height: number },
+  existingBrief?: readonly BriefPicture[],
+): GraphicEndBeforeCut[] {
+  const { opaqueLayers, graphics, timelineEnd, pictureBelow, isHardCutToIncomingOpaque, findUnderlyingFramingExit } =
+    collectGraphicExitContext(timeline, media, canvas);
+  if (!graphics.length || timelineEnd <= 0.1) return [];
 
   const crop = (c: MediaClip) => [c.transform?.cropLeft ?? 0, c.transform?.cropTop ?? 0, c.transform?.cropRight ?? 0, c.transform?.cropBottom ?? 0];
   const srcAt = (c: MediaClip, t: number) => c.sourceIn + (t - c.timelineIn) * (c.speed ?? 1);
@@ -653,17 +756,9 @@ export function graphicEndsBeforeCut(
     return !blendedBelow && !sameContinuous(before, after, tBefore, tAfter);
   };
 
-  const isHardCutToIncomingOpaque = (first: number, clip: MediaClip, gOrder: number): boolean =>
-    opaqueLayers.some(l =>
-      l.order >= gOrder &&
-      l.clip.id !== clip.id &&
-      near(l.clip.timelineIn, first, 0.002) &&
-      !l.clip.transitionIn &&
-      !clipFadesIn(l.clip, assets.get(l.clip.mediaId)) &&
-      fills({ clip: l.clip, order: l.order, box: pictureBox(l.clip, 0, l.source, canvas) }));
-
   const found: GraphicEndBeforeCut[] = [];
-  for (const { clip, order, asset, end: gEnd } of graphics) {
+  for (const entry of graphics) {
+    const { clip, order, asset, end: gEnd } = entry;
     if (gEnd >= timelineEnd - 0.05) continue;
     const clipDur = gEnd - clip.timelineIn;
     // Skip short transition stings (such as stepped wipes) centered across an underlying cut.
@@ -671,6 +766,9 @@ export function graphicEndsBeforeCut(
       first > clip.timelineIn + 0.02 && last < gEnd - 0.02 && isUnderlyingCut(first, last, order))) {
       continue;
     }
+    // When an overlay leaves during a smooth underlying camera transition back to full screen (removing a 1/3 or
+    // side-shifted layout), it should fade/slide away smoothly rather than holding to the cut.
+    if (findUnderlyingFramingExit(entry)) continue;
 
     const hasClipFade = clip.videoFadeOut > 0;
     const hasGraphicFade = asset.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
@@ -720,6 +818,39 @@ export function graphicEndsBeforeCut(
   return found.sort((a, b) => a.graphicEnd - b.graphicEnd || a.cutAt - b.cutAt);
 }
 
+/**
+ * Where a transparent or partial-frame overlay (such as a 1/3 side-rail card or floating screenshot) stays frozen at
+ * full opacity until its final frame while the underlying camera smoothly transitions back to full screen or away from
+ * a shifted/split layout, instead of fading/moving away smoothly with that transition.
+ */
+export function graphicHoldsDuringReturn(
+  timeline: Timeline,
+  media: readonly MediaAsset[],
+  canvas: { width: number; height: number },
+): GraphicHoldsDuringReturn[] {
+  const { graphics, timelineEnd, findUnderlyingFramingExit } = collectGraphicExitContext(timeline, media, canvas);
+  if (!graphics.length || timelineEnd <= 0.1) return [];
+
+  const found: GraphicHoldsDuringReturn[] = [];
+  for (const entry of graphics) {
+    const { clip, asset, end: gEnd } = entry;
+    const move = findUnderlyingFramingExit(entry);
+    if (!move) continue;
+    const moveDur = move.moveTo - move.moveFrom;
+    const hasClipFade = clip.videoFadeOut >= Math.min(0.25, moveDur * 0.4);
+    const hasGraphicFade = asset.graphic?.fadesOut === true && (asset.duration === undefined || clip.sourceOut >= asset.duration - 0.05);
+    const lingersPastReturn = gEnd > move.moveTo + 0.25;
+    if ((hasClipFade || hasGraphicFade) && !lingersPastReturn) continue;
+    found.push({
+      clip: clip.id,
+      mediaId: clip.mediaId,
+      graphicEnd: round3(gEnd),
+      ...move,
+    });
+  }
+  return found.sort((a, b) => a.moveFrom - b.moveFrom || a.graphicEnd - b.graphicEnd);
+}
+
 /** Graphic fade-outs or early drops before a cut introduced or changed by this save. */
 export function newGraphicEndsBeforeCut(
   before: Timeline | null,
@@ -743,8 +874,33 @@ export function newGraphicEndsBeforeCut(
   return graphicEndsBeforeCut(after, media, canvas, afterBrief).filter(f => !had.has(sig(f)));
 }
 
+/** Overlays staying frozen during an underlying camera return introduced or changed by this save. */
+export function newGraphicHoldsDuringReturn(
+  before: Timeline | null,
+  after: Timeline,
+  media: readonly MediaAsset[],
+  canvas: { width: number; height: number },
+): GraphicHoldsDuringReturn[] {
+  const sig = (f: GraphicHoldsDuringReturn) => `${f.clip}|${f.mediaId}|${f.underClip}|${round3(f.moveTo - f.moveFrom)}`;
+  const hasGraphics = (tl: Timeline) => {
+    const assets = new Map(media.map(m => [m.id, m]));
+    return tl.tracks.some(t => t.kind === "video" && !t.hidden && t.clips.some(c => {
+      if (c.kind !== "media" || c.enabled === false || c.opacity <= 0) return false;
+      const kind = assets.get(c.mediaId)?.kind;
+      return kind === "graphic" || kind === "image";
+    }));
+  };
+  if (!hasGraphics(after)) return [];
+  const had = new Set(before && hasGraphics(before) ? graphicHoldsDuringReturn(before, media, canvas).map(sig) : []);
+  return graphicHoldsDuringReturn(after, media, canvas).filter(f => !had.has(sig(f)));
+}
+
 export const GRAPHIC_ENDS_BEFORE_CUT_NEXT =
-  "Each entry in graphicEndsBeforeCut is a graphic or image that fades out or ends right before a visible cut (`cutAt` in seconds of the edit). " +
+  "Each entry in graphicEndsBeforeCut is a graphic or image that fades out or ends right before a visible hard cut (`cutAt` in seconds of the edit) with no smooth camera return beneath it. " +
   "A graphic should survive at full presence right up to the cut so the cut itself takes it off: set `videoFadeOut: 0` when `fade` is \"clip\" or \"both\", " +
   "re-render without an exit fade when `fade` is \"graphic\" or \"both\" (pass `fields: { exitDuration: 0 }` on a style template or remove the exit fade in HTML with `basedOn`), " +
   "and extend the clip to `cutAt` when `gap > 0` (re-rendering longer if needed) unless the editor specifically asked for it to exit early.";
+
+export const GRAPHIC_HOLDS_DURING_RETURN_NEXT =
+  "Each entry in graphicHoldsDuringReturn is an overlay graphic or image (`clip`, ending at `graphicEnd`) that either stays frozen at full opacity until its final frame or lingers past the end of the underlying camera's smooth return to full screen (`underClip`, `moveFrom`–`moveTo` s). " +
+  "Everything in that layout — the camera return, any backdrop/edge fade or surrounding graphics, and the screenshot/image itself — should exit seamlessly together all at once (never fading out the graphics first and waiting to fade out the image): align `graphicEnd` with `moveTo` and keep the saved template's unified exit animation (or pass `fields: { exitDuration }` matching `moveTo - moveFrom`), animate all layers out together in custom HTML with `basedOn`, or set matching `videoFadeOut` on a static image clip.";

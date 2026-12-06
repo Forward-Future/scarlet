@@ -3,7 +3,7 @@
  * stay in line and what the picture does, and the pairs it heard, which dialogue_apply_cuts removes by id.
  */
 import type { RepeatEvidence, ScarletClient, Task } from "@scarlet/shared";
-import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut } from "./brief-pictures.js";
+import { BRIEF_PICTURE_SECONDS, briefPictures, graphicEndsBeforeCut, graphicHoldsDuringReturn } from "./brief-pictures.js";
 import type { MediaSession } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import { OFF_PICTURE_NEXT } from "./framing-report.js";
@@ -87,8 +87,9 @@ export function createDialogueRepeatCheck(deps: DialogueRepeatCheckDeps) {
         const brief = briefPictures(tl, project.media, project.settings, BRIEF_PICTURE_SECONDS, cuts?.cuts);
         const returns = returnFramings(tl, project.media, project.settings, { windowSeconds: returnFramingUnder, existingBrief: brief });
         const graphicEnds = graphicEndsBeforeCut(tl, project.media, project.settings, brief);
+        const graphicReturnHolds = graphicHoldsDuringReturn(tl, project.media, project.settings);
         const unread = [...new Set([...framed.unread, ...cuts?.unread ?? []])];
-        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds), ...(unread.length && { unread }) };
+        return { version: tl.version, findings: pictureFindings(tl, brief, framed.framed, framed.words, returns, graphicEnds, graphicReturnHolds), ...(unread.length && { unread }) };
       })();
       // "head" names a different version after each save: only a named one is kept, and only an answer, so a read
       // that failed or had unread screen perception is made again at the next check.

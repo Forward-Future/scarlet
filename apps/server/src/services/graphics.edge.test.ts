@@ -500,6 +500,16 @@ describe("drawing a graphic", () => {
         source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
       });
 
+      // Staggered exit where only a translucent dark backdrop fades out while the solid screenshot stays opaque: NOT fadesOut.
+      drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) =>
+        times.map(time => time >= 2.95
+          ? { time, box: { left: 0.55, top: 0.15, right: 0.95, bottom: 0.85 }, opaqueShare: 0.15, alphaShare: 0.16 }
+          : { time, box: { left: 0.5, top: 0, right: 1, bottom: 1 }, opaqueShare: 0.15, alphaShare: 0.52 }));
+      const backdropOnlyFade = await draw({ options: { duration: 3, name: "Staggered side card" } });
+      expect((backdropOnlyFade.media as { graphic?: unknown })?.graphic).toEqual({
+        source: expect.stringMatching(/^graphics\/gfx_.*\/index\.html$/),
+      });
+
       // Full-screen opaque MP4 template with legacy `const exitDur = 0.30;` marks fadesOut even over an opaque backdrop;
       // the same template with `const EXIT_DUR = 0;` does not.
       drawing.renderGraphic.mockImplementation(async (opts: { output: string }) => {

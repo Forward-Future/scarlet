@@ -29,6 +29,7 @@ const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
   brief: "A picture shows for only a moment between two others",
   returnFraming: "The framing changes right after an overlay ends",
   graphicEndBeforeCut: "A graphic goes just before a cut instead of at it",
+  graphicHoldsDuringReturn: "An overlay stays up while the camera returns to full screen",
   offPicture: "A recording leaves the picture while it still shows what it showed",
   moveAcrossCut: "A zoom glides across a change of screen",
   clippedText: "Text is cut off by the edge of the frame",

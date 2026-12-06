@@ -10,9 +10,12 @@ import {
   edgesOntoRecordingCuts,
   flashesOntoCuts,
   GRAPHIC_ENDS_BEFORE_CUT_NEXT,
+  GRAPHIC_HOLDS_DURING_RETURN_NEXT,
   graphicEndsBeforeCut,
+  graphicHoldsDuringReturn,
   newBriefPictures,
   newGraphicEndsBeforeCut,
+  newGraphicHoldsDuringReturn,
   type RecordingCut,
 } from "./brief-pictures.js";
 
@@ -587,5 +590,101 @@ describe("graphicEndsBeforeCut", () => {
     expect(newGraphicEndsBeforeCut(noCut, fading, gfxMedia, hd)).toEqual([
       { clip: "g1", mediaId: "lt", graphicEnd: 10, cutAt: 10, gap: 0, fade: "clip", videoFadeOut: 0.3 },
     ]);
+  });
+
+  it("allows smooth overlay exits during a camera transition back to full screen even with a jump cut at the end, and flags frozen overlays via graphicHoldsDuringReturn", () => {
+    const shifted = { x: -0.2207, y: 0.275, scale: 1.6177, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    const full = { x: 0, y: 0, scale: 1.003, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+    // Mirrors a 1/3 side-rail layout returning smoothly to full screen across 9.25..10.00 s with a jump cut at 9.96 s.
+    const withReturn = (overlayOps: object[]) => applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      {
+        op: "addClip",
+        trackId: "v1",
+        clip: {
+          id: "cam1", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 9.96, timelineIn: 0,
+          transform: shifted,
+          keyframes: [
+            { time: 9.25, transform: { x: -0.2207, y: 0.275, scale: 1.6177 }, ease: [0.3, 0, 0.2, 1] },
+            { time: 10, transform: { x: 0, y: 0, scale: 1.003 }, ease: "linear" },
+          ],
+        },
+      },
+      {
+        op: "addClip",
+        trackId: "v1",
+        clip: {
+          id: "cam2", kind: "media", mediaId: "camera", sourceIn: 14, sourceOut: 24, timelineIn: 9.96,
+          transform: shifted,
+          keyframes: [
+            { time: -0.71, transform: { x: -0.2207, y: 0.275, scale: 1.6177 }, ease: [0.3, 0, 0.2, 1] },
+            { time: 0.04, transform: { x: 0, y: 0, scale: 1.003 }, ease: "linear" },
+          ],
+        },
+      },
+      ...overlayOps,
+    ] as never);
+
+    // 1. Frozen overlay (no exit fade) during smooth return to full screen: flagged by graphicHoldsDuringReturn, not graphicEndsBeforeCut.
+    const frozen = withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 4.96, timelineIn: 5 } },
+    ]);
+    expect(graphicEndsBeforeCut(frozen, gfxMedia, hd)).toEqual([]);
+    expect(graphicHoldsDuringReturn(frozen, gfxMedia, hd)).toEqual([{
+      clip: "cirg", mediaId: "lt", graphicEnd: 9.96, moveFrom: 9.25, moveTo: 10, underClip: "cam1", underMediaId: "camera",
+    }]);
+    expect(GRAPHIC_HOLDS_DURING_RETURN_NEXT).toContain("exitDuration");
+
+    // 2. Smoothly fading overlay (baked fadesOut: true) during the exact same camera return + jump cut: clean on both checks.
+    const smoothBaked = withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.96, timelineIn: 5 } },
+    ]);
+    expect(graphicEndsBeforeCut(smoothBaked, gfxMedia, hd)).toEqual([]);
+    expect(graphicHoldsDuringReturn(smoothBaked, gfxMedia, hd)).toEqual([]);
+
+    // 3. Trimming a fading overlay early cuts off its baked exit and is flagged again.
+    const trimmedPastFade = withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.5, timelineIn: 5.46 } },
+    ]);
+    expect(graphicHoldsDuringReturn(trimmedPastFade, gfxMedia, hd)).toEqual([{
+      clip: "cirg", mediaId: "lt_fade", graphicEnd: 9.96, moveFrom: 9.25, moveTo: 10, underClip: "cam1", underMediaId: "camera",
+    }]);
+
+    // 4. Full-screen opaque graphic hides the camera completely and is not flagged by graphicHoldsDuringReturn.
+    const fullCard = withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "c1", kind: "media", mediaId: "card", sourceIn: 0, sourceOut: 4.96, timelineIn: 5 } },
+    ]);
+    expect(graphicHoldsDuringReturn(fullCard, gfxMedia, hd)).toEqual([]);
+
+    // 5. Slow multi-second centered push-in (not a return-to-full-screen move) is not flagged.
+    const slowPush = applyOps(emptyTimeline("p"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      {
+        op: "addClip",
+        trackId: "v1",
+        clip: {
+          id: "cam", kind: "media", mediaId: "camera", sourceIn: 0, sourceOut: 20, timelineIn: 0,
+          transform: full,
+          keyframes: [
+            { time: 5, transform: { x: 0, y: 0, scale: 1.0 }, ease: "easeInOut" },
+            { time: 10, transform: { x: 0, y: 0, scale: 1.08 }, ease: "linear" },
+          ],
+        },
+      },
+      { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt", sourceIn: 0, sourceOut: 5, timelineIn: 5 } },
+    ] as never);
+    expect(graphicHoldsDuringReturn(slowPush, gfxMedia, hd)).toEqual([]);
+
+    // 6. Overlay lingering ~0.8 s past the end of the camera return (staggered exit) is flagged even if it eventually fades out.
+    const staggeredLinger = withReturn([
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 5, timelineIn: 5.8 } },
+    ]);
+    expect(graphicHoldsDuringReturn(staggeredLinger, gfxMedia, hd)).toEqual([{
+      clip: "cirg", mediaId: "lt_fade", graphicEnd: 10.8, moveFrom: 9.25, moveTo: 10, underClip: "cam1", underMediaId: "camera",
+    }]);
+
+    // 7. newGraphicHoldsDuringReturn reports only newly introduced issues.
+    expect(newGraphicHoldsDuringReturn(smoothBaked, frozen, gfxMedia, hd)).toHaveLength(1);
+    expect(newGraphicHoldsDuringReturn(frozen, frozen, gfxMedia, hd)).toEqual([]);
   });
 });
