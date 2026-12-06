@@ -423,7 +423,8 @@ describe("the workspace and its column of edits", () => {
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const row = container.querySelector<HTMLButtonElement>(".review-rail-list .conversation-row")!;
     const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
-    expect(row.title).toBe(question.context.message);
+    expect(row.querySelector(".conversation-label > span")?.textContent).toBe(question.context.message);
+    expect(row.getAttribute("title")).toBeNull();
     expect(row.textContent).toContain("7:30 · New reply");
     expect(row.querySelector(".is-need")).toBeNull();
     await act(async () => row.click());
@@ -857,11 +858,11 @@ describe("the workspace and its column of edits", () => {
       button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
       await new Promise(resolve => setTimeout(resolve, 220));
     });
-    const tip = () => container.querySelector(".review-rail-tip-detail")?.textContent;
-    expect(tip()).toBe(step());
+    expect(container.querySelector(".review-rail-tip")).toBeNull();
+    expect(container.querySelector(".instant-tip")).toBeNull();
     await act(async () => update("timeline_get"));
     expect(step()).toBe("Looking at the timeline");
-    expect(tip()).toBe(step());
+    expect(container.querySelector(".review-rail-tip")).toBeNull();
     expect(container.querySelector<HTMLElement>("#conversation-panel")?.hidden).toBe(true);
     await act(async () => button.click());
     expect(container.querySelector("#conversation-panel .req-now-text")?.textContent).toBe(step());
