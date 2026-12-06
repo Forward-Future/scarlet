@@ -1,0 +1,603 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  attachFastFileStream,
+  BoxFramer,
+  canStreamFmp4Url,
+  extractCodecsFromInit,
+  fmp4StreamUrl,
+  isFastStreamSwapping,
+  needsFastPlaybackStream,
+  notifyFastStreamParked,
+  notifyFastStreamPause,
+  notifyFastStreamPlay,
+  notifyFastStreamScrubStart,
+  notifyFastStreamSeek,
+  notifyFastStreamSourceChange,
+  resetFastStreamCache,
+  resolveSupportedMime,
+} from "./fastFileStream";
+
+function box(type: string, ...parts: Uint8Array[]): Uint8Array {
+  const payloadLen = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(8 + payloadLen);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, out.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  let off = 8;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function makeAvcInit(includeAudio = true): Uint8Array {
+  const avcC = box("avcC", new Uint8Array([1, 0x64, 0x00, 0x1f, 0xff]));
+  const avc1 = box("avc1", new Uint8Array(78), avcC);
+  const vStsd = box("stsd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), avc1);
+  const vTrak = box("trak", box("mdia", box("minf", box("stbl", vStsd))));
+
+  const traks = [vTrak];
+  if (includeAudio) {
+    // ESDS with ES_Descriptor(0x03) -> DecoderConfigDescriptor(0x04, oti=0x40) -> DecoderSpecificInfo(0x05, AAC-LC=2 -> 0x11)
+    const esdsPayload = new Uint8Array([
+      0, 0, 0, 0, // FullBox
+      0x03, 23, 0, 1, 0,
+      0x04, 15, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0x05, 2, 0x11, 0x90,
+    ]);
+    const esds = box("esds", esdsPayload);
+    const mp4a = box("mp4a", new Uint8Array(28), esds);
+    const aStsd = box("stsd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), mp4a);
+    traks.push(box("trak", box("mdia", box("minf", box("stbl", aStsd)))));
+  }
+  return new Uint8Array([...box("ftyp", new Uint8Array(8)), ...box("moov", ...traks)]);
+}
+
+function makeHevcInit(): Uint8Array {
+  // hvcC: version=1, space=0 tier=L profile=2 (Main10), compat=0x20000000 (bit 2 -> reversed 4), constraints=0xB0, level=90
+  const hvcC = box("hvcC", new Uint8Array([1, 0x02, 0x20, 0x00, 0x00, 0x00, 0xb0, 0, 0, 0, 0, 0, 90]));
+  const hvc1 = box("hvc1", new Uint8Array(78), hvcC);
+  const stsd = box("stsd", new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]), hvc1);
+  const trak = box("trak", box("mdia", box("minf", box("stbl", stsd))));
+  return new Uint8Array([...box("ftyp", new Uint8Array(8)), ...box("moov", trak)]);
+}
+
+function makeMediaFrag(): Uint8Array {
+  return new Uint8Array([...box("moof", new Uint8Array(16)), ...box("mdat", new Uint8Array(32))]);
+}
+
+function makeRanges(list: Array<[number, number]>): TimeRanges {
+  return {
+    length: list.length,
+    start: (i: number) => list[i]![0],
+    end: (i: number) => list[i]![1],
+  };
+}
+
+class FakeSourceBuffer extends EventTarget {
+  updating = false;
+  buffered: TimeRanges = makeRanges([]);
+  appended: Uint8Array[] = [];
+  removed: Array<[number, number]> = [];
+  aborted = 0;
+  private rangeStep = 0;
+
+  constructor(private nextRanges: Array<Array<[number, number]>>) {
+    super();
+  }
+
+  appendBuffer(data: BufferSource) {
+    const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data as ArrayBuffer);
+    this.appended.push(bytes);
+    this.updating = true;
+    queueMicrotask(() => {
+      const next = this.nextRanges[Math.min(this.rangeStep++, this.nextRanges.length - 1)];
+      if (next) this.buffered = makeRanges(next);
+      this.updating = false;
+      this.dispatchEvent(new Event("updateend"));
+    });
+  }
+
+  remove(start: number, end: number) {
+    this.removed.push([start, end]);
+    this.updating = true;
+    queueMicrotask(() => {
+      this.updating = false;
+      this.dispatchEvent(new Event("updateend"));
+    });
+  }
+
+  abort() {
+    this.aborted++;
+  }
+}
+
+class FakeMediaSource extends EventTarget {
+  static supported = new Set<string>();
+  static instances: FakeMediaSource[] = [];
+  static nextRanges: Array<Array<[number, number]>> = [[], [[4, 8]]];
+  static isTypeSupported(mime: string) {
+    return FakeMediaSource.supported.has(mime);
+  }
+  readyState: "closed" | "open" | "ended" = "closed";
+  duration = NaN;
+  buffers: FakeSourceBuffer[] = [];
+
+  constructor() {
+    super();
+    FakeMediaSource.instances.push(this);
+  }
+
+  addSourceBuffer(_mime: string) {
+    const sb = new FakeSourceBuffer(FakeMediaSource.nextRanges);
+    this.buffers.push(sb);
+    return sb as unknown as SourceBuffer;
+  }
+
+  endOfStream() {
+    this.readyState = "ended";
+  }
+
+  open() {
+    this.readyState = "open";
+    this.dispatchEvent(new Event("sourceopen"));
+  }
+}
+
+function makeStreamResponse(chunks: Uint8Array[], opts: { keepOpen?: boolean; status?: number } = {}) {
+  const status = opts.status ?? 200;
+  let cancelled = false;
+  let idx = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (idx < chunks.length) {
+        controller.enqueue(chunks[idx++]!);
+        return;
+      }
+      if (!opts.keepOpen) controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    response: new Response(status === 200 ? body : null, { status }),
+    wasCancelled: () => cancelled,
+  };
+}
+
+describe("fastFileStream", () => {
+  const originalUa = navigator.userAgent;
+
+  beforeEach(() => {
+    resetFastStreamCache();
+    FakeMediaSource.instances = [];
+    FakeMediaSource.supported = new Set([
+      'video/mp4; codecs="avc1.64001f,mp4a.40.2"',
+      'video/mp4; codecs="avc1.64001f"',
+      'video/mp4; codecs="hvc1.2.4.L90.B0"',
+    ]);
+    FakeMediaSource.nextRanges = [[], [[4.0, 8.0]]];
+  });
+
+  afterEach(() => {
+    Object.defineProperty(navigator, "userAgent", { configurable: true, value: originalUa });
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("enables only on macOS AppleWebKit when MediaSource exists", () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+    expect(needsFastPlaybackStream()).toBe(true);
+
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+    });
+    expect(needsFastPlaybackStream()).toBe(false);
+
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+    expect(needsFastPlaybackStream()).toBe(false);
+
+    vi.stubGlobal("MediaSource", undefined);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+    expect(needsFastPlaybackStream()).toBe(false);
+  });
+
+  it("validates URLs and builds fmp4 stream URLs preserving query tokens", () => {
+    expect(canStreamFmp4Url("http://127.0.0.1:4321/api/renders/r1/file?token=abc")).toBe(true);
+    expect(canStreamFmp4Url("/api/media/m1/proxy")).toBe(true);
+    expect(canStreamFmp4Url("blob:http://127.0.0.1/uuid")).toBe(false);
+    expect(canStreamFmp4Url("data:video/mp4;base64,AAA")).toBe(false);
+    expect(canStreamFmp4Url("mock://render/1")).toBe(false);
+    expect(canStreamFmp4Url(undefined)).toBe(false);
+
+    const built = new URL(fmp4StreamUrl("http://127.0.0.1:4321/api/renders/r1/file?token=secret", 12.3456));
+    expect(built.searchParams.get("token")).toBe("secret");
+    expect(built.searchParams.get("fmp4")).toBe("1");
+    expect(built.searchParams.get("start")).toBe("12.3456");
+  });
+
+  it("frames arbitrary chunk boundaries and extracts H.264, HEVC, and AAC codecs", () => {
+    const init = makeAvcInit(true);
+    const frag = makeMediaFrag();
+    const combined = new Uint8Array([...init, ...frag]);
+
+    const framer = new BoxFramer();
+    const boxes: Array<{ type: string; bytes: Uint8Array }> = [];
+    for (let i = 0; i < combined.length; i += 7) {
+      boxes.push(...framer.push(combined.slice(i, i + 7)));
+    }
+    expect(boxes.map(b => b.type)).toEqual(["ftyp", "moov", "moof", "mdat"]);
+
+    const avc = extractCodecsFromInit(init);
+    expect(avc).toEqual({ codecs: ["avc1.64001f", "mp4a.40.2"], hasVideo: true });
+
+    const hevc = extractCodecsFromInit(makeHevcInit());
+    expect(hevc).toEqual({ codecs: ["hvc1.2.4.L90.B0"], hasVideo: true });
+
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    expect(resolveSupportedMime(avc.codecs)).toBe('video/mp4; codecs="avc1.64001f,mp4a.40.2"');
+  });
+
+  it("engages MSE on >2× playback on macOS WebKit, skips <=2×, aborts on pause, and restores direct on 1× resume", async () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+
+    const init = makeAvcInit(true);
+    const frag = makeMediaFrag();
+    const stream1 = makeStreamResponse([new Uint8Array([...init, ...frag])], { keepOpen: true });
+    const fetchMock = vi.fn().mockResolvedValue(stream1.response);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/fast-1");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const video = document.createElement("video");
+    let paused = false;
+    let currentSrc = "http://127.0.0.1:4321/api/renders/r1/file?token=t1";
+    let swappingDuringSrcChange = false;
+    Object.defineProperty(video, "paused", { configurable: true, get: () => paused });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 960 });
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 60 });
+    Object.defineProperty(video, "src", {
+      configurable: true,
+      get: () => currentSrc,
+      set: (value: string) => {
+        swappingDuringSrcChange = isFastStreamSwapping(video);
+        currentSrc = value;
+        if (value.startsWith("blob:")) {
+          queueMicrotask(() => FakeMediaSource.instances.at(-1)?.open());
+        } else {
+          queueMicrotask(() => video.dispatchEvent(new Event("loadedmetadata")));
+        }
+      },
+    });
+    const playSpy = vi.spyOn(video, "play").mockImplementation(async () => { paused = false; });
+    vi.spyOn(video, "pause").mockImplementation(() => { paused = true; });
+
+    video.currentTime = 5.0;
+    video.playbackRate = 2.0;
+    const detach = attachFastFileStream(video, currentSrc);
+
+    // At 2.0×, direct playback stays untouched (no fMP4 fetch).
+    video.dispatchEvent(new Event("play"));
+    video.dispatchEvent(new Event("ratechange"));
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Stepping to 2.25× engages MSE while guarding src swap.
+    video.playbackRate = 2.25;
+    video.dispatchEvent(new Event("ratechange"));
+    await vi.waitFor(() => expect(currentSrc).toBe("blob:http://127.0.0.1/fast-1"));
+    expect(swappingDuringSrcChange).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("fmp4=1");
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("token=t1");
+    await vi.waitFor(() => expect(playSpy).toHaveBeenCalled());
+    expect(video.playbackRate).toBe(2.25);
+    expect(isFastStreamSwapping(video)).toBe(false);
+
+    // Slowing back to 2× mid-playback stays in MSE (no reload hitch).
+    video.playbackRate = 2.0;
+    video.dispatchEvent(new Event("ratechange"));
+    expect(currentSrc).toBe("blob:http://127.0.0.1/fast-1");
+
+    // Pausing cancels the active server stream immediately while keeping MSE frame visible.
+    paused = true;
+    notifyFastStreamPause(video);
+    video.dispatchEvent(new Event("pause"));
+    await vi.waitFor(() => expect(stream1.wasCancelled()).toBe(true));
+    expect(currentSrc).toBe("blob:http://127.0.0.1/fast-1");
+
+    // Starting a scrub while paused at 1× restores direct file URL for native local scrubbing.
+    video.playbackRate = 1.0;
+    notifyFastStreamScrubStart(video);
+    await vi.waitFor(() => expect(currentSrc).toBe("http://127.0.0.1:4321/api/renders/r1/file?token=t1"));
+    expect(revokeSpy).toHaveBeenCalledWith("blob:http://127.0.0.1/fast-1");
+
+    notifyFastStreamSourceChange(video, undefined);
+    detach();
+  });
+
+  it("remembers HTTP 415 unsupported sources and leaves direct playback untouched", async () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 415 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const video = document.createElement("video");
+    const direct = "http://127.0.0.1:4321/api/media/m_prores/file";
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 1920 });
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 30 });
+    video.src = direct;
+    video.playbackRate = 2.5;
+
+    const detach = attachFastFileStream(video, direct);
+    video.dispatchEvent(new Event("play"));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await new Promise(r => setTimeout(r, 10));
+
+    // Subsequent ratechange does not retry the unsupported URL.
+    video.playbackRate = 3.0;
+    video.dispatchEvent(new Event("ratechange"));
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(video.src).toBe(direct);
+
+    detach();
+  });
+
+  it("preserves an explicit seek made during the direct-to-MSE swap", async () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+
+    const init = makeAvcInit(true);
+    const frag = makeMediaFrag();
+    const s1 = makeStreamResponse([new Uint8Array([...init, ...frag])], { keepOpen: true });
+    const s2 = makeStreamResponse([new Uint8Array([...init, ...frag])], { keepOpen: false });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(s1.response)
+      .mockResolvedValueOnce(s2.response);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/fast-seek");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const video = document.createElement("video");
+    let currentSrc = "http://127.0.0.1:4321/api/renders/r1/file";
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 960 });
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 20 });
+    Object.defineProperty(video, "src", {
+      configurable: true,
+      get: () => currentSrc,
+      set: (value: string) => {
+        currentSrc = value;
+        if (value.startsWith("blob:")) {
+          // Simulate a user seek arriving right after src swaps to blob: and before sourceopen completes!
+          notifyFastStreamSeek(video, 18.0);
+          queueMicrotask(() => FakeMediaSource.instances.at(-1)?.open());
+        }
+      },
+    });
+    vi.spyOn(video, "play").mockResolvedValue();
+
+    video.currentTime = 1.0;
+    video.playbackRate = 2.5;
+    const detach = attachFastFileStream(video, currentSrc);
+    video.dispatchEvent(new Event("play"));
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(String(fetchMock.mock.calls[1]![0])).toContain("start=18.0000");
+    expect(video.currentTime).toBe(18.0);
+
+    detach();
+  });
+
+  it("synchronously restores the direct URL when a live MSE video becomes parked", async () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+
+    const init = makeAvcInit(true);
+    const frag = makeMediaFrag();
+    const s1 = makeStreamResponse([new Uint8Array([...init, ...frag])], { keepOpen: true });
+    const fetchMock = vi.fn().mockResolvedValue(s1.response);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/fast-park");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const video = document.createElement("video");
+    const direct = "http://127.0.0.1:4321/api/renders/r_park/file";
+    let currentSrc = direct;
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 960 });
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 30 });
+    Object.defineProperty(video, "src", {
+      configurable: true,
+      get: () => currentSrc,
+      set: (value: string) => {
+        currentSrc = value;
+        if (value.startsWith("blob:")) queueMicrotask(() => FakeMediaSource.instances.at(-1)?.open());
+      },
+    });
+    vi.spyOn(video, "play").mockResolvedValue();
+
+    video.currentTime = 4.0;
+    video.playbackRate = 2.25;
+    const detach = attachFastFileStream(video, direct, false);
+    video.dispatchEvent(new Event("play"));
+    await vi.waitFor(() => expect(currentSrc).toBe("blob:http://127.0.0.1/fast-park"));
+    await vi.waitFor(() => expect(isFastStreamSwapping(video)).toBe(false));
+
+    // Parking restores the direct URL synchronously before parkVideo seeks it, and blocks re-engaging while parked.
+    notifyFastStreamParked(video, true);
+    expect(currentSrc).toBe(direct);
+    expect(isFastStreamSwapping(video)).toBe(false);
+    expect(revokeSpy).toHaveBeenCalledWith("blob:http://127.0.0.1/fast-park");
+
+    video.dispatchEvent(new Event("play"));
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    detach();
+  });
+
+  it("intercepts media errors during MSE playback and falls back to the direct URL", async () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+
+    const init = makeAvcInit(true);
+    const frag = makeMediaFrag();
+    const s1 = makeStreamResponse([new Uint8Array([...init, ...frag])], { keepOpen: true });
+    const fetchMock = vi.fn().mockResolvedValue(s1.response);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/fast-err");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const video = document.createElement("video");
+    const direct = "http://127.0.0.1:4321/api/media/m_err/file";
+    let currentSrc = direct;
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 1280 });
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 30 });
+    Object.defineProperty(video, "src", {
+      configurable: true,
+      get: () => currentSrc,
+      set: (value: string) => {
+        currentSrc = value;
+        if (value.startsWith("blob:")) queueMicrotask(() => FakeMediaSource.instances.at(-1)?.open());
+        else queueMicrotask(() => video.dispatchEvent(new Event("loadedmetadata")));
+      },
+    });
+    const playSpy = vi.spyOn(video, "play").mockResolvedValue();
+
+    const appErrorHandler = vi.fn();
+    video.addEventListener("error", appErrorHandler);
+
+    video.currentTime = 5.0;
+    video.playbackRate = 2.5;
+    const detach = attachFastFileStream(video, direct);
+    video.dispatchEvent(new Event("play"));
+    await vi.waitFor(() => expect(currentSrc).toBe("blob:http://127.0.0.1/fast-err"));
+    await vi.waitFor(() => expect(isFastStreamSwapping(video)).toBe(false));
+
+    // A decode error while on MSE is swallowed by capture-phase recovery and seamlessly restores direct playback.
+    video.dispatchEvent(new Event("error"));
+    expect(appErrorHandler).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(currentSrc).toBe(direct));
+    await vi.waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2));
+    // URL is cached as unsupported so the fallback play does not loop back into MSE.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    detach();
+  });
+
+  it("restores direct URL on paused unbuffered seek and honors play + rate changes made mid-restore", async () => {
+    vi.stubGlobal("MediaSource", FakeMediaSource);
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    });
+
+    const init = makeAvcInit(true);
+    const frag = makeMediaFrag();
+    const s1 = makeStreamResponse([new Uint8Array([...init, ...frag])], { keepOpen: true });
+    const fetchMock = vi.fn().mockResolvedValue(s1.response);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/fast-paused");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const video = document.createElement("video");
+    const direct = "http://127.0.0.1:4321/api/renders/r_paused/file";
+    let currentSrc = direct;
+    let paused = false;
+    let finishMetadata: (() => void) | null = null;
+    Object.defineProperty(video, "paused", { configurable: true, get: () => paused });
+    Object.defineProperty(video, "ended", { configurable: true, get: () => false });
+    Object.defineProperty(video, "readyState", { configurable: true, get: () => 4 });
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => 960 });
+    Object.defineProperty(video, "duration", { configurable: true, get: () => 40 });
+    Object.defineProperty(video, "src", {
+      configurable: true,
+      get: () => currentSrc,
+      set: (value: string) => {
+        currentSrc = value;
+        if (value.startsWith("blob:")) {
+          queueMicrotask(() => FakeMediaSource.instances.at(-1)?.open());
+        } else {
+          finishMetadata = () => video.dispatchEvent(new Event("loadedmetadata"));
+        }
+      },
+    });
+    const playSpy = vi.spyOn(video, "play").mockImplementation(async () => { paused = false; });
+
+    video.currentTime = 5.0;
+    video.playbackRate = 2.25;
+    const detach = attachFastFileStream(video, direct);
+    video.dispatchEvent(new Event("play"));
+    await vi.waitFor(() => expect(currentSrc).toBe("blob:http://127.0.0.1/fast-paused"));
+    await vi.waitFor(() => expect(isFastStreamSwapping(video)).toBe(false));
+
+    // Pause and seek outside buffered [4, 8] while still at 2.25×: restores direct URL with no extra fmp4 fetch.
+    paused = true;
+    notifyFastStreamPause(video);
+    video.dispatchEvent(new Event("pause"));
+    video.currentTime = 22.0;
+    video.dispatchEvent(new Event("seeking"));
+    expect(currentSrc).toBe(direct);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(isFastStreamSwapping(video)).toBe(true);
+
+    // User presses Play and changes speed to 1.5× before loadedmetadata finishes.
+    video.playbackRate = 1.5;
+    video.dispatchEvent(new Event("ratechange"));
+    notifyFastStreamPlay(video);
+    finishMetadata!();
+
+    await vi.waitFor(() => expect(isFastStreamSwapping(video)).toBe(false));
+    await vi.waitFor(() => expect(playSpy).toHaveBeenCalledTimes(2));
+    expect(video.playbackRate).toBe(1.5);
+    expect(video.currentTime).toBe(22.0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    detach();
+  });
+});

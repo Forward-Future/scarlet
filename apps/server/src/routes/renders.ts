@@ -12,6 +12,7 @@ import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttem
 import { badRequest, conflict, notFound } from "../errors.js";
 import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
 import { serveFile } from "../files.js";
+import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../services/branches.js";
 import { FrameCache, framePriority, machineBusy, pictureDecoder, type PicturePriority } from "../services/pictureWork.js";
@@ -483,6 +484,15 @@ export function renderRoutes(ctx: Ctx) {
     if (render.state !== "done" || !render.path) throw notFound("render file (not finished)");
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("render file (not finished)");
+    if (c.req.query("fmp4") === "1") {
+      return serveFmp4Stream(c.req.raw, file, {
+        start: parseFmp4Start(c.req.query("start")),
+        videoCodec: render.hdrPreview ? "hevc" : undefined,
+        audioCodec: "aac",
+        signal: ctx.shutdown,
+        log: ctx.log,
+      });
+    }
     return serveFile(c.req.raw, file, { cacheControl: "private, max-age=31536000, immutable" });
   });
 
