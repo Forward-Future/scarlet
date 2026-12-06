@@ -6,9 +6,12 @@ import { computerApi } from "../../lib/computerApi";
 import { plural } from "../../lib/format";
 import { kinds, kitItemName, preferenceNames } from "./kitNames";
 
+const retiredPreferenceNames: Record<string, string> = {
+  cutsAsItGoes: "Show a pass’s cuts as it goes",
+};
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const label = ({ kind, name }: KitImportItem) => kind === "preference"
-  ? preferenceNames[name as KitPreference] ?? name
+  ? preferenceNames[name as KitPreference] ?? retiredPreferenceNames[name] ?? name
   : kitItemName({ kind, name });
 const effect = (item: KitImportItem) => item.action === "added"
   ? `Remove ${label(item)}`

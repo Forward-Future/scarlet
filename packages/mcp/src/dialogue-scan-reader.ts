@@ -28,7 +28,7 @@ import { dialogueAudioStream } from "./dialogue-join.js";
 import { dialogueScanPage } from "./dialogue-plan.js";
 import { acousticRetakeContinuations, type AcousticRetakePage } from "./dialogue-retake-join.js";
 import { acousticRepeatedTakes, findRepeatedTakes } from "./dialogue-retakes.js";
-import { DialogueScanBatch, showsCutsAsItGoes } from "./dialogue-scan-batch.js";
+import { DialogueScanBatch } from "./dialogue-scan-batch.js";
 import { compactScanPage } from "./dialogue-scan-page.js";
 import { QUIET_PHRASE_CONTEXT } from "./gap-sound.js";
 import type { MediaSession } from "./media-session.js";
@@ -294,9 +294,8 @@ export function createDialogueScanReader(deps: DialogueScanReaderDeps) {
     if (from >= end) throw new Error("Choose a nonempty range inside the source.");
     // Saving in sections gets the first cuts to the editor while the pass reads on. A session that opens on a pass
     // with saved work is checking it (the repeat check that finishes a pass, a resumed run): it re-reads what it
-    // cut, and the gate, new to that session, refused 27 such reads on one pass (2026-11-15). An editor who turned off
-    // seeing a pass's cuts as it goes has no sections.
-    if (!taskId || await dialogueOperation() !== "first-cut" || (task?.changeIds.length ?? 0) > 0 || !await showsCutsAsItGoes(client)) return scanDialogue(asset, from, end);
+    // cut, and the gate, new to that session, refused 27 such reads on one pass (2026-11-15).
+    if (!taskId || await dialogueOperation() !== "first-cut" || (task?.changeIds.length ?? 0) > 0) return scanDialogue(asset, from, end);
     let batch = scanBatches.get(mediaId);
     if (!batch) {
       batch = new DialogueScanBatch();

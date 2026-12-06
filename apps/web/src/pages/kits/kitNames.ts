@@ -11,7 +11,6 @@ export const preferenceNames: Record<KitPreference, string> = {
   defaultStyle: "Default style",
   talkingToYou: "Talking to you",
   checkIn: "Ask me to check",
-  cutsAsItGoes: "Show a pass’s cuts as it goes",
   learningChecks: "Offer rules",
   taskModels: "Task models",
 };
