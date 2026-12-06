@@ -682,7 +682,7 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .simple-pass-time > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* What a row ends in: how much came out, what the edit did, or where it stands. */
 .simple-pass-value, .simple-edit-value { grid-column: -2 / -1; justify-self: end; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* Where a card's cut or edit stands among the ones still waiting: "Cut 2", "1 of 3". */
+/* Where a call's cut sits in the video: "Cut 2:47". */
 .edit-card-count { flex: none; font-size: 12px; color: var(--color-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* The open edit's card sits right on top of the timeline, above the passage it cut: the change, the join and the
@@ -790,14 +790,9 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
   -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .edit-passage-cut.is-words svg { display: inline-block; margin-right: 5px; vertical-align: -1px; }
 .edit-passage .edit-passage-cut .review-removed { padding: 0; background: none; }
-/* Which task model made an edit the chat's model handed off: quieter than the kind's pill, dim words with no fill. */
-.edit-card-by { flex: none; max-width: 40%; overflow: hidden; color: var(--color-dim); font-size: 11.5px; line-height: 17px; white-space: nowrap; text-overflow: ellipsis; }
 .edit-card-length.is-kind { background: color-mix(in srgb, var(--color-fg) 8%, transparent); color: var(--color-muted); }
-.edit-card-length.is-added { background: color-mix(in srgb, var(--color-ok) 15%, transparent); color: var(--color-ok); }
-/* Where Scarlet asks for a look: the same pill, amber, and a press plays that part. */
-.edit-card-length.is-check { flex: none; border: 0; background: rgba(237, 194, 133, .14); color: var(--color-warn); font-family: inherit; cursor: pointer; }
-.edit-card-length.is-check:hover { background: rgba(237, 194, 133, .24); }
-.edit-card-length.is-check:focus-visible { outline: 1px solid color-mix(in srgb, var(--color-warn) 60%, transparent); outline-offset: 1px; }
+/* When an edit has several warnings, each carries a quiet timestamp link to jump to that part. */
+.edit-card-check-time { flex: none; font: 500 11.5px/17px var(--font-time); font-variant-numeric: tabular-nums; color: var(--color-warn); }
 /* A call hasn't come out yet, so its mark and words are amber, not red. */
 .thread-passage.is-call .edit-passage-cut { background: rgba(237, 194, 133, .12); color: var(--color-warn); }
 .thread-passage.is-call button.edit-passage-cut:hover, .thread-passage.is-call button.edit-passage-cut[aria-expanded="true"] { background: rgba(237, 194, 133, .2); }

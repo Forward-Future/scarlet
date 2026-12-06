@@ -552,7 +552,7 @@ const press = async (key: string) => {
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
 };
 
-it("labels an edit a task model made with its kind of work and model, quietly in the card's row", async () => {
+it("omits the handed-off task and model label from the edit card", async () => {
   appliedEdits();
   data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2"
     ? { ...c, handedOff: { taskId: "motion-graphics", name: "Motion graphics", agent: "gemini", model: "gemini-3-pro" } } : c) };
@@ -564,12 +564,9 @@ it("labels an edit a task model made with its kind of work and model, quietly in
     await show();
     await click(editRows()[1]!);
     await act(async () => {});
-    const by = editPanel()!.querySelector(".edit-card-bar > .edit-card-by");
-    expect([by?.textContent, by?.getAttribute("title")]).toEqual(["Motion graphics · Gemini 3 Pro", "Done by Gemini 3 Pro, the model you chose for Motion graphics in Settings"]);
-    // An edit the chat's model made itself has no label.
-    data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, handedOff: undefined } : c) };
-    await act(async () => useProjectStore.setState({ current: data }));
     expect(editPanel()!.querySelector(".edit-card-by")).toBeNull();
+    expect(editPanel()!.textContent).not.toContain("Motion graphics");
+    expect(editPanel()!.textContent).not.toContain("Gemini 3 Pro");
   } finally {
     await act(async () => useHostsStore.setState(hosts, true));
   }
@@ -866,21 +863,21 @@ it("keeps a flagged edit made in separate places as separate rows, steps through
   await openWaiting();
   await act(async () => {});
   expect(editRows().map(r => r.querySelector(".simple-pass-words")?.textContent)).toEqual(["captions", "captions", "wrap", "music bed"]);
-  expect([openTitle(), cardCount()]).toEqual(["captions", "1 of 3"]);
+  expect([openTitle(), cardCount()]).toEqual(["captions", undefined]);
   // ↓ steps to the second caption spot, then to the wrap, and ↑ comes back.
   await press("ArrowDown");
-  expect([openTitle(), cardCount()]).toEqual(["captions", "2 of 3"]);
+  expect([openTitle(), cardCount()]).toEqual(["captions", undefined]);
   await press("ArrowDown");
-  expect([openTitle(), cardCount()]).toEqual(["wrap", "3 of 3"]);
+  expect([openTitle(), cardCount()]).toEqual(["wrap", undefined]);
   await press("ArrowUp");
   await press("ArrowUp");
-  expect([openTitle(), cardCount()]).toEqual(["captions", "1 of 3"]);
+  expect([openTitle(), cardCount()]).toEqual(["captions", undefined]);
   // Keep keeps only the first caption spot and moves on to the second.
   expect(api.recordEditReview).not.toHaveBeenCalled();
   await press("k");
   expect(vi.mocked(api.recordEditReview).mock.calls).toEqual([[PRJ, { changeId: "chg_approved_2", spot: 0, decision: "keep" }]]);
   await act(async () => {});
-  expect([openTitle(), cardCount(), need()]).toEqual(["captions", "1 of 2", "2 need you"]);
+  expect([openTitle(), cardCount(), need()]).toEqual(["captions", undefined, "2 need you"]);
 });
 
 it("leaves ⌘Z to a message box the editor has just emptied, so the words deleted come back before a Keep is taken back", async () => {
@@ -1070,7 +1067,7 @@ it("takes the card off an edit sent back for revision until its new version land
   await click(wrap());
   await act(async () => {});
   expect(editPanel()!.querySelector(".edit-card-title")?.textContent).toBe(SUMMARY);
-  expect(editPanel()!.querySelector(".edit-card-count")?.textContent).toBe("1 of 1");
+  expect(editPanel()!.querySelector(".edit-card-count")).toBeNull();
   const tag = boxTag();
   // The editor sends it back. Its note and decisions are about the version on its way out, so the card goes; the edit
   // stays open, with the message box still aimed at it, and its row says Scarlet is on it.
@@ -1104,7 +1101,7 @@ it("takes the card off an edit sent back for revision until its new version land
   await act(async () => {});
   await act(async () => {});
   expect(editPanel()!.querySelector(".edit-card-title")?.textContent).toBe("Kept the wrap's last word");
-  expect(editPanel()!.querySelector(".edit-card-count")?.textContent).toBe("1 of 1");
+  expect(editPanel()!.querySelector(".edit-card-count")).toBeNull();
   expect(waitingCount()).toBe("1 needs you");
   // Its row is amber again, as v2, and keeps its type tag rather than replacing it with Revised.
   expect([wrap().getAttribute("aria-label"), wrap().querySelector(".simple-pass-label small.edit-version")?.textContent, wrap().querySelector(".simple-pass-value, .simple-pass-check")?.textContent, wrap().querySelector(".simple-pass-check")])
@@ -1139,21 +1136,14 @@ it("opens a located review check where it needs a look, then replays the edit fr
 
   const previews = vi.spyOn(player, "previewRange");
   await openWaiting();
-  // The card has a Check pill after the note, like the edit's kind but amber, and the timeline marks where, the same way;
-  // the times are on hover.
+  // The card omits the Check pill, while the timeline marks where to look in amber and opens right onto that passage.
   // The note leaves out the time Scarlet wrote, which a later save may have moved.
-  const checkButton = () => editPanel()!.querySelector<HTMLButtonElement>("button.edit-card-length.is-check");
-  expect([checkButton()?.textContent, checkButton()?.title]).toEqual(["Check", "Play the part to check, 0:10"]);
+  expect(editPanel()!.querySelector(".edit-card-length")).toBeNull();
   expect(editPanel()?.querySelector(".edit-card-title")?.textContent).toBe(`${says} ${reason}`);
   expect(container.querySelector(".simple-on-video")?.textContent).toBe("Showing “Assembled the opening and demos” at 0:10");
   expect(container.querySelector(".simple-timeline-cut.is-check")?.textContent).toBe("Check");
   expect(dot()?.style.left).toBe("50%");
   expect(previews).toHaveBeenLastCalledWith({ start: 8, end: 13 }, expect.any(Number), undefined, false);
-  // Pressed, it plays that part again from its top.
-  const seek = vi.spyOn(player, "seek"), play = vi.spyOn(player, "play");
-  await click(checkButton()!);
-  expect(seek).toHaveBeenLastCalledWith(8, true);
-  expect(play).toHaveBeenCalled();
 
   await click(buttonIn(editPanel()!, "Keep")!);
   expect(api.recordEditReview).toHaveBeenCalledWith(PRJ, { changeId, spot: 0, decision: "keep" });
@@ -1745,7 +1735,7 @@ it("says on the edit's card why Reject edit couldn't be sent, and leaves the edi
   expect(api.recordEditReview).not.toHaveBeenCalled();
 });
 
-it("names a graphic's card Graphic, with Revise, Keep and Reject edit and nothing to save it as", async () => {
+it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Reject edit", async () => {
   appliedEdits();
   // The engine says the second edit laid a graphic over the picture.
   vi.mocked(api.threadEdits).mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
@@ -1760,7 +1750,7 @@ it("names a graphic's card Graphic, with Revise, Keep and Reject edit and nothin
   await click(editRows()[1]!);
   await act(async () => {});
   const panel = editPanel()!;
-  expect(panel.querySelector(".edit-card-length.is-kind")?.textContent).toBe("Graphic");
+  expect(panel.querySelector(".edit-card-length")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.getAttribute("title")]))
     .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["Reject", "Reject edit", "X", "Reject edit (X)"]]);
   // T is no key of the card's.
@@ -1768,7 +1758,30 @@ it("names a graphic's card Graphic, with Revise, Keep and Reject edit and nothin
   expect(createTask).not.toHaveBeenCalled();
 });
 
-it("names B-roll from the web B-roll, and opens where it came from behind the card's source icon, folded again on the next edit", async () => {
+it("uses quiet timestamp links instead of Check pills when an edit has several warnings", async () => {
+  const changeId = "chg_approved_2";
+  data = { ...data, changes: data.changes.filter(c => c.id === changeId), tasks: [], notes: [] };
+  useProjectStore.setState({ current: data });
+  vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+    { changeId, spot: 0, label: "Joint statement", range: { start: 0, end: 16 }, previous: [], kind: "graphic" as const,
+      check: "Two issues to check.", reason: "Added graphic.", reviewRange: { start: 4, end: 5 },
+      checks: [
+        { check: "First overlap at 0:04", reviewSays: "First overlap", reviewRange: { start: 4, end: 5 } },
+        { check: "Small text at 0:11", reviewSays: "Small text", reviewRange: { start: 11, end: 12 } },
+      ] },
+  ] });
+  await showFolded();
+  await openWaiting();
+  const panel = editPanel()!;
+  expect(panel.querySelector(".edit-card-length")).toBeNull();
+  const links = [...panel.querySelectorAll<HTMLButtonElement>("button.edit-card-check-time")];
+  expect(links.map(b => b.textContent)).toEqual(["0:04 – 0:05", "0:11 – 0:12"]);
+  const previews = vi.spyOn(player, "previewRange");
+  await click(links[1]!);
+  expect(previews).toHaveBeenLastCalledWith({ start: 9, end: 15 }, expect.any(Number), undefined, false);
+});
+
+it("opens where web B-roll came from behind the card's source icon, folded again on the next edit, with no kind pill", async () => {
   appliedEdits();
   // Scarlet laid a page it captured over the picture, and said where the page came from.
   const url = "https://theledger.example/2026/11/everyone-is-building-agents";
@@ -1792,7 +1805,7 @@ it("names B-roll from the web B-roll, and opens where it came from behind the ca
   await click(editRows()[1]!);
   await act(async () => {});
   const panel = editPanel()!;
-  expect(panel.querySelector(".edit-card-length.is-kind")?.textContent).toBe("B-roll");
+  expect(panel.querySelector(".edit-card-length")).toBeNull();
   // Its icon sits where a cut's transcript icon does, after Before/After, named on hover.
   const sourceIcon = () => panel.querySelector<HTMLButtonElement>(".edit-card-side .edit-card-source");
   expect([...panel.querySelectorAll(".edit-card-side button")].map(b => b.getAttribute("aria-label"))).toEqual(["Before", "Show source"]);
@@ -1820,8 +1833,8 @@ it("names B-roll from the web B-roll, and opens where it came from behind the ca
   // The next edit laid nothing from the web: no icon, and the row is folded.
   await press("ArrowDown");
   expect(openTitle()).toBe("wrap");
-  expect([editPanel()!.querySelector(".edit-card-length.is-kind")?.textContent, editPanel()!.querySelector(".edit-card-source"), editPanel()!.querySelector(".edit-source")])
-    .toEqual(["Overlay", null, null]);
+  expect([editPanel()!.querySelector(".edit-card-length"), editPanel()!.querySelector(".edit-card-source"), editPanel()!.querySelector(".edit-source")])
+    .toEqual([null, null, null]);
   await press("ArrowUp");
   expect([openTitle(), editPanel()!.querySelector(".edit-source"), sourceIcon()?.getAttribute("aria-expanded")]).toEqual(["The Ledger’s article", null, "false"]);
 });
@@ -1846,7 +1859,7 @@ it("opens a marker Scarlet left for the editor as a to-do: what to add first, no
   // With no Before to show, the version before it isn't read.
   const earlier = data.changes.find(c => c.id === "chg_approved_2")!.fromVersion;
   expect(timeline.mock.calls.filter(([, version]) => version === earlier)).toEqual([]);
-  expect(panel.querySelector(".edit-card-length.is-kind")?.textContent).toBe("To do");
+  expect(panel.querySelector(".edit-card-length")).toBeNull();
   // Nothing in the video changed there, so there's no Before to play and nothing to keep.
   expect(panel.querySelector(".review-compare, .edit-card-before")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("title")]))
@@ -4257,7 +4270,7 @@ it("lists a pass's edits that overlap as one moment, with its own edits under it
   await click(more());
   await click(momentRows()[2]!);
   await act(async () => {});
-  expect([editPanel()?.querySelector(".edit-card-length")?.textContent, momentRows()[2]!.getAttribute("aria-current")]).toEqual(["Zoom", "true"]);
+  expect([editPanel()?.querySelector(".edit-card-length"), momentRows()[2]!.getAttribute("aria-current")]).toEqual([null, "true"]);
   expect((useUiStore.getState().agentContext as AgentContext).momentEdits).toBeUndefined();
   await press("k");
   await act(async () => {});
@@ -6832,8 +6845,8 @@ it("opens the request's flagged edit after its last call, where need you still c
   await act(async () => {});
   expect(save).toHaveBeenLastCalledWith("chg_ready", expect.objectContaining({ applyWhenDone: true }));
   expect(container.querySelector('[aria-label="Call"]')).toBeNull();
-  // Its card says it is the one edit still to check, and the box names it by its time, as its line in the chat does.
-  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount(), needYou()]).toEqual([SUMMARY, "1 of 1", "1 needs you"]);
+  // Its card opens without a counter, and the box names it by its time, as its line in the chat does.
+  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount(), needYou()]).toEqual([SUMMARY, undefined, "1 needs you"]);
   expect(boxTag()).toBe("Edit at 0:13");
   // Kept, nothing of the request waits and the card closes, while every call and the flagged edit stay in Needs review marked Kept.
   await press("k");
@@ -6911,7 +6924,7 @@ it("leaves the flagged edit open and playing when the last call applies the pass
   await press("k");
   await act(async () => {});
   expect(approve).toHaveBeenCalledWith("chg_ready", undefined, []);
-  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount()]).toEqual([SUMMARY, "1 of 1"]);
+  expect([editPanel()?.querySelector(".edit-card-title")?.textContent, cardCount()]).toEqual([SUMMARY, undefined]);
   // Applied, the edit is still open and nothing pauses it.
   const pause = vi.spyOn(player, "pause");
   await act(async () => applied());
@@ -8637,7 +8650,7 @@ it("takes up an open cut as it was when its revision puts footage back, so it is
   await lands({ range: { start: 9.6, end: 10.8 }, kind: "restore" });
   // The card now has an edit's Before/After controls and the player includes the restored footage, with two seconds before it and up to three after.
   // It takes up the listen already in progress.
-  expect(editPanel()!.querySelector(".edit-card-length.is-added")?.textContent).toBe("Put back");
+  expect(editPanel()!.querySelector(".edit-card-length")).toBeNull();
   expect(editPanel()!.querySelector(".edit-card-words")).toBeNull();
   expect(beforeIcon(editPanel()!)).toEqual(["BeforeAfter\\", "Before", "false", "Play Before (\\)"]);
   expect(audition).toHaveBeenCalledTimes(listens);
@@ -9967,7 +9980,7 @@ it("keeps an edit's card up with Scarlet's question while its revision waits on 
   expect(onQuestion()).toEqual(["Answer", "task_fix"]);
 });
 
-it("says a flagged edit's place on its card among everything in Needs review, as the column counts it", async () => {
+it("omits the N-of-M counter on flagged edit cards while stepping through Needs review", async () => {
   appliedEdits();
   idle();
   const wrap = threadWith("chg_approved_2"), other = threadWith("chg_approved_1");
@@ -9981,16 +9994,16 @@ it("says a flagged edit's place on its card among everything in Needs review, as
   const place = () => editPanel()?.querySelector(".edit-card-count")?.textContent;
   const count = () => editsColumn().querySelector(".review-rail-count")?.textContent;
   expect([columnRows("Needs review").map(columnWords), count()]).toEqual([["false start", "wrap", "long pause"], "3"]);
-  // The card counts what the column counts, in the order ↑ ↓ step through it, whichever request each edit is from.
+  // ↑ ↓ still step through everything in Needs review, while the card stays free of a "1 of 3" counter.
   await click(columnRows("Needs review")[0]!);
   await act(async () => {});
-  expect([columnOpen(), place()]).toEqual(["false start", "1 of 3"]);
+  expect([columnOpen(), place()]).toEqual(["false start", undefined]);
   await press("ArrowDown");
   await act(async () => {});
-  expect([columnOpen(), place()]).toEqual(["wrap", "2 of 3"]);
+  expect([columnOpen(), place()]).toEqual(["wrap", undefined]);
   await press("ArrowDown");
   await act(async () => {});
-  expect([columnOpen(), place()]).toEqual(["long pause", "3 of 3"]);
+  expect([columnOpen(), place()]).toEqual(["long pause", undefined]);
 });
 
 it("keeps the column of edits, and no \u201cNothing waits on you.\u201d, for a kept edit whose revision stopped early and offers Resume", async () => {
