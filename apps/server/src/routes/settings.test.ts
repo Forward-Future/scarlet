@@ -169,21 +169,20 @@ it("falls back to a working whisper-cli on PATH when a dev checkout only has a z
 
 it("loads cleanly and strips retired alpha feature switches saved by earlier builds", async () => {
   app.ctx.db.prepare("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?)").run(
-    JSON.stringify({ alphaFeatures: { transitions: true, versions: true } }),
+    JSON.stringify({ alphaFeatures: { transitions: true, versions: true, unifiedReview: false } }),
   );
   const res = await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(res.status).toBe(200);
   const body = (await res.json()) as { settings: ServerSettings };
-  expect(body.settings.alphaFeatures).toEqual({ unifiedReview: true, learnFromVideos: false });
+  expect(body.settings.alphaFeatures).toEqual({ learnFromVideos: false });
 });
 
-it("defaults to combined review and Learn from videos off, preserving choices across settings changes", async () => {
-  expect(app.ctx.settings().alphaFeatures).toEqual({ unifiedReview: true, learnFromVideos: false });
-  expect((await save({ alphaFeatures: { unifiedReview: false, learnFromVideos: true } })).status).toBe(200);
+it("defaults to Learn from videos off and preserves choices across settings changes", async () => {
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false });
+  expect((await save({ alphaFeatures: { learnFromVideos: true } })).status).toBe(200);
   await save({ transcription: { language: "fr" } });
-  expect(app.ctx.settings().alphaFeatures).toEqual({ unifiedReview: false, learnFromVideos: true });
-  expect((await save({ alphaFeatures: { unifiedReview: true, learnFromVideos: false } })).settings.alphaFeatures).toEqual({
-    unifiedReview: true,
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true });
+  expect((await save({ alphaFeatures: { learnFromVideos: false } })).settings.alphaFeatures).toEqual({
     learnFromVideos: false,
   });
 });

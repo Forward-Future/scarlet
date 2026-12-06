@@ -2,7 +2,6 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { clock as clockLabel, relTime } from "../../lib/format";
 import type { RemoteProjectSnapshot } from "../../lib/remoteSnapshot";
-import { useUiStore } from "../../stores/ui";
 import { Icon } from "../ui/primitives";
 import "./remote-reconnect.css";
 
@@ -90,10 +89,8 @@ function detailFor(status: RemoteReconnectStatus, host: string, hasRemembered: b
 }
 
 function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | null }) {
-  const combined = useUiStore(s => !!s.alphaFeatures.unifiedReview);
-  const applied = snapshot?.safeCount ?? 0;
-  const doneCount = (snapshot?.doneCount ?? 0) + (combined ? applied : 0);
-  const chatWidth = savedWidth("scarlet.simpleChatWidth", 340, 320, 520);
+  const doneCount = (snapshot?.doneCount ?? 0) + (snapshot?.safeCount ?? 0);
+  const chatWidth = savedWidth("scarlet.conversationsWidth", 340, 320, 520);
   const reviewWidth = savedWidth("scarlet.simpleReviewWidth", 340, 220, 460);
   const hasFull = !!snapshot?.full;
   const duration = snapshot?.duration ?? 0;
@@ -181,13 +178,7 @@ function RememberedWorkspace({ snapshot }: { snapshot: RemoteProjectSnapshot | n
                   ))}
                 </ol>
               )}
-              {!combined && applied > 0 && (
-                <div className={snapshot.needsRows.length === 0 ? "rr-edits-sep is-first" : "rr-edits-sep"}>
-                  <span>Safe edits ({snapshot.safeCount})</span>
-                  <span>Keep {snapshot.safeCount} safe {snapshot.safeCount === 1 ? "edit" : "edits"}</span>
-                </div>
-              )}
-              {snapshot.needsCount === 0 && snapshot.needsRows.length === 0 && (combined || applied === 0) && (
+              {snapshot.needsCount === 0 && snapshot.needsRows.length === 0 && (
                 snapshot.workingCount > 0 || doneCount === 0
                   ? <p className="rr-empty">{snapshot.workingCount > 0 ? "Nothing waits on you." : "Edits Scarlet makes show up here."}</p>
                   : <p className="rr-edits-end">That’s everything for now</p>

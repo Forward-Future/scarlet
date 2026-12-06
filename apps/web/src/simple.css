@@ -67,7 +67,6 @@
 /* The tag in the box shows where a message goes: the line that names it is there for screen readers only. */
 .simple-target { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .simple-target + .composer-dock { border-top: 1px solid var(--color-line); padding-top: 12px; }
-.simple-pin:has(> .unit:not([hidden])) + .simple-target + .composer-dock { border-top: 0; padding-top: 9px; }
 
 .simple-workspace .composer-dock .composer-scope { display: none; }
 .simple-workspace .composer-dock .composer-context-row { display: none; }
@@ -661,7 +660,6 @@ button.learn-decision-time:focus-visible, .learn-from:focus-visible { outline: 1
 .simple-pass-list.has-hours { grid-template-columns: 60px minmax(0, 1fr) auto; }
 .simple-pass-list > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
 .simple-pass-list > li > * { grid-column: 1 / -1; }
-.simple-pass-list > li.review-tier-sep { display: block; grid-column: 1 / -1; contain: inline-size; }
 /* One row for every list of edits in the chat: a pass's calls, every edit of a pass, any other request's edits. Its
    type, its box and what the pointer does to it are the same. Only what leads a row differs: a time, or a number. */
 .simple-pass-list > li > button, .simple-edit { padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--color-fg); font: inherit; font-size: 12.5px;
@@ -820,13 +818,13 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .unit { position: relative; display: flex; flex-direction: column; min-width: 0; }
 /* A request's heading is a band from one edge of the chat to the other: the editor's words on up to two lines, after
    the tag of the cut or edit they were about, and at the right where it stands. The whole message is in its title. */
-.simple-chat, .simple-pin { --chat-gutter: 18px; }
+.simple-chat { --chat-gutter: 18px; }
 .unit > .unit-msg { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 0 calc(-1 * var(--chat-gutter, 18px)); padding: 8px var(--chat-gutter, 18px);
   border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); background: rgba(255, 255, 255, .04); }
 .unit > .req { padding-top: 6px; }
 /* A request's heading is one line, the rest on hover, so a few requests don't fill the chat. The one Scarlet is on
    and the one the editor picked keep two. */
-.unit > .unit-msg:not(.is-live) p, .simple-pin .unit > .unit-msg:not(.is-live) p { -webkit-line-clamp: 1; }
+.unit > .unit-msg:not(.is-live) p { -webkit-line-clamp: 1; }
 /* Folded requests next to each other sit together as one list: no gap, one rule between them. An open request keeps
    its space. */
 /* Where the request stands: a dot while Scarlet asks, a word once it stopped early or left a suggestion. */
@@ -927,25 +925,8 @@ button.edit-passage-cut:hover, button.edit-passage-cut[aria-expanded="true"] { b
 .simple-turn > .simple-msg.from-you { align-self: stretch; max-width: none; padding: 0 0 0 10px; border-left: 2px solid var(--color-line); border-radius: 0; background: none; }
 /* A long one keeps to two lines, as a request's words do, and its title has the rest. */
 .simple-turn > .simple-msg.from-you p { color: var(--color-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-/* It gives way before the message box does: a tall draft or an open queue shrinks it and it scrolls inside. */
-.simple-pin { flex: 0 1 auto; min-height: 0; max-height: 62vh; overflow-y: auto; padding: 0 18px; border-top: 1px solid var(--color-line); }
-/* Give the rows the space left below the request's heading and summary, including while a revision runs in a row. */
-.simple-pin:has(.simple-pass-list, .simple-edits, .simple-review-empty),
-.simple-pin :is(.unit, .req, .simple-pass):has(.simple-pass-list, .simple-edits, .simple-review-empty) { display: flex; flex-direction: column; min-height: 0; }
-.simple-pin :is(.simple-pass-list, .simple-edits) { max-height: none; overflow-y: auto; }
-/* A row's fill reaches 8px past the list either side; a list that scrolls keeps that room inside itself, so no row is cut off or scrolls sideways. */
-.simple-pin .simple-edits { margin-inline: -8px; padding-inline: 8px; }
-/* Fixed above the message box, the band's own top rule would double the spot's. */
-.simple-pin > .unit > .unit-msg { border-top: 0; }
-/* Scarlet's closing words come up here with their request's block, with the room the conversation gives them. */
-.simple-pin > .simple-msg { padding: 2px 0 10px; }
 /* Why Stop, Resume or Retry failed, as the last line of the request it was pressed on. */
 .unit-error { margin: 0; padding: 2px 0 8px; }
-/* With nothing under way and no pass waiting on the editor, nothing is fixed here. */
-.simple-pin:not(:has(> .unit:not([hidden]))) { display: none; }
-.simple-pin:has(> .unit:not([hidden])) + .composer-dock { border-top: 0; padding-top: 9px; }
-/* Fixed here, a long message keeps to two lines so the spot holds its place. Its title carries the rest. */
-.simple-pin .unit-msg p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 .req { min-width: 0; font-size: 12.5px; }
 .req-row { display: flex; align-items: center; gap: 7px; min-height: 28px; font-variant-numeric: tabular-nums; }
@@ -1019,7 +1000,7 @@ button.req-summary:hover > span { text-decoration: underline; text-decoration-co
 .req-say.is-yours { padding-left: 10px; border-left: 2px solid var(--color-line); color: var(--color-muted);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* The editor's own words fold and open the same way, wherever they are clamped. */
-.said.is-open, .unit-msg p.said.is-open, .simple-pin .unit-msg p.said.is-open, .simple-turn > .simple-msg.from-you p.said.is-open, .req-say.is-yours.said.is-open { display: block; }
+.said.is-open, .unit-msg p.said.is-open, .simple-turn > .simple-msg.from-you p.said.is-open, .req-say.is-yours.said.is-open { display: block; }
 .req-say .simple-link { margin-left: 10px; }
 /* Answer sits on its own line under Scarlet's question. */
 .req-say .simple-link.is-warn { display: flex; margin: 5px 0 0; }

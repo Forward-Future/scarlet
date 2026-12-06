@@ -594,7 +594,7 @@ export const ServerSettings = z.object({
   mediaStorage: MediaStorageMode.default("auto"),
   /** Additional local folders whose videos are offered when selecting footage from another computer. Scarlet's default video folder is always included. */
   remoteVideoFolders: z.array(z.string().min(1).max(4096)).max(64).default([]),
-  /** Workspace and alpha feature switches saved by this computer. */
+  /** Alpha feature switches saved by this computer. */
   alphaFeatures: AlphaFeatures,
 });
 export type ServerSettings = z.infer<typeof ServerSettings>;

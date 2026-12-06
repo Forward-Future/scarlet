@@ -1,5 +1,4 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import type { Change } from "@scarlet/timeline";
 import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type Task, type ThreadEdit } from "@scarlet/shared";
@@ -18,13 +17,12 @@ import { markedFrameUrl } from "../../lib/markedFramePictures";
 import { isDialoguePass, isOpenPass, openPass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, closingReply, notesStillAsked, threadRuns, waitingToStart, type Run } from "../../lib/requestRuns";
 import { runIsActive, spentLabel } from "../../lib/taskRun";
-import { firstCutDeliveries, isRecheck, isRedo, RECHECK_WORDS, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
+import { firstCutDeliveries, isRecheck, isRedo, requestTarget, revisionTarget, threadConversation, type Thread, type ThreadEntry } from "../../lib/threads";
 import { useNearView } from "../../lib/useNearView";
 import { useProjectStore } from "../../stores/project";
 import { useShownCut } from "../../stores/shownCut";
 import { useSkillsStore } from "../../stores/skills";
 import { useUiStore } from "../../stores/ui";
-import { useChatSlots } from "./chatSlots";
 import { OpenExportPill } from "./OpenExportPill";
 import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
@@ -115,22 +113,18 @@ function ChangeReply({ thread, entry, actions }: { thread: Thread; entry: Extrac
 
 /**
  * One thread's requests. Each is the editor's message as a bubble, then what Scarlet is doing about it or what it made,
- * with its edit rows reported to the edits column beside the chat. On narrow windows, the request Scarlet is on now or
- * the pass waiting on calls is `pinned` into `pinHost` above the message box.
+ * with its edit rows reported to the Edits and conversations list.
  */
-export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, pinned, pinHost = null, list: passList, reportReviewMarkers, askingRowKey, cardActionsInRail = false, showStages, conversationFocus }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions; pinned?: string; pinHost?: HTMLElement | null;
+export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, actions, list: passList, reportReviewMarkers, askingRowKey, showStages, conversationFocus }: { projectId: string; thread: Thread; threadOrder?: number; actions: ChatActions;
   reportReviewMarkers?: ReportReviewMarkers;
   /** Which of this request's lists is open. */
   list: PassList;
   /** The row key whose question is currently displayed over the message box, so it lights up. */
   askingRowKey?: string;
-  /** Card-triggered Add / Reject actions live purely in the Edits column's Working section instead of chat bubbles. */
-  cardActionsInRail?: boolean;
   /** Only the open conversation has room for stage history. */
   showStages?: boolean;
   conversationFocus?: { row: UnifiedRailRow; taskIds: ReadonlySet<string> } }) {
   const rail = useReviewRailReporter();
-  const chatSlots = useChatSlots();
   const notes = useProjectStore(s => s.current?.notes ?? []);
   const media = useProjectStore(s => s.current?.media ?? []);
   const projectChanges = useProjectStore(s => s.current?.changes);
@@ -154,7 +148,6 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // Finished transcriptions, for the one place a task of any kind counts: whether a request was asked again and done.
   const doneTranscriptions = useProjectStore(useShallow(s => (s.current?.tasks ?? []).filter(t => t.kind === "transcribe" && t.state === "done")));
   // The tokens each run reported, while those show (Settings → Usage).
-  const unified = useUiStore(s => !!s.alphaFeatures.unifiedReview);
   const showTokens = useUiStore(s => s.showRunTokens);
   const usage = useProjectStore(s => showTokens ? s.current?.taskUsage : undefined);
   // The changes a request about one cut or edit can name, to tell which edit it is across its revisions (`requestTargetKey`).
@@ -193,7 +186,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   const inView = useNearView(section, ".simple-chat");
   const asksForALook = useRef(false);
   const { listed, rejected, keptCalls, located, settled: listLoaded, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
-    || (!!pinned && thread.tasks.some(t => t.id === pinned)) || !!rail || (!!reportReviewMarkers && asksForALook.current));
+    || !!rail || (!!reportReviewMarkers && asksForALook.current));
   asksForALook.current = listed.some(edit => !!edit.check);
   const { timeline: shownTimeline } = useShownCut();
   const brollSections = useMemo(() => shownTimeline && listed.some(e => e.kind === "broll")
@@ -349,13 +342,12 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
   // Card-triggered button clicks (Add on a to-do, Reject on an edit card) carry no typed words of the editor's.
-  // When the Edits column is visible beside chat, their progress lives in Working instead of posting chat bubbles.
+  // Their progress lives in Working instead of posting chat bubbles.
   const isCardAction = (run: Run) => { const aim = aimOf(run); return isAddRequest(aim) || isRejectRequest(aim); };
-  // Typed human single-edit revisions stay visible in the chat (in chronological order) with a clear target header
+  // Typed human single-edit revisions stay visible in the conversation with a clear target header
   // instead of vanishing once done. Interrupted requests still belong to their row for review and navigation.
-  // In Edits and conversations their words and actions appear only in the conversation.
   const isUserRevision = (run: Run) => run !== owner && aboutOne(run) && !isRecheck(run.task) && !runEnded(run.task)
-    && !(cardActionsInRail && isCardAction(run));
+    && !isCardAction(run);
 
   // The cut or edit a request is about, as its row's key, whether or not that row is listed now: an applied edit, or a
   // call of the pass that waits.
@@ -385,10 +377,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // that changed nothing and said why, or whose new version couldn't be prepared: Scarlet's words are the only place
   // that says so. One that stopped early leaves once it is overtaken: left there it would have no action to offer.
   const settled = (run: Run) => {
-    if (run === owner || !aboutOne(run) || pinned === run.root || isUserRevision(run)) return false;
+    if (run === owner || !aboutOne(run) || isUserRevision(run)) return false;
     if (run.task.state === "cancelled" || run.task.state === "failed") return overtaken(run);
     // One paused for its transcripts ended as done, and stopped early all the same: it stays, with its way to finish.
-    const cardActionInRail = cardActionsInRail && isCardAction(run);
+    const cardActionInRail = isCardAction(run);
     if (run.task.state !== "done" || !!runEnded(run.task) || (!cardActionInRail && listLoaded && !targets.get(run.root))) return false;
     const final = finalOf(run);
     // Done with no change and not a word from Scarlet: there is nothing for it to say by staying. That an attempt
@@ -412,7 +404,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   };
   // Active or queued card actions with a row in the Edits column live directly on their Working row (never as chat bubbles
   // or nested subunits). While the thread's edits list is still loading, hold them out of chat so they never flash.
-  const handledInRail = (run: Run) => !!cardActionsInRail && run !== owner && aboutOne(run) && isCardAction(run)
+  const handledInRail = (run: Run) => run !== owner && aboutOne(run) && isCardAction(run)
     && (isWorking(run.task.state) || run.task.state === "queued")
     && (hasRows ? !!rowOf(run) : !listLoaded);
   const nested = new Map(owner && hasRows ? runs.flatMap(run => {
@@ -433,10 +425,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     for (const [key, attempts] of about) { const took = spentLabel(attempts, events, usage); if (took) spent.set(key, took); }
   }
   // A rule reads at the end of the block of the request it came from. A request about one cut or edit that has left the
-  // chat, or sits under its row inside another block, hands its rule to the block it belongs to.
+  // chat hands its rule to the block it belongs to.
   const learnedIn = (run: Run) => learned.filter(l => {
     const from = runOf.get(l.taskId)!;
-    return from === run || (run === owner && (settled(from) || (!unified && nested.has(from.root))));
+    return from === run || (run === owner && settled(from));
   });
 
   // The lists of the request's edits: the pass's calls and edits, or the thread's edits. The block that holds them adds
@@ -454,7 +446,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const runFinal = finalOf(about);
     const runHeld = about.task.state === "queued" ? actions.waitsOn?.(about.task)?.words ?? "" : "";
     return [
-      unified, about.root, about.task.id, about.task.state, about.task.question ?? "", about.task.summary ?? "",
+      about.root, about.task.id, about.task.state, about.task.question ?? "", about.task.summary ?? "",
       about.attempts.map(t => `${t.id}:${t.state}`).join(","),
       runEvents.length, lastEv ? `${lastEv.id}:${lastEv.type}` : "",
       runFinal ? `${runFinal.id}:${runFinal.state}` : "",
@@ -468,7 +460,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
   // Whether Scarlet has this request and it can be stopped: such a request has Stop.
   const stoppable = (r: Run) => runIsActive(r.task) && !(waitingToStart(r.task) && r.root === r.task.id);
 
-  const unit = (run: Run, inside = false): ReactElement => {
+  const unit = (run: Run): ReactElement => {
     const { task } = run;
     const ids = new Set(run.attempts.map(t => t.id));
     const mine = entries.filter(e => !!e.taskId && ids.has(e.taskId) && !(e.kind === "change" && folded.has(e.change.id)));
@@ -487,11 +479,9 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     // Scarlet answers the editor's note and then closes the request, mostly in the same words. The closing message is
     // the reply; what it wrote on the note shows only while there is no other.
     const closed = entries.some(e => e.kind === "agent" && !e.onNote && ids.has((e.taskId ?? e.replyTo)!));
-    // Scarlet's recheck of a cut the editor approved, under that cut's row: its reason is its heading, not a line under its work.
-    const autoHeading = inside && isRecheck(task);
     const final = finalOf(run);
     // A request about one cut or edit says what it did there, and its row opens that cut or edit on the timeline.
-    const interrupted = unified && run !== owner && aboutOne(run) && !!runEnded(task);
+    const interrupted = run !== owner && aboutOne(run) && !!runEnded(task);
     const isRevision = isUserRevision(run) || (interrupted && !isRecheck(task) && !isCardAction(run));
     const aimTask = aimOf(run);
     const target = targets.get(run.root);
@@ -517,7 +507,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     // Inline jump pill (`▶ 3:23` or `▶ N edits`) attached to the end of Scarlet's finished reply.
     const displayTimeOf = (edit: Omit<ThreadEdit, "at">) =>
       (!reviewed(edit) && !revising(edit) ? edit.reviewRange?.start : undefined) ?? ((edit as ThreadEdit).at ?? edit.range.start);
-    const editPill: ReactNode = inside || runIsActive(task) ? null : (() => {
+    const editPill: ReactNode = runIsActive(task) ? null : (() => {
       if (run !== owner && final?.state !== "approved") return null;
       if (conversationFocus && (run === owner || !aboutOne(run))) {
         const { row } = conversationFocus;
@@ -555,7 +545,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       return null;
     })();
     // Asked to render, Scarlet pointed the editor to Export: its reply ends with Open Export, beside any edits pill.
-    const exportOffer = !inside && !runIsActive(task) && actions.openExport
+    const exportOffer = !runIsActive(task) && actions.openExport
       ? run.attempts.flatMap(t => events[t.id] ?? []).filter(offersExport).at(-1)
       : undefined;
     const exportRange = exportOffer ? exportOfferRange(exportOffer) : undefined;
@@ -566,13 +556,11 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     let lastInlineAgentIdx = -1;
     if (!closingEntries.length) {
       mine.forEach((e, i) => {
-        if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
         if (e.kind === "agent" && !quiet && !(e.onNote && closed)) lastInlineAgentIdx = i;
       });
     }
     const pillOnReply = !!jumpPill && (closingEntries.length > 0 || lastInlineAgentIdx >= 0);
     mine.forEach((e, i) => {
-      if (autoHeading && e.kind === "system" && e.text === RECHECK_WORDS) return;
       // All of what Scarlet said: shown in full without collapsing.
       if (e.kind === "agent") {
         if (!quiet && !(e.onNote && closed)) {
@@ -612,13 +600,11 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
         if (action && !redone) recovery = { label: action.label === "Resume agent" ? "Resume" : "Retry", run: () => attempt(run.root, retryTask(action.taskId)) };
       }
     });
-    // The requests about one of this block's cuts or edits, each drawn under its row.
-    // One that asks a question, or stopped early and offers its one action, itself waits on the editor.
-    const below = !inside && run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
-    // In Edits and conversations, the row only points to its request. Keep the recovery controls in the conversation.
+    // The requests about one of this block's cuts or edits, each pointing back to its conversation.
+    const below = run === owner ? [...nested].map(([root, key]) => ({ key, run: runs.find(r => r.root === root)! })) : [];
     const nests: Nest[] = below.map(({ key, run: about }) => ({
-      key, node: unified ? null : unit(about, true), needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
-      interruption: unified && runEnded(about.task) ? { threadId: thread.id, root: about.root, taskId: about.task.id } : undefined,
+      key, node: null, needs: about.task.state === "waiting_for_user" || !runIsActive(about.task),
+      interruption: runEnded(about.task) ? { threadId: thread.id, root: about.root, taskId: about.task.id } : undefined,
       version: nestVersion(about),
     }));
     const rows = run === owner && hasRows ? (aside: ReactNode) => editLists({ aside, working: runIsActive(task), nests, replyHasPill: pillOnReply && !!editPill, fallbackPill: pillOnReply ? undefined : editPill }) : undefined;
@@ -628,8 +614,6 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     }
     // With no reply to end, Open Export still follows what Scarlet said.
     if (exportPill && !pillOnReply) said.push(<div key="open-export" className="said-trail">{exportPill}</div>);
-    // On narrow windows, the block holds the place above the message box while Scarlet is on it, or on a request drawn inside it.
-    const isPinned = !inside && (pinned === run.root || (!!pinned && nests.length > 0 && nested.has(pinned)));
     // The heading is the editor's words, with no name or number: "Edit 14" anywhere is an edit Scarlet made. A request
     // about one cut or edit says which before its words, in the tag the message box showed: "Cut 2" for a call, by its
     // time otherwise. A request about a whole edit says which the same way.
@@ -674,7 +658,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       if (rank >= 0) return rank + 2;
       return edit && editRevisionCount(edit) ? editVersion(edit) : 2;
     })();
-    const revTarget: RevisionTargetInfo | undefined = isRevision && !inside ? (() => {
+    const revTarget: RevisionTargetInfo | undefined = isRevision ? (() => {
       const edit = aimed ?? savedEdit;
       const fallback = fallbackRevisionTitle(aimTask, about ?? tag);
       const at = edit ? (edit as ThreadEdit).at ?? edit.range.start : anyCall?.start;
@@ -707,7 +691,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     // Scarlet works on several cuts or edits at once, an agent on each. The block that holds one of them says how many
     // there are, in the heading's place for where a request stands: each has its own row, and some may be out of view.
     const atOnce = actions.atOnce ?? 0;
-    const among = !inside && !isRevision && atOnce > 1 && [run, ...(run === owner ? runs.filter(r => nested.has(r.root)) : [])]
+    const among = !isRevision && atOnce > 1 && [run, ...(run === owner ? runs.filter(r => nested.has(r.root)) : [])]
       .some(r => aboutOne(r) && isWorking(r.task.state));
     // A question waiting isn't in the chat: it sits on top of the message box while the box answers it.
     // With the box aimed elsewhere, Answer after the dot puts it back on the question (and opens the cut a question
@@ -717,7 +701,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     const standing = stands ?? (among ? <span className="unit-word is-at-once" title={`Scarlet is working on ${atOnce} cuts or edits at the same time.`}>Working on {atOnce} at once</span> : null);
     const stop = stoppable(run) ? () => attempt(run.root, cancelTask(task.id)) : undefined;
     // Scarlet has a request under one of this block's rows: the band reads as the one it works on, on two lines.
-    const worksUnder = !inside && !!request && run === owner && runs.some(r => nested.has(r.root) && isProjectEditTask(r.task) && stoppable(r));
+    const worksUnder = !!request && run === owner && runs.some(r => nested.has(r.root) && isProjectEditTask(r.task) && stoppable(r));
     const stops = editsProject && !!stop;
     const editActions = stops ?
       <div className="unit-actions">
@@ -726,18 +710,15 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
           aria-description="What it already changed stays, and the next request can start." onClick={stop}><Icon name="stop" size={13} /></TipButton></div>
       : undefined;
     // Every request at work keeps its Stop on the "Working on your edit" line under it, beside what it stops, with each
-    // request's own Stop when several run at once. One under a row keeps Stop at its words' right.
-    const stopOnRow = !inside && !!editActions && isWorking(task.state);
+    // request's own Stop when several run at once.
+    const stopOnRow = !!editActions && isWorking(task.state);
     const requestControl = stopOnRow ? undefined : editActions ?? (!editsProject && stop && <button type="button" className="simple-link unit-stop" onClick={stop}>Stop</button>);
     // The request Scarlet is working on keeps its time and tokens in view, where they count up. Any other (finished,
-    // stopped, waiting on the editor or its turn), one under a row, or a revision bubble show them when the pointer
+    // stopped, waiting on the editor or its turn) or a revision bubble shows them when the pointer
     // rests on the bubble or heading.
-    const quietMetrics = inside || !!revTarget || !isWorking(task.state);
+    const quietMetrics = !!revTarget || !isWorking(task.state);
     const metrics = <RequestMetrics attempts={run.attempts} events={events} quiet={quietMetrics} />;
-    const headingEnd = <>{metrics}{requestControl}</>;
-    // A recheck Scarlet began itself is headed too, by its reason after the Auto tag: where it stands and its controls
-    // are at that heading's right, as a request's are, and not said again on a row under it.
-    const headed = !!request || autoHeading;
+    const headed = !!request;
     const hasClosingReply = entries.some(e => closingReply(e) && ids.has(e.replyTo!));
     const stoppedEdits = interrupted && task.state === "cancelled" && final?.state === "approved"
       ? listed.filter(e => run.attempts.some(t => t.changeIds.includes(e.changeId))) : [];
@@ -754,14 +735,14 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       }
     };
     const bundle = stoppedEdits.length ? <RevisionRecovery projectId={projectId} thread={thread} task={task}
-      root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={inside || isRevision} callTime={actions.callTime}
-        showStages={showStages && !inside && !isPinned && !!request} onExpandHistory={expandHistory}
+      root={run.root} actions={actions} edits={stoppedEdits} recovery={recovery} /> : <RunBundle task={task} events={events[task.id] ?? []} attempts={run.attempts} changes={thread.changes} finalChange={final} banded={headed} under={isRevision} callTime={actions.callTime}
+        showStages={showStages && !!request} onExpandHistory={expandHistory}
         say={said.length ? <div className="req-said">{said}</div> : undefined} told={told} result={rows} recovery={recovery}
-        // Under its call's row, or on a revision bubble whose header already names and opens the edit, skip
+        // On a revision bubble whose header already names and opens the edit, skip
         // repeating the edit title when Scarlet already replied. If a revision finishes silently with no reply or note,
         // show "Updated to v2" (or "Updated") rather than echoing the user's prompt from the change summary.
         summary={target?.note ?? (isRevision && !ended && final?.state === "approved" && !told && !hasClosingReply ? (revisionVersion ? `Updated to v${revisionVersion}` : "Updated") : undefined)}
-        listedAbove={(inside && !!nested.get(run.root)?.startsWith("call/")) || (isRevision && (told || hasClosingReply))} showing={showingIt} onOpen={proposing ? undefined : open}
+        listedAbove={isRevision && (told || hasClosingReply)} showing={showingIt} onOpen={proposing ? undefined : open}
         // Scarlet's other requests have no heading. Their menu stays with the active run's row.
         actions={headed ? undefined : editActions} onStop={stopOnRow ? stop : headed || editsProject ? undefined : stop} paused={paused}
         held={task.state === "queued" ? actions.waitsOn?.(task) : undefined}
@@ -773,19 +754,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
           onWaitForTranscripts: (on: boolean) => attempt(run.root, continueWhenReady(task.id, on)),
         })} />;
     const wrong = failed?.run === run.root && <p className="simple-error unit-error" role="alert">{failed.text}</p>;
-    // Inside another request's block, under the row it is about: its tag and the editor's words, with where it stands
-    // at their right, as in a block's heading, and its work. Under its row the row names it, and the tag is hidden.
-    // A recheck Scarlet started itself has no words of the editor's: its reason takes their place, after an Auto tag
-    // that stays in view, so it never reads as a revision nobody asked for (2026-11-22).
-    if (inside) return <div key={run.root} className="subunit" data-run={run.root}>
-      {request && <div className="subunit-msg"><span className="simple-who">You</span>
-        <Said lead={<span className="simple-revising">{about ?? "Revision"}</span>} text={request.text} /><span className="unit-state">{standing}</span>{answerHere}{headingEnd}</div>}
-      {!request && autoHeading && <div className="subunit-msg"><span className="simple-who">Scarlet</span>
-        <Said lead={<span className="simple-revising is-auto" title="Scarlet started this itself">Auto</span>} text={RECHECK_WORDS} /><span className="unit-state">{standing}</span>{answerHere}{headingEnd}</div>}
-      {bundle}
-      {wrong}
-    </div>;
-    const block = <div key={run.root} className="unit" data-run={run.root} data-pinned={isPinned || undefined}>
+    const block = <div key={run.root} className="unit" data-run={run.root}>
       {request && <div className={`unit-msg${isWorking(task.state) || worksUnder ? " is-live" : ""}`}
         onClick={e => {
           // A press on the message shows the whole timeline. Its links, buttons and selected words keep their own presses.
@@ -811,14 +780,10 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
       {learnedIn(run).map(l => <LearnedLine key={l.id} learning={l} onReview={actions.reviewLearning} />)}
       {wrong}
     </div>;
-    // Scarlet's closing words on what it applied read under the block and go where it goes: above the message box
-    // with it, and out of the chat with a request about one cut or edit that has left.
+    // Scarlet's closing words on what it applied read under the block and go where it goes.
     const replies = closingEntries.map(({ e, i }, idx) => loose(e, i, idx === closingEntries.length - 1 ? jumpPill : undefined));
     // Always the same shape, so the block isn't mounted anew when its replies change.
-    const node = <Fragment key={run.root}>{block}{replies}</Fragment>;
-    const slot = !isPinned ? chatSlots?.host(run.root) : null;
-    if (slot) return createPortal(node, slot, run.root);
-    return isPinned && pinHost ? createPortal(node, pinHost, run.root) : node;
+    return <Fragment key={run.root}>{block}{replies}</Fragment>;
   };
   const placed = new Set<string>();
   // Keep the full thread for reporting the rail and its markers. Only narrow the messages in the panel.
@@ -829,7 +794,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     if (run) {
       if (placed.has(run.root)) return [];
       placed.add(run.root);
-      if (!visible(run) || settled(run) || (!unified && nested.has(run.root)) || handledInRail(run)) return [];
+      if (!visible(run) || settled(run) || handledInRail(run)) return [];
       return [unit(run)];
     }
     // A closing reply is drawn with the request it answers.
@@ -840,7 +805,7 @@ export const Turn = memo(function Turn({ projectId, thread, threadOrder = 0, act
     return item.taskId ? [] : [loose(item, i)];
   });
   // A run that has said nothing yet still shows.
-  for (const run of runs) if (!placed.has(run.root) && visible(run) && !settled(run) && (unified || !nested.has(run.root)) && !handledInRail(run)) nodes.push(unit(run));
+  for (const run of runs) if (!placed.has(run.root) && visible(run) && !settled(run) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={thread.title} data-thread={thread.id}>

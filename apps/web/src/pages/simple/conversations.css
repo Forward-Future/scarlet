@@ -1,4 +1,4 @@
-/* The regular chat and edit list keep their own widths when the alpha is off. */
+/* Edits and conversations workspace column styles. */
 [data-conversations] .simple-thread > .review-rail {
   width: 100%; flex: 1; border: 0; background: transparent;
 }
