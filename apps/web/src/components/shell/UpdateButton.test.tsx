@@ -28,21 +28,21 @@ it("tracks build progress on the shortcut and waits for an explicit update befor
     await poll();
     const button = () => container.querySelector<HTMLButtonElement>("button.update-trigger")!;
     const popover = () => document.querySelector<HTMLElement>('.update-popover[role="dialog"]');
-    const hoverCard = () => document.querySelector<HTMLElement>('.update-hover-card[role="tooltip"]');
     expect(button().textContent).toBe("Updating 20%");
     expect(button().querySelector(".update-trigger-label")?.textContent).toBe("Updating");
     expect(button().querySelector(".update-trigger-pct")?.textContent).toBe("20%");
     expect(button().title).toBe("");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 20%");
     expect(button().querySelector(".update-button-ring")).not.toBeNull();
-    // Hovering opens the rich preview card with progress bar and reassurance instead of a bare title tip.
+    // Hovering stays quiet; clicking opens the single updates popover.
     await act(async () => { button().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    expect(hoverCard()?.textContent).toContain("Preparing Scarlet update");
-    expect(hoverCard()?.textContent).toContain("20%");
-    expect(hoverCard()?.querySelector(".update-hover-bar > span")?.getAttribute("style")).toContain("width: 20%");
-    expect(hoverCard()?.textContent).toContain("Click for update status");
-    await act(async () => { button().dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
-    expect(hoverCard()).toBeNull();
+    expect(document.querySelector(".update-hover-card")).toBeNull();
+    expect(popover()).toBeNull();
+    await act(async () => button().click());
+    expect(popover()?.textContent).toContain("Preparing 20%");
+    expect(popover()?.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("20");
+    await act(async () => button().click());
+    expect(popover()).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(120_000).then(() => undefined));
     expect(button().textContent).toBe("Updating 50%");
     expect(button().getAttribute("aria-description")).toBe("Preparing Scarlet update · 50%");
@@ -176,7 +176,7 @@ it("reopens the project that was on screen, forgets it at the library, and never
   }
 });
 
-it("lists what a waiting build adds to this one's changelog on hover and when the Updates popover opens", async () => {
+it("lists what a waiting build adds to this one's changelog when the Updates popover opens", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useRealTimers();
   const commit = "d".repeat(40);
@@ -189,21 +189,18 @@ it("lists what a waiting build adds to this one's changelog on hover and when th
   try {
     await act(async () => root.render(<UpdateButton />));
     const trigger = container.querySelector<HTMLButtonElement>("button.update-trigger")!;
-    // Hovering previews the first 3 changelog lines without opening the popover.
+    // Hovering stays quiet without fetching the changelog or opening a preview card.
     await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    await vi.waitFor(() => expect(document.querySelector(".update-hover-card .update-hint-news")).not.toBeNull());
-    expect(read).toHaveBeenCalledWith(commit);
-    const hoverItems = [...document.querySelectorAll(".update-hover-card .update-hint-news li")].map(li => li.textContent);
-    expect(hoverItems).toEqual(["New change 1.", "New change 2.", "New change 3."]);
-    expect(document.querySelector(".update-hover-card .update-hint-news-more")?.textContent).toBe("And 6 more — click to view.");
-    // Clicking hides the hover card and shows the full 6-item list inside the anchored popover.
-    await act(async () => trigger.click());
     expect(document.querySelector(".update-hover-card")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    // Clicking opens the anchored popover with the 6-item What's new list.
+    await act(async () => trigger.click());
     await vi.waitFor(() => expect(document.querySelector(".update-popover .update-hint-news")).not.toBeNull());
+    expect(read).toHaveBeenCalledWith(commit);
     const items = [...document.querySelectorAll(".update-popover .update-hint-news li")].map(li => li.textContent);
     expect(items).toEqual(["New change 1.", "New change 2.", "New change 3.", "New change 4.", "New change 5.", "New change 6."]);
     expect(document.querySelector(".update-popover .update-hint-news-more")?.textContent).toBe("And 3 more in Settings › About once it’s installed.");
-    // Pressing Escape dismisses the popover cleanly without flashing the hover card.
+    // Pressing Escape dismisses the popover cleanly.
     await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     expect(document.querySelector(".update-popover")).toBeNull();
     expect(document.querySelector(".update-hover-card")).toBeNull();

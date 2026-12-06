@@ -4868,7 +4868,7 @@ it("opens updates from the header indicator popover and ⋯ without duplicating 
   expect(restart).not.toHaveBeenCalled();
 });
 
-it("shows update progress on the header indicator, hover card, popover, and ⋯ without an attention dot while Scarlet downloads", async () => {
+it("shows update progress on the header indicator, popover, and ⋯ without a hover card or attention dot while Scarlet downloads", async () => {
   const building = { revision: "1.5.0", done: 0.42, step: 0, stepStarted: 0, stepSeconds: 0 };
   vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building, source: "release" });
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
@@ -4880,10 +4880,9 @@ it("shows update progress on the header indicator, hover card, popover, and ⋯ 
   expect(shortcut.querySelector(".update-button-ring")).not.toBeNull();
   expect(moreButton().querySelector(".needs-you")).toBeNull();
   await act(async () => { shortcut.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-  expect(document.querySelector(".update-hover-card")?.textContent).toContain("Downloading Scarlet");
-  expect(document.querySelector(".update-hover-card")?.textContent).toContain("42%");
-  await click(shortcut);
   expect(document.querySelector(".update-hover-card")).toBeNull();
+  expect(document.querySelector(".button-tip")).toBeNull();
+  await click(shortcut);
   const popover = document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
   expect(popover.textContent).toContain("Preparing 42%");
   expect(popover.querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
