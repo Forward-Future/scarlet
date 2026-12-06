@@ -143,6 +143,8 @@ it("states in the editing contract that graphics ending at or right before a cut
   expect(prompt).toContain("Keep brand bars and accent marks sparing rather than stamping one onto every graphic");
   expect(prompt).toContain("never cram two peer items into a single-stat card, never settle for a bare text-and-arrow box");
   expect(prompt).toContain("flat unstyled dark text rectangle");
+  expect(prompt).toContain("Always prefer a high-resolution, easy-to-read actual screenshot of the article, tweet, post, or chart");
+  expect(prompt).toContain("avoid falling back to plain text-only floating boxes with just a few words");
 
   const watchPrompt = buildSystemPrompt({
     project: "",
@@ -159,4 +161,5 @@ it("states in the editing contract that graphics ending at or right before a cut
   });
   expect(handOffPrompt).toContain("Never fall back to a copy-pasted flat dark box");
   expect(handOffPrompt).toContain("exitDuration: 0");
+  expect(handOffPrompt).toContain("Always prefer a high-resolution, easy-to-read real screenshot of the article, tweet, post, or chart");
 });

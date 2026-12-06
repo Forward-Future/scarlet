@@ -46,7 +46,7 @@ Follow /punch-in to turn a single-camera shoot into a lively, intentional edit:
 Keep the speaker on camera as the anchor of the video, bringing visuals in whenever they make a point clearer or keep long stretches engaging:
 
 - When a screen recording is present, follow /frame-screen to zoom smoothly onto the active window, passage, or interaction while keeping small text readable.
-- Follow /b-roll and /motion-graphics in the active style (or crisp, high-contrast minimal cards if no style is set): use split-screens beside the speaker, camera side-shifts with floating cards, clean overlays, or brief full-screen cutaways when a visual genuinely illustrates a concept, comparison, stat, or quote.
+- Follow /b-roll and /motion-graphics in the active style (or crisp, high-contrast minimal cards if no style is set): use split-screens beside the speaker, camera side-shifts with high-resolution, easy-to-read real screenshots of articles, tweets, or pictures, clean drawn visuals, or brief full-screen cutaways when a visual genuinely illustrates a concept, comparison, stat, or source — preferring real screenshots or pictures over plain text-only boxes and leaving beats that don't need a graphic on clean camera.
 - Keep visuals readable at phone size on clear backgrounds, synchronized to the exact words that introduce them.
 
 ## Transitions and color

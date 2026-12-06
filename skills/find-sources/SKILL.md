@@ -15,16 +15,16 @@ Builds on /b-roll and /motion-graphics in the active style, overriding /b-roll's
 Before touching live web search, gather every source the editor already gave you:
 
 - Links in the current message, earlier chat messages, raw-file notes, or attached files.
-- Posts, articles, charts, or announcements already visible in the project's screen recordings or imported images.
+- Posts, tweets, URLs, articles, charts, or announcements already visible in the project's screen recordings (search them with `screen_text` first — tweet URLs, handles, and articles often appear later in the screen recording) or imported images.
 
-When a claim is already covered by a supplied link, capture that exact URL directly (`web_capture`, or `web_video` for a video link) and **skip web searching completely**. When it is already clear and cursor-free in a project screen recording, pull a full-resolution frame (`media_frame` with `path`, or `{ mediaId, t, area }` in `graphic_render`) without searching. Only search the live web for claims that have no supplied link or usable recording.
+When a claim is already covered by a supplied link or a URL found in a screen recording, capture that exact URL directly (`web_capture`, or `web_video` for a video link) and **skip web searching completely**. When it is already clear and cursor-free in a project screen recording, pull a full-resolution frame (`media_frame` with `path`, or `{ mediaId, t, area }` in `graphic_render`) without searching. Only search the live web for claims that have no supplied link or usable recording.
 
 ## Search narrowly — attributed claims only
 
 Do not search the web for every person, company, or topic mentioned. Only look up an unlinked source when the speaker attributes a **specific claim, quote, post, tweet, announcement, paper, report, or figure** to a named person, account, organization, or publication (for example, *"Elon Musk claimed older protocols are no longer secure"*, *"the joint statement says…"*, *"the study found…"*).
 
 - Skip casual name-drops, general opinions without a specific source, and concepts better shown as a drawn graphic.
-- **Stop quickly if you can't verify the exact source.** Run a focused lookup for the named author/organization and the specific claim. If the primary post, passage, or figure cannot be found and confirmed quickly — or is deleted, private, paywalled, or only paraphrased with no identifiable post — stop searching. Leave any existing portrait or visual in place, or add a To do naming the claim and asking the editor for the link. Never guess, grab an unrelated post, or fabricate a quote or screenshot.
+- **Stop quickly if you can't verify the exact source — and prefer real visuals over a plain text box.** Run a focused lookup for the named author/organization and the specific claim. Always prefer capturing a high-resolution, easy-to-read screenshot of the primary tweet, post, article, or chart. If it cannot be found and confirmed quickly — or is deleted, private, paywalled, or only paraphrased with no identifiable post — stop searching. Show a real portrait/photo when appropriate, stay on clean camera, or add a To do naming the claim and asking the editor for the link. Never guess, grab an unrelated post, fabricate a screenshot, or default to typing the quote into a plain dark text box with just a few words.
 
 ## Verify the primary source before placing it
 
@@ -42,4 +42,4 @@ Do not search the web for every person, company, or topic mentioned. Only look u
 - Edits built directly from links the editor explicitly provided do not need an unverified-source check unless another judgment call (such as tight text or framing) warrants review.
 - Inspect placed frames (`timeline_frame`) at normal viewing size across the opening, highlight cue, and hold to confirm legibility, visible highlights, and clean timing with the spoken words.
 
-`timeline_transcript`, `transcript_search`, `notes_list`, `faces`, `timeline_framing`, `media_frame`, `web_capture`, `web_video`, `graphic_render`, `style_guide_get`, `asset_add`, `timeline_propose`, `timeline_frame` and `edit_flag` cover what this needs.
+`timeline_transcript`, `transcript_search`, `screen_text`, `notes_list`, `faces`, `timeline_framing`, `media_frame`, `web_capture`, `web_video`, `graphic_render`, `style_guide_get`, `asset_add`, `timeline_propose`, `timeline_frame` and `edit_flag` cover what this needs.
