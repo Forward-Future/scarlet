@@ -177,6 +177,8 @@ export const Task = z.object({
       watchCheckIds: z.array(Id).optional(),
       /** One fresh look if the edit moved during the watch review check. */
       recheckingWatchReview: z.literal(true).optional(),
+      /** Pre-seeded demo request in the built-in sample project, not sent by the editor. */
+      sample: z.literal(true).optional(),
       /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
       finalReview: z.literal(true).optional(),
       /**

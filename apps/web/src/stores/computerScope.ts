@@ -35,10 +35,12 @@ export function showThisComputer(on: boolean) {
   swap(useLutsStore);
   swap(useYouTubeStore);
   const current = sameComputer();
-  useUiStore.setState({ alphaFeaturesLoaded: false });
-  void computerApi().settings().then(({ settings }) => {
+  useUiStore.setState({ alphaFeaturesLoaded: false, editorUsageLoaded: false, editorRequests: null, sampleThreadId: null });
+  void computerApi().settings().then(({ settings, editorRequests, sampleThreadId }) => {
     if (!current()) return;
-    useUiStore.getState().setAlphaFeatures(settings.alphaFeatures ?? {});
+    const ui = useUiStore.getState();
+    ui.setAlphaFeatures(settings.alphaFeatures ?? {});
+    ui.setEditorUsage(editorRequests, sampleThreadId);
     if (settings.alphaFeatures?.learnFromVideos) void useLearnStore.getState().load();
   }).catch(() => {
     if (current()) useUiStore.setState({ alphaFeaturesLoaded: true });

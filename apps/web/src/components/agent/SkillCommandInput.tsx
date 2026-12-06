@@ -22,6 +22,8 @@ interface Props {
   onSubmit(): void;
   /** No list opens: a skill's own page has no skills to pick. */
   plain?: boolean;
+  /** Bumped when an external control inserts `/` or `@` and wants the picker open at the current caret. */
+  openListTick?: number;
   disabled?: boolean;
   ariaLabel?: string;
 }
@@ -31,7 +33,7 @@ interface Props {
  * under them, the LUTs the editor saved, which go into the message by name. What
  * follows the sign filters the list, ↑ ↓ light a row, Enter or Tab puts its name in the box and Esc puts the list away.
  */
-export function SkillCommandInput({ inputRef, value, skills, id, placeholder, timestamps, onTimestamp, onChange, onSubmit, plain, disabled, ariaLabel }: Props) {
+export function SkillCommandInput({ inputRef, value, skills, id, placeholder, timestamps, onTimestamp, onChange, onSubmit, plain, openListTick, disabled, ariaLabel }: Props) {
   const list = useTokenList(inputRef, value, onChange);
   const { caret, index } = list;
   const [, setSearch] = useSearchParams();
@@ -89,6 +91,10 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, ti
     : activeLut ? `${listId}-lut-${activeLut.id}`
     : activeName ? `${listId}-${mode}-${activeName}` : undefined;
 
+  useEffect(() => {
+    if (!openListTick || !inputRef.current) return;
+    list.focus(inputRef.current);
+  }, [openListTick]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (mode === "skill" && status === "idle") void load();
     if (mode === "skill" && lutStatus === "idle") void loadLuts();

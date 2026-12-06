@@ -5,10 +5,27 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, forbidden } from "../errors.js";
 import { settingsLine } from "../services/machine.js";
+import { sampleProjectThreadId } from "../services/sampleProject.js";
+import { PROJECT_EDIT_KINDS } from "../services/tasks.js";
 import { normalizeRemoteVideoFolders, videoFoldersInfo } from "../services/videoFolders.js";
 import { availableTranscriptionProvider } from "../transcribe/index.js";
 import { localRuntimeIssue, localRuntimeStatus, resolveLocalRuntime } from "../transcribe/localRuntime.js";
 import { jsonBody } from "./util.js";
+
+/** Count real human editing requests across the library (capped at 3), ignoring the pre-seeded sample task. */
+function editorRequestCount(ctx: Ctx, sampleThreadId?: string): number {
+  const row = ctx.db.prepare(
+    `SELECT count(*) AS n FROM (
+       SELECT 1 FROM tasks
+       WHERE kind IN ${PROJECT_EDIT_KINDS}
+         AND json_extract(json, '$.createdBy.type') = 'human'
+         AND json_extract(json, '$.context.sample') IS NOT 1
+         AND (? IS NULL OR id != ?)
+       LIMIT 3
+     )`,
+  ).get(sampleThreadId ?? null, sampleThreadId ?? null) as { n?: number } | undefined;
+  return row?.n ?? 0;
+}
 
 /** Why nothing can transcribe, in the editor's words, so Media can say it and offer the fix. */
 async function transcriptionIssue(ctx: Ctx): Promise<string> {
@@ -26,7 +43,10 @@ export function settingsRoutes(ctx: Ctx) {
     // Local folder paths stay on this computer and never cross a peer link.
     const settings = fromLinkedComputer() ? { ...raw, remoteVideoFolders: [] } : raw;
     const transcriptionAvailable = !!await availableTranscriptionProvider(ctx);
+    const sampleThreadId = sampleProjectThreadId(ctx);
+    const editorRequests = editorRequestCount(ctx, sampleThreadId);
     return c.json({ settings, transcriptionAvailable, telemetryUnavailable: ctx.telemetry.unavailable,
+      editorRequests, ...(sampleThreadId && { sampleThreadId }),
       ...!transcriptionAvailable && { transcriptionIssue: await transcriptionIssue(ctx) } });
   });
 
