@@ -65,7 +65,7 @@ export interface WatchReviewCheckContext {
     scope: Array<{ start: number; end: number }>;
     /** Every join `version` plays inside `scope`, in timeline seconds. */
     joins: number[];
-    /** The request's own edits in `appliedEdits`, as "changeId:spot". */
+    /** The changes in `appliedEdits` the request made. */
     madeByRequest: string[];
     /** What the pass's closing check found and the pass left as it was, on `version`. */
     closingCheckLeft: Array<{ id: string; kind: string; start: number; end: number; what: string }>;
