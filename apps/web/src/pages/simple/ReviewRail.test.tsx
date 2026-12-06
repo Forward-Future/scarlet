@@ -386,8 +386,7 @@ it("keeps safe edits labeled Applied and shows no Unkeep on any Done row", async
     const items = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Done"] ol > li')];
     expect(items).toHaveLength(2);
     expect(items.map(li => li.querySelector(".review-poster-meta")?.textContent)).toEqual(["0:00 · Applied", "0:10 · Kept"]);
-    expect(items.map(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-meta")))
-      .toEqual(["Cut 0:00 – 0:44 · 44 s", "Cut 0:10 – 0:12 · 2 s · Kept"]);
+    expect(items.every(li => li.querySelector("button.simple-edit")?.getAttribute("data-row-meta") === null)).toBe(true);
     expect(container.querySelector(".simple-unkeep")).toBeNull();
     expect(items[0]!.querySelector("button.simple-edit")?.getAttribute("aria-label")).toBe("0:00: Sync count, applied");
   } finally {
@@ -644,7 +643,7 @@ it("shows live elapsed time on working edits in combined and classic layouts, su
     ));
     const elapsedText = (selector: string) => container.querySelector(`${selector} .review-work-elapsed-time`)?.textContent ?? null;
     const convElapsed = (title: string) => [...container.querySelectorAll<HTMLButtonElement>(".conversation-row")]
-      .find(b => b.title === title)?.querySelector(".review-work-elapsed-time")?.textContent ?? null;
+      .find(b => b.querySelector(".conversation-label > span")?.textContent === title)?.querySelector(".review-work-elapsed-time")?.textContent ?? null;
     expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("12s");
     await act(async () => { vi.advanceTimersByTime(5000); });
     expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("12s");
@@ -668,13 +667,17 @@ it("shows live elapsed time on working edits in combined and classic layouts, su
     expect(workLineChildren).toEqual(["review-work-spin", "review-work-elapsed", "review-work-step"]);
     expect(getComputedStyle(activeLi.querySelector(".simple-row-stop")!).gridColumn).toBe("-3 / -2");
 
-    // Hover tooltip includes elapsed time in its meta line and updates live as seconds tick.
+    // Cards in the combined Edits and conversations layout show no hover tooltip; inner controls (Stop) keep theirs.
     const activeBtn = activeLi.querySelector<HTMLButtonElement>("button.simple-edit")!;
     await act(async () => {
       activeBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
       vi.advanceTimersByTime(220);
     });
-    expect(container.querySelector(".review-rail-tip-meta")?.textContent).toBe("Whole video · 17s");
+    expect(container.querySelector(".review-rail-tip")).toBeNull();
+    expect(activeBtn.getAttribute("aria-describedby")).toBeNull();
+    expect(activeBtn.getAttribute("title")).toBeNull();
+    expect([...container.querySelectorAll<HTMLButtonElement>(".conversation-row")].every(b => b.getAttribute("title") === null)).toBe(true);
+    expect(activeLi.querySelector<HTMLButtonElement>(".simple-stop")?.getAttribute("title")).toBe("Stop this edit");
 
     await act(async () => { vi.advanceTimersByTime(3000); });
     expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("20s");
@@ -682,9 +685,8 @@ it("shows live elapsed time on working edits in combined and classic layouts, su
     expect(convElapsed("Trim the outro")).toBe("1m 23s");
     expect(convElapsed("Render lower-third")).toBe("42s");
     expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
-    expect(container.querySelector(".review-rail-tip-meta")?.textContent).toBe("Whole video · 20s");
 
-    // Classic 3-column layout also shows elapsed time on every Working row beside its status.
+    // Classic 3-column layout keeps elapsed time on every Working row and still shows the single-line hover tooltip.
     await act(async () => root.render(
       <div data-workspace="">
         <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false, low: false }} onOpen={vi.fn()} onStopWorking={vi.fn()} />
@@ -694,8 +696,74 @@ it("shows live elapsed time on working edits in combined and classic layouts, su
     expect(elapsedText(`li[data-run="${prevAttempt.id}"]`)).toBe("20s");
     expect(elapsedText(`li[data-run="${pausedTask.id}"]`)).toBe("45s");
     expect(elapsedText(`li[data-run="${queuedTask.id}"]`)).toBe("18s");
+    const classicBtn = container.querySelector<HTMLButtonElement>(`li[data-run="${prevAttempt.id}"] button.simple-edit`)!;
+    await act(async () => {
+      classicBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      vi.advanceTimersByTime(220);
+    });
+    expect(container.querySelector(".review-rail-tip-meta")?.textContent).toBe("Whole video · 20s");
   } finally {
     store.dispose();
     styleEl.remove();
+  }
+});
+
+it("omits hover and focus tooltips on edit and conversation cards in Edits and conversations", async () => {
+  vi.useFakeTimers();
+  const store = new RailStore();
+  try {
+    const task = Task.parse({
+      id: "t_conv_tip", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Add lower third for the intro", createdBy: { type: "human", name: "Editor" },
+      state: "done", changeIds: [], createdAt: "2026-12-05T10:00:00.000Z", updatedAt: "2026-12-05T10:00:05.000Z",
+    });
+    const thread = { ...buildThreads({ changes: [], tasks: [task], notes: [] })[0]!, id: "thread_tip" };
+    store.report("t1", {
+      you: 1, optional: 0, working: 0, done: 1, threadOrder: 0, listLoaded: true,
+      rows: [
+        graphic(0, 12, "Trim awkward pause", {
+          place: "you", needs: true, tipText: "Trim awkward pause", tipMeta: "Cut 0:12 – 0:14 · 2 s", tipDetail: "Check the join.",
+        }),
+        graphic(1, 30, "Punch in on reveal", {
+          place: "done", decided: true, decision: "Kept", tipText: "Punch in on reveal", tipMeta: "Zoom · 120% · Kept",
+        }),
+      ],
+    });
+    const conversations = {
+      rows: [{ thread, section: "you" as const, status: "Needs your answer" }],
+      open: vi.fn(), close: vi.fn(), thumbnail: () => undefined,
+      threadForRow: () => thread,
+    };
+    await act(async () => root.render(
+      <div data-workspace="" data-conversations="">
+        <ReviewRail projectId={PRJ} store={store} open={{ working: false, done: true }} onOpen={vi.fn()} conversations={conversations} />
+      </div>,
+    ));
+
+    const cards = [...container.querySelectorAll<HTMLButtonElement>("button.simple-edit, button.conversation-row")];
+    expect(cards).toHaveLength(3);
+    for (const card of cards) {
+      expect(card.getAttribute("title")).toBeNull();
+      expect(card.getAttribute("data-row-tip")).toBeNull();
+      expect(card.getAttribute("data-row-meta")).toBeNull();
+      expect(card.getAttribute("data-row-detail")).toBeNull();
+      await act(async () => {
+        card.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+        vi.advanceTimersByTime(250);
+      });
+      expect(container.querySelector(".review-rail-tip")).toBeNull();
+      expect(card.getAttribute("aria-describedby")).toBeNull();
+      await act(async () => {
+        card.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      });
+      expect(container.querySelector(".review-rail-tip")).toBeNull();
+    }
+
+    // Inner icon controls on a card still keep their own hover titles.
+    const convButtons = [...container.querySelectorAll<HTMLButtonElement>(".edit-conversation button")];
+    expect(convButtons.length).toBeGreaterThan(0);
+    expect(convButtons.every(b => b.getAttribute("title") === "Open conversation")).toBe(true);
+  } finally {
+    store.dispose();
   }
 });

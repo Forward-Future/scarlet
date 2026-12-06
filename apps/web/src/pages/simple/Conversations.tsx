@@ -313,7 +313,7 @@ export function ConversationButton({ thread, status, answer, answerTime, work, s
   selected?: string; open(id: string, button: HTMLButtonElement): void;
 }) {
   const expanded = selected === thread.id;
-  return <button type="button" className="conversation-row" title={thread.title}
+  return <button type="button" className="conversation-row"
     aria-expanded={expanded} aria-controls={expanded ? "conversation-panel" : undefined} onClick={event => open(thread.id, event.currentTarget)}>
     <span className="review-poster"><Icon name="chat" size={19} /></span>
     <span className="conversation-label">
