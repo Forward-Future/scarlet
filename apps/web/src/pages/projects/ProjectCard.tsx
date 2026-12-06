@@ -7,7 +7,7 @@ import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMo
 import { Link } from "react-router-dom";
 import type { DeviceIdentity, FileSend, ProjectMove, ProjectActivity, ProjectSummary } from "@scarlet/shared";
 import { api, clientForDevice, errorMessage } from "../../lib/client";
-import { absTime, clock, plural, relTime } from "../../lib/format";
+import { absTime, clock, fmtBytes, plural, relTime } from "../../lib/format";
 import { useHoverFrames } from "../../lib/hoverFrames";
 import { sendPosterUrls } from "../../lib/sendThumbnails";
 import { useProjectStore } from "../../stores/project";
@@ -29,6 +29,53 @@ function projectFacts(p: ProjectSummary): string[] {
   const { width, height } = p.settings;
   return [p.duration ? clock(p.duration) : "", width * 9 === height * 16 ? "" : `${width}×${height}`,
     plural(p.mediaCount, "file")].filter(Boolean);
+}
+
+const CACHE_SUBLINE_MIN_BYTES = 1024 * 1024;
+
+/** Resolution tier and frame rate for the Format column, matching ProjectInfoPill's wording. */
+function projectFormat(settings: ProjectSummary["settings"]): { label: string; title: string } {
+  const { width, height, fps, aspect } = settings;
+  const shortSide = Math.min(width, height);
+  const isSixteenNine = width * 9 === height * 16;
+  const res = aspect === "custom" && !isSixteenNine
+    ? `${width}×${height}`
+    : shortSide === 4320
+      ? "8K"
+      : shortSide === 2160
+        ? "4K"
+        : `${shortSide}p`;
+  const rate = `${Number(fps.toFixed(3))} fps`;
+  const aspectLabel = aspect === "custom" ? (isSixteenNine ? "16:9" : "custom") : aspect;
+  return {
+    label: `${res} · ${rate}`,
+    title: `${width}×${height} · ${rate} · ${aspectLabel}`,
+  };
+}
+
+/** Total size on disk (footage plus project caches) and its breakdown for the Size column. */
+function projectSizeInfo(p: ProjectSummary): { label: string; cacheLabel?: string; title?: string; empty: boolean } {
+  if (!p.sizeBytes) return { label: "—", empty: true };
+  const total = p.sizeBytes;
+  const cache = Math.min(total, p.cacheBytes ?? 0);
+  const media = Math.max(0, total - cache);
+  const parts = [
+    media > 0 ? `${fmtBytes(media)} media` : "",
+    cache > 0 ? `${fmtBytes(cache)} cache` : "",
+  ].filter(Boolean);
+  return {
+    label: fmtBytes(total),
+    cacheLabel: cache >= CACHE_SUBLINE_MIN_BYTES ? `${fmtBytes(cache)} cache` : undefined,
+    title: parts.length ? parts.join(" · ") : undefined,
+    empty: false,
+  };
+}
+
+function projectDateTitle(updatedAt?: string, createdAt?: string): string {
+  const edited = absTime(updatedAt);
+  const created = absTime(createdAt);
+  if (edited && created && created !== edited) return `Last edited ${edited}\nCreated ${created}`;
+  return edited || created;
 }
 
 /** First video in the project, for a poster frame. */
@@ -219,6 +266,8 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
   }
   const device = here && (p.device ?? here);
   const deviceStatus = p.reconnecting ? " · Reconnecting…" : p.offline ? " · Offline" : "";
+  const format = projectFormat(p.settings);
+  const sizeInfo = projectSizeInfo(p);
   const contents = <>
     <div className="project-still">
       {showsPoster ? <>
@@ -257,8 +306,19 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
         ? <span className="review-badge"><i aria-hidden />{p.pendingChanges} {p.pendingChanges === 1 ? "needs" : "need"} you</span>
         : <span className="sr-only">Nothing needs you</span>}
     </div>
-    <time className="project-date" dateTime={p.updatedAt} title={absTime(p.updatedAt)}>{relTime(p.updatedAt)}</time>
+    <div className="project-format" title={format.title}>{format.label}</div>
+    <div className={`project-size${sizeInfo.empty ? " is-empty" : ""}`} id={`project-size-${p.id}`} title={sizeInfo.title}>
+      <span className="project-size-total">{sizeInfo.label}</span>
+      {sizeInfo.cacheLabel && <span className="project-size-cache">{sizeInfo.cacheLabel}</span>}
+    </div>
+    <time className="project-date" dateTime={p.updatedAt} title={projectDateTitle(p.updatedAt, p.createdAt)}>{relTime(p.updatedAt)}</time>
   </>;
+  const describedBy = [
+    `project-meta-${p.id}`,
+    p.activity?.length ? `project-activity-${p.id}` : "",
+    !sizeInfo.empty ? `project-size-${p.id}` : "",
+    `project-review-${p.id}`,
+  ].filter(Boolean).join(" ");
   return (
     <Dropzone onFiles={p.device ? fs=>void addRemote(Array.from(fs)) : start} onPaths={p.device ? paths=>void addRemote(paths) : startPaths} label={`Add files to ${p.name}`} notice={notice} className={`project-card${p.offline ? " device-offline" : p.reconnecting ? " device-reconnecting-card" : ""}${selected ? " is-selected" : ""}`}>
       <div className="project-entry" {...flip}>
@@ -269,7 +329,7 @@ export function ProjectCard({ p, notice, selected, selecting, onSelect, homes, h
         {unavailable ? <div className="project-link" aria-disabled="true">{contents}</div> : selecting
           ? <label className="project-link" htmlFor={checkboxId} onClickCapture={onRowClick}>{contents}</label>
           : <Link to={projectAddress(p.id,p.device?.id)} reloadDocument={!!p.device} className="project-link" aria-label={`Open ${p.name}`} data-log-label="Open project"
-              aria-describedby={`project-meta-${p.id}${p.activity?.length ? ` project-activity-${p.id}` : ""} project-review-${p.id}`} onClick={onRowClick}>{contents}</Link>}
+              aria-describedby={describedBy} onClick={onRowClick}>{contents}</Link>}
         {!!sends?.length && <div className="project-sends">
           {sends.map(send => <SendProgress key={send.id} send={send} />)}
         </div>}

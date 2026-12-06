@@ -206,6 +206,10 @@ export const ProjectSummary = z.object({
    * Nothing while Scarlet is idle. Old engines omit it.
    */
   activity: z.array(ProjectActivity).optional(),
+  /** Total on-disk size of the project in bytes (project folder plus linked media). Old engines omit it. */
+  sizeBytes: z.number().int().nonnegative().optional(),
+  /** Portion of `sizeBytes` held by rebuildable caches (proxies, segments, renders, waveforms). Old engines omit it. */
+  cacheBytes: z.number().int().nonnegative().optional(),
   updatedAt: z.string().datetime().optional(),
   createdAt: z.string().datetime().optional(),
 });
