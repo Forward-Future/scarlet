@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
+import { capturePage, graphicCoverage, graphicOver, hasChrome, isPublicIp, readCaptureMeta, renderGraphic, renderGraphicStill, runCapture, startPublicWebProxy } from "./index.js";
 import { resolveFfmpeg } from "./exec.js";
 
 let dir: string;
@@ -163,6 +163,11 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
     expect(capture.quotes).toBeUndefined();
     expect(capture.png.readUInt32BE(16)).toBe(400);
     expect(capture.png.readUInt32BE(20)).toBe(1000);
+    // Embedded capture metadata preserves layout width, scale, typography, and text block positions.
+    const meta = readCaptureMeta(capture.png);
+    expect(meta).toMatchObject({ cssWidth: 400, scale: 1 });
+    expect(meta?.headingFontPx).toBeGreaterThanOrEqual(24);
+    expect(meta?.blocks?.length).toBeGreaterThanOrEqual(1);
     // The heading past the picture's foot and the empty one are left out.
     expect(capture.headings).toEqual([{ text: "Opening", box: { left: 0, top: 0, right: 1, bottom: 0.1 } }]);
   }, process.platform === "win32" ? 180_000 : 30_000);

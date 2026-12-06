@@ -7,7 +7,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { agentCapabilities, ScarletClient, type AgentCapabilities, type Task } from "@scarlet/shared";
 import { createScarletMcpServer } from "@scarlet/mcp";
-import { findChrome, hasChrome, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { embedCaptureMeta, embedMediaMeta, findChrome, hasChrome, renderGraphicStill, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { screenTextIdentity } from "./services/screenText.js";
 import { accessToken } from "./auth.js";
 import { createApp, type ScarletApp } from "./app.js";
 
@@ -600,4 +601,180 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(out.fadesOut).toBeUndefined();
     await rm(work, { recursive: true });
   });
+
+  it("warns without blocking when rendered screenshot text is small, and stays quiet for narrow captures, full-screen stages, and scale-in entrances", async () => {
+    const work = await mkdtemp(join(dir, "readable-screenshots-"));
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+
+    // 1. Wide desktop screenshot (untagged, like a 4K screen recording still) squeezed into a floating side card -> succeeds with warning!
+    const pressHtml = join(work, "press-wide.html");
+    const pressPng = join(work, "press-wide.png");
+    await writeFile(pressHtml, `<!doctype html><html><body style="margin:0;padding-top:240px;box-sizing:border-box;width:1920px;height:1080px;background:#141414;color:#d0d0d0;font-family:Helvetica,Arial,sans-serif">
+      <div style="width:1180px;margin:0 auto">
+        <div style="text-align:center;font-size:13px;color:#b8b8b8">PRESS RELEASE | Dec. 2, 2026</div>
+        <h1 style="text-align:center;font-size:34px;line-height:1.2;margin:10px 0 18px;color:#eee">NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems</h1>
+        <p style="font-size:16px;line-height:1.5;margin:0 0 18px">FORT MEADE, Md. — NSA advises National Security Systems owners, operators, and vendors to immediately accelerate the transition to post-quantum cryptography. Delaying modernization exposes sensitive information, increases costs, and disrupts critical mission systems.</p>
+        <p style="font-size:16px;line-height:1.5;margin:0">Frontier AI companies have engaged with the government to responsibly disclose recent discoveries that impact the security of some cryptographic systems currently in use. This threat alongside quantum computing presents a significant threat to sensitive systems.</p>
+      </div>
+    </body></html>`);
+    const pressShot = await renderGraphicStill({ htmlFile: pressHtml, width: 1920, height: 1080, time: 0, outputWidth: 3840 });
+    await writeFile(pressPng, pressShot.png);
+
+    await writeFile(join(work, "wide-float.html"), `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+      <div style="position:absolute;left:1084px;top:350px;width:780px;height:290px;overflow:hidden;border-radius:12px">
+        <img src="press-wide.png" style="position:absolute;left:-240px;top:-150px;width:1260px;height:709px">
+      </div>
+    </body></html>`);
+    const smallFloat = await call("graphic_render", { path: "wide-float.html", width: 1920, height: 1080, duration: 0.4 });
+    expect(smallFloat.isError, textOf(smallFloat)).toBeFalsy();
+    const smallFloatOut = JSON.parse(textOf(smallFloat));
+    expect(smallFloatOut.mediaId).toMatch(/^med_/);
+    expect(smallFloatOut.problems?.join(" ")).toContain("renders with small text");
+
+    // 2. Wide web_capture PNG (with embedded scarlet:capture metadata) squeezed into a floating card -> warns with exact DOM sizing!
+    const wideCapPng = join(work, "wide-webcap.png");
+    await writeFile(wideCapPng, embedCaptureMeta(pressShot.png, {
+      cssWidth: 1920,
+      scale: 2,
+      headingFontPx: 34,
+      bodyFontPx: 16,
+      contentWidth: 1180,
+      blocks: [
+        { l: 0.19, t: 0.25, r: 0.81, b: 0.35, fs: 34, chars: 96, heading: true },
+        { l: 0.19, t: 0.36, r: 0.81, b: 0.50, fs: 16, chars: 260 },
+      ],
+    }));
+    await writeFile(join(work, "wide-webcap-float.html"), `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+      <div style="position:absolute;left:1084px;top:350px;width:780px;height:290px;overflow:hidden;border-radius:12px">
+        <img src="wide-webcap.png" style="position:absolute;left:-240px;top:-150px;width:1260px;height:709px">
+      </div>
+    </body></html>`);
+    const smallWebcap = await call("graphic_render", { path: "wide-webcap-float.html", width: 1920, height: 1080, duration: 0.4 });
+    expect(smallWebcap.isError, textOf(smallWebcap)).toBeFalsy();
+    const smallWebcapOut = JSON.parse(textOf(smallWebcap));
+    expect(smallWebcapOut.mediaId).toMatch(/^med_/);
+    expect(smallWebcapOut.problems?.join(" ")).toContain("captured at 1920px CSS width");
+    expect(smallWebcapOut.problems?.join(" ")).toContain("480–560 CSS px");
+
+    // Reusing an identical cached saved-style render preserves its readability warnings without re-rendering.
+    const { styleGuide: warnGuide } = await api.createStyleGuide({ name: "warn-cards", instructions: "Float cards." });
+    await api.updateStyleGuide(warnGuide.id, {
+      graphics: [{
+        id: "gfx_wide_card",
+        name: "Floating article card",
+        kind: "graphic",
+        editableText: false,
+        hasAlpha: true,
+        duration: 0.4,
+        width: 1920,
+        height: 1080,
+        html: `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+          <div style="position:absolute;left:1084px;top:350px;width:780px;height:290px;overflow:hidden;border-radius:12px">
+            <img data-slot-src="screenshot" src="data:image/svg+xml;utf8,%3Csvg/%3E" style="position:absolute;left:-240px;top:-150px;width:1260px;height:709px">
+          </div>
+        </body></html>`,
+      }],
+    });
+    const styleFirst = await call("graphic_render", {
+      styleGuideId: warnGuide.id,
+      graphicId: "gfx_wide_card",
+      fields: { screenshot: { path: wideCapPng } },
+      duration: 0.4,
+    });
+    expect(styleFirst.isError, textOf(styleFirst)).toBeFalsy();
+    const styleFirstOut = JSON.parse(textOf(styleFirst));
+    expect(styleFirstOut.problems?.join(" ")).toContain("captured at 1920px CSS width");
+    const styleReused = await call("graphic_render", {
+      styleGuideId: warnGuide.id,
+      graphicId: "gfx_wide_card",
+      fields: { screenshot: { path: wideCapPng } },
+      duration: 0.4,
+    });
+    expect(styleReused.isError, textOf(styleReused)).toBeFalsy();
+    const styleReusedOut = JSON.parse(textOf(styleReused));
+    expect(styleReusedOut.mediaId).toBe(styleFirstOut.mediaId);
+    expect(styleReusedOut.reused).toBe(true);
+    expect(styleReusedOut.problems?.join(" ")).toContain("captured at 1920px CSS width");
+
+    // 2b. Screen-recording PNG (with scarlet:media + cached screen-text OCR, even on a flat image) shrunk into a floating card -> warns!
+    workspace.ctx.paths.ensureProject(projectId);
+    const recMedia = workspace.ctx.repos.projects.putMedia(projectId, {
+      id: "med_rec_ocr", name: "Screen.mp4", path: "screen.mp4", kind: "video", duration: 100, fps: 30, width: 3840, height: 2160, hasAudio: false,
+    }, "ready");
+    await writeFile(join(workspace.ctx.paths.waveforms(projectId), `${recMedia.id}.screen-text.json`), JSON.stringify({
+      identity: screenTextIdentity(recMedia),
+      chunks: {
+        "0": [
+          { start: 10, end: 20, text: "NSA Advises Immediate Transition to Post-Quantum Cryptography", confidence: 0.99, box: [0.22, 0.30, 0.78, 0.33] },
+          { start: 10, end: 20, text: "FORT MEADE, Md. — NSA advises National Security Systems owners and vendors.", confidence: 0.99, box: [0.20, 0.37, 0.80, 0.39] },
+          { start: 10, end: 20, text: "Delaying modernization exposes sensitive information and disrupts critical systems.", confidence: 0.99, box: [0.20, 0.40, 0.80, 0.42] },
+          { start: 10, end: 20, text: "Frontier AI companies engaged with the government to responsibly disclose discoveries.", confidence: 0.99, box: [0.20, 0.46, 0.80, 0.48] },
+        ],
+      },
+    }));
+    const blankRecPng = join(work, "rec-ocr-frame.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x141414:s=3840x2160:d=1", "-frames:v", "1", blankRecPng]);
+    await writeFile(blankRecPng, embedMediaMeta(await readFile(blankRecPng), { mediaId: recMedia.id, t: 12 }));
+    await writeFile(join(work, "rec-ocr-float.html"), `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+      <div style="position:absolute;left:1084px;top:350px;width:780px;height:283px;overflow:hidden;border-radius:12px">
+        <img src="rec-ocr-frame.png" style="position:absolute;left:-239px;top:-191px;width:1258px;height:708px">
+      </div>
+    </body></html>`);
+    const smallOcr = await call("graphic_render", { path: "rec-ocr-float.html", width: 1920, height: 1080, duration: 0.4 });
+    expect(smallOcr.isError, textOf(smallOcr)).toBeFalsy();
+    const smallOcrOut = JSON.parse(textOf(smallOcr));
+    expect(smallOcrOut.mediaId).toMatch(/^med_/);
+    expect(smallOcrOut.problems?.join(" ")).toContain("from the screen recording");
+    expect(smallOcrOut.problems?.join(" ")).toContain("renders with small text");
+
+    // 3. Narrow web_capture PNG (width: 520) in the same floating card -> passes with no readability warning!
+    const narrowHtml = join(work, "press-narrow.html");
+    const narrowPng = join(work, "press-narrow.png");
+    await writeFile(narrowHtml, `<!doctype html><html><body style="margin:0;width:520px;height:640px;background:#141414;color:#d0d0d0;font-family:Helvetica,Arial,sans-serif;padding:24px;box-sizing:border-box">
+      <div style="font-size:13px;color:#b8b8b8">PRESS RELEASE | Dec. 2, 2026</div>
+      <h1 style="font-size:32px;line-height:1.18;margin:10px 0 16px;color:#eee">NSA Advises Immediate Transition to Post-Quantum Cryptography</h1>
+      <p style="font-size:17px;line-height:1.48;margin:0 0 14px">FORT MEADE, Md. — NSA advises National Security Systems owners, operators, and vendors to accelerate post-quantum cryptography.</p>
+      <p style="font-size:17px;line-height:1.48;margin:0">Frontier AI companies engaged with the government to responsibly disclose recent discoveries impacting cryptographic security.</p>
+    </body></html>`);
+    const narrowShot = await renderGraphicStill({ htmlFile: narrowHtml, width: 520, height: 640, time: 0, outputWidth: 1040 });
+    await writeFile(narrowPng, embedCaptureMeta(narrowShot.png, {
+      cssWidth: 520,
+      scale: 2,
+      headingFontPx: 32,
+      bodyFontPx: 17,
+      contentWidth: 472,
+      blocks: [
+        { l: 0.05, t: 0.08, r: 0.95, b: 0.30, fs: 32, chars: 62, heading: true },
+        { l: 0.05, t: 0.34, r: 0.95, b: 0.72, fs: 17, chars: 240 },
+      ],
+    }));
+    await writeFile(join(work, "narrow-float.html"), `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+      <div style="position:absolute;left:1084px;top:90px;width:780px;height:900px;overflow:hidden;border-radius:12px">
+        <img src="press-narrow.png" style="width:780px;height:960px">
+      </div>
+    </body></html>`);
+    const okNarrow = await call("graphic_render", { path: "narrow-float.html", width: 1920, height: 1080, duration: 0.4 });
+    expect(okNarrow.isError, textOf(okNarrow)).toBeFalsy();
+    expect(JSON.parse(textOf(okNarrow)).problems).toBeUndefined();
+
+    // 4. Same wide desktop recording shown full-screen (Read a page) with a scale-in entrance -> passes with no warning!
+    await writeFile(join(work, "wide-fullscreen-scalein.html"), `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:#101010">
+      <div id="card" style="position:absolute;left:128px;top:210px;width:1664px;height:620px;overflow:hidden;border-radius:12px;transform-origin:center">
+        <img src="press-wide.png" style="position:absolute;left:-512px;top:-320px;width:2688px;height:1512px">
+      </div>
+      <script>
+        window.scarletSeek = (t) => {
+          const p = Math.min(1, Math.max(0, t / 0.2));
+          const s = 0.45 + 0.55 * p;
+          document.getElementById("card").style.transform = "scale(" + s.toFixed(3) + ")";
+        };
+        window.scarletSeek(0);
+      </script>
+    </body></html>`);
+    const okFull = await call("graphic_render", { path: "wide-fullscreen-scalein.html", width: 1920, height: 1080, duration: 0.4 });
+    expect(okFull.isError, textOf(okFull)).toBeFalsy();
+    expect(JSON.parse(textOf(okFull)).problems).toBeUndefined();
+
+    await rm(work, { recursive: true });
+  }, process.platform === "win32" ? 180_000 : 60_000);
 });

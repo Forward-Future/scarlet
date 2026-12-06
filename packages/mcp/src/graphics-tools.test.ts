@@ -448,6 +448,14 @@ describe("web_capture", () => {
     const narrow = firstJson(await call(c, "web_capture", { url, width: 520 }));
     expect(narrow.cssWidth).toBe(520);
     expect(narrow.readabilityNote).toBeUndefined();
+
+    // Even at narrow width, warn if the site has tiny body type or refused to reflow (scrollWidth > cssWidth).
+    routes["POST /projects/prj_1/web-captures"] = () => ({
+      ...shot(url), cssWidth: 520, scale: 4, typography: { headingFontPx: 20, bodyFontPx: 12, contentWidth: 960, scrollWidth: 1024 },
+    });
+    const fixedDesktop = firstJson(await call(c, "web_capture", { url, width: 520 }));
+    expect(fixedDesktop.readabilityNote).toContain("Read a page");
+    expect(fixedDesktop.readabilityNote).toContain("380–460");
   });
 
   it("is not offered to a harness without a shell", async () => {

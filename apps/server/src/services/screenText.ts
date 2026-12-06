@@ -4,6 +4,7 @@
  * holds still costs one reading. Each line of text becomes a span from the first frame that shows it to the first
  * that doesn't. This is evidence for the model, never a decision.
  */
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MediaAsset } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -131,9 +132,10 @@ function modelsFor(ctx: Ctx) {
   return list;
 }
 
-function identity(media: MediaAsset) {
+export function screenTextIdentity(media: MediaAsset) {
   return readingIdentity(SCREEN_TEXT_VERSION, media, Object.values(SCREEN_TEXT_MODELS).map(m => m.sha256), SCREEN_TEXT_FPS, SCREEN_TEXT_CHUNK);
 }
+const identity = screenTextIdentity;
 
 /**
  * Read one window of a recording: decode it in one pass, a frame a second, and hand the frames that changed to the
@@ -179,4 +181,28 @@ export async function screenText(ctx: Ctx, media: MediaAsset & { projectId: stri
     .filter(s => s.end > read.from && s.start < read.to)
     .filter(s => !opts.query || screenTextMatches(s.text, opts.query));
   return { mediaId: media.id, from: read.from, to: read.to, spans, readSeconds: read.readSeconds, done: read.done, ...(read.error && { error: read.error }) };
+}
+
+/**
+ * Read already-cached screen-text OCR spans visible at source second `t` without starting a new OCR pass.
+ * Returns undefined if no cached reading covers `t`.
+ */
+export async function cachedScreenTextAt(
+  ctx: Ctx,
+  projectId: string,
+  media: MediaAsset,
+  t: number,
+): Promise<ScreenTextSpan[] | undefined> {
+  const file = join(ctx.paths.waveforms(projectId), `${media.id}.screen-text.json`);
+  try {
+    const raw = await readFile(file, "utf8");
+    const parsed = JSON.parse(raw) as { identity?: string; chunks?: Record<string, ScreenTextSpan[]> };
+    if (!parsed || parsed.identity !== identity(media) || !parsed.chunks) return undefined;
+    const idx = Math.max(0, Math.floor(t / SCREEN_TEXT_CHUNK));
+    const chunk = parsed.chunks[String(idx)];
+    if (!Array.isArray(chunk)) return undefined;
+    return chunk.filter(s => s.start <= t + 0.5 && s.end >= t);
+  } catch {
+    return undefined;
+  }
 }

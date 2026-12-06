@@ -904,5 +904,56 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       </svg>
     </body></html>`);
     expect(svgTextOnly.plainTextCards).toContainEqual(expect.objectContaining({ reason: "quote-box" }));
-  });
+
+    // 20. Wide desktop article screenshot squeezed into a small floating card -> caught by smallTextImages!
+    // Same screenshot shown full-screen, or a photo, stays clean.
+    const pressHtml = path.join(dir, "press-source.html");
+    const pressPng = path.join(dir, "press-wide.png");
+    await fs.writeFile(pressHtml, `<!doctype html><html><body style="margin:0;padding-top:240px;box-sizing:border-box;width:1920px;height:1080px;background:#141414;color:#d0d0d0;font-family:Helvetica,Arial,sans-serif">
+      <div style="width:1180px;margin:0 auto">
+        <div style="text-align:center;font-size:13px;letter-spacing:0.04em;color:#b8b8b8">PRESS RELEASE | Dec. 2, 2026</div>
+        <h1 style="text-align:center;font-size:34px;line-height:1.2;margin:10px 0 18px;color:#eee">NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems</h1>
+        <p style="font-size:16px;line-height:1.5;margin:0 0 18px">FORT MEADE, Md. — NSA advises National Security Systems owners, operators, and vendors to immediately accelerate the transition to post-quantum cryptography. Delaying modernization exposes sensitive information, increases costs, and disrupts critical mission systems.</p>
+        <p style="font-size:16px;line-height:1.5;margin:0">Frontier AI companies have engaged with the government to responsibly disclose recent discoveries that impact the security of some cryptographic systems currently in use. This threat alongside quantum computing presents a significant threat to sensitive systems.</p>
+      </div>
+    </body></html>`);
+    const pressShot = await renderGraphicStill({ htmlFile: pressHtml, width: 1920, height: 1080, time: 0, outputWidth: 3840 });
+    await fs.writeFile(pressPng, pressShot.png);
+
+    const inspectSmall = async (name: string, html: string) => {
+      const file = path.join(dir, `${name}.html`);
+      await fs.writeFile(file, html);
+      const seen: GraphicLegibilitySample[] = [];
+      await renderGraphic({
+        htmlFile: file, width: 1920, height: 1080, fps: 5, duration: 0.2,
+        output: path.join(dir, `${name}.mov`), autoFormat: true, pages: 1,
+        checkLegibility: s => seen.push(s),
+      });
+      return seen.flatMap(s => s.smallTextImages ?? []);
+    };
+
+    const tinyFloat = await inspectSmall("tiny-press-float", `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+      <div style="position:absolute;left:1084px;top:350px;width:780px;height:290px;overflow:hidden;border-radius:12px">
+        <img src="press-wide.png" style="position:absolute;left:-240px;top:-150px;width:1260px;height:709px">
+      </div>
+    </body></html>`);
+    expect(tinyFloat.length).toBeGreaterThan(0);
+    expect(tinyFloat[0]!.medianLinePx).toBeLessThanOrEqual(14);
+
+    const readableFull = await inspectSmall("readable-press-full", `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:#101010">
+      <div style="position:absolute;left:128px;top:210px;width:1664px;height:620px;overflow:hidden;border-radius:12px">
+        <img src="press-wide.png" style="position:absolute;left:-512px;top:-320px;width:2688px;height:1512px">
+      </div>
+    </body></html>`);
+    expect(readableFull).toEqual([]);
+
+    const photoPng = path.join(dir, "natural-photo.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=800x800", "-frames:v", "1", photoPng]);
+    const photoFloat = await inspectSmall("photo-float", `<!doctype html><html><body style="margin:0;width:1920px;height:1080px;background:transparent">
+      <div style="position:absolute;left:1100px;top:140px;width:760px;height:760px;overflow:hidden;border-radius:12px">
+        <img src="natural-photo.png" style="width:760px;height:760px">
+      </div>
+    </body></html>`);
+    expect(photoFloat).toEqual([]);
+  }, process.platform === "win32" ? 180_000 : 60_000);
 });
