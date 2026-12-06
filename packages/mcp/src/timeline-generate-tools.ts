@@ -22,7 +22,6 @@ import {
   timelineFromKeepRanges,
   Transform,
   type CaptionClip,
-  type CubicBezier,
   type MediaClip,
   type Timeline,
   type TimelineOp,
@@ -40,13 +39,13 @@ import {
 import { BriefPicturesInput, type RecordingCut } from "./brief-pictures.js";
 import { parseSubRip } from "./subrip.js";
 import { firstCutRanges, KeepsNeedRevision } from "./first-cut-ranges.js";
-import { ALIGNMENTS, boxInCorner, cornerOf, CORNERS, coverOnText, framingOps, frameShown, MOVE_EASES, type Box, type Corner } from "./framing.js";
+import { cornerOf, CORNERS, coverOnText, frameShown, boxInCorner, type Box } from "./framing.js";
+import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingEntrySchema } from "./framing-plan.js";
 import { moveCrossesScreenChange } from "./framing-report.js";
 import {
   editReasonInput,
   makeIntentInput,
   paceInput,
-  percentBox,
   timelineEditsInput,
 } from "./mcp-schema.js";
 import type { MediaSession, SoundingEdge } from "./media-session.js";
@@ -82,29 +81,15 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
   let framed: Array<{ changeId: string; mediaId: string; trackId?: string; from: number; to: number }> = [];
   tool(
     "timeline_framing",
-    "Frame a recording's picture on an area of it over a stretch of the edit: a zoom in on a pane, a move from one subject to the next, a pull back out, a camera side-shift, or a split-screen panel. Each framing names the area that must be seen (`show`) from a timeline second (`at`), as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text's boxes" + (caps.images ? " and media_frame's grid" : "") + ". Scarlet places the tightest frame of the target shape around it — the whole video by default, or `region` ([left, top, right, bottom] in percent of the CANVAS, such as [66.7, 0, 100, 100] for a right 1/3 speaker column or [0, 0, 66.7, 100] for a left 2/3 B-roll panel) — so the picture fills that area with no background beside it and stays cleanly masked to its seam, clear of any picture laid over it. Set `align` (`left` or `right`) to slide `show` into that half of the frame while keeping the full real background edge-to-edge on the opposite half (zooming just enough and preserving headroom). `within` is the area the frame may show, one window for example: the frame grows into it and goes past it only when it has to. The same `show`, `within`, `region`, `align` and inset place the same frame again, so a framing you resend unchanged stays as it was while you change others. `inset` moves the picture laid over the recording to another corner of the video from that framing on, at the size and margins it has, travelling with the frame's move; it stays there through `to` unless a later framing moves it again. `inset` as `clear` leaves the choice of corner to what is on screen: the picture's own corner when it sits on none of the frame's text there, else a corner where it sits on none, and the result says which (`inset`) or that no corner is clear (`noCornerClearOfText`). The picture moves to each frame (and smoothly resizes/slides between `region`s, such as split-screen to full-screen) over `over` seconds (default 1; 0 is a straight cut), eased as `ease` says (in and out by default), and holds until the next framing or `to`; a move runs on across the cuts that split the footage into clips. The first framing moves from the frame already there when the footage plays on from before it, and otherwise starts on its frame. Clips of the recording outside the stretch keep their framing. The result gives each frame as placed: `frame` in percent of the source, `region` when smaller than the whole video, `zoom`, `sourcePixels` (source pixels per pixel of the video; under 1 the picture is enlarged past its own detail), `holds` seconds, `hidden` (percent of `show` that a cover or the frame's edge hides), `beyondWithin` (percent of the frame past `within`, by side) with `insideWithin` (the largest frame that stays inside it, and the percent of `show` that one hides), `covers` (other pictures over the video there, in percent of the video), `notOnPicture` when another picture fills the video there, `screenChanged` (with `screenChangeAt`) when a move glides across a cut where the screen itself changes to something new (`over: 0` cuts straight with it; `movesAcrossScreenChange` lists those framings), and `text` where the recording's text has been read (screen_text reads it): the lines in `show`, their smallest and usual height in pixels of the video, any a cover sits on (`underCover`), and the corners where the cover would sit on none (`cornersClearOfText`); `textUnderCover` lists the framings that have such lines." + (caps.images ? ` With a picture of the video at each frame's settled moment, ${FRAMING_PICTURES} a call starting at \`picturesFrom\`.` : "") + " `preview` works all of this out and shows it without saving. A framing saved over a stretch this request already framed takes that edit's place in the editor's list, unless you give `timelineEdits`. For a floating card with rounded corners/shadow, an inset or a rotation, use timeline_propose's updateClip.",
+    "Frame a recording's picture on an area of it over a stretch of the edit: a zoom in on a pane, a move from one subject to the next, a pull back out, a camera side-shift, or a split-screen panel. For side-shifts (`align: \"left\" | \"right\"`) making room for graphics you haven't placed yet, do NOT save ahead with timeline_framing: pass `framing` to `graphic_render` to preview the graphic over the shifted camera privately, then pass `framing` to `timeline_propose` alongside `addClip` so the camera shift and graphic land together in one atomic edit (and rejecting the graphic undoes its zoom too). Use `timeline_framing` for standalone screen-demo framing, centered punch-ins, `preview: true`, or adjusting framing over graphics already on the timeline. Each framing names the area that must be seen (`show`) from a timeline second (`at`), as [left, top, right, bottom] in percent of the SOURCE picture: the units of screen_text's boxes" + (caps.images ? " and media_frame's grid" : "") + ". Scarlet places the tightest frame of the target shape around it — the whole video by default, or `region` ([left, top, right, bottom] in percent of the CANVAS, such as [66.7, 0, 100, 100] for a right 1/3 speaker column or [0, 0, 66.7, 100] for a left 2/3 B-roll panel) — so the picture fills that area with no background beside it and stays cleanly masked to its seam, clear of any picture laid over it. Set `align` (`left` or `right`) to slide `show` into that half of the frame while keeping the full real background edge-to-edge on the opposite half (zooming just enough and preserving headroom). `within` is the area the frame may show, one window for example: the frame grows into it and goes past it only when it has to. The same `show`, `within`, `region`, `align` and inset place the same frame again, so a framing you resend unchanged stays as it was while you change others. `inset` moves the picture laid over the recording to another corner of the video from that framing on, at the size and margins it has, travelling with the frame's move; it stays there through `to` unless a later framing moves it again. `inset` as `clear` leaves the choice of corner to what is on screen: the picture's own corner when it sits on none of the frame's text there, else a corner where it sits on none, and the result says which (`inset`) or that no corner is clear (`noCornerClearOfText`). The picture moves to each frame (and smoothly resizes/slides between `region`s, such as split-screen to full-screen) over `over` seconds (default 1; 0 is a straight cut), eased as `ease` says (in and out by default), and holds until the next framing or `to`; a move runs on across the cuts that split the footage into clips. The first framing moves from the frame already there when the footage plays on from before it, and otherwise starts on its frame. Clips of the recording outside the stretch keep their framing. The result gives each frame as placed: `frame` in percent of the source, `region` when smaller than the whole video, `zoom`, `sourcePixels` (source pixels per pixel of the video; under 1 the picture is enlarged past its own detail), `holds` seconds, `hidden` (percent of `show` that a cover or the frame's edge hides), `beyondWithin` (percent of the frame past `within`, by side) with `insideWithin` (the largest frame that stays inside it, and the percent of `show` that one hides), `covers` (other pictures over the video there, in percent of the video), `notOnPicture` when another picture fills the video there, `screenChanged` (with `screenChangeAt`) when a move glides across a cut where the screen itself changes to something new (`over: 0` cuts straight with it; `movesAcrossScreenChange` lists those framings), and `text` where the recording's text has been read (screen_text reads it): the lines in `show`, their smallest and usual height in pixels of the video, any a cover sits on (`underCover`), and the corners where the cover would sit on none (`cornersClearOfText`); `textUnderCover` lists the framings that have such lines." + (caps.images ? ` With a picture of the video at each frame's settled moment, ${FRAMING_PICTURES} a call starting at \`picturesFrom\`.` : "") + " `preview` works all of this out and shows it without saving. A framing saved over a stretch this request already framed takes that edit's place in the editor's list, unless you give `timelineEdits`. For a floating card with rounded corners/shadow, an inset or a rotation, use timeline_propose's updateClip.",
     {
       intent: intentInput,
       mediaId: z.string().describe("The recording whose picture to frame"),
       trackId: z.string().optional().describe("Only its clips on this track"),
-      framings: z.array(z.object({
-        at: z.number().finite().nonnegative().describe("Timeline seconds where the picture starts moving to this frame"),
-        show: percentBox.describe("The area that must be seen: [left, top, right, bottom] in percent of the source picture"),
-        within: percentBox.optional().describe("The area the frame may show, in the same units"),
-        region: percentBox.optional().describe("Optional canvas region [left, top, right, bottom] in percent of the video this picture fills (e.g. [66.7, 0, 100, 100] for a right 1/3 column or [0, 0, 66.7, 100] for a left 2/3 panel). Whole video [0, 0, 100, 100] when omitted."),
-        align: z.enum(ALIGNMENTS).optional().describe("Where to place `show` horizontally inside the frame: `left` (slides subject to the left half so the right half stays open over the real background), `right` (slides subject to the right half so the left half stays open), or `center` (default). Automatically zooms just enough to keep the picture edge-to-edge with headroom intact."),
-        over: z.number().finite().min(0).max(30).default(1).describe("Seconds the move takes; 0 cuts straight to the frame. 1 when omitted; your skill says which"),
-        ease: z.union([
-          z.enum(MOVE_EASES),
-          z.array(z.number().finite()).length(4).refine(
-            ([x1, y1, x2, y2]) => x1! >= 0 && x1! <= 1 && x2! >= 0 && x2! <= 1 && y1! >= -2 && y1! <= 3 && y2! >= -2 && y2! <= 3,
-            "cubic-bezier [x1, y1, x2, y2] requires x1,x2 in 0..1 and y1,y2 in -2..3",
-          ),
-        ]).optional().describe("How the move speeds up and settles: easeInOut, easeOut, easeIn, linear, expoOut (snappy), expoIn, expoInOut, cubicOut, cubicIn, cubicInOut, or cubic-bezier [x1, y1, x2, y2]. easeInOut when omitted; your skill says which"),
-        inset: z.enum([...CORNERS, "clear"]).optional().describe("Move the picture laid over the recording to this corner of the video from here on, or `clear` for a corner where it sits on none of the frame's text"),
-      })).min(1).max(300).describe("In time order"),
+      framings: z.array(FramingEntrySchema).min(1).max(300).describe("In time order"),
       to: z.number().finite().positive().optional().describe("Timeline seconds where the last frame stops holding. Defaults to the end of the recording's last clip."),
       preview: z.boolean().optional().describe("Work out the frames and show them without saving"),
+      withoutVisual: z.boolean().optional().describe("Allow saving an off-center side-shift (`align: \"left\" | \"right\"`) with no graphic or visual beside the speaker; pass only when the editor explicitly asked for empty space beside them"),
       ...(caps.images && { picturesFrom: z.number().int().nonnegative().optional().describe("Index of the first framing to picture") }),
       description: z.string().min(1).default("Framed the picture on what is being shown").describe("One short sentence for the chat about what the editor will see"),
       reason: editReasonInput,
@@ -113,57 +98,23 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read."),
       briefPictures: BriefPicturesInput,
     },
-    async ({ intent, mediaId, trackId, framings, to, preview, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
+    async ({ intent, mediaId, trackId, framings, to, preview, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
       const picturesFrom = (rest as { picturesFrom?: number }).picturesFrom ?? 0;
       const { project } = await getProject();
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
       const fraction = (box: readonly number[]) => box.map(n => n / 100) as Box;
       const percent = (box: readonly number[]) => box.map(pct1);
-      // Where each framing puts the inset: the corner it names, or for `clear` the one worked out below.
-      const corners: Array<Corner | undefined> = framings.map(f => f.inset === "clear" ? undefined : f.inset);
-      // A framing with no `within` takes the area viewers may see at its footage, where one is on record (screen_area).
-      let withinOnRecord: Array<Box | undefined> = [];
-      const place = () => framingOps(before, project.media, project.settings,
-        framings.map((f, i) => ({ at: f.at, show: fraction(f.show), within: f.within ? fraction(f.within) : withinOnRecord[i], ...(f.region && { region: fraction(f.region) }), ...(f.align && { align: f.align }), over: f.over, ...(f.ease && { ease: f.ease as (typeof MOVE_EASES)[number] | CubicBezier }), inset: corners[i] })), { mediaId, trackId, to });
-      let plan = place();
-      const areasOnRecord = await recordingAreas(mediaId, 5).catch(withoutOnce(`failed to read the areas viewers may see in ${mediaId}`, undefined));
-      if (areasOnRecord?.done && areasOnRecord.areas.length) {
-        withinOnRecord = framings.map((f, i) => {
-          const at = plan.frames[i]?.sourceTime;
-          return f.within || at === undefined ? undefined : areasOnRecord.areas.find(a => a.holds.some(([from, to]) => at >= from - 1e-6 && at < to + 1e-6))?.area;
-        });
-        if (withinOnRecord.some(Boolean)) plan = place();
-      }
-
-      // What the recording's text says about each frame, where it has been read. A frame whose inset is to sit clear of
-      // text waits a little for a reading; nothing else here waits for one.
-      const lines = await Promise.all(plan.frames.map(async (f, i) => {
-        if (f.notOnPicture) return undefined;
-        try {
-          const read = await client.get<{ done: boolean; spans: Array<{ text: string; box: [number, number, number, number] }> }>(
-            `/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}/screen-text?from=${f.sourceTime}&to=${f.sourceTime + 1}&wait=${framings[i]!.inset === "clear" ? 20 : 2}`);
-          return read.done ? read.spans : undefined;
-        } catch (err) { unavailableOnce(`failed to read the screen text of ${mediaId} for framing`, err); return undefined; }
-      }));
-      // `clear`: the inset's own corner when no text of the frame is under it there, else the corner it is in, else
-      // another with none. Moving it moves the frame that keeps `show` clear of it, so each choice is checked again
-      // on the frames it makes.
-      const home = plan.frames.map(f => f.covers[0] && cornerOf(f.covers[0]));
-      const noneClear = new Set<number>();
-      if (framings.some(f => f.inset === "clear")) for (let pass = 0; pass < 3; pass++) {
-        let moved = false;
-        noneClear.clear();
-        framings.forEach((f, i) => {
-          const frame = plan.frames[i]!, spans = lines[i];
-          if (f.inset !== "clear" || !spans || frame.notOnPicture || !frame.covers.length) return;
-          const here = cornerOf(frame.covers[0]!);
-          const chosen = [...new Set([home[i] ?? here, here, ...CORNERS])].find(corner => !coverOnText(frame.frame, frame.covers.map(c => boxInCorner(c, corner)), spans));
-          if (!chosen) noneClear.add(i);
-          else if (chosen !== here) { corners[i] = chosen; moved = true; }
-        });
-        if (!moved) break;
-        plan = place();
+      const { plan, lines, noneClear } = await computeFramingPlan(
+        { client, projectId, recordingAreas, withoutOnce, unavailableOnce },
+        before,
+        project,
+        { mediaId, trackId, framings, to },
+        { readText: true, areaWaitSeconds: 5 },
+      );
+      if (!preview && !withoutVisual) {
+        const emptyShifts = findEmptySideShifts(before, mediaId, trackId, framings, plan);
+        if (emptyShifts.length) throw new Error(emptySideShiftError(emptyShifts, "timeline_framing"));
       }
       // Check whether any gliding move runs across a screen change (recording cut or clip source jump across one).
       const mediaRun = (() => {

@@ -677,13 +677,13 @@ function decide(facets: Facet[], { before, after, excerpt }: Clocks, whole = fal
   for (const sound of ["dip", "voice"] as const) if (set.has(sound) && [...set].every(f => f === sound || f === "audio")) return sound;
   // Scaling up alongside a crop or pan on the same edit is still a zoom.
   if (set.has("zoom") && [...set].every(f => f === "zoom" || f === "reframe")) return "zoom";
-  // A graphic laid over the picture is a graphic, and B-roll is B-roll, with or without sound. Laid together, or with
-  // another overlay, they are overlays.
-  if (set.has("graphic") && [...set].every(f => f === "graphic" || f === "audio")) return "graphic";
-  if (set.has("broll") && [...set].every(f => f === "broll" || f === "audio")) return "broll";
+  // A graphic laid over the picture is a graphic, and B-roll is B-roll, with or without sound or accompanying camera
+  // framing to make room beside the speaker. Laid together, or with another overlay, they are overlays.
+  if (set.has("graphic") && [...set].every(f => f === "graphic" || f === "audio" || f === "zoom" || f === "reframe")) return "graphic";
+  if (set.has("broll") && [...set].every(f => f === "broll" || f === "audio" || f === "zoom" || f === "reframe")) return "broll";
   // A split edit hands sound to a dialogue track and silences its picture to do it: it is still a split edit.
   if (set.has("split") && [...set].every(f => f === "split" || f === "audio")) return "split";
-  const laidOver = (f: Facet) => f === "overlay" || f === "broll" || f === "graphic" || f === "audio";
+  const laidOver = (f: Facet) => f === "overlay" || f === "broll" || f === "graphic" || f === "audio" || f === "zoom" || f === "reframe";
   if ((set.has("overlay") || set.has("broll") || set.has("graphic")) && [...set].every(laidOver)) return "overlay";
   if (set.size === 0) {
     if (excerpt) return "other";

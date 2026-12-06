@@ -127,10 +127,19 @@ function overlapping(track: Track, ours: ReadonlySet<string>, theirs: ReadonlySe
     && Math.min(clipEnd(a), clipEnd(b)) - Math.max(a.timelineIn, b.timelineIn) > slack));
 }
 
+/** Two playback spans share real time (not just touching at a cut boundary). */
+function pictureOverlaps(a: readonly TimeRange[], b: readonly TimeRange[], slack: number): boolean {
+  return a.some(x => b.some(y => {
+    const xPoint = x.end - x.start <= 1e-6, yPoint = y.end - y.start <= 1e-6;
+    if (xPoint || yPoint) return x.start <= y.end + 1e-6 && y.start <= x.end + 1e-6;
+    return Math.min(x.end, y.end) - Math.max(x.start, y.start) > slack;
+  }));
+}
+
 /** Merge two sets of changes to a video whose footage plays at the same times on all three. */
 function mergeInPlace(base: Timeline, next: Timeline, onto: Timeline, fps: number): Timeline {
   const mine = laidOver(base, next), theirs = laidOver(base, onto);
-  if (rangesOverlapWithin(mine.captions, theirs.captions) || rangesOverlapWithin(mine.picture, theirs.picture, 0)
+  if (rangesOverlapWithin(mine.captions, theirs.captions) || pictureOverlaps(mine.picture, theirs.picture, 0.5 / fps)
     || mine.sounds.some(a => theirs.sounds.some(b => doubled(a, b)))) conflict("the same moment");
   // Both may have named a new track the same. Its clips keep their ids, which are how an edit is found again.
   const taken = new Set([...onto.tracks, ...next.tracks].map(t => t.id));
@@ -141,9 +150,28 @@ function mergeInPlace(base: Timeline, next: Timeline, onto: Timeline, fps: numbe
     taken.add(id);
     return { ...track, id };
   });
+  // When `onto` removed an overlay track (e.g. reverting the first graphics change that created `visuals_mb`),
+  // while `next` only appended new clips onto that track without editing its settings or any clip `onto` removed,
+  // keep the track in `onto` with no base clips so `next`'s newly added clips survive cleanly.
+  const ontoTracks = [...onto.tracks];
+  const baseById = new Map(base.tracks.map(t => [t.id, t]));
+  const ontoIds = new Set(ontoTracks.map(t => t.id));
+  const trackMeta = (t: Track) => ({ ...t, clips: undefined });
+  for (const nextTrack of named) {
+    const baseTrack = baseById.get(nextTrack.id);
+    if (!baseTrack || ontoIds.has(nextTrack.id)) continue;
+    if (!equal(trackMeta(baseTrack), trackMeta(nextTrack))) continue;
+    const baseIds = new Set(baseTrack.clips.map(c => c.id));
+    const nextClips = new Map(nextTrack.clips.map(c => [c.id, c]));
+    const baseUntouched = baseTrack.clips.every(bc => equal(bc, nextClips.get(bc.id)));
+    if (baseUntouched && nextTrack.clips.some(c => !baseIds.has(c.id))) {
+      ontoTracks.push({ ...baseTrack, clips: [] });
+      ontoIds.add(nextTrack.id);
+    }
+  }
   const merged = mergeFields(base, next, onto, "timeline", ["tracks", "markers", "version", "parent", "createdAt"]);
   merged.markers = [...mergeItems(base.markers, next.markers, onto.markers, (a, b, c) => mergeFields(a, b, c, a.id))].sort((a, b) => a.time - b.time);
-  merged.tracks = mergeItems(base.tracks, named, onto.tracks, (a, b, c) => ({
+  merged.tracks = mergeItems(base.tracks, named, ontoTracks, (a, b, c) => ({
     ...mergeFields(a, b, c, a.id, ["clips"]),
     clips: [...mergeItems(a.clips, b.clips, c.clips, mergeClip)].sort((x, y) => x.timelineIn - y.timelineIn),
   }));
