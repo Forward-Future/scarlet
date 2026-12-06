@@ -11,8 +11,8 @@ import { ModelRefreshButton, ModelRefreshFeedback, useModelRefresh } from "./Mod
 import { helperModelsLine, ModelRow, ModelScopeBar, ModelSearch, scopeModels } from "./ModelSelectorParts";
 import { QuotaDetails } from "./QuotaDetails";
 import { moveSelectorFocus, placeModelSelector } from "./modelSelectorLayout";
-import { BoltIcon, EffortDial, GaugeIcon, TuneDrawer } from "./ModelControls";
-import { STANDARD_SPEEDS, defaultSpeedTitle, effortLevel, normalizeSpeedTier, optionLabel, orderEfforts, pickerOptions, supportedOptions } from "./modelOptions";
+import { EffortDial, GaugeIcon, TuneDrawer, TuneSummaryButton } from "./ModelControls";
+import { describeModelOptions, effortLevel, normalizeSpeedTier, optionLabel, supportedOptions } from "./modelOptions";
 import {
   LOW_QUOTA_THRESHOLD, formatPercent, formatQuotaTooltip, isQuotaStale, isSubscriptionProvider, isThirdPartyGeminiModel, minRemainingPercent, providerShortName, type QuotaAgent,
 } from "./subscriptionQuota";
@@ -179,6 +179,11 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     };
   }, [open, direction, variant]);
 
+  useLayoutEffect(() => {
+    if (!open || !panel.current || !trigger.current) return;
+    placeModelSelector(panel.current, trigger.current, direction, variant === "menu");
+  }, [open, drawer, direction, variant]);
+
   useEffect(() => {
     if (open && searchOpen) searchField.current?.focus();
   }, [open, searchOpen]);
@@ -309,24 +314,17 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
     }
     setAgent({ ...merged, ...resolved });
   };
-  const profiles = selected?.profiles ?? [];
-  const efforts = orderEfforts(pickerOptions(profiles, "efforts").filter(o => o.id.toLowerCase() !== "auto"));
-  const speeds = pickerOptions(profiles, "speeds");
-  // A model that names its own standard speed (Claude's) is offered it in place of the provider-default row, so Standard shows once.
-  const standardSpeed = speeds.find(o => STANDARD_SPEEDS.has(o.id.toLowerCase()) || optionLabel(o).toLowerCase() === "standard");
-  const speedOptions = speeds.length > 0 ? [
-    ...(standardSpeed ? [] : [{ id: "", label: "Standard", title: defaultSpeedTitle(profiles) }]),
-    ...speeds.map(o => ({ id: o.id, label: optionLabel(o), title: o.description })),
-  ] : [];
-  const effort = efforts.find(o => o.id === effective?.effort);
-  const dialEffort = effort ?? efforts.find(o => o.id === selected?.defaultEffort);
-  const effortLabel = dialEffort ? optionLabel(dialEffort) + (effort ? "" : " (provider default)") : "Provider default";
-  const effortSummary = dialEffort ? optionLabel(dialEffort) : "Default";
-  const effortTitle = `Thinking effort: ${effortLabel}`;
-  const hasOptions = efforts.length > 0 || speedOptions.length > 0;
-  const activeSpeedId = effective?.serviceTier ?? standardSpeed?.id ?? "";
-  const speed = speeds.find(o => o.id === effective?.serviceTier);
-  const speedSummary = (speedOptions.find(o => o.id === activeSpeedId) ?? speedOptions[0])?.label ?? "Standard";
+  const {
+    efforts,
+    speedOptions,
+    dialEffort,
+    effortSummary,
+    effortTitle,
+    hasOptions,
+    activeSpeedId,
+    speed,
+    speedSummary,
+  } = describeModelOptions(selected, effective);
   const label = selected?.name ?? (emptyCatalog ? "Refresh models" : "Sign in to start");
   const details = effective ? `${providerShortName(effective.agent)} · ${label}. ${effortTitle}${speed ? `, speed: ${optionLabel(speed)}` : ""}` : label;
 
@@ -442,7 +440,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
             }
             moveSelectorFocus(event, panel.current, searchField.current);
           }}
-          className="fixed z-50 w-[22rem] !max-w-[calc(100vw-16px)] overflow-auto card shadow-2xl outline-none"
+          className="fixed z-50 flex w-[22rem] !max-w-[calc(100vw-16px)] flex-col overflow-y-auto card shadow-2xl outline-none"
         >
           {!choices.length ? (
             <>
@@ -465,7 +463,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
             </>
           ) : (
             <>
-              <div className="flex h-[39px] items-center gap-1 border-b border-line/60 px-2">
+              <div className="flex h-[39px] shrink-0 items-center gap-1 border-b border-line/60 px-2">
                 {searchOpen ? (
                   <ModelSearch inputRef={searchField} value={search} onChange={setSearch}
                     onClose={() => { setSearch(""); setSearchOpen(false); panel.current?.focus(); }} />
@@ -552,7 +550,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                 </div>
               )}
 
-              <div role="radiogroup" aria-label="Models" className="min-h-28 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
+              <div role="radiogroup" aria-label="Models" className="min-h-0 flex-1 max-h-[min(40vh,17rem)] overflow-y-auto p-1.5">
                 {favRows.map(renderModelRow)}
                 {favRows.length > 0 && otherRows.length > 0 && (
                   <div className="mx-2 my-1 border-t border-line/50" aria-hidden />
@@ -566,7 +564,7 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
               </div>
 
               {hasDock && (
-                <div className="border-t border-line bg-bg/50">
+                <div className="shrink-0 border-t border-line bg-bg/50">
                   {drawer !== "quota" && effective && hasOptions && !selectedInView && selected && (
                     <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-dim">
                       <ProviderIcon id={selected.agent} size={11} />
@@ -576,35 +574,16 @@ export function AgentChip({ direction = "up", threadInput, variant = "chip" }: {
                   {drawer === "none" ? (
                     <div className="flex items-center">
                       {effective && hasOptions ? (
-                        <button
-                          type="button"
-                          aria-expanded={false}
-                          aria-label={`Tune ${selected?.label ?? "model"} options`}
-                          title={efforts.length > 0 ? effortTitle : undefined}
-                          onClick={() => { setGearOpen(false); setDrawer("tune"); }}
-                          className="group flex min-w-0 flex-1 items-center gap-1.5 px-3 py-2 text-left transition-colors hover:bg-raised/60"
-                        >
-                          <span className="flex min-w-0 items-center gap-2 text-[12px]">
-                            {efforts.length > 0 && (
-                              <span className="inline-flex min-w-0 items-center gap-1.5 text-fg/90">
-                                <EffortDial level={effortLevel(efforts, dialEffort?.id)} size={13} />
-                                <span className="truncate">{effortSummary}</span>
-                              </span>
-                            )}
-                            {efforts.length > 0 && speedOptions.length > 0 && (
-                              <span className="text-dim" aria-hidden>·</span>
-                            )}
-                            {speedOptions.length > 0 && (
-                              <span className="inline-flex min-w-0 items-center gap-1 text-muted">
-                                <BoltIcon />
-                                <span className="truncate">{speedSummary}</span>
-                              </span>
-                            )}
-                          </span>
-                          <span className="inline-flex shrink-0 items-center text-muted group-hover:text-fg">
-                            <Icon name="down" size={10} />
-                          </span>
-                        </button>
+                        TuneSummaryButton({
+                          label: selected?.label,
+                          efforts,
+                          dialEffort,
+                          effortSummary,
+                          effortTitle,
+                          speedOptions,
+                          speedSummary,
+                          onOpen: () => { setGearOpen(false); setDrawer("tune"); },
+                        })
                       ) : (
                         <span className="flex-1" />
                       )}
