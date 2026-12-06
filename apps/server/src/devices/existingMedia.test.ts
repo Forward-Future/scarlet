@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../app.js";
-import { defaultVideoFolder, writeFolderVideoMeta } from "../services/videoFolders.js";
+import { defaultVideoFolder, listFolderVideos, writeFolderVideoMeta } from "../services/videoFolders.js";
 import { findLocalMatches } from "./existingMedia.js";
 import { computeLocalSha256, inspectLocalFile, quickFingerprint, readCachedFingerprint } from "./fileFingerprints.js";
 
@@ -222,6 +222,19 @@ it("enforces privacy boundaries: ignores private library files, escaping symlink
     { size: privateFp.size, quickHash: privateFp.quickHash, sha256: sha256Of(privateBytes), name: "private-file.dat" },
   ]);
   expect(privateMatch).toEqual({ status: "missing" });
+});
+
+it("excludes links into the private library when its parent is an enabled video folder", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ remoteVideoFolders: [sandbox] });
+  const file = join(ctx.paths.root, "private.mp4");
+  const bytes = Buffer.from("private library fixture");
+  writeFileSync(file, bytes);
+  symlinkSync(file, join(sandbox, "shortcut.mp4"));
+  const { size, quickHash } = await quickFingerprint(file);
+
+  expect.soft(await listFolderVideos(ctx, { probeMissing: false })).toEqual([]);
+  expect(await findLocalMatches(ctx, [{ size, quickHash, sha256: sha256Of(bytes) }])).toEqual([{ status: "missing" }]);
 });
 
 it("invalidates cached fingerprints when a local file is modified in place", async () => {
