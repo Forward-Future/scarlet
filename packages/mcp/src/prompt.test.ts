@@ -449,6 +449,36 @@ describe("saying each thing once", () => {
     expect(handOff).toContain("instead of only mentioning it in your closing words");
   });
 
+  it("tells a hand-off the style decides the look, and which graphics its brief names that no style has", () => {
+    const handOff = buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Edit it @brand", unknownGraphics: ["gfx_mb_split"] } });
+    expect(handOff).toContain("The editor's style and skills decide the look, not the brief");
+    expect(handOff).toContain("The brief names `gfx_mb_split`, which no style for this request has.");
+    expect(buildSystemPrompt({ project: "", skills: [], task, handOff: { name: "Motion graphics", request: "Edit it" } })).not.toContain("which no style for this request has");
+  });
+
+  it("gives a final review what the edit was asked to be and what the closing check left, and asks it to hear every join", () => {
+    const final = {
+      scope: [{ start: 0, end: 60 }], joins: [12.5, 30], madeByRequest: ["chg_1"],
+      closingCheckLeft: [{ id: "rp1", kind: "repeat", start: 30, end: 33, what: "Plays twice: “we strongly support”" }],
+      skills: [{ name: "talking-head", text: "Punch in on every key point." }],
+      styles: [{ name: "brand", instructions: "Never use a split box.", graphics: [{ id: "gfx_float", name: "Float", kind: "graphic" }], transitions: [] }],
+      editorNotes: [{ mediaId: "cam", time: 12, text: "Show the chart here" }],
+      graphics: [{ start: 10, end: 18, name: "NSA advisory" }],
+      askedOffStyle: [{ graphic: "gfx_mb_split", asked: ["Use gfx_mb_split with Matt in the left 62%."] }],
+      recordings: [{ mediaId: "screen", name: "screen.mov", kind: "video", plays: false }],
+    };
+    const prompt = buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [], final } });
+    expect(prompt).toContain("final review");
+    expect(prompt).toContain("Hear every join in `joins`");
+    expect(prompt).toContain("screen_text with `standing`");
+    expect(prompt).toContain("Account for every id");
+    // A clear counts once the review heard it close up, and says every word it heard.
+    expect(prompt).toContain("at most 20 s around it");
+    expect(prompt).toContain("Look at each graphic in `graphics`");
+    for (const said of ["Punch in on every key point.", "Never use a split box.", "gfx_float", "Show the chart here", "Plays twice: “we strongly support”",
+      "NSA advisory", "Use gfx_mb_split with Matt in the left 62%."]) expect(prompt).toContain(said);
+  });
+
   it("names the kinds of work given to other models and leaves the rest to hand_off", () => {
     const prompt = buildSystemPrompt({ project: "", skills: [], task, taskModels: [
       { name: "Motion graphics", description: "Titles, lower thirds", by: { agent: "gemini", model: "gemini-3-pro" } },

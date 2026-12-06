@@ -1360,6 +1360,26 @@ describe("hearing and seeing the edit itself", () => {
     } finally { await c.close(); mock.state.project.head = pristine.head; }
   });
 
+  it("records each stretch of the edit a run hears, and asks the closing check for the joins it hasn't", async () => {
+    mock.state.extra = (req, res) => req.path === "/projects/prj_test/edit-audio"
+      ? reply(res, { state: "ready", wav: "UklGRg==", version: (req.body as { version: string }).version, from: 10, to: 14 })
+      : req.path.endsWith("/repeat-audit") ? reply(res, { version: (req.body as { version: string }).version, heard: 0, staged: 0, remaining: 0, repeats: [] }) : false;
+    mock.state.project.head = "v7";
+    const c = await connect({ agent: "codex", taskId: "edit-task", capabilities: { images: true, audio: true, files: true }, author: { type: "agent", name: "codex" } });
+    try {
+      await ok(c, "source_audio", { from: 10, to: 14 });
+      expect(mock.requests.findLast(r => r.path.endsWith("/tasks/edit-task/events"))?.body).toMatchObject({ data: { kind: "edit_heard", version: "v7", from: 10, to: 14 } });
+      await ok(c, "dialogue_check_repeats", { version: "v7" });
+      expect(sent("/projects/prj_test/tasks/edit-task/repeat-audit").at(-1)!.body).toMatchObject({ listenSeconds: 8 });
+    } finally { await c.close(); mock.state.project.head = pristine.head; }
+    // A run that can't hear isn't asked for joins it hasn't heard.
+    const deaf = await connect({ taskId: "edit-task" });
+    try {
+      await ok(deaf, "dialogue_check_repeats", { version: "v7" });
+      expect(sent("/projects/prj_test/tasks/edit-task/repeat-audit").at(-1)!.body).not.toHaveProperty("listenSeconds");
+    } finally { await deaf.close(); }
+  });
+
   it("shows the edit sharp, every layer drawn, at the timeline seconds asked for", async () => {
     mock.state.extra = (req, res) => req.path === "/projects/prj_test/timeline-pictures"
       ? reply(res, { pictures: (req.body as { times: number[] }).times.map(time => ({ time, jpeg: "/9j/" })) }) : false;
@@ -1783,14 +1803,19 @@ describe("tool annotations", () => {
     } finally { await client.close(); }
   });
 
-  it("gives watch review checks read tools only", async () => {
-    const check = Task.parse({ state: "running", projectId: "prj_test", agent: "claude", hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
-      id: "watch-rev", kind: "watch_review_check", instruction: "Check watch findings", context: { checksTaskId: "edit-task" } });
-    const client = await connect({ taskId: check.id, task: check });
-    try {
-      const names = (await client.listTools()).tools.map(t => t.name);
-      expect(names.sort()).toEqual(["timeline_at", "timeline_frame", "timeline_get", "timeline_transcript"]);
-    } finally { await client.close(); }
+  it("gives the final review read tools only, and ears and eyes to a model that has them", async () => {
+    const reads = ["frame_contact_sheet", "media_frame", "screen_reading", "screen_text", "skills_list", "style_guide_get", "timeline_at", "timeline_frame",
+      "timeline_get", "timeline_join_audit", "timeline_transcript", "transcript_search"];
+    for (const [agent, more] of [["claude", []], ["gemini", ["source_audio", "watch_video"]]] as const) {
+      const check = Task.parse({ state: "running", projectId: "prj_test", agent, hostId: "host_a", createdBy: { type: "scarlet", name: "Scarlet" },
+        id: "watch-rev", kind: "watch_review_check", instruction: "Review the finished edit", context: { checksTaskId: "edit-task", finalReview: true } });
+      const client = await connect({ taskId: check.id, task: check, agent, workDir: tmpdir(),
+        ...(agent === "gemini" && { capabilities: { ...agentCapabilities("gemini", undefined, "gemini-4-neon"), briefTools: false } }) });
+      try {
+        const names = (await client.listTools()).tools.map(t => t.name);
+        expect(names.filter(n => n !== "tool_help").sort()).toEqual([...reads, ...more].sort());
+      } finally { await client.close(); }
+    }
   });
 
   it("lets the check that sorts a request read the editor's skills and nothing else", async () => {

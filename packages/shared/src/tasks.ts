@@ -94,6 +94,21 @@ export const TaskAttachment = z.object({
 });
 export type TaskAttachment = z.infer<typeof TaskAttachment>;
 
+/** The most closing-check findings a request keeps for its final review. */
+export const CLOSING_LEFTOVERS_MOST = 80;
+/**
+ * One thing a pass's closing check found that the pass neither changed nor kept, where it plays on the version the
+ * check read, in timeline seconds, and what it is in a line for the editor.
+ */
+export const ClosingLeftover = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["repeat", "join", "readBack", "fragment", "shortPiece", "quietPhrase", "silence", "picture"]),
+  start: z.number().finite().nonnegative(),
+  end: z.number().finite().nonnegative(),
+  what: z.string().min(1).max(400),
+});
+export type ClosingLeftover = z.infer<typeof ClosingLeftover>;
+
 export const Task = z.object({
   id: Id,
   projectId: Id,
@@ -162,6 +177,8 @@ export const Task = z.object({
       watchCheckIds: z.array(Id).optional(),
       /** One fresh look if the edit moved during the watch review check. */
       recheckingWatchReview: z.literal(true).optional(),
+      /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
+      finalReview: z.literal(true).optional(),
       /**
        * The parts of the video this request changes, as its `layer_check` read its words. Two requests about the whole
        * video run at once when theirs differ. Absent until read, and empty when it couldn't be told.
@@ -240,6 +257,10 @@ export const Task = z.object({
     remaining: z.number().int().nonnegative().optional(),
     /** Every audible passage in scope was checked and there were no repeats or joins to review. */
     noFindings: z.boolean().optional(),
+    /** What the check found that the pass neither changed nor kept, each where it plays on `version`: the final review hears each one. */
+    left: z.array(ClosingLeftover).max(CLOSING_LEFTOVERS_MOST).optional(),
+    /** For a run that hears: the joins the check read that the run never heard the edit play. */
+    notHeard: z.number().int().nonnegative().optional(),
     unavailable: z.array(z.string()).optional(),
     /**
      * How many times an engine before 2026-11-21 sent the pass back to work for a closing check on this version, and in

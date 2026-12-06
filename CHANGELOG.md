@@ -8,6 +8,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 - Linked computers now show live sync status for Styles, Skills, custom transitions, and LUTs across the project dropdown, Project settings, Settings, and the Transitions panel, and clicking a synced style in the project dropdown opens it directly.
 - Status dots for connected computers, offline computers, and customized shortcuts now sit beside their names instead of shifting rows out of alignment.
+- After an edit finishes, Scarlet gives it a final review: a fresh look and listen at every cut, the graphics and your style, and anything that plays wrong waits for you in Needs review.
+- Problems Scarlet's own check finds in a dialogue edit now always reach Needs review, instead of sometimes being left in silently.
+- Scarlet now listens to the cuts it makes in your dialogue before it finishes, and reads the notes and outline shown in your screen recording.
+- Graphics handed to another model now follow your style, even when the request describes a layout the style doesn't have.
 - Removed the separate update hover preview card so clicking Update Scarlet opens one clean popover.
 - Screenshots pulled from recordings for motion graphics now always stay at full resolution, and custom graphics check screenshot sharpness before rendering.
 - Edit thumbnails in the edits list and revising bar now show the entire video frame, including the video behind transparent graphics and overlays.

@@ -3,14 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import type { Task } from "@scarlet/shared";
+import type { ClosingLeftover, Task } from "@scarlet/shared";
+import type { Change } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
 import { taskPrompt } from "./taskPrompts.js";
-import { completeTask, createTask } from "./tasks.js";
+import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
 import { resolveTimeline } from "./timeline.js";
-import { watchReviewCheckContext } from "./watchReviewCheck.js";
+import { checkWatchReviews, fitCheck, reviewAppliedPass, watchReviewCheckContext } from "./watchReviewCheck.js";
 
 let app: ScarletApp;
 let directory: string;
@@ -33,7 +34,9 @@ const makeEdit = () => createTask(app.ctx, {
   projectId, kind: "edit", agent: "codex", instruction: "Add B-roll and polish",
   createdBy: { type: "human", name: "Editor" }, state: "running",
 });
-const done = (task: Task, summary: string) => completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary });
+// A host finishes a run inside one transaction (`POST /tasks/:id/complete`), so the review's flags are saved inside it.
+const done = (task: Task, summary: string) =>
+  app.ctx.db.transaction(() => completeTask(app.ctx, app.ctx.repos.tasks.get(task.id)!, { state: "done", summary }), "immediate")();
 
 function setupEditWithWatch(watchType: "edit" | "source" | "none" = "edit") {
   const { ctx } = app;
@@ -71,13 +74,29 @@ function setupEditWithWatch(watchType: "edit" | "source" | "none" = "edit") {
   return { task, graphicChange, watchedVersion };
 }
 
-it("does not queue watch_review_check when no edit watch-through ran", () => {
-  done(setupEditWithWatch("none").task, "Done");
-  expect(checks()).toHaveLength(0);
+it("gives a finished request that changed the video its final review, with no watch-through to read", () => {
+  const { task } = setupEditWithWatch("none");
+  done(task, "Done");
+  const [check] = checks();
+  expect(check).toMatchObject({ state: "queued", context: { checksTaskId: task.id, finalReview: true, watchCheckIds: [] } });
+  const told = watchReviewCheckContext(app.ctx, check!);
+  // Base footage and the card span the whole minute: the review hears and watches all of it.
+  expect(told.final).toMatchObject({ scope: [{ start: 0, end: 60 }], closingCheckLeft: [], recordings: [expect.objectContaining({ mediaId: "cam" })] });
+  expect(taskPrompt(app.ctx, check!).systemPrompt).toContain("final review");
+  // Only once: reading the finished request again doesn't queue another.
+  checkWatchReviews(app.ctx, app.ctx.repos.tasks.get(task.id)!);
+  expect(checks()).toHaveLength(1);
 });
 
-it("does not queue watch_review_check when only a raw-source watch ran", () => {
+it("reads only edit watch-throughs, not a watch of a raw recording", () => {
   done(setupEditWithWatch("source").task, "Done");
+  expect(checks()).toEqual([expect.objectContaining({ context: expect.objectContaining({ finalReview: true, watchCheckIds: [] }) })]);
+});
+
+it("gives no final review to a request Scarlet made itself, or one that changed nothing", () => {
+  const own = createTask(app.ctx, { projectId, kind: "edit", agent: "codex", instruction: "Recheck", createdBy: { type: "scarlet", name: "Scarlet" }, state: "running" });
+  done(own, "Done");
+  done(makeEdit(), "Nothing to change.");
   expect(checks()).toHaveLength(0);
 });
 
@@ -97,7 +116,7 @@ it("flags matching edits and leaves folded To dos for uncovered spots when watch
 
   done(check!, JSON.stringify([
     { start: 14, end: 16, check: "Top row of the chart is clipped by the edge of the card." },
-    { start: 55, end: 57, check: "Ending cuts off abruptly right after the last word." },
+    { start: 55, end: 57, check: "Ending cuts off abruptly right after the last word, and the black screen that follows holds for four and a half seconds of silence." },
   ]));
 
   const updatedGraphic = app.ctx.repos.changes.get(graphicChange.id)!;
@@ -105,7 +124,7 @@ it("flags matching edits and leaves folded To dos for uncovered spots when watch
     expect.objectContaining({ spot: 0, check: "Top row of the chart is clipped by the edge of the card.", taskId: task.id }),
   ]);
   expect(head().markers).toEqual([
-    expect.objectContaining({ kind: "todo", time: 55, text: "Ending cuts off abruptly right after the last word.", resolved: false }),
+    expect.objectContaining({ kind: "todo", time: 55, text: "Ending cuts off abruptly right after the last word, and the black screen that follows holds for four and a half…", resolved: false }),
   ]);
   const saved = app.ctx.repos.tasks.get(task.id)!;
   expect(app.ctx.repos.changes.get(saved.changeIds.at(-1)!)).toMatchObject({ state: "approved", taskId: task.id });
@@ -128,4 +147,100 @@ it("makes no changes when every finding was resolved, and retries once if head m
   done(checks()[1]!, "[]");
   expect(app.ctx.repos.changes.get(graphicChange.id)!.flags).toBeUndefined();
   expect(head().markers).toHaveLength(0);
+});
+
+/** What a pass's closing check left, as the run's latest reading recorded it on the head it read. */
+function leaveFindings(task: Task, left: ClosingLeftover[]) {
+  saveTask(app.ctx, { ...app.ctx.repos.tasks.get(task.id)!, repeatAudit: { version: head().version, checkedAt: new Date().toISOString(), remaining: left.length, returns: 0, left } });
+}
+const LEFT: ClosingLeftover[] = [
+  { id: "join-12-in", kind: "join", start: 11.5, end: 12.5, what: "A word sounds cut off at the cut: “ma”" },
+  { id: "rp1", kind: "repeat", start: 30, end: 33, what: "Plays twice: “we strongly support”" },
+  { id: "sil1", kind: "silence", start: 40, end: 42, what: "2.0 s with no words" },
+];
+
+it("hands the review what the closing check left, and flags what it reports or leaves unsaid", () => {
+  const { task, graphicChange } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT);
+  done(task, "Done");
+  const [check] = checks();
+  expect(watchReviewCheckContext(app.ctx, check!).final!.closingCheckLeft.map(l => l.id)).toEqual(["join-12-in", "rp1", "sil1"]);
+  heard(check!, 35, 50);
+  done(check!, JSON.stringify([
+    { start: 11.6, end: 12.4, changeId: graphicChange.id, spot: 0, left: "join-12-in", check: "“Many” loses its start as the card comes in." },
+    { left: "sil1", fine: "A pause while the chart builds on screen." },
+  ]));
+  // The reported one in the review's words, the one it left unsaid as the check said it, the cleared one not at all.
+  expect(app.ctx.repos.changes.get(graphicChange.id)!.flags).toEqual([expect.objectContaining({ check: "“Many” loses its start as the card comes in." })]);
+  const all = app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check);
+  const todos = head().markers.filter(m => m.kind === "todo").map(m => m.text);
+  expect([...all, ...todos]).toEqual(expect.arrayContaining(["Plays twice: “we strongly support”"]));
+  expect([...all, ...todos]).not.toEqual(expect.arrayContaining(["2.0 s with no words"]));
+});
+
+// The review heard a stretch of the edit as the viewer will (`edit_heard`, logged by its listens).
+const heard = (check: Task, from: number, to: number) =>
+  appendTaskEvent(app.ctx, app.ctx.repos.tasks.get(check.id)!, { type: "log", text: "", data: { kind: "edit_heard", version: head().version, from, to } });
+
+it("flags a closing-check finding the review cleared without hearing it close up", () => {
+  const { task } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT.slice(1));
+  done(task, "Done");
+  const [check] = checks();
+  // A minute of the edit heard at once, then the silence alone: the restart's clear doesn't count, the silence's does.
+  heard(check!, 0, 60);
+  heard(check!, 38, 44);
+  done(check!, JSON.stringify([
+    { left: "rp1", fine: "“we strongly support” plays once." },
+    { left: "sil1", fine: "A pause while the chart builds on screen." },
+  ]));
+  const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
+    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
+  expect(all).toContain("Plays twice: “we strongly support”");
+  expect(all).not.toContain("2.0 s with no words");
+});
+
+it("hands the review each graphic it plays and where a hand-off asked for one the style doesn't have", () => {
+  const { task } = setupEditWithWatch("none");
+  createTask(app.ctx, {
+    projectId, kind: "hand_off", agent: "gemini", instruction: "Build the cards. Use gfx_mb_split with Matt in the left 62% for the NSA advisory. Keep stats.",
+    context: { checksTaskId: task.id }, createdBy: { type: "scarlet", name: "Scarlet" }, state: "done",
+  });
+  app.ctx.repos.projects.putMedia(projectId, { id: "screen", name: "screen.mov", path: "screen.mov", kind: "video", duration: 600, hasAudio: false }, "ready");
+  done(task, "Done");
+  const final = watchReviewCheckContext(app.ctx, checks()[0]!).final!;
+  expect(final.graphics).toEqual([{ start: 10, end: 20, name: "card" }]);
+  expect(final.askedOffStyle).toEqual([{ graphic: "gfx_mb_split", asked: ["Use gfx_mb_split with Matt in the left 62% for the NSA advisory."] }]);
+  // A screen recording the edit doesn't play is still one whose outline the review reads.
+  expect(final.recordings).toEqual(expect.arrayContaining([expect.objectContaining({ mediaId: "screen", plays: false }), expect.objectContaining({ mediaId: "cam", plays: true })]));
+});
+
+it("flags what the closing check left when the review fails", () => {
+  const { task } = setupEditWithWatch("none");
+  leaveFindings(task, LEFT.slice(1, 2));
+  done(task, "Done");
+  app.ctx.db.transaction(() => completeTask(app.ctx, app.ctx.repos.tasks.get(checks()[0]!.id)!, { state: "failed", error: "Signed out" }), "immediate")();
+  const all = [...app.ctx.repos.changes.select("project_id = ?", [projectId]).flatMap(c => c.flags ?? []).map(f => f.check),
+    ...head().markers.filter(m => m.kind === "todo").map(m => m.text)];
+  expect(all).toContain("Plays twice: “we strongly support”");
+});
+
+it("reviews a pass that waited on the editor's calls once it goes in", () => {
+  const { task } = setupEditWithWatch("none");
+  const ts = new Date().toISOString();
+  const pass = { id: "chg_pass", projectId, fromVersion: head().version, toVersion: head().version, description: "Dialogue pass",
+    author: { type: "agent", name: "Codex" }, noteIds: [], timelineEdits: [], ranges: [], state: "ready", renders: [], taskId: task.id, createdAt: ts, updatedAt: ts };
+  app.ctx.repos.changes.put(pass as unknown as Change);
+  done(task, "Done");
+  expect(checks()).toHaveLength(0);
+  app.ctx.repos.changes.put({ ...app.ctx.repos.changes.get(pass.id)!, state: "approved" });
+  reviewAppliedPass(app.ctx, { projectId, taskId: task.id });
+  expect(checks()).toEqual([expect.objectContaining({ context: expect.objectContaining({ checksTaskId: task.id, finalReview: true }) })]);
+});
+
+it("ends a note longer than an edit's card holds at a word, and flags the rest of the review's findings with it", () => {
+  const long = "The cut removes 'But quantum,' leaving the sentence starting abruptly on 'computers have always been something that's coming around the corner.'";
+  expect(fitCheck(long)).toBe("The cut removes 'But quantum,' leaving the sentence starting abruptly on 'computers have always been something that's…");
+  expect(fitCheck(long).length).toBeLessThanOrEqual(120);
+  expect(fitCheck("  Plays twice:\n “we strongly” ")).toBe("Plays twice: “we strongly”");
 });
