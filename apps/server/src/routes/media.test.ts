@@ -3,7 +3,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { encodeWaveformCache, resolveFfmpeg, runCapture } from "@scarlet/render";
+import { encodeWaveformCache, readMediaMeta, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, ScarletClient, TASK_HEADER } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -221,6 +221,7 @@ it("shows the last frame for a time past the end of a video, not an engine error
   const pngBytes = Buffer.from(await pngRes.arrayBuffer());
   expect(pngBytes.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   expect([pngBytes.readUInt32BE(16), pngBytes.readUInt32BE(20)]).toEqual([160, 90]);
+  expect(readMediaMeta(pngBytes)).toEqual({ mediaId: "clip", t: 0.5 });
   expect(lines.filter(line => line.startsWith("[error]"))).toEqual([]);
 });
 
