@@ -30,6 +30,8 @@ fn engine_file(base: &str, url: &str) -> Result<url::Url, String> {
 pub struct ExportDestinations {
     file: std::sync::OnceLock<PathBuf>,
     paths: std::sync::Mutex<HashMap<u64, ExportDestination>>,
+    /// Partial temp files preserved after a transient mid-stream interruption so the retry resumes via HTTP Range.
+    resumable: std::sync::Mutex<HashMap<u64, (String, PathBuf)>>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -143,7 +145,9 @@ impl ExportDestinations {
                             _ => return (Ok(Claim::Check(recorded.clone())), false),
                         }
                     }
-                    destination.clear_partial();
+                    if destination.temp.as_deref() != Some(temp) {
+                        destination.clear_partial();
+                    }
                     (destination.temp, destination.saver) = (Some(temp.to_path_buf()), Some(saver.clone()));
                     (Ok(Claim::Taken(true)), true)
                 }
@@ -160,11 +164,27 @@ impl ExportDestinations {
     }
 
     pub(crate) fn finish_save(&self, ticket: u64, temp: &Path, kept: bool, saved: bool) -> Result<(), String> {
+        self.finish_save_inner(ticket, temp, kept, saved, None)
+    }
+
+    fn finish_save_inner(&self, ticket: u64, temp: &Path, kept: bool, saved: bool, keep_resumable: Option<String>) -> Result<(), String> {
+        if let Ok(mut map) = self.resumable.lock() {
+            if let Some(source_key) = keep_resumable.as_ref().filter(|_| kept && !saved) {
+                map.insert(ticket, (source_key.clone(), temp.to_path_buf()));
+            } else {
+                map.remove(&ticket);
+            }
+        }
         self.change(|paths| {
             let Some(destination) = paths.get_mut(&ticket) else { return ((), false) };
             if kept && destination.temp.as_deref() != Some(temp) { return ((), false) }
             if kept && !saved {
-                (destination.temp, destination.saver) = (None, None);
+                if keep_resumable.is_some() {
+                    // Keep `temp` recorded in the ledger so a hard crash before retry still cleans it up on next launch.
+                    destination.saver = None;
+                } else {
+                    (destination.temp, destination.saver) = (None, None);
+                }
                 return ((), true);
             }
             // A timeline or captions save that failed keeps its ticket too, so the window can try it again.
@@ -172,6 +192,17 @@ impl ExportDestinations {
             paths.remove(&ticket);
             ((), kept)
         })
+    }
+
+    fn take_resumable(&self, ticket: u64, source_key: &str) -> Option<PathBuf> {
+        let mut map = self.resumable.lock().ok()?;
+        let (key, path) = map.remove(&ticket)?;
+        if key == source_key && path.is_file() {
+            Some(path)
+        } else {
+            let _ = fs::remove_file(path);
+            None
+        }
     }
 
     pub(crate) fn record_choice(&self, ticket: u64, path: PathBuf) -> Result<(), String> {
@@ -189,6 +220,11 @@ impl ExportDestinations {
     }
 
     pub(crate) fn discard(&self, ticket: u64) -> Result<(), String> {
+        if let Ok(mut map) = self.resumable.lock() {
+            if let Some((_, partial)) = map.remove(&ticket) {
+                let _ = fs::remove_file(partial);
+            }
+        }
         self.change(|paths| { let kept = paths.remove(&ticket).is_some_and(|d| d.kept); ((), kept) })
     }
 
@@ -332,6 +368,118 @@ const ENGINE_DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// what the editor reads if it never gets through.
 const EXPORT_STOPPED_ARRIVING: &str = "The export stopped arriving from the engine.";
 
+/// Parse `Content-Range: bytes <start>-<end>/<total>` or `bytes */<total>`.
+fn parse_content_range(header: &str) -> (Option<u64>, Option<u64>) {
+    let Some(rest) = header.trim().strip_prefix("bytes ") else { return (None, None); };
+    let (range_part, total_part) = match rest.split_once('/') {
+        Some((r, t)) => (r.trim(), t.trim()),
+        None => (rest.trim(), "*"),
+    };
+    let total = if total_part == "*" { None } else { total_part.parse::<u64>().ok() };
+    let start = if range_part == "*" {
+        None
+    } else {
+        range_part.split_once('-').and_then(|(s, _)| s.trim().parse::<u64>().ok())
+    };
+    (start, total)
+}
+
+/// Stable identifier for a download source across engine restarts (path without ephemeral auth query).
+fn source_resume_key(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|u| u.path().to_string())
+        .unwrap_or_else(|_| url.split('?').next().unwrap_or(url).to_string())
+}
+
+fn is_retryable_download_failure(status: u16, err: &str) -> bool {
+    status == 0
+        || matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+        || err == EXPORT_STOPPED_ARRIVING
+}
+
+/// Copy one file of the engine into `file`, resuming from `existing_bytes` via HTTP Range when possible.
+async fn download_engine_file_resumed(
+    source: url::Url,
+    idle: Duration,
+    file: &mut tokio::io::BufWriter<tokio::fs::File>,
+    mut existing_bytes: u64,
+    transfer: &mut ExportTransfer,
+) -> Result<(), String> {
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(ENGINE_DOWNLOAD_CONNECT_TIMEOUT).read_timeout(idle).build().map_err(|e| e.to_string())?;
+    for attempt in 0..2 {
+        let mut req = client.get(source.clone())
+            .header("x-scarlet-download", "1")
+            .header("x-scarlet-request-id", transfer.request.to_string());
+        if existing_bytes > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={existing_bytes}-"));
+        }
+        let mut res = req.send().await.map_err(|e| e.without_url().to_string())?;
+        transfer.stage = "headers";
+        transfer.status = res.status().as_u16();
+        let status = res.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_bytes > 0 {
+            let content_range = res.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let (_, total) = parse_content_range(content_range);
+            if total == Some(existing_bytes) {
+                transfer.bytes = existing_bytes;
+                return Ok(());
+            }
+            if attempt == 0 {
+                file.flush().await.map_err(|e| e.to_string())?;
+                file.get_mut().set_len(0).await.map_err(|e| e.to_string())?;
+                file.get_mut().seek(io::SeekFrom::Start(0)).await.map_err(|e| e.to_string())?;
+                existing_bytes = 0;
+                transfer.bytes = 0;
+                continue;
+            }
+        }
+        if !status.is_success() {
+            if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+                if let Some(reason) = engine_refusal(&mut res).await { return Err(reason); }
+            }
+            return Err(format!("The engine could not deliver the file ({status})"));
+        }
+        if existing_bytes > 0 {
+            if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                let content_range = res.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
+                let (start, _) = parse_content_range(content_range);
+                if start == Some(existing_bytes) {
+                    file.get_mut().seek(io::SeekFrom::Start(existing_bytes)).await.map_err(|e| e.to_string())?;
+                    transfer.bytes = existing_bytes;
+                } else if attempt == 0 {
+                    file.flush().await.map_err(|e| e.to_string())?;
+                    file.get_mut().set_len(0).await.map_err(|e| e.to_string())?;
+                    file.get_mut().seek(io::SeekFrom::Start(0)).await.map_err(|e| e.to_string())?;
+                    existing_bytes = 0;
+                    transfer.bytes = 0;
+                    continue;
+                } else {
+                    return Err(EXPORT_STOPPED_ARRIVING.to_string());
+                }
+            } else {
+                // Server sent full 200 OK instead of 206: overwrite cleanly from byte 0.
+                file.flush().await.map_err(|e| e.to_string())?;
+                file.get_mut().set_len(0).await.map_err(|e| e.to_string())?;
+                file.get_mut().seek(io::SeekFrom::Start(0)).await.map_err(|e| e.to_string())?;
+                transfer.bytes = 0;
+            }
+        }
+        loop {
+            transfer.stage = "read";
+            let Some(chunk) = res.chunk().await.map_err(|e| {
+                if e.is_timeout() || e.is_body() || e.is_decode() { EXPORT_STOPPED_ARRIVING.to_string() } else { e.without_url().to_string() }
+            })? else { break };
+            transfer.bytes += chunk.len() as u64;
+            transfer.stage = "write";
+            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    Err(EXPORT_STOPPED_ARRIVING.to_string())
+}
+
 /// Copy one file of the engine into `file`. A large export may take a long time to copy, while a stalled one never
 /// resumes, so each read has an idle limit and the copy has no total limit.
 async fn download_engine_file(source: url::Url, idle: Duration, file: &mut (impl tokio::io::AsyncWrite + Unpin), transfer: &mut ExportTransfer) -> Result<(), String> {
@@ -376,40 +524,76 @@ async fn engine_refusal(res: &mut reqwest::Response) -> Option<String> {
     (!reason.is_empty()).then(|| reason.to_owned())
 }
 
-async fn save_engine_file(app: &AppHandle, state: &AppState, url: &str, path: &Path, temp: tempfile::NamedTempFile, transfer: &mut ExportTransfer) -> Result<String, String> {
+async fn save_engine_file(
+    app: &AppHandle,
+    state: &AppState,
+    url: &str,
+    path: &Path,
+    std_file: File,
+    partial_path: &Path,
+    existing_bytes: u64,
+    kept: bool,
+    transfer: &mut ExportTransfer,
+) -> (Result<String, String>, bool) {
     use tokio::io::AsyncWriteExt;
-    let (file, temp_path) = temp.into_parts();
-    let mut file = tokio::io::BufWriter::with_capacity(1024 * 1024, tokio::fs::File::from_std(file));
+    let mut file = tokio::io::BufWriter::with_capacity(1024 * 1024, tokio::fs::File::from_std(std_file));
 
     // The isolated native demo has no engine. Its only downloadable assets are the sample video, OTIO JSON, and caption text.
     let mut demo_content = false;
     if crate::is_demo(app) {
         if url.split('#').next() == Some("/sample.mp4") {
-            file.write_all(DEMO_SAMPLE_MP4).await.map_err(|e| e.to_string())?;
+            if let Err(e) = file.write_all(DEMO_SAMPLE_MP4).await {
+                return (Err(e.to_string()), false);
+            }
             demo_content = true;
-        } else if let Some(bytes) = demo_data_url_bytes(url)? {
-            file.write_all(&bytes).await.map_err(|e| e.to_string())?;
-            demo_content = true;
+        } else {
+            match demo_data_url_bytes(url) {
+                Ok(Some(bytes)) => {
+                    if let Err(e) = file.write_all(&bytes).await {
+                        return (Err(e.to_string()), false);
+                    }
+                    demo_content = true;
+                }
+                Ok(None) => {}
+                Err(e) => return (Err(e), false),
+            }
         }
     }
     if !demo_content {
         transfer.stage = "connect";
-        let base = state.engine.status().url.ok_or("Not connected to the engine")?;
-        let source = engine_file(&base, url)?;
+        let base = match state.engine.status().url {
+            Some(base) => base,
+            None => return (Err("Not connected to the engine".into()), kept && existing_bytes > 0),
+        };
+        let source = match engine_file(&base, url) {
+            Ok(source) => source,
+            Err(e) => return (Err(e), false),
+        };
         transfer.render = source.path().strip_prefix("/api/renders/").and_then(|path| path.strip_suffix("/file"))
             .filter(|id| id.strip_prefix("rnd_").is_some_and(|value| value.len() == 12 && value.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())))
             .map(str::to_owned);
-        download_engine_file(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, transfer).await?;
+        if let Err(err) = download_engine_file_resumed(source, ENGINE_DOWNLOAD_IDLE_TIMEOUT, &mut file, existing_bytes, transfer).await {
+            let _ = file.flush().await;
+            let on_disk = file.get_ref().metadata().await.map(|m| m.len()).unwrap_or(0);
+            let preserve = kept && on_disk > 0 && is_retryable_download_failure(transfer.status, &err);
+            return (Err(err), preserve);
+        }
     }
     transfer.stage = "sync";
-    file.flush().await.map_err(|e| e.to_string())?;
+    if let Err(e) = file.flush().await {
+        return (Err(e.to_string()), false);
+    }
     // On the disk before it takes the chosen name: after a power cut the file there is whole or isn't there, and an
     // export that isn't there is still owed and saved again at the next launch.
-    file.get_ref().sync_all().await.map_err(|e| e.to_string())?;
+    if let Err(e) = file.get_ref().sync_all().await {
+        return (Err(e.to_string()), false);
+    }
     drop(file);
     transfer.stage = "publish";
-    temp_path.persist(path).map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().into_owned())
+    match tempfile::TempPath::try_from_path(partial_path).and_then(|tp| tp.persist(path).map_err(|e| e.error)) {
+        Ok(()) => (Ok(path.to_string_lossy().into_owned()), false),
+        Err(e) => (Err(e.to_string()), false),
+    }
 }
 
 /// The file an export is written to before it takes the chosen name. It gets the permissions a plain create would
@@ -431,22 +615,56 @@ pub(crate) async fn finish_video_export(app: &AppHandle, state: &AppState, desti
     let started = std::time::Instant::now();
     let mut transfer = ExportTransfer { request: uuid::Uuid::new_v4(), stage: "destination", status: 0, bytes: 0, render: None };
     let mut chosen: Option<PathBuf> = None;
+    let source_key = source_resume_key(url);
     let saved: Result<String, String> = async {
         let path = destinations.path_for(ticket)?;
         chosen = Some(path.clone());
         let parent = path.parent().ok_or("Unsupported save destination")?;
-        let temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
-        let partial = temp.path().to_path_buf();
+        let resumed = destinations.take_resumable(ticket, &source_key)
+            .filter(|p| p.parent() == Some(parent) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".tmp")));
+        let (std_file, partial, existing_bytes) = if let Some(resumed_path) = resumed {
+            match OpenOptions::new().read(true).write(true).open(&resumed_path) {
+                Ok(f) => {
+                    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    (f, resumed_path, len)
+                }
+                Err(_) => {
+                    let temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
+                    let (f, temp_path) = temp.into_parts();
+                    let kept_path = temp_path.keep().map_err(|e| format!("Could not write to the chosen folder ({})", e.error.kind()))?;
+                    (f, kept_path, 0)
+                }
+            }
+        } else {
+            let temp = export_temp_in(parent).map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
+            let (f, temp_path) = temp.into_parts();
+            let kept_path = temp_path.keep().map_err(|e| format!("Could not write to the chosen folder ({})", e.error.kind()))?;
+            (f, kept_path, 0)
+        };
         // Process inspection can start PowerShell on Windows. Claim the destination off the runtime before writing.
         transfer.stage = "claim";
         let (handle, claimed) = (app.clone(), partial.clone());
-        let kept = tauri::async_runtime::spawn_blocking(move || {
+        let claimed_result = tauri::async_runtime::spawn_blocking(move || {
             handle.state::<ExportDestinations>().start_save(ticket, &claimed, crate::host::spawn::this_scarlet())
-        }).await.map_err(|e| e.to_string())??;
-        log::info!("[export] save-started request={} stage=claim", transfer.request);
-        let saved = save_engine_file(app, state, url, &path, temp, &mut transfer).await;
+        }).await.map_err(|e| e.to_string())?;
+        let kept = match claimed_result {
+            Ok(kept) => kept,
+            Err(err) => {
+                drop(std_file);
+                if existing_bytes == 0 {
+                    let _ = fs::remove_file(&partial);
+                }
+                return Err(err);
+            }
+        };
+        log::info!("[export] save-started request={} stage=claim resumedBytes={existing_bytes}", transfer.request);
+        let (saved, preserve_partial) = save_engine_file(app, state, url, &path, std_file, &partial, existing_bytes, kept, &mut transfer).await;
+        if saved.is_err() && !preserve_partial {
+            let _ = fs::remove_file(&partial);
+        }
         // A failed save keeps the ticket available for retry. A ledger error is separate from the file outcome.
-        if destinations.finish_save(ticket, &partial, kept, saved.is_ok()).is_err() {
+        let keep_key = preserve_partial.then_some(source_key);
+        if destinations.finish_save_inner(ticket, &partial, kept, saved.is_ok(), keep_key).is_err() {
             log::warn!("[export] ledger-failed request={} stage=finish", transfer.request);
         }
         saved
@@ -1107,5 +1325,59 @@ mod tests {
         assert_eq!(saved, Ok(()));
         assert_eq!(body, (0..6u8).flat_map(|i| [b'a' + i; 1024]).collect::<Vec<_>>());
         assert_eq!(transfer.bytes, 6 * 1024);
+    }
+
+    #[tokio::test]
+    async fn resumes_a_partial_export_download_with_http_range_and_handles_416_at_end() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let payload: Vec<u8> = (0..8192u32).map(|i| (i % 251) as u8).collect();
+        let seen_ranges = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen_ranges.clone();
+        let data = payload.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/renders/rnd_000000000002/file", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut req, mut len) = ([0u8; 2048], 0);
+                while !req[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut req[len..]).await.unwrap();
+                    if n == 0 { break; }
+                    len += n;
+                }
+                let head = String::from_utf8_lossy(&req[..len]).to_lowercase();
+                let range = head.lines().find_map(|l| l.strip_prefix("range:")).map(|v| v.trim().to_string()).unwrap_or_default();
+                seen_clone.lock().unwrap().push(range.clone());
+                if let Some(offset) = range.strip_prefix("bytes=").and_then(|s| s.strip_suffix('-')).and_then(|s| s.parse::<usize>().ok()) {
+                    if offset >= data.len() {
+                        let resp = format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\n\r\n", data.len());
+                        socket.write_all(resp.as_bytes()).await.unwrap();
+                    } else {
+                        let rest = &data[offset..];
+                        let resp = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\n\r\n", offset, data.len() - 1, data.len(), rest.len());
+                        socket.write_all(resp.as_bytes()).await.unwrap();
+                        socket.write_all(rest).await.unwrap();
+                    }
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join(".tmpResume");
+        std::fs::write(&partial, &payload[..3000]).unwrap();
+        let std_file = OpenOptions::new().read(true).write(true).open(&partial).unwrap();
+        let mut writer = tokio::io::BufWriter::new(tokio::fs::File::from_std(std_file));
+        let mut transfer = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
+        download_engine_file_resumed(url.parse().unwrap(), Duration::from_secs(2), &mut writer, 3000, &mut transfer).await.unwrap();
+        writer.flush().await.unwrap();
+        assert_eq!(std::fs::read(&partial).unwrap(), payload);
+        assert_eq!(transfer.bytes, payload.len() as u64);
+
+        // If already complete on disk, HTTP 416 with matching total treats the transfer as done.
+        let mut transfer2 = ExportTransfer { request: uuid::Uuid::nil(), stage: "connect", status: 0, bytes: 0, render: None };
+        download_engine_file_resumed(url.parse().unwrap(), Duration::from_secs(2), &mut writer, payload.len() as u64, &mut transfer2).await.unwrap();
+        assert_eq!(transfer2.bytes, payload.len() as u64);
+        server.await.unwrap();
+        assert_eq!(*seen_ranges.lock().unwrap(), vec!["bytes=3000-".to_string(), format!("bytes={}-", payload.len())]);
     }
 }

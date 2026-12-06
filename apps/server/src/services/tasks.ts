@@ -475,10 +475,13 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
   const needsTranscripts = body.state === "done" && task.kind !== "transcribe" ? unmetTranscriptWaits(ctx, task.id) : [];
   const finishedAt = now();
   const closed = recordWorkThrough(task, finishedAt);
-  const keepWarm = body.state === "done" && !needsTranscripts.length && canKeepSessionWarm(ctx, task);
+  const withSession: Task = body.sessionId && !closed.session && harnessResumes(closed.agent)
+    ? { ...closed, session: { agent: closed.agent, id: body.sessionId } }
+    : closed;
+  const keepWarm = body.state === "done" && !needsTranscripts.length && canKeepSessionWarm(ctx, withSession);
   const saved = saveTask(ctx, {
-    ...closed,
-    workedMs: closed.workedMs ?? pausedWork(ctx, task),
+    ...withSession,
+    workedMs: withSession.workedMs ?? pausedWork(ctx, task),
     state: body.state,
     summary,
     ...(reply ? { reply } : {}),
@@ -576,8 +579,8 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest): T
 
 /** The side checks of one kind a request started that haven't finished. */
 function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "layer_check" | "hand_off"): Task[] {
-  // A hand-off's saves ask for looks at frames as a request's do, in its own name.
-  if (!editsDialogue(task.kind) && !isHandOff(task)) return [];
+  // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
+  if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
   return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
     .filter(check => !FINISHED_TASK.has(check.state));
 }

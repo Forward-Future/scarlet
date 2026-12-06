@@ -11,10 +11,14 @@ import { humanDuration, logId } from "../logText.js";
 import { extractWav, FfmpegError } from "../render/ffmpeg.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { recordTaskFinished } from "../telemetry/events.js";
+import { taskFailureReason } from "../telemetry/failureReason.js";
 import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscriptionProvider } from "../transcribe/index.js";
-import { putBackTidiedWords } from "../transcribe/saidWords.js";
+import { putBackTidiedWords, type SaidPage } from "../transcribe/saidWords.js";
+
+/** Backoff before automatically resuming a transcription interrupted by a transient network or provider drop. */
+const TRANSCRIBE_RETRY_MS = [10_000, 30_000, 90_000];
 import { fillTranscriptHoles } from "../transcribe/transcriptHoles.js";
 import { alignmentVersion, alignsLanguage, alignTranscript, measureInTurn, readsEnglishSpeech, type AlignmentCheckpoint } from "../transcribe/wordAlign.js";
 import { errorMessage } from "../util.js";
@@ -168,7 +172,9 @@ function claimTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, prov
   }
   const task = createTask(ctx, {
     projectId, kind: "transcribe", agent: "api", instruction: `Transcribe ${asset.name}`,
-    context: { mediaId: asset.id, transcribedWith: name, localModel: provider?.localModel, ...(chosen && { transcriptionProvider: chosen }) }, createdBy: { type: "scarlet", name: "Scarlet" }, state: "running",
+    context: { mediaId: asset.id, transcribedWith: name, localModel: provider?.localModel, ...(chosen && { transcriptionProvider: chosen }) },
+    createdBy: { type: "scarlet", name: "Scarlet" }, state: "running",
+    ...(inherit?.interrupted?.reconnects ? { reconnects: inherit.interrupted.reconnects } : {}),
   });
   ctx.db.prepare("UPDATE tasks SET worker_pid = ?, worker_seen_at = ? WHERE id = ?").run(process.pid, now(), task.id);
   claimTranscriptionWork(ctx, asset.id, task, inherit);
@@ -300,6 +306,7 @@ async function restoreTidiedWords(
   alignmentFailed: boolean,
   onProgress: (fraction: number) => void,
   segments: TranscriptSegment[],
+  checkpoint?: { pages: SaidPage[]; save(page: SaidPage): void },
 ): Promise<TranscriptSegment[]> {
   if (!alignable || alignmentFailed || !rereadsTidiedWords(p.provider, p.language)) return segments;
   const full = p.wav ?? join(p.ctx.paths.tmp, newId("recording") + ".wav");
@@ -312,6 +319,7 @@ async function restoreTidiedWords(
       wav: full, segments, tmpDir: p.ctx.paths.tmp, signal: p.signal,
       log: message => p.ctx.log(`${message} (${p.asset.id})`),
       onProgress,
+      checkpoint,
       read: async (page, prompt) =>
         (await p.lane.run(p.work, p.signal, () => p.provider.transcribe({ path: page, dialogueWindow: { prompt }, tmpDir: p.ctx.paths.tmp, signal: p.signal, language: p.language }),
           { more: !p.lane.focusedOn(p.asset.id) })).segments,
@@ -480,15 +488,24 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
         publishedThrough = through;
         save(soFar, cursor);
       } });
-    // A gap reread may still insert words. Keep the public boundary where readers last saw it while saving
-    // the finished alignment so a quit during the reread only repeats that final check.
-    if (alignable && provider.name === "whispercpp" && !finishedAlignment && !alignmentFailed) {
-      save(aligned, { through: publishedThrough, fraction: 1, complete: true });
-    }
+    // A gap reread may still insert words. Save the finished alignment (and any filled holes) before starting the
+    // minute-by-minute verbatim reread so an interruption during reread resumes from the last completed minute.
     const postCtx: PostAlignContext = { ctx, projectId, asset, src, wav, provider, language, lane, work, alignment, signal };
     const willReread = alignable && !alignmentFailed && rereadsTidiedWords(provider, language);
-    const finalized = await restoreTidiedWords(postCtx, alignable, alignmentFailed, progress.rereading,
-      await fillAlignedHoles(postCtx, alignable, willReread, aligned));
+    const withHoles = finishedAlignment && saved.saidPages.length > 0
+      ? aligned
+      : await fillAlignedHoles(postCtx, alignable, willReread, aligned);
+    if (alignable && provider.name === "whispercpp" && !finishedAlignment && !alignmentFailed) {
+      save(withHoles, { through: publishedThrough, fraction: 1, complete: true });
+    }
+    const finalized = await restoreTidiedWords(
+      postCtx,
+      alignable,
+      alignmentFailed,
+      progress.rereading,
+      withHoles,
+      { pages: saved.saidPages, save: saved.saveSaidPage },
+    );
     lane.finish(work, alignment);
     audioLane(ctx).finish(work, alignment);
     const stored = save(finalized);
@@ -510,6 +527,13 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const message = errorMessage(e);
     ctx.log(`[transcribe] ${asset.id} ${interrupted.aborted ? "interrupted" : "failed"} after ${humanDuration(Date.now() - started)}: ${message}`);
     const running = ctx.repos.tasks.get(task.id)?.state === "running";
+    const reason = taskFailureReason({ kind: "transcribe", error: message });
+    const drops = task.reconnects ?? 0;
+    const retryWait = !interrupted.aborted && !ctx.repos.settings.transcriptionSignal.aborted
+      && (reason === "network" || reason === "provider_error")
+      ? TRANSCRIBE_RETRY_MS[drops]
+      : undefined;
+    const recoverable = interrupted.aborted || retryWait !== undefined;
     if (running) {
       const cause = e instanceof Error ? e.cause : undefined;
       const errorDetail = cause instanceof FfmpegError
@@ -519,12 +543,22 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
           : e instanceof FfmpegError
             ? e.stderr || undefined
             : undefined;
-      recordTaskFinished(ctx, saveTask(ctx, { ...currentTask, state: "failed", interrupted: interrupted.aborted || undefined,
-        error: interrupted.aborted ? "Transcription was interrupted." : message, finishedAt: now() }), errorDetail);
+      const retryAfter = retryWait !== undefined ? new Date(Date.now() + retryWait).toISOString() : undefined;
+      if (retryAfter) {
+        ctx.log(`[transcribe] ${asset.id} hit a temporary ${reason} error; resuming in ${retryWait! / 1000} s (${drops + 1} of ${TRANSCRIBE_RETRY_MS.length})`);
+      }
+      recordTaskFinished(ctx, saveTask(ctx, {
+        ...currentTask,
+        state: "failed",
+        interrupted: recoverable || undefined,
+        ...(retryAfter && { connectionLost: true, reconnects: drops + 1, retryAfter }),
+        error: interrupted.aborted ? "Transcription was interrupted." : message,
+        finishedAt: now(),
+      }), errorDetail);
     }
-    // An interruption keeps the cursor. Any other ending leaves nobody to finish the
+    // An interruption or scheduled network retry keeps the cursor. Any other ending leaves nobody to finish the
     // alignment, so the transcript keeps the times it has.
-    if (early && !(running && interrupted.aborted)) keepTimes(ctx, asset.id, task.id);
+    if (early && !(running && recoverable)) keepTimes(ctx, asset.id, task.id);
     throw e;
   } finally {
     lane.finish(work, alignment);

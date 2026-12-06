@@ -1,5 +1,6 @@
 import { resumeImportsInBackground } from "../services/ingest.js";
 import { recoverSourcePreviews } from "../services/sourcePreviews.js";
+import { resumeProjectTranscriptions } from "../services/taskRecovery.js";
 import { Hono } from "hono";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -62,6 +63,8 @@ export function historyRoutes(ctx: Ctx) {
     ctx.repos.projects.restore(id);
     resumeImportsInBackground(ctx, id);
     recoverSourcePreviews(ctx, id);
+    resumeProjectTranscriptions(ctx, id);
+    ctx.renders.recover();
     const project = ctx.repos.projects.get(id)!;
     logActivity(ctx, { projectId: id, actor: actorFor(user), type: "project.restored", summary: `${user.name} restored the project from the trash` });
     return c.json({ project });

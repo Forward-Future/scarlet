@@ -1741,9 +1741,12 @@ it("reuses existing raw videos on the destination during FileSends and direct re
 
   const uploadedUrls: string[] = [];
   const reuseUrls: string[] = [];
+  const isMediaUpload = (path: string, method?: string) =>
+    (method === "POST" && /^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path))
+    || (method === "PUT" && /^\/api\/projects\/[^/]+\/media\/chunks\/[^/]+$/.test(path));
   const origRequest = laptop.links.request.bind(laptop.links);
   const requestSpy = vi.spyOn(laptop.links, "request").mockImplementation((peer, path, init, opts) => {
-    if (init?.method === "POST" && /^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path)) uploadedUrls.push(path);
+    if (isMediaUpload(path, init?.method)) uploadedUrls.push(path);
     if (init?.method === "POST" && path === "/media/reuse") reuseUrls.push(path);
     return origRequest(peer, path, init, opts);
   });
@@ -1782,7 +1785,7 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   uploadedUrls.length = 0;
   requestSpy.mockImplementation(async (peer, path, init, opts) => {
     if (path === "/media/reuse") return Response.json({ error: { code: "forbidden", message: "Do this on Studio." } }, { status: 403 });
-    if (init?.method === "POST" && /^\/api\/projects\/[^/]+\/media(?:\?|$)/.test(path)) uploadedUrls.push(path);
+    if (isMediaUpload(path, init?.method)) uploadedUrls.push(path);
     return origRequest(peer, path, init, opts);
   });
   const { project: project3 } = await studio.client.createProject({ name: "Legacy Peer Send" });
@@ -1798,3 +1801,98 @@ it("reuses existing raw videos on the destination during FileSends and direct re
   expect(uploadedUrls).toHaveLength(1);
   expect((await studio.client.media(project3.id)).media.map(m => m.name)).toEqual(["2026-12-03 10-20-30.mp4"]);
 }, 60_000);
+
+it("resumes an interrupted project move from already-transferred files when the destination returns online", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Resumable Move" });
+  const clipA = Buffer.alloc(128 * 1024, 0x41);
+  const clipB = Buffer.alloc(128 * 1024, 0x42);
+  const fileA = join(studio.root, "clipA.mp4");
+  const fileB = join(studio.root, "clipB.mp4");
+  await writeFile(fileA, clipA);
+  await writeFile(fileB, clipB);
+  const now = new Date().toISOString();
+  studio.ctx.db.prepare("INSERT INTO media(id,project_id,status,json,created_at) VALUES(?,?,'ready',?,?)")
+    .run("med_a", project.id, JSON.stringify({ id: "med_a", kind: "video", name: "Clip A", path: fileA, storage: "linked", duration: 2 }), now);
+  studio.ctx.db.prepare("INSERT INTO media(id,project_id,status,json,created_at) VALUES(?,?,'ready',?,?)")
+    .run("med_b", project.id, JSON.stringify({ id: "med_b", kind: "video", name: "Clip B", path: fileB, storage: "linked", duration: 2 }), now);
+
+  // Drop the destination peer on the second file transfer so the move pauses in `copying` with file 0 already received!
+  const laptopNet = [...account.computers.values()].find(c => c.options.hostname === "scarlet-macbook-pro")!;
+  const origRequest = studio.links.request.bind(studio.links);
+  const putPaths: string[] = [];
+  let droppedOnce = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peerId, path, init) => {
+    if (init?.method === "PUT" && path.includes("/file/")) {
+      putPaths.push(path);
+      if (!droppedOnce && path.endsWith("/file/1")) {
+        droppedOnce = true;
+        laptopNet.online = false;
+        throw new Error("That computer isn’t reachable right now.");
+      }
+    }
+    return origRequest(peerId, path, init);
+  });
+
+  const job = studio.links.moves.start(project.id, laptop.links.id);
+  await vi.waitFor(() => expect(droppedOnce).toBe(true), { timeout: 10_000 });
+  // Wait for the sender loop to unwind after the drop: it stays in `copying` (not failed/discarded).
+  await vi.waitFor(() => {
+    const row = studio.ctx.db.prepare("SELECT state, worker FROM linked_outgoing WHERE id = ?").get(job.id) as { state: string; worker: number | null };
+    expect(row).toEqual({ state: "copying", worker: null });
+  }, { timeout: 10_000 });
+
+  // Peer comes back online -> recovery probes `/move/<id>/status`, skips already-received `/file/0`, and finishes `/file/1`!
+  laptopNet.online = true;
+  (studio.links as unknown as { unreachable: Map<string, number> }).unreachable.clear();
+  studio.links.moves.recover();
+  await vi.waitFor(() => expect(studio.links.moves.list().find(m => m.id === job.id)?.state).toBe("done"), { timeout: 15_000 });
+  expect(putPaths.filter(p => p.endsWith("/file/0"))).toHaveLength(1);
+  expect(putPaths.filter(p => p.endsWith("/file/1")).length).toBeGreaterThanOrEqual(2);
+  const imported = laptop.ctx.repos.projects.get(project.id)!;
+  expect(imported.media).toHaveLength(2);
+  expect(await readFile(join(laptop.ctx.paths.media(project.id), imported.media.find(m => m.id === "med_b")!.path))).toEqual(clipB);
+}, 30_000);
+
+it("automatically saves an onHost export on the host machine when its render finishes and keeps saveOnDevice idempotent", async () => {
+  const { studio, laptop } = await paired();
+  const exportsDir = join(studio.root, "saved-exports");
+  const prevEnv = studio.ctx.options.env;
+  studio.ctx.options.env = { ...prevEnv, SCARLET_EXPORTS_DIR: exportsDir };
+  try {
+    const owner = "11111111-1111-4111-8111-111111111111";
+    const { project } = await studio.client.createProject({ name: "Auto Host Export" });
+    const renderFile = join(studio.ctx.paths.renders(project.id), "rnd_hostauto.mp4");
+    await mkdir(studio.ctx.paths.renders(project.id), { recursive: true });
+    await writeFile(renderFile, Buffer.from("rendered-mp4-bytes"));
+    const render = {
+      id: "rnd_hostauto",
+      projectId: project.id,
+      version: "v1",
+      kind: "export" as const,
+      quality: "delivery" as const,
+      key: "k1",
+      range: null,
+      state: "done" as const,
+      progress: 1,
+      path: "rnd_hostauto.mp4",
+      export: { owner, name: "Final Cut.mp4", ticket: 0, onHost: true, deviceId: laptop.links.id },
+      createdAt: new Date().toISOString(),
+    };
+    studio.ctx.repos.renders.put(render);
+    const { saveOnDevice, wireHostExportCompletion } = await import("./export.js");
+    wireHostExportCompletion(studio.ctx);
+    await vi.waitFor(() => {
+      const saved = studio.ctx.repos.renders.get("rnd_hostauto")?.export?.savedPath;
+      expect(saved).toBeTruthy();
+    }, { timeout: 5_000 });
+    const firstPath = studio.ctx.repos.renders.get("rnd_hostauto")!.export!.savedPath!;
+    expect(await readFile(firstPath, "utf8")).toBe("rendered-mp4-bytes");
+
+    // Calling saveOnDevice a second time returns the exact same savedPath without writing a second copy.
+    const second = await saveOnDevice(studio.ctx, laptop.links.id, { renderId: "rnd_hostauto", owner });
+    expect(second.path).toBe(firstPath);
+  } finally {
+    studio.ctx.options.env = prevEnv;
+  }
+}, 15_000);

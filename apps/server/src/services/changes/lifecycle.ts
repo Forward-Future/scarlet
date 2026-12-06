@@ -41,6 +41,29 @@ import { assertStagedCallsStand, hasPendingCallRevision } from "./stagedCutLinea
 
 export type ApproveResult = Omit<ApproveResponse, "task"> & { task?: Task };
 
+function settleRenderingChange(ctx: Ctx, change: Change): void {
+  const ids = change.renders.flatMap((r) => [r.before, r.after]).filter((x): x is string => !!x);
+  const renders = ids.map((id) => ctx.repos.renders.get(id));
+  const failed = renders.find((r) => !r || r.state === "failed" || r.state === "cancelled");
+  if (failed !== undefined) {
+    saveChange(ctx, { ...change, state: "failed", error: failed?.error ?? "render failed" });
+    return;
+  }
+  if (renders.every((r) => r!.state === "done")) {
+    const saved = saveChange(ctx, { ...change, state: "ready" });
+    notifyReady(ctx, saved);
+  }
+}
+
+/** Settle any changes left in `rendering` whose renders already finished or failed before a restart/crash. */
+export function reconcileRenderingChanges(ctx: Ctx): void {
+  const pending = ctx.repos.changes.select("state = 'rendering'", [], "created_at ASC, rowid ASC");
+  for (const change of pending) {
+    if (!ctx.repos.projects.header(change.projectId)) continue;
+    settleRenderingChange(ctx, change);
+  }
+}
+
 /** Hook render completion → change state (rendering → ready | failed). */
 export function wireChangeRenderCompletion(ctx: Ctx) {
   const settle = ({ renderId, projectId, state }: BusEvents["render.finished"][0]) => {
@@ -49,19 +72,7 @@ export function wireChangeRenderCompletion(ctx: Ctx) {
       for (const change of previews) recordPlayableDecision(ctx, change);
     }
     const candidates = ctx.repos.changes.select("project_id = ? AND state = 'rendering' AND json LIKE ?", [projectId, `%${renderId}%`]);
-    for (const change of candidates) {
-      const ids = change.renders.flatMap((r) => [r.before, r.after]).filter((x): x is string => !!x);
-      const renders = ids.map((id) => ctx.repos.renders.get(id));
-      const failed = renders.find((r) => !r || r.state === "failed" || r.state === "cancelled");
-      if (failed !== undefined) {
-        saveChange(ctx, { ...change, state: "failed", error: failed?.error ?? "render failed" });
-        continue;
-      }
-      if (renders.every((r) => r!.state === "done")) {
-        const saved = saveChange(ctx, { ...change, state: "ready" });
-        notifyReady(ctx, saved);
-      }
-    }
+    for (const change of candidates) settleRenderingChange(ctx, change);
   };
   ctx.bus.on("render.finished", event => {
     // The render queue announces a finished render from inside its own run. A throw here would reach it there,

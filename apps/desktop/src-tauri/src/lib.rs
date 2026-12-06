@@ -247,7 +247,10 @@ pub fn run() {
             if let Some(window) = handle.get_webview_window("main") {
                 linux::enable_voice_input(&window)?;
             }
-            let (paths, loaded_config) = resolve_paths(&handle)?;
+            let (paths, mut loaded_config) = resolve_paths(&handle)?;
+            if !is_demo(&handle) {
+                storage::resume_pending_library_move(&paths, &mut loaded_config);
+            }
             if let Ok(root) = handle.path().app_data_dir() {
                 handle.state::<commands::ExportDestinations>().load(root.join("export-destinations.json"));
             }

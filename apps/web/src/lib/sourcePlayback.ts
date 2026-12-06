@@ -13,7 +13,12 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
   onState(state: "ready" | "loading" | "failed"): void;
   onEnd?(): void;
 }) {
-  const { duration, onState } = options;
+  const { duration } = options;
+  let lastState: "ready" | "loading" | "failed" = "ready";
+  const onState = (state: "ready" | "loading" | "failed") => {
+    lastState = state;
+    options.onState(state);
+  };
   let chunk: number | undefined;
   let pendingTime: number | undefined;
   let wantsPlay = false;
@@ -162,6 +167,16 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
       else { wantsPlay = false; onState("failed"); }
     }
   }
+  const onReconnected = () => {
+    reads = [];
+    const hadFailure = failedChunk !== undefined || lastState === "failed" || video.error != null;
+    failedChunk = undefined;
+    if (!hadFailure) return;
+    if (!options.previewOnly) rejectedOriginal = false;
+    const at = sourceTime();
+    switchTo(at, rejectedOriginal ? indexAt(at) : undefined);
+  };
+  if (typeof window !== "undefined") window.addEventListener("scarlet:reconnected", onReconnected);
   const events: Array<[string, () => void]> = Object.entries({ waiting, stalled: waiting, seeking: clearStall, pause: clearStall, playing,
     timeupdate: measureDrops, loadedmetadata: metadata, ended, error }).map(([name, fn]) => [
     name,
@@ -218,6 +233,7 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
       cancelFrameSeek();
       clearStall();
       cancelLookahead();
+      if (typeof window !== "undefined") window.removeEventListener("scarlet:reconnected", onReconnected);
       for (const [name, fn] of events) video.removeEventListener(name, fn);
       notifyFastStreamSourceChange(video, undefined);
       video.pause();

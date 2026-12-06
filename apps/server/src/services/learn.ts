@@ -76,6 +76,7 @@ function trackPrep(ctx: Ctx, learnId: string, videoId: string, job: Promise<void
     if (map.get(key) === wrapped) map.delete(key);
   });
   map.set(key, wrapped);
+  void ctx.track(wrapped.catch(() => undefined));
 }
 
 /** Wait for any background video preparation on `learnId` to settle (used in tests). */
@@ -477,20 +478,27 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     const info = await stat(filePath).catch(() => null);
     const hasAudio = probed.hasAudio;
 
-    // 1. Poster frame
+    // 1. Poster frame (reuse if a previous interrupted run already extracted it)
     const posterPath = learnVideoPosterPath(ctx, learnId, videoId);
     const posterTime = duration > 1.5 ? Math.min(duration * 0.15, 3) : Math.max(0, duration * 0.5);
     let posterUpdatedAt: string | undefined;
-    try {
-      const posterBuf = await ctx.render.extractFrame(filePath, posterTime, { width: 640, signal });
-      await writeFile(posterPath, posterBuf, { mode: 0o600 });
-      posterUpdatedAt = now();
-    } catch {
-      // Video still works even if poster extraction fails.
+    const existingPoster = await stat(posterPath).catch(() => null);
+    if (existingPoster?.isFile() && existingPoster.size > 0) {
+      posterUpdatedAt = existingPoster.mtime.toISOString();
+    } else {
+      try {
+        const posterBuf = await ctx.render.extractFrame(filePath, posterTime, { width: 640, signal });
+        await writeFile(posterPath, posterBuf, { mode: 0o600 });
+        posterUpdatedAt = now();
+      } catch {
+        // Video still works even if poster extraction fails.
+      }
     }
+    if (signal.aborted) return;
 
     // 2. Deterministic measurements + scene cut timestamps
     const { measurements, sceneTimes } = await measureReferenceVideo(filePath, duration, hasAudio, signal);
+    if (signal.aborted) return;
 
     // 3. Smart key frames (for agent & Compare view)
     const frameDir = join(ctx.paths.learnFrames(learnId), videoId);
@@ -498,16 +506,19 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     const targets = chooseKeyFrameTargets(duration, sceneTimes);
     const keyFrames: LearnVideoKeyFrame[] = [];
     for (const target of targets) {
-      if (signal.aborted) break;
+      if (signal.aborted) return;
       const frameId = newId("lf");
       try {
         const buf = await ctx.render.extractFrame(filePath, target.time, { width: 1280, signal });
+        if (signal.aborted) return;
         await writeFile(join(frameDir, `${frameId}.jpg`), buf, { mode: 0o600 });
         keyFrames.push({ id: frameId, time: target.time, label: target.label });
       } catch {
+        if (signal.aborted) return;
         // Skip unreadable individual frame.
       }
     }
+    if (signal.aborted) return;
 
     updateVideoInSession(ctx, learnId, videoId, v => ({
       ...v,
@@ -672,6 +683,61 @@ export async function addLearnVideoFromPath(
   }
 }
 
+function downloadAndPrepareLearnUrl(ctx: Ctx, learnId: string, videoId: string, url: string, durationHint?: number): Promise<void> {
+  return (async () => {
+    const dir = learnVideoDir(ctx, learnId, videoId);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const dest = join(dir, "source.mp4");
+    try {
+      const to = Math.min(durationHint && durationHint > 0 ? durationHint : MAX_PART_SECONDS, MAX_PART_SECONDS);
+      const { part } = await saveWebVideoPart(ctx, `learn_${learnId}`, url, { from: 0, to, height: 720 }, ctx.shutdown);
+      const bytes = await readWebVideoPart(`learn_${learnId}`, part.id);
+      if (ctx.shutdown.aborted) return;
+      await writeFile(dest, bytes, { mode: 0o600 });
+      await prepareLearnVideo(ctx, learnId, videoId, dest);
+    } catch (error) {
+      if (ctx.shutdown.aborted) return;
+      const msg = clip(errorMessage(error), 260) || "Couldn't download that video.";
+      ctx.log(`[learn] ${learnId}/${videoId} download failed: ${msg}`);
+      updateVideoInSession(ctx, learnId, videoId, v => ({ ...v, status: "failed", error: msg }));
+    }
+  })();
+}
+
+/** Resume reference videos left in `preparing` after a Scarlet restart or crash. */
+export function recoverLearnVideos(ctx: Ctx): void {
+  if (ctx.shutdown.aborted) return;
+  const map = prepMap(ctx);
+  for (const session of ctx.repos.learnSessions.select()) {
+    for (const video of session.videos) {
+      if (video.status !== "preparing") continue;
+      const key = `${session.id}:${video.id}`;
+      if (map.has(key)) continue;
+      trackPrep(ctx, session.id, video.id, (async () => {
+        try {
+          const source = await resolveLearnVideoSource(ctx, session.id, video.id).catch(() => null);
+          if (source) {
+            ctx.log(`[learn] resuming interrupted video preparation ${session.id}/${video.id}`);
+            await prepareLearnVideo(ctx, session.id, video.id, source);
+          } else if (video.source === "url" && video.sourceUrl) {
+            ctx.log(`[learn] resuming interrupted reference video download ${session.id}/${video.id}`);
+            await downloadAndPrepareLearnUrl(ctx, session.id, video.id, video.sourceUrl, video.duration);
+          } else {
+            updateVideoInSession(ctx, session.id, video.id, v => ({
+              ...v,
+              status: "failed",
+              error: "The video upload didn’t finish before Scarlet closed. Add it again.",
+            }));
+          }
+        } catch (err) {
+          if (ctx.shutdown.aborted) return;
+          ctx.log(`[learn] couldn’t recover ${session.id}/${video.id}: ${errorMessage(err)}`);
+        }
+      })());
+    }
+  }
+}
+
 export async function addLearnVideoFromUrl(
   ctx: Ctx,
   learnId: string,
@@ -710,25 +776,7 @@ export async function addLearnVideoFromUrl(
     return updated;
   }, "immediate")();
 
-  const downloadAndPrepare = async () => {
-    const dir = learnVideoDir(ctx, learnId, videoId);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const dest = join(dir, "source.mp4");
-    try {
-      const to = Math.min(about.duration && about.duration > 0 ? about.duration : MAX_PART_SECONDS, MAX_PART_SECONDS);
-      const { part } = await saveWebVideoPart(ctx, `learn_${learnId}`, about.url, { from: 0, to, height: 720 }, ctx.shutdown);
-      const bytes = await readWebVideoPart(`learn_${learnId}`, part.id);
-      await writeFile(dest, bytes, { mode: 0o600 });
-      await prepareLearnVideo(ctx, learnId, videoId, dest);
-    } catch (error) {
-      if (ctx.shutdown.aborted) return;
-      const msg = clip(errorMessage(error), 260) || "Couldn't download that video.";
-      ctx.log(`[learn] ${learnId}/${videoId} download failed: ${msg}`);
-      updateVideoInSession(ctx, learnId, videoId, v => ({ ...v, status: "failed", error: msg }));
-    }
-  };
-
-  trackPrep(ctx, learnId, videoId, downloadAndPrepare());
+  trackPrep(ctx, learnId, videoId, downloadAndPrepareLearnUrl(ctx, learnId, videoId, about.url, about.duration));
   return { video, learnSession };
 }
 

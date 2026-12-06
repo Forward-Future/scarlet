@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fullRenderContext, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
+import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
 import { api } from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
@@ -115,7 +115,9 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         setResult({ key, cache: done });
       } catch (error) {
         if (!live || sequence !== generation) return;
-        if (action === "poll" && error instanceof TypeError) {
+        const transient = error instanceof TypeError
+          || (error instanceof ScarletApiError && (error.status === 502 || error.status === 503 || error.status === 504));
+        if (action === "poll" && transient) {
           // A dropped connection need not discard a render the engine is still writing.
           playbackLog("cache retry", { project: id, render: pendingId, delay: reconnectDelay }, "cache-retry");
           timer = setTimeout(() => void read("poll", pendingId), reconnectDelay);
@@ -127,10 +129,19 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         }
       }
     }
+    const onReconnected = () => {
+      if (!live) return;
+      if (shownState === "failed" || shownState === "caching") {
+        reconnectDelay = 1200;
+        void read("open");
+      }
+    };
+    window.addEventListener("scarlet:reconnected", onReconnected);
     start.current = () => { void read("manual"); };
     void read("open");
     return () => {
       live = false;
+      window.removeEventListener("scarlet:reconnected", onReconnected);
       waiting?.abort();
       clearTimeout(timer);
       if (ownedId) release(ownedId);

@@ -203,22 +203,28 @@ export async function putBackTidiedWords(input: { wav: string; segments: Transcr
   read(wav: string, prompt: string): Promise<TranscriptSegment[]>;
   frames(start: number, end: number): Promise<Emissions | undefined>; log(message: string): void;
   /** How much of the recording has been read again, after each minute. */
-  onProgress?(fraction: number): void }) {
+  onProgress?(fraction: number): void;
+  /** Persisted minute pages from an interrupted run, plus a hook to commit each newly read page. */
+  checkpoint?: { pages: SaidPage[]; save(page: SaidPage): void } }) {
   const { signal } = input;
   const started = Date.now();
   const audio = await decodedRecording(input.wav);
   const duration = audio.samples / SAMPLE_RATE;
-  const pages: SaidPage[] = [];
+  const pages: SaidPage[] = input.checkpoint ? [...input.checkpoint.pages] : [];
+  let from = pages.length ? Math.min(duration, pages.at(-1)!.to) : 0;
+  if (from > 0 && duration > 0) input.onProgress?.(Math.min(1, from / duration));
   const page = join(input.tmpDir, newId("said") + ".wav");
   try {
-    for (let from = 0; from < duration;) {
+    for (; from < duration;) {
       signal.throwIfAborted();
       const to = await chunkEnd(audio, from, duration, PAGE_SECONDS);
       await audio.writeWindow(page, from, to);
       const segments = await input.read(page, VERBATIM_PROMPT);
       // Whisper's 10 ms times can round past the end of the minute it heard.
       const onClock = (t: number) => Math.min(to, Math.max(from, from + t));
-      pages.push({ from, to, words: segments.flatMap(s => s.words.map(w => ({ ...w, start: onClock(w.start), end: onClock(w.end) }))) });
+      const saidPage: SaidPage = { from, to, words: segments.flatMap(s => s.words.map(w => ({ ...w, start: onClock(w.start), end: onClock(w.end) }))) };
+      pages.push(saidPage);
+      input.checkpoint?.save(saidPage);
       from = to;
       input.onProgress?.(Math.min(1, from / duration));
     }

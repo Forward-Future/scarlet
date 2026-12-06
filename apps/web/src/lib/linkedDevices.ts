@@ -187,8 +187,17 @@ export function useFileSends(on = true, arrived?: () => void) {
       }
     };
     void read();
+    const wake = () => void read();
     window.addEventListener("scarlet:file-sends", onChange);
-    return () => { live = false; clearTimeout(timer); window.removeEventListener("scarlet:file-sends", onChange); };
+    window.addEventListener("scarlet:reconnected", wake);
+    window.addEventListener("scarlet:device-change", wake);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      window.removeEventListener("scarlet:file-sends", onChange);
+      window.removeEventListener("scarlet:reconnected", wake);
+      window.removeEventListener("scarlet:device-change", wake);
+    };
   }, [on]);
   return sends;
 }
@@ -209,18 +218,33 @@ export function useProjectMoves(sources: string[], completed:()=>void) {
   useEffect(()=>{
     if(!devicesAvailable || !sourcesKey) return;
     let live=true, timer=0;
+    const bySource = new Map<string, (ProjectMove & {source:string})[]>();
     const read=async()=>{
-      const groups=await Promise.all(sourcesKey.split(",").map(async source=>{
+      clearTimeout(timer);
+      const list = sourcesKey.split(",");
+      await Promise.all(list.map(async source=>{
         try {
-          return (await deviceCall<{moves:ProjectMove[]}>("/moves/"+source)).moves.map(m=>({...m,source}));
-        } catch { return []; }
+          const rows = (await deviceCall<{moves:ProjectMove[]}>("/moves/"+source)).moves.map(m=>({...m,source}));
+          bySource.set(source, rows);
+        } catch {
+          // Preserve last known moves for this source across transient disconnects.
+        }
       }));
       if (!live) return;
-      const next=groups.flat();
+      const next = list.flatMap(source => bySource.get(source) ?? []);
       setMoves(next);
       timer=window.setTimeout(read,next.some(m=>m.state==="copying"||m.state==="finishing")?600:5000);
     };
-    void read(); return ()=>{ live=false; clearTimeout(timer); };
+    const wake = () => void read();
+    void read();
+    window.addEventListener("scarlet:reconnected", wake);
+    window.addEventListener("scarlet:device-change", wake);
+    return ()=>{
+      live=false;
+      clearTimeout(timer);
+      window.removeEventListener("scarlet:reconnected", wake);
+      window.removeEventListener("scarlet:device-change", wake);
+    };
   },[sourcesKey,refresh]);
   const done=moves.filter(m=>m.state==="done").map(m=>m.id).join(",");
   useEffect(()=>{ if (done) completed(); },[done,completed]);

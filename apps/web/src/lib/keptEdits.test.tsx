@@ -153,3 +153,19 @@ it("prunes localStorage when the server unkeeps an edit and does not re-send the
   expect([...kept]).toEqual(["chg/1"]);
   expect(api.keepEdits).not.toHaveBeenCalled();
 });
+
+it("persists a failed Unkeep and retries it automatically when Scarlet reconnects", async () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  const recorded = [{ id: "chg", kept: [{ spot: 7, threadId: "retry-unkeep", at: "2026-12-01T00:00:00Z" }] }] as unknown as Thread["changes"];
+  const unkeepMock = vi.mocked(api.unkeepEdits).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  unkeepEdits("prj", "retry-unkeep", [{ changeId: "chg", spot: 7 }]);
+  await settle();
+  expect(unkeepMock).toHaveBeenCalledTimes(1);
+  // Persisted in localStorage so the edit remains unkept while the engine still holds it.
+  expect(readKept("prj", "retry-unkeep", recorded).size).toBe(0);
+  await settle();
+  // Reconnect triggers another attempt and clears the pending unkeep once accepted.
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  readKept("prj", "retry-unkeep", recorded);
+  await vi.waitFor(() => expect(unkeepMock).toHaveBeenCalledTimes(2));
+});

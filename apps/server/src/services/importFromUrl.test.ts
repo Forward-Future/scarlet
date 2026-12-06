@@ -299,3 +299,31 @@ it("discards downloaded footage if the project moved to Trash before the copy fi
   expect(stored()).toEqual([]);
   expect(projects.listMedia(project.id)).toEqual([]);
 });
+
+it("resumes a keyed URL download via HTTP Range after a mid-stream disconnect without restarting from byte zero", async () => {
+  const importId = "11111111-1111-4111-8111-111111111111";
+  const split = 7;
+  const part1 = bytes.subarray(0, split);
+  const part2 = bytes.subarray(split);
+  const ranges: Array<number | undefined> = [];
+  vi.mocked(downloadImport).mockImplementation(async (_url, _signal, rangeFrom) => {
+    ranges.push(rangeFrom);
+    if (!rangeFrom) {
+      return Object.assign(Readable.from((async function* () {
+        yield part1;
+        throw new Error("socket hang up");
+      })()), { statusCode: 200, headers: { "content-length": String(bytes.length) } }) as unknown as IncomingMessage;
+    }
+    return Object.assign(Readable.from([part2]), {
+      statusCode: 206,
+      headers: { "content-range": `bytes ${split}-${bytes.length - 1}/${bytes.length}`, "content-length": String(part2.length) },
+    }) as unknown as IncomingMessage;
+  });
+
+  const { status, body } = await importUrl("https://media.example/resumed.png", undefined, undefined, importId);
+  expect(status).toBe(201);
+  expect(ranges).toEqual([undefined, split]);
+  expect(body.media.importId).toBe(importId);
+  expect(readFileSync(join(workspace.ctx.paths.media(project.id), body.media.path))).toEqual(bytes);
+  expect(stored()).toEqual([body.media.path]);
+});

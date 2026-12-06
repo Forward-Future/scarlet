@@ -359,7 +359,7 @@ fn logs_the_engine_state_when_it_differs_from_the_host_outcome() {
     crate::util::test_log::capture();
     let ack = api::CompletionAck { state: Some("queued".into()), ..Default::default() };
     let request = CompleteTaskRequest { state: "done".into(), if_started_at: None, summary: None,
-        error: None, interrupted: false, engine_lost: false };
+        error: None, interrupted: false, engine_lost: false, session_id: None };
     log_completion("tsk_changed", &request, Some(&ack), 12);
     assert!(crate::util::test_log::find(&["[host] completion task=tsk_changed", "requested=done state=queued outcome=changed elapsedMs=12"]).is_some());
 }
@@ -435,6 +435,34 @@ async fn a_run_the_engine_crash_cut_short_is_reported_to_the_engine_that_comes_b
     until("the late interruption to reach the engine", || !engine.bodies("POST /api/tasks/tsk_late/complete").is_empty()).await;
     assert_eq!(engine.bodies("POST /api/tasks/tsk_crash/complete").len(), 1, "the interruption was sent twice");
     started.cancel.cancel();
+    delivering.await.unwrap();
+}
+
+#[tokio::test]
+async fn deliver_loop_retries_transient_503_completions_with_backoff_instead_of_deadlocking() {
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let engine = api::fake::engine(move |route, _| match route {
+        "POST /api/tasks/tsk_503/complete" if attempts.fetch_add(1, Ordering::SeqCst) == 0 => (503, String::new()),
+        _ => (200, "{}".into()),
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = runtime(&engine.url, dir.path());
+    rt.undelivered.hand_over("tsk_503", CompleteTaskRequest {
+        state: "done".into(),
+        if_started_at: Some("2026-11-08T10:00:00.000Z".into()),
+        interrupted: false,
+        engine_lost: false,
+        summary: Some("All done.".into()),
+        error: None,
+        session_id: Some("sess_ok".into()),
+    });
+    let delivering = tokio::spawn(rt.clone().deliver_loop());
+    until("the 503 completion to be retried and accepted", || engine.bodies("POST /api/tasks/tsk_503/complete").len() >= 2).await;
+    let sent = engine.bodies("POST /api/tasks/tsk_503/complete");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["sessionId"], json!("sess_ok"));
+    assert!(rt.undelivered.completions.lock().unwrap().is_empty());
+    rt.cancel.cancel();
     delivering.await.unwrap();
 }
 
