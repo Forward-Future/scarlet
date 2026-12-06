@@ -854,7 +854,7 @@ function executePreparedGraphic(
       if (format === "mov") {
         // For overlays we compare the last frame against a settled moment shortly before any exit window, so a smaller
         // final beat in a multi-beat graphic isn't mistaken for a fade-out.
-        const beforeEnd = duration > 2 / fps ? Math.max(0, Math.min(lastFrame - 1 / fps, duration - Math.min(0.6, duration * 0.25))) : undefined;
+        const beforeEnd = duration > 2 / fps ? Math.max(0, Math.min(lastFrame - 1 / fps, duration - Math.min(0.85, duration * 0.25))) : undefined;
         const needed = fullFrame
           ? [0, lastFrame]
           : [...(beforeEnd !== undefined ? [beforeEnd] : []), lastFrame];
@@ -878,11 +878,12 @@ function executePreparedGraphic(
           const endVis = vis(atEnd);
           const endOpaque = atEnd.opaqueShare ?? 0;
           const hadAnyContent = sampled.some(c => c.time < lastFrame - 1e-3 && (vis(c) > 0.002 || c.box !== null));
-          fadesOut = fadesOut || (hadAnyContent && (
-            atEnd.box === null
-            || (refVis > 0.002 && endVis < refVis * 0.55)
-            || (refOpaque >= 0.005 && endOpaque < refOpaque * 0.45)
-          ));
+          // When an overlay contains solid opaque content (such as a screenshot or card), only mark fadesOut when
+          // that solid content itself fades or clears — not if a translucent backdrop faded while the image stayed opaque.
+          const solidFaded = refOpaque >= 0.005
+            ? endOpaque < refOpaque * 0.45
+            : (refVis > 0.002 && endVis < refVis * 0.55);
+          fadesOut = fadesOut || (hadAnyContent && (atEnd.box === null || solidFaded));
         }
       }
 

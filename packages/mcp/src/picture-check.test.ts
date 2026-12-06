@@ -314,4 +314,30 @@ describe("pictureFindings", () => {
     }]);
     expect(b[0]!.id).toBe(a[0]!.id);
   });
+
+  it("emits graphicHoldsDuringReturn findings with source-anchored IDs that survive earlier timeline shifts", () => {
+    const build = (shift: number) => applyOps(emptyTimeline("p-gfx-ret"), [
+      { op: "addTrack", track: { id: "v2", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v2", clip: { id: "cirg", kind: "media", mediaId: "gfx_cirg", timelineIn: 5 + shift, sourceIn: 0, sourceOut: 20.71, volume: 0 } },
+    ]);
+    const a = pictureFindings(build(0), [], [], [], [], [], [
+      { clip: "cirg", mediaId: "gfx_cirg", graphicEnd: 25.71, moveFrom: 25, moveTo: 25.75, underClip: "cam1", underMediaId: "camera" },
+    ]);
+    const b = pictureFindings(build(3), [], [], [], [], [], [
+      { clip: "cirg", mediaId: "gfx_cirg", graphicEnd: 28.71, moveFrom: 28, moveTo: 28.75, underClip: "cam1", underMediaId: "camera" },
+    ]);
+    expect(a).toEqual([{
+      id: "picture-graphic-return:gfx_cirg@20.7",
+      kind: "graphicHoldsDuringReturn",
+      from: 25,
+      to: 25.75,
+      clip: "cirg",
+      mediaId: "gfx_cirg",
+      moveFrom: 25,
+      moveTo: 25.75,
+      underClip: "cam1",
+      underMediaId: "camera",
+    }]);
+    expect(b[0]!.id).toBe(a[0]!.id);
+  });
 });

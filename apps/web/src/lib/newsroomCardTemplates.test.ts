@@ -79,7 +79,7 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(photoFilled.html).toContain('<div class="ff-photo-name" data-slot="name">Elon Musk</div>');
     expect(photoFilled.html).toContain('<div class="ff-photo-sub" data-slot="subtitle" data-slot-optional style="display:none !important"></div>');
     expect(photoFilled.html).toContain("const DURATION = 6;");
-    expect(photoFilled.html).toContain("const EXIT_DUR = 0;");
+    expect(photoFilled.html).toContain("const EXIT_DUR = 0.75;");
 
     const article = byId.get("gfx_ff_full_article")!;
     const instantiated = instantiateGraphicTemplate(article.html!, {
@@ -114,18 +114,25 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(instantiated.html).toContain("const EXIT_DUR = 0;");
   });
 
-  it("holds every newsroom card at full presence through its final frame by default and allows opting into exitDuration", () => {
+  it("gives transparent side-rail and floating overlays a smooth default exit while holding full-screen stages to the cut", () => {
     for (const g of NEWSROOM_CARD_GRAPHICS) {
-      expect(g.html).toContain("const EXIT_DUR = 0;");
-      expect(g.html).not.toContain("const exitDur = 0.30;");
+      const expectedDefault = g.hasAlpha ? 0.75 : 0;
+      expect(g.html, g.id).toContain(`const EXIT_DUR = ${expectedDefault};`);
+      expect(g.html, g.id).not.toContain("const exitDur = 0.30;");
+      expect(g.html, g.id).not.toContain("easeInCubic");
       const exitSlot = extractGraphicSlots(g.html!).find(s => s.name === "exitDuration");
-      expect(exitSlot).toEqual({ name: "exitDuration", kind: "number", sample: 0, optional: true });
+      expect(exitSlot, g.id).toEqual({ name: "exitDuration", kind: "number", sample: expectedDefault, optional: true });
     }
-    const withExit = instantiateGraphicTemplate(NEWSROOM_CARD_GRAPHICS[0]!.html!, {
-      fields: { exitDuration: 0.3 },
+    const zeroed = instantiateGraphicTemplate(NEWSROOM_CARD_GRAPHICS[0]!.html!, {
+      fields: { exitDuration: 0 },
     });
-    expect(withExit.unknownFields).toEqual([]);
-    expect(withExit.html).toContain("const EXIT_DUR = 0.3;");
+    expect(zeroed.unknownFields).toEqual([]);
+    expect(zeroed.html).toContain("const EXIT_DUR = 0;");
+    const customExit = instantiateGraphicTemplate(NEWSROOM_CARD_GRAPHICS[1]!.html!, {
+      fields: { exitDuration: 0.45 },
+    });
+    expect(customExit.unknownFields).toEqual([]);
+    expect(customExit.html).toContain("const EXIT_DUR = 0.45;");
   });
 
   it("includes native X engagement stat counter slots (replies, reposts, likes, views) on every tweet template", () => {
