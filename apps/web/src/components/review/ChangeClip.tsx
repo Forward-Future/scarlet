@@ -3,6 +3,7 @@ import type { Render } from "@scarlet/shared";
 import { firstIndex, planPlaybackSegments, type Change, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { api, errorMessage, IS_MOCK } from "../../lib/client";
 import { openCutStream, playbackLoader } from "../../lib/cutStream";
+import { isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamSeek } from "../../lib/fastFileStream";
 import { aggregatePlaybackProgress, subscribePlaybackProgress } from "../../lib/playbackProgress";
 import { player } from "../../lib/player";
 import { logPlayRefusal, playbackLog } from "../../lib/playbackLog";
@@ -169,9 +170,17 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
       return;
     }
     const local = cursor.current;
-    if (video.current && local >= 0 && local < rangeEnd - rangeStart && video.current.readyState >= 1) video.current.currentTime = local;
+    if (video.current && local >= 0 && local < rangeEnd - rangeStart) {
+      notifyFastStreamSeek(video.current, local);
+      if (video.current.readyState >= 1 && !isFastStreamSwapping(video.current)) video.current.currentTime = local;
+    }
   }
   function play(el: HTMLVideoElement) {
+    if (isFastStreamSwapping(el)) {
+      notifyFastStreamPlay(el);
+      setPlaying(true);
+      return;
+    }
     void el.play().catch(error => {
       logPlayRefusal(el, "comparison", error);
       if (video.current !== el || !el.paused) return;
@@ -182,9 +191,13 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
   function hold() {
     // A listen that played to its end and stopped there was still being played: the editor didn't pause it, so it
     // plays from the point they pick, as the player does.
-    const resume = video.current && !video.current.paused ? true : wantPlay.current;
+    const el = video.current;
+    const resume = el && !isFastStreamSwapping(el) && !el.paused ? true : wantPlay.current;
     wantPlay.current = false;
-    video.current?.pause();
+    if (el) {
+      notifyFastStreamPause(el);
+      el.pause();
+    }
     return { playing: resume, carryOn() {
       stream.current?.finishSeek();
       if (resume) {
@@ -196,21 +209,25 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
   function toggle() {
     const el = video.current;
     if (!el || !active) return;
-    wantPlay.current = el.paused;
-    if (el.paused) {
+    const pausedNow = isFastStreamSwapping(el) ? !wantPlay.current : el.paused;
+    wantPlay.current = pausedNow;
+    if (pausedNow) {
       if (cursor.current >= lastFrame) seek(rangeStart);
       play(el);
     } else {
+      notifyFastStreamPause(el);
       el.pause();
+      if (isFastStreamSwapping(el)) setPlaying(false);
       player.resetRateOnPause();
     }
   }
   function position() {
     const el = video.current;
-    const at = el && el.readyState >= 1
+    const ready = !!el && !isFastStreamSwapping(el) && el.readyState >= 1;
+    const at = ready
       ? (stream.current?.sourceTime() ?? el.currentTime) + (streaming ? -rangeStart : 0)
       : cursor.current;
-    const resume = el && el.readyState >= 1 ? !el.paused && !el.ended : wantPlay.current;
+    const resume = ready ? !el.paused && !el.ended : wantPlay.current;
     return { elapsed: Math.min(at, lastFrame), playing: resume };
   }
   // A playhead that goes with this clip hears where it is whenever it moves. While it plays that is every frame: the
@@ -230,7 +247,10 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
     position,
     pause() {
       wantPlay.current = false;
-      video.current?.pause();
+      if (video.current) {
+        notifyFastStreamPause(video.current);
+        video.current.pause();
+      }
     },
     seek(offset) { seek(rangeStart + offset); },
     scrub: hold,
@@ -238,7 +258,10 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
 
   useEffect(() => {
     if (active) return;
-    video.current?.pause();
+    if (video.current) {
+      notifyFastStreamPause(video.current);
+      video.current.pause();
+    }
     wantPlay.current = false;
   }, [active]);
 
@@ -252,7 +275,10 @@ export function ChangeClip({ change, active = true, loading, clock: pageClock, p
       e.preventDefault();
       if (!e.repeat) {
         wantPlay.current = false;
-        video.current?.pause();
+        if (video.current) {
+          notifyFastStreamPause(video.current);
+          video.current.pause();
+        }
         player.resetRateOnPause();
       }
     } else if (matchesShortcut(e, "shuttleForward")) {

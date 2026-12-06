@@ -1,24 +1,85 @@
-import { useState, type ComponentPropsWithRef, type CSSProperties } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type CSSProperties, type SyntheticEvent } from "react";
+import { attachFastFileStream, isFastStreamSwapping, notifyFastStreamParked, notifyFastStreamSourceChange } from "../../lib/fastFileStream";
 import { usePlayerStore } from "../../stores/player";
+
+function guardSwap<E extends SyntheticEvent<HTMLVideoElement>>(handler?: (event: E) => void) {
+  return handler && ((event: E) => {
+    if (!isFastStreamSwapping(event.currentTarget)) handler(event);
+  });
+}
 
 /**
  * Keep the whole playback surface clickable while fitting the hover target to the picture.
  * A parked video decodes out of sight, so it is silent whatever the editor's mute says.
  */
-export function FramedVideo({ onClick, frameAspect, parked = false, ...props }: Omit<ComponentPropsWithRef<"video">, "onClick" | "muted"> & { onClick(): void; frameAspect?: number; parked?: boolean }) {
+export function FramedVideo({
+  onClick, frameAspect, parked = false, ref, src,
+  onPlay, onPause, onEnded, onLoadedMetadata, onTimeUpdate, onError, onWaiting, onCanPlay, onPlaying, onSeeked, onSeeking, onEmptied,
+  ...props
+}: Omit<ComponentPropsWithRef<"video">, "onClick" | "muted"> & { onClick(): void; frameAspect?: number; parked?: boolean }) {
   const muted = usePlayerStore(s => s.muted);
   const [decodedAspect, setDecodedAspect] = useState<number>();
-  const readSize = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const srcRef = useRef(src);
+  srcRef.current = src;
+  const parkedRef = useRef(parked);
+  parkedRef.current = parked;
+  const hasSrcProp = useRef(src !== undefined);
+  if (src !== undefined) hasSrcProp.current = true;
+
+  const setVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    if (typeof ref === "function") return ref(el);
+    if (ref) ref.current = el;
+  }, [ref]);
+
+  useLayoutEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    return attachFastFileStream(el, srcRef.current, parkedRef.current);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = videoRef.current;
+    if (!el || !hasSrcProp.current) return;
+    notifyFastStreamSourceChange(el, src);
+  }, [src]);
+
+  useLayoutEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    notifyFastStreamParked(el, parked);
+  }, [parked]);
+
+  const readSize = (event: SyntheticEvent<HTMLVideoElement>) => {
     const { videoWidth, videoHeight } = event.currentTarget;
-    setDecodedAspect(videoWidth && videoHeight ? videoWidth / videoHeight : undefined);
+    if (videoWidth && videoHeight) setDecodedAspect(videoWidth / videoHeight);
+    else if (!isFastStreamSwapping(event.currentTarget)) setDecodedAspect(undefined);
   };
   const aspect = frameAspect ?? decodedAspect;
   const crop = frameAspect !== undefined && decodedAspect !== undefined && Math.abs(frameAspect - decodedAspect) > 0.05;
   return <div className="video-surface" onClick={onClick}>
     <div className="video-frame" data-picture={!!aspect || !!props.poster || undefined}
       style={aspect ? { "--picture-aspect": aspect } as CSSProperties : undefined}>
-      <video {...props} muted={parked || muted} className={`block h-full w-full ${crop ? "object-cover" : "object-contain"}`}
-        onResize={readSize} onLoadedMetadataCapture={readSize} onEmptied={() => setDecodedAspect(undefined)} />
+      <video {...props} ref={setVideoRef} src={src} muted={parked || muted} className={`block h-full w-full ${crop ? "object-cover" : "object-contain"}`}
+        onPlay={guardSwap(onPlay)}
+        onPause={guardSwap(onPause)}
+        onEnded={guardSwap(onEnded)}
+        onLoadedMetadata={guardSwap(onLoadedMetadata)}
+        onTimeUpdate={guardSwap(onTimeUpdate)}
+        onError={guardSwap(onError)}
+        onWaiting={guardSwap(onWaiting)}
+        onCanPlay={guardSwap(onCanPlay)}
+        onPlaying={guardSwap(onPlaying)}
+        onSeeked={guardSwap(onSeeked)}
+        onSeeking={guardSwap(onSeeking)}
+        onResize={readSize}
+        onLoadedMetadataCapture={readSize}
+        onEmptied={event => {
+          if (isFastStreamSwapping(event.currentTarget)) return;
+          setDecodedAspect(undefined);
+          onEmptied?.(event);
+        }} />
     </div>
   </div>;
 }

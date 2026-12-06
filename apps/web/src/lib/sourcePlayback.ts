@@ -1,4 +1,5 @@
 import { SOURCE_PREVIEW_SECONDS } from "@scarlet/timeline";
+import { isFastStreamSwapping, notifyFastStreamSourceChange } from "./fastFileStream";
 import { logPlayRefusal, playbackLog } from "./playbackLog";
 
 /** Keep the editor clock in source seconds while a standalone preview starts at zero. */
@@ -72,7 +73,9 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
     chunk = index;
     video.defaultPlaybackRate = video.playbackRate;
     onState(index === undefined ? "ready" : "loading");
-    video.src = url ?? (index === undefined ? options.original : options.chunkUrl(index));
+    const nextUrl = url ?? (index === undefined ? options.original : options.chunkUrl(index));
+    notifyFastStreamSourceChange(video, nextUrl);
+    video.src = nextUrl;
     if (wantsPlay) void video.play().catch(error => logPlayRefusal(video, "source-switch", error));
   }
   function requestChunk() {
@@ -110,7 +113,7 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
   }
   // A decoder can drop frames continuously without ever emitting "waiting".
   function measureDrops() {
-    if (chunk !== undefined || !wantsPlay || video.paused || video.seeking || !video.getVideoPlaybackQuality) return;
+    if (chunk !== undefined || !wantsPlay || video.paused || video.seeking || video.playbackRate > 2 || !video.getVideoPlaybackQuality) return;
     const quality = video.getVideoPlaybackQuality();
     const time = performance.now();
     if (sample && time - sample.time < 1500) return;
@@ -159,9 +162,12 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
       else { wantsPlay = false; onState("failed"); }
     }
   }
-  const events = { waiting, stalled: waiting, seeking: clearStall, pause: clearStall, playing,
-    timeupdate: measureDrops, loadedmetadata: metadata, ended, error };
-  for (const [name, fn] of Object.entries(events)) video.addEventListener(name, fn);
+  const events: Array<[string, () => void]> = Object.entries({ waiting, stalled: waiting, seeking: clearStall, pause: clearStall, playing,
+    timeupdate: measureDrops, loadedmetadata: metadata, ended, error }).map(([name, fn]) => [
+    name,
+    () => { if (!isFastStreamSwapping(video)) fn(); },
+  ]);
+  for (const [name, fn] of events) video.addEventListener(name, fn);
   video.playbackRate = options.rate;
   const start = Math.min(options.start, duration);
   switchTo(start, rejectedOriginal ? indexAt(start) : undefined);
@@ -212,7 +218,8 @@ export function openSourcePlayback(video: HTMLVideoElement, options: {
       cancelFrameSeek();
       clearStall();
       cancelLookahead();
-      for (const [name, fn] of Object.entries(events)) video.removeEventListener(name, fn);
+      for (const [name, fn] of events) video.removeEventListener(name, fn);
+      notifyFastStreamSourceChange(video, undefined);
       video.pause();
       video.removeAttribute("src");
       video.load();
