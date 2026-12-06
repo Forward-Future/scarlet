@@ -16,7 +16,9 @@ async function seek(mode) {
   const still = src => ({ src, complete: true, naturalWidth: 100, isConnected: true, getBoundingClientRect: rect });
   const video = { closest() {}, pause() {}, currentTime: 0, buffered: { length: 0 }, paused: true,
     requestVideoFrameCallback(fn) { tick = fn; }, cancelVideoFrameCallback() {} };
-  const monitor = { getBoundingClientRect: rect, querySelectorAll: () => [video],
+  const parked = { ...video, closest: selector => selector.includes("[data-parked]") ? {} : null,
+    requestVideoFrameCallback() { throw Error("Measured a parked comparison instead of the visible edit"); } };
+  const monitor = { getBoundingClientRect: rect, querySelectorAll: () => mode === "parked" ? [parked, video] : [video],
     querySelector: s => s === ".monitor-load" ? overlay : selected };
   const track = { getBoundingClientRect: rect, getAttribute: key => key === "aria-valuemax" ? "10" : "0",
     dispatchEvent(e) { if (e.type === "pointerup") paints = 1; } };
@@ -82,4 +84,10 @@ test("reports a later reveal when the matching video callback arrived under a he
   assert.equal(row.endpoint, "videoRevealEstimate");
   assert.ok(row.latencyMs > row.videoLatencyMs);
   assert.equal(row.stillPaintMs, null);
+});
+
+test("measures the visible edit when a comparison video stays parked ahead of it", async () => {
+  const row = await seek("parked");
+  assert.ok(row.videoLatencyMs > 0);
+  assert.equal(row.timedOut, false);
 });

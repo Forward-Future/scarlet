@@ -5,7 +5,8 @@
   const clock = () => performance.now();
   const monitor = () => document.querySelector(".watch-monitor");
   const slider = () => document.querySelector(".cut-transport .timeline-slider");
-  const video = () => [...monitor()?.querySelectorAll("video") ?? []].find(el => !el.closest("[hidden]"));
+  // A comparison can keep its decoder mounted before the playing edit in DOM order.
+  const video = () => [...monitor()?.querySelectorAll("video") ?? []].find(el => !el.closest("[hidden], [inert], [data-parked]"));
   function displayCadence() {
     return new Promise(resolve => {
       const stamps = [];
@@ -116,7 +117,7 @@
     }
     follow();
     const observer = new MutationObserver(follow);
-    observer.observe(monitor(), { childList: true, subtree: true });
+    observer.observe(monitor(), { childList: true, subtree: true, attributeFilter: ["hidden", "inert", "data-parked"] });
     return { samples, currentVideo(sample) { return sample.generation === generation && el === video() ? el : undefined; },
       stop() { observer.disconnect(); el?.cancelVideoFrameCallback(callback); } };
   }

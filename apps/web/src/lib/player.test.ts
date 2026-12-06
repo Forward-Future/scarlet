@@ -324,6 +324,27 @@ function windowTiming() {
   return () => { for (const event of coming.splice(0)) video.dispatchEvent(new Event(event)); };
 }
 
+it("keeps playing from the last rapid click even before the window reports Play", () => {
+  const heard = windowTiming();
+  player.play();
+  press(75);
+  press(12);
+  heard();
+  expect([video.paused, video.currentTime]).toEqual([false, 12]);
+  expect(usePlayerStore.getState().playing).toBe(true);
+});
+
+it("stays paused when the editor clicks before the window reports Pause", () => {
+  const heard = windowTiming();
+  player.play();
+  heard();
+  player.pause();
+  press(42);
+  heard();
+  expect([video.paused, video.currentTime]).toEqual([true, 42]);
+  expect(usePlayerStore.getState().playing).toBe(false);
+});
+
 it("coalesces a fast file scrub without letting stale events move the playhead and commits the release immediately", () => {
   const gesture = new AbortController();
   const finish = pauseForScrub(gesture.signal);
