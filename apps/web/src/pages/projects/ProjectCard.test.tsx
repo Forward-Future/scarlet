@@ -168,3 +168,61 @@ it("shows Reconnecting… instead of Offline or Reconnect while connecting to an
   expect(el.querySelector("a.project-link")).not.toBeNull();
   expect(el.textContent).toContain("2 need you");
 });
+
+it("shows a local thumbnail while transferring a project with no remote poster yet, falls back across items, and switches once the remote poster arrives", async () => {
+  const base = { ...buildDb().summaries[PRJ]!, mediaCount: 0, poster: null as { mediaId: string; time: number } | null, device: studio };
+  const send: FileSend = {
+    id: "send_1", projectId: PRJ, destination: studio.id, state: "sending", name: "voice.wav", file: 1, files: 3, sent: 10, total: 100,
+    items: [
+      { name: "voice.wav", size: 10, sent: 10, state: "sending" },
+      { name: "2026-12-03 10-20-31.mp4", size: 50, sent: 0, state: "queued" },
+      { name: "cover.png", size: 40, sent: 0, state: "queued" },
+    ],
+  };
+  const show = (p = base, sends: FileSend[] = [send]) => act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={p} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} sends={sends} />
+  </MemoryRouter>));
+
+  await show();
+  // Skips audio item 0 and picks video item 1 first.
+  const img = el.querySelector<HTMLImageElement>(".project-still img")!;
+  expect(img).not.toBeNull();
+  expect(img.getAttribute("src")).toContain("/api/devices/sends/send_1/items/1/frame");
+
+  // If the first visual item fails to decode, advances to the next candidate (still item 2).
+  await act(async () => { img.dispatchEvent(new Event("error")); });
+  const nextImg = el.querySelector<HTMLImageElement>(".project-still img")!;
+  expect(nextImg.getAttribute("src")).toContain("/api/devices/sends/send_1/items/2/frame");
+
+  // Portrait frame dimensions mark the thumbnail as portrait before the remote project updates its format.
+  Object.defineProperty(nextImg, "naturalWidth", { configurable: true, value: 270 });
+  Object.defineProperty(nextImg, "naturalHeight", { configurable: true, value: 480 });
+  await act(async () => { nextImg.dispatchEvent(new Event("load")); });
+  expect(nextImg.classList.contains("portrait")).toBe(true);
+
+  // If every candidate fails, falls back cleanly to the film placeholder.
+  await act(async () => { nextImg.dispatchEvent(new Event("error")); });
+  expect(el.querySelector(".project-still img")).toBeNull();
+  expect(el.querySelector(".project-placeholder")).not.toBeNull();
+
+  // Once the remote project gets a real poster, switches seamlessly to the project's poster.
+  await show({ ...base, mediaCount: 1, poster: { mediaId: "med_arrived", time: 2 } }, [send]);
+  const remoteImg = el.querySelector<HTMLImageElement>(".project-still img")!;
+  expect(remoteImg.getAttribute("src")).toContain("/media/med_arrived/frame");
+});
+
+it("keeps the placeholder when a transfer contains only audio files or links", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, mediaCount: 0, poster: null, device: studio };
+  const send: FileSend = {
+    id: "send_audio", projectId: PRJ, destination: studio.id, state: "sending", name: "voice.wav", file: 1, files: 2, sent: 10, total: 100,
+    items: [
+      { name: "voice.wav", size: 50, sent: 10, state: "sending" },
+      { name: "https://example.com/clip.mp4", size: 0, sent: 0, state: "queued" },
+    ],
+  };
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} sends={[send]} />
+  </MemoryRouter>));
+  expect(el.querySelector(".project-still img")).toBeNull();
+  expect(el.querySelector(".project-placeholder")).not.toBeNull();
+});
