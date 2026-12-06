@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { Skill, skillRuns, taskNeedsTranscripts } from "@scarlet/shared";
+import { Skill, skillGuides, taskNeedsTranscripts } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { BUNDLED_SKILLS, RETIRED_SKILLS } from "../bundledSkills.js";
 import { errorMessage } from "../util.js";
@@ -259,21 +259,21 @@ export function seedSkillList(ctx: Ctx, list: Array<{ folder: string; content: s
 }
 
 /**
- * A copy of a shipped skill that guides one of Scarlet's built-in commands, made before the skill said so in its header,
- * gets the line it now ships with (`runs:`), so the editor's own wording of it keeps guiding the command. An unedited
- * copy already took the new text when seeding.
+ * A copy of a shipped skill that guides one of Scarlet's built-in commands or a kind of work handed to another model,
+ * made before the skill said so in its header, gets the line it now ships with (`runs:`), so the editor's own wording of
+ * it keeps guiding that work. An unedited copy already took the new text when seeding.
  */
 export function addCommandHeaders(ctx: Ctx) {
   for (const { folder, content } of BUNDLED_SKILLS) {
-    const runs = skillRuns({ content });
+    const runs = skillGuides({ content });
     if (!runs.length) continue;
     const names = withFormerNames(parseFrontmatter(content).name ?? folder);
     const copies = ctx.repos.skills.select(`json_extract(json, '$.bundledName') IN (${marks(names)}) OR
       (json_extract(json, '$.bundledName') IS NULL AND coalesce(json_extract(json, '$.source'), '') IN ('bundled', 'seed') AND name IN (${marks(names)}))`, [...names, ...names]);
     for (const copy of copies) {
-      if (skillRuns(copy).length) continue;
+      if (skillGuides(copy).length) continue;
       // An upgrade adds the line once. A copy that had it before had it taken out by the editor, and that stays.
-      if (ctx.repos.skillVersions.list(copy.id).some(version => skillRuns(version).length)) continue;
+      if (ctx.repos.skillVersions.list(copy.id).some(version => skillGuides(version).length)) continue;
       const line = `runs: ${runs.join(", ")}`;
       const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(copy.content);
       const updated = header

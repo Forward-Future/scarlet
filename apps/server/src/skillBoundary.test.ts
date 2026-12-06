@@ -89,5 +89,7 @@ it("ships every skill in its own words, with nothing a skill needs from code", (
     expect(/^name:\s*(.+)$/m.exec(text)?.[1]?.trim(), file).toBe(entry.name);
     // A skill names no model or provider: which model does a kind of work is the editor's choice (Settings → Models).
     expect(text, file).not.toMatch(/\b(claude|gemini|gpt-\d|codex|opus|sonnet|openai|anthropic)\b/i);
+    // A merge left unresolved ships both sides to the model (b-roll, 2026-12-05).
+    expect(text, file).not.toMatch(/^(?:<{7} |={7}$|>{7} )/m);
   }
 });
