@@ -81,6 +81,7 @@ export {
 export { callNumbers, cutInPass, passRunOver, stagingTask, waitingCalls } from "./passCalls.js";
 export * from "./cutScope.js";
 export {
+  addedTodoMarkers,
   changeEdits,
   changeRemovals,
   collapsedSweep,
@@ -96,7 +97,10 @@ export {
   isAddRequest,
   REVISED_CHECK,
   threadEditList,
+  todoRowLabel,
+  unlistedTodoMarkers,
   type EditRef,
+  type OpenTodoMarker,
   type ThreadEdit,
 } from "./threadEdits.js";
 export * from "./threadTimeline.js";

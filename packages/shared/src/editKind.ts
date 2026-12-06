@@ -815,7 +815,7 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     const unplaced = anywhere.length ? verdict(anywhere) : { verdict: "other" as const, here: [], nothing: true as const };
     const placed = facets.filter((f): f is Placed & { range: TimeRange } => !!f.range);
     const candidates = intervalCandidates(placed, f => f.range.start, f => f.range.end + 0.5);
-    found = ranges.map(range => {
+    found = ranges.map((range, spot) => {
       const near = candidates(range.start, range.end + 0.5);
       // The slack reaches a join or a marker at an edit's edge. A stretch that only touches the edit there belongs to
       // the edit beside it: Scarlet names its edits end to end, and a punch-in that ended where a demo's picture began
@@ -829,13 +829,23 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
       // stretch: then it is that edit's. A one-second spot left just after a demo laid over the picture took the
       // demo's B-roll and its card said B-roll, when the spot changed nothing (ant crash, 2026-11-21).
       const overlaps = (a: TimeRange, b: TimeRange) => Math.min(a.end, b.end) - Math.max(a.start, b.start) > TOUCH;
-      // A to-do left inside another edit is a to-do: the zoom or crop that runs on past it is that other edit's. On
-      // Matt's "reimann 2" the punch-ins ran under the spots Scarlet marked for the sponsor and the closing video, and
-      // both cards said Zoom, with nothing to add (2026-11-23).
-      const elsewhere = (f: Placed & { range: TimeRange }) => (f.range.start < range.start - TOUCH || f.range.end > range.end + TOUCH) &&
-        ranges.some(other => other !== range && overlaps(other, f.range));
+      const sameSpan = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) <= TOUCH && Math.abs(a.end - b.end) <= TOUCH;
+      // A to-do left inside, beside, or on the exact same stretch as another edit stays a to-do: the clip, zoom or
+      // crop belongs to that other edit. On Matt's "reimann 2" punch-ins ran under sponsor/outro spots (2026-11-23),
+      // and on mixed clip + to-do saves a ranged to-do can match or enclose the clip edit's range.
+      const elsewhere = (f: Placed & { range: TimeRange }) => ranges.some((other, j) => {
+        if (j === spot) return false;
+        const extendsBeyond = (f.range.start < range.start - TOUCH && other.start < range.start - TOUCH)
+          || (f.range.end > range.end + TOUCH && other.end > range.end + TOUCH);
+        if (extendsBeyond && overlaps(other, f.range)) return true;
+        if (j < spot && sameSpan(other, range)) return true;
+        // Another edit strictly narrower than this range fully covers this non-marker step.
+        const narrower = other.start >= range.start - TOUCH && other.end <= range.end + TOUCH
+          && (other.start > range.start + TOUCH || other.end < range.end - TOUCH);
+        return narrower && f.range.start >= other.start - TOUCH && f.range.end <= other.end + TOUCH;
+      });
       const marked = here.some(f => f.facet === "marker") ? here.filter(f => f.facet === "marker" || !elsewhere(f)) : here;
-      const own = marked.length ? marked : near.filter(f => !ranges.some(other => other !== range && (
+      const own = marked.length ? marked : near.filter(f => !ranges.some((other, j) => j !== spot && (
         f.range.end - f.range.start <= TOUCH
           ? f.range.start >= other.start - TOUCH && f.range.start <= other.end + TOUCH
           : overlaps(other, f.range))));

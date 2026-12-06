@@ -403,7 +403,9 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
           await postEvent({ type: "log", text: `Handed ${kind.toLowerCase()} to ${by}.`, data: { kind: "editor_progress", activity: "Handing off" } });
         }
         if (result.state === "done") return json({ handoffId: result.handoffId, by, saved: result.changeIds, said: result.summary,
-          next: result.changeIds.length ? "Read the timeline again before your next save: these edits changed it." : undefined });
+          next: result.changeIds.length
+            ? "Read the timeline again before your next save: these edits changed it. If `said` mentions any fallback, substitution, unverified source, or judgment call the editor should weigh and the hand-off didn't already flag it, flag that edit with `edit_flag` (or leave a `todo` marker)."
+            : undefined });
         if (result.state === "working") return text(`${by} is still working on it (handoffId ${result.handoffId}). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.`);
         return text(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error} Do that part yourself.`);
       },

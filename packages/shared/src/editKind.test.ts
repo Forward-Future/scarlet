@@ -451,4 +451,33 @@ describe("telling an edit that only left a marker for the editor", () => {
     const shortUnzoomed = after(t => { t.tracks[0]!.clips[0]!.sourceOut = 10; });
     expect(editKinds(wholeChange, [{ start: 0, end: 10 }], { before: base, after: shortUnzoomed, excerpt: true })).toEqual(["other"]);
   });
+
+  it("classifies a dedicated todo marker entry alongside a clip edit on the same, touching, or enclosing span as a marker", () => {
+    const addZoom = { op: "updateClip", clipId: shot.id, patch: { transform: { x: 0, y: 0, scale: 1.15, rotation: 0 } } };
+    const pointTodo = { op: "addMarker", marker: { id: "mk_point", time: 60, kind: "todo", text: "Drop sponsor clip here", resolved: false } };
+    const sameSpanTodo = { op: "addMarker", marker: { id: "mk_same", time: 0, end: 60, kind: "todo", text: "Verify framing on full clip", resolved: false } };
+
+    // Point marker at the end edge of the edited clip.
+    const pointRes = classifyEdits(change([addZoom, pointTodo]), [{ start: 0, end: 60 }, { start: 60, end: 60 }], { before: base });
+    expect(pointRes.kinds).toEqual(["zoom", "other"]);
+    expect(pointRes.markers).toEqual([false, true]);
+    expect(pointRes.asks).toEqual([undefined, "Drop sponsor clip here"]);
+
+    // Ranged marker sharing the exact same span as the edited clip.
+    const sameRes = classifyEdits(change([addZoom, sameSpanTodo]), [{ start: 0, end: 60 }, { start: 0, end: 60 }], { before: base });
+    expect(sameRes.kinds).toEqual(["zoom", "other"]);
+    expect(sameRes.markers).toEqual([false, true]);
+    expect(sameRes.asks).toEqual([undefined, "Verify framing on full clip"]);
+
+    // Ranged marker slightly wider than an added overlay clip.
+    const addOverlay = [
+      { op: "addTrack", track: upper },
+      { op: "addClip", trackId: upper.id, clip: makeMediaClip("broll", 0, 10, 10, { id: "ov1" }) },
+    ];
+    const widerTodo = { op: "addMarker", marker: { id: "mk_wider", time: 8, end: 22, kind: "todo", text: "Cover this whole beat", resolved: false } };
+    const widerRes = classifyEdits(change([...addOverlay, widerTodo]), [{ start: 10, end: 20 }, { start: 8, end: 22 }], { before: base });
+    expect(widerRes.kinds).toEqual(["overlay", "other"]);
+    expect(widerRes.markers).toEqual([false, true]);
+    expect(widerRes.asks).toEqual([undefined, "Cover this whole beat"]);
+  });
 });

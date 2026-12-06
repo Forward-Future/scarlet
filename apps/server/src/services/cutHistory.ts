@@ -1,4 +1,4 @@
-import { collapsedSweep, type User } from "@scarlet/shared";
+import { collapsedSweep, unlistedTodoMarkers, type User } from "@scarlet/shared";
 import { adjustCut, adjustEdit, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentClipIds, frameAligned, HistoryConflict, makeTimeMap, newId, planRevert, putBackCut, putBackLooks, putBackMarkers, putBackSplit, timelineDuration, type Change, type CutNeighbours, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -132,14 +132,20 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       const version = change?.appliedVersion ?? change?.toVersion;
       if (!change || change.projectId !== projectId || change.state !== "approved" || !version || edits.some(e => e.revised)) throw unclear();
       const named = change.timelineEdits;
+      const unlistedTodos = unlistedTodoMarkers(change);
+      const activeUnlisted = unlistedTodos.filter(t => timeline.markers.some(m => m.id === t.id && !m.resolved));
       const spots = new Set(edits.map(e => e.spot));
       // The footage a built video left out is the change's too, a cut of its own on each row after the named edits:
       // while those stand, the named edits aren't every edit, and taking the change out would put their footage back.
-      let everyEdit = !!named?.length && named.length === spots.size && [...spots].every(spot => spot < named.length) && !change.leftOut?.joins.length;
+      // Same for any still-open unlisted to-do markers left by a mixed save: rejecting only the clip edit must not drop them.
+      const totalNamed = (named?.length ?? 0) + activeUnlisted.length;
+      let everyEdit = !!named?.length && totalNamed === spots.size
+        && [...spots].every(spot => spot < named.length || activeUnlisted.some(t => t.spot === spot))
+        && !change.leftOut?.joins.length;
       // A whole-video sweep saved before sweeps were saved as one edit stored an edit for each clip, and the list shows
       // it as one row at spot 0 while none of its spots stands apart (`collapsedSweep`): rejecting that row takes the
       // whole sweep out. Once the list shows its spots as rows of their own, spot 0 is only its own clip.
-      if (!everyEdit && named && named.length >= 3 && spots.size === 1 && spots.has(0)) {
+      if (!everyEdit && !activeUnlisted.length && named && named.length >= 3 && spots.size === 1 && spots.has(0)) {
         const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
         const after = ctx.repos.versions.get(projectId, version)?.timeline;
         // The edits that replace one of its spots since. `json_each` has a `json` column of its own, so the table's is named.
@@ -147,7 +153,7 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
           WHERE json_extract(e.value, '$.replaces.changeId') = ?)`, [projectId, change.id]);
         if (before && after && collapsedSweep(change, named, { before, after }, replacing)) everyEdit = true;
       }
-      return { change, version, edits, everyEdit };
+      return { change, version, edits, everyEdit, unlistedTodos };
     });
     let reverted = false;
     if (!cuts.length && found.length && found.every(f => f.everyEdit)) {
@@ -172,16 +178,16 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       }
     }
     if (!reverted) {
-      for (const { change, version, edits } of found) {
+      for (const { change, version, edits, unlistedTodos } of found) {
         const named = change.timelineEdits;
         const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
         const after = ctx.repos.versions.get(projectId, version)?.timeline;
         if (!before || !after || !change.ops?.length) throw unclear();
         for (const edit of edits) {
-          const range = named?.[edit.spot]?.range;
+          const range = named?.[edit.spot]?.range ?? (edit.marker ? unlistedTodos.find(t => t.spot === edit.spot)?.range : undefined);
           const next = range && (edit.marker ? putBackMarkers(result, before, after, range, fps)
-            : putBackLooks(result, before, after, change.ops, range, named!.map(item => item.range), fps)
-              ?? putBackSplit(result, before, after, change.ops, range));
+            : named ? putBackLooks(result, before, after, change.ops, range, named.map(item => item.range), fps)
+              ?? putBackSplit(result, before, after, change.ops, range) : undefined);
           if (!next) throw unclear();
           result = next;
         }

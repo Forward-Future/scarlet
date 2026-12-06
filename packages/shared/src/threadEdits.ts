@@ -113,6 +113,99 @@ export const isAddRequest = (task: { instruction?: string; context: { message?: 
 /** Why a revision of a flagged edit asks for a look when Scarlet gave it no reason of its own. */
 export const REVISED_CHECK = "Revised";
 
+/** An unresolved `todo` marker added by a change's ops, with its timeline span and short row title. */
+export interface OpenTodoMarker {
+  id: string;
+  time: number;
+  end?: number;
+  range: TimeRange;
+  text: string;
+  label: string;
+}
+
+/** A to-do's words as its row's: whole when they fit on a row's two lines, else up to the last word that does. */
+export function todoRowLabel(text: string, max = 72): string {
+  const words = text.trim().replace(/\s+/g, " ");
+  if (words.length <= max) return words;
+  const cut = words.slice(0, max - 1);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max >> 1)).replace(/[\s,;:.]+$/, "")}\u2026`;
+}
+
+/** Unresolved `todo` markers with non-empty text added by `ops` (excluding any removed or resolved later in the same `ops`). */
+export function addedTodoMarkers(ops?: readonly Record<string, unknown>[]): OpenTodoMarker[] {
+  if (!ops?.length) return [];
+  const byId = new Map<string, OpenTodoMarker>();
+  for (const op of ops) {
+    if (op.op === "addMarker" && op.marker && typeof op.marker === "object") {
+      const m = op.marker as { id?: unknown; time?: unknown; end?: unknown; kind?: unknown; text?: unknown; resolved?: unknown };
+      if (m.kind !== "todo" || m.resolved) continue;
+      if (typeof m.id !== "string" || !m.id || typeof m.time !== "number" || !Number.isFinite(m.time) || typeof m.text !== "string") continue;
+      const text = m.text.trim();
+      if (!text) continue;
+      const end = typeof m.end === "number" && Number.isFinite(m.end) && m.end > m.time ? m.end : undefined;
+      byId.set(m.id, { id: m.id, time: m.time, ...(end !== undefined && { end }), range: { start: m.time, end: end ?? m.time }, text, label: todoRowLabel(text) });
+    } else if (op.op === "removeMarker" && typeof op.markerId === "string") {
+      byId.delete(op.markerId);
+    } else if (op.op === "updateMarker" && typeof op.markerId === "string" && op.patch && typeof op.patch === "object") {
+      const patch = op.patch as { resolved?: unknown; kind?: unknown; text?: unknown; time?: unknown; end?: unknown };
+      const cur = byId.get(op.markerId);
+      if (!cur) continue;
+      if (patch.resolved === true || (patch.kind !== undefined && patch.kind !== "todo")) {
+        byId.delete(op.markerId);
+        continue;
+      }
+      const nextTime = typeof patch.time === "number" && Number.isFinite(patch.time) ? patch.time : cur.time;
+      const nextEnd = typeof patch.end === "number" && Number.isFinite(patch.end) && patch.end > nextTime
+        ? patch.end
+        : patch.end === undefined
+          ? (cur.end !== undefined && cur.end > nextTime ? cur.end : undefined)
+          : undefined;
+      const nextText = typeof patch.text === "string" ? patch.text.trim() : cur.text;
+      if (!nextText) { byId.delete(op.markerId); continue; }
+      byId.set(op.markerId, { id: cur.id, time: nextTime, ...(nextEnd !== undefined && { end: nextEnd }), range: { start: nextTime, end: nextEnd ?? nextTime }, text: nextText, label: todoRowLabel(nextText) });
+    }
+  }
+  return [...byId.values()];
+}
+
+/**
+ * Unresolved `todo` markers added by `change.ops` that aren't already represented by a marker-only edit in
+ * `change.timelineEdits`, along with the synthetic `spot` index each takes after the change's listed edits.
+ */
+export function unlistedTodoMarkers(
+  change: Change,
+  clocks: { before?: Timeline; after?: Timeline; media?: ProjectFiles; fps?: number } = {},
+  baseSpot?: number,
+): Array<OpenTodoMarker & { spot: number }> {
+  if (change.approvedSpots || change.appliedReview || change.rejects || !change.ops?.length) return [];
+  const todos = addedTodoMarkers(change.ops);
+  if (!todos.length) return [];
+  const dialogue = dialogueEdits(change);
+  const named = namedEdits(change, () => dialogue);
+  const ranges = named ? named.map(e => e.range) : change.ranges;
+  const covered = new Set<string>();
+  if (named?.length) {
+    const classified = classifyEdits(change, ranges, clocks);
+    if (classified.markers.some(Boolean)) {
+      const markerIds = editMarkerIds(change, ranges, clocks);
+      for (let spot = 0; spot < ranges.length; spot++) {
+        if (!classified.markers[spot] || classified.kinds[spot] !== "other") continue;
+        if (change.leftOut?.joins.some(j => j.at >= ranges[spot]!.start - NAMED_SLACK && j.at <= ranges[spot]!.end + NAMED_SLACK)) continue;
+        for (const id of markerIds[spot] ?? []) covered.add(id);
+      }
+    }
+  }
+  const afterTl = clocks.after;
+  let spot = baseSpot ?? (ranges.length + (change.leftOut?.joins.length ?? 0));
+  const out: Array<OpenTodoMarker & { spot: number }> = [];
+  for (const todo of todos) {
+    if (covered.has(todo.id)) continue;
+    if (afterTl && !afterTl.markers.some(m => m.id === todo.id && m.kind === "todo" && !m.resolved)) continue;
+    out.push({ ...todo, spot: spot++ });
+  }
+  return out;
+}
+
 export function matchesEdit(edit: ThreadEdit, ref: EditRef) {
   return (edit.changeId === ref.changeId && edit.spot === ref.spot) ||
     edit.previous.some(item => item.changeId === ref.changeId && item.spot === ref.spot) ||
@@ -491,17 +584,19 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     let flags = markerSpots.get(prev.id);
     if (flags === undefined) {
       const named = prev.timelineEdits;
-      if (!named?.length) {
+      const appliedVersion = prev.appliedVersion ?? prev.toVersion;
+      const clocks = read
+        ? { before: read(prev.appliedOnto ?? prev.fromVersion), after: read(appliedVersion), media, fps }
+        : { media, fps };
+      const unlisted = unlistedTodoMarkers(prev, clocks);
+      if (!named?.length && !unlisted.length) {
         flags = null;
       } else {
-        const ranges = named.map(e => e.range);
-        const appliedVersion = prev.appliedVersion ?? prev.toVersion;
-        const clocks = read
-          ? { before: read(prev.appliedOnto ?? prev.fromVersion), after: read(appliedVersion), media, fps }
-          : { media, fps };
-        const classified = classifyEdits(prev, ranges, clocks);
-        flags = classified.markers.map((m, spot) => m && classified.kinds[spot] === "other" &&
+        const ranges = named ? named.map(e => e.range) : [];
+        const classified = ranges.length ? classifyEdits(prev, ranges, clocks) : undefined;
+        flags = ranges.map((_, spot) => !!classified?.markers[spot] && classified.kinds[spot] === "other" &&
           !prev.leftOut?.joins.some(j => j.at >= ranges[spot]!.start - NAMED_SLACK && j.at <= ranges[spot]!.end + NAMED_SLACK));
+        for (const todo of unlisted) flags[todo.spot] = true;
       }
       markerSpots.set(prev.id, flags);
     }
@@ -618,6 +713,7 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     const atJoin = taken?.length ? namedJoins(ranges, taken) : named && rippled?.length ? namedJoins(ranges, rippled) : undefined;
     const beforeVersion = change.appliedReview?.originalVersion ?? built?.version ?? change.fromVersion;
     const shown = new Map<Cut, SavedEdit>();
+    const coveredMarkerIds = new Set<string>();
     for (const [spot, item] of entries.entries()) {
       // A revision that only took footage out inside an edit that wasn't a cut is still that edit: trimming a black frame
       // off the end of an inserted sponsor segment read as a one-frame cut at its end, and the segment left the list,
@@ -660,7 +756,10 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
       if (marked[spot] && !edit.beforeCut) {
         edit.marker = true;
         const markerIds = markerIdsBySpot?.[spot];
-        if (markerIds?.length) edit.markerIds = markerIds;
+        if (markerIds?.length) {
+          edit.markerIds = markerIds;
+          for (const id of markerIds) coveredMarkerIds.add(id);
+        }
         const todo = edit.check ?? classified.asks[spot];
         if (todo) edit.todo = todo;
         if (!edit.check && todo && !classified.restated[spot]) edit.markerSays = todo;
@@ -745,9 +844,11 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
           }
           const prevChange = byId?.get(item.replaces.changeId);
           const prevItem = prevChange?.timelineEdits?.[item.replaces.spot];
-          const prevFlagged = !!prevItem?.check || (prevChange?.flags ?? []).some(f => f.spot === item.replaces!.spot);
+          const prevTodo = !prevItem && prevChange ? unlistedTodoMarkers(prevChange).find(t => t.spot === item.replaces!.spot) : undefined;
+          const prevFlagged = !!prevItem?.check || !!prevTodo || (prevChange?.flags ?? []).some(f => f.spot === item.replaces!.spot);
           if (edit.marker) {
-            if (prevItem?.check && (!edit.todo || edit.todo === edit.markerSays)) edit.todo = prevItem.check;
+            const prevText = prevItem?.check ?? prevTodo?.text;
+            if (prevText && (!edit.todo || edit.todo === edit.markerSays)) edit.todo = prevText;
           } else if (!rejects(change) && prevFlagged && !edit.check) {
             edit.check = REVISED_CHECK;
           }
@@ -761,15 +862,43 @@ export function savedEdits(thread: Pick<Thread, "changes"> & Partial<Pick<Thread
     // So are the ones a save of the whole video took out: a first pass that rewrote the timeline to tighten the dialogue
     // named ten edits for some two hundred joins, and the rest could not be opened, revised or undone (2026-11-16).
     // One of those where an earlier cut already joins moved that cut's join, and is that cut (`resaved`).
+    let nextSpot = entries.length;
     if ((built || found) && taken) {
-      let spot = entries.length;
       for (const cut of taken) {
         if (shown.has(cut)) continue;
-        const edit: SavedEdit = { changeId: change.id, spot: spot++, label: LEFT_OUT, range: cut.range, version: change.toVersion, previous: [],
+        const edit: SavedEdit = { changeId: change.id, spot: nextSpot++, label: LEFT_OUT, range: cut.range, version: change.toVersion, previous: [],
           beforeCut: { version: beforeVersion, removed: cut.removed }, kind: "cut", ...(change.reason && { reason: change.reason }),
           ...(found && { resaved: true }) };
         raise(edit, flagsOn(change, edit.spot));
         edits.push(edit);
+      }
+    }
+    // Any unresolved to-do marker added alongside other ops (for example placing a sponsor segue and marking where the
+    // sponsor clip goes in the same save) still surfaces as its own To-do row in Needs review even if the save didn't
+    // list a dedicated marker entry for it.
+    if (!change.approvedSpots && !change.appliedReview && !rejects(change) && change.ops?.length) {
+      const todos = addedTodoMarkers(change.ops);
+      if (todos.length) {
+        const afterTl = "after" in clocks ? clocks.after : undefined;
+        for (const todo of todos) {
+          if (coveredMarkerIds.has(todo.id)) continue;
+          if (afterTl && !afterTl.markers.some(m => m.id === todo.id && m.kind === "todo" && !m.resolved)) continue;
+          const edit: SavedEdit = {
+            changeId: change.id,
+            spot: nextSpot++,
+            label: todo.label,
+            range: todo.range,
+            version: named ? change.toVersion : appliedVersion,
+            previous: [],
+            kind: "other",
+            marker: true,
+            markerIds: [todo.id],
+            todo: todo.text,
+            check: todo.text,
+          };
+          raise(edit, flagsOn(change, edit.spot));
+          edits.push(edit);
+        }
       }
     }
   }

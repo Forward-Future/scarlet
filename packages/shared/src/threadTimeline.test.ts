@@ -1660,6 +1660,63 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(editVersion(revisedEdit!)).toBe(2);
     expect(editVersion(threadEditList(revThread, media, allChanges)[0]!)).toBe(2);
   });
+
+  it("surfaces an unlisted unresolved to-do marker saved alongside clips, and retires it once resolved without dropping the clip edit", () => {
+    const sponsorTodo = { id: "mk_sponsor_slot", time: 20, kind: "todo" as const, text: "Drop the sponsor integration clip here right after the segue.", resolved: false };
+    const v1 = { ...earlier, version: "v1" };
+    const v2 = { ...earlier, version: "v2", markers: [sponsorTodo] };
+    const v3 = { ...earlier, version: "v3", markers: [{ ...sponsorTodo, resolved: true }] };
+    const versions: Record<string, typeof v1> = { v1, v2, v3 };
+    const read = (v: string) => versions[v];
+    const tree = [{ version: "v1", parent: null }, { version: "v2", parent: "v1" }, { version: "v3", parent: "v2" }];
+    // Simulates an already-saved mixed change (e.g. placing a sponsor segue clip + todo marker with only 1 timelineEdits entry).
+    const mixed = {
+      ...change,
+      id: "chg_sponsor",
+      threadId: "thr_main",
+      taskId: "tsk_main",
+      fromVersion: "v1",
+      toVersion: "v2",
+      createdAt: "2026-01-01T00:00:00Z",
+      ops: [
+        { op: "updateClip", clipId: v1.tracks[0]!.clips[0]!.id, patch: { transform: { x: 0, y: 0, scale: 1.1, rotation: 0 } } },
+        { op: "addMarker", marker: sponsorTodo },
+      ],
+      timelineEdits: [{ label: "Placed sponsor segue", range: { start: 12, end: 20 } }],
+    };
+
+    const beforeResolve = threadTimeline(thread([mixed]), v2, tree.slice(0, 2), read, 30, undefined, [mixed]);
+    expect(beforeResolve).toHaveLength(2);
+    expect(beforeResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
+    expect(beforeResolve[0]!.marker).toBeUndefined();
+    expect(beforeResolve[0]!.check).toBeUndefined();
+    expect(beforeResolve[1]).toMatchObject({
+      changeId: "chg_sponsor",
+      spot: 1,
+      label: "Drop the sponsor integration clip here right after the segue.",
+      marker: true,
+      todo: sponsorTodo.text,
+      check: sponsorTodo.text,
+      at: 20,
+    });
+    expect(threadEditList(thread([mixed]), undefined, [mixed])).toHaveLength(2);
+
+    // Resolving the marker in a later change retires only the to-do row; the sponsor segue clip edit remains.
+    const resolveChange = {
+      ...change,
+      id: "chg_resolve",
+      threadId: "thr_followup",
+      taskId: "tsk_followup",
+      fromVersion: "v2",
+      toVersion: "v3",
+      createdAt: "2026-01-02T00:00:00Z",
+      ops: [{ op: "updateMarker", markerId: "mk_sponsor_slot", patch: { resolved: true } }],
+      timelineEdits: [{ label: "Placed sponsor clip", range: { start: 20, end: 25 } }],
+    };
+    const afterResolve = threadTimeline(thread([mixed]), v3, tree, read, 30, undefined, [mixed, resolveChange]);
+    expect(afterResolve).toHaveLength(1);
+    expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
+  });
 });
 
 it("names a cut saved without a summary by what came out, not by why it was made", () => {

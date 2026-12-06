@@ -298,6 +298,22 @@ describe("buildThreads", () => {
     const keptTodo = { ...todoMarkers, kept: [{ spot: 0, threadId: "request", at: at(3) }] };
     expect(countReviewDecisions({ notes: [], tasks: [run], changes: [keptEdit, keptCut, keptTodo, openCall] })).toBe(2);
 
+    // An unlisted todo marker saved alongside a clip edit counts as waiting for review until kept.
+    const mixedClipAndTodo = change("c_mixed", {
+      state: "approved", threadId: "request", taskId: "run", createdAt: at(1),
+      timelineEdits: [{ label: "Placed sponsor segue", range: { start: 30, end: 38 } }],
+      ops: [
+        { op: "rippleInsertGap", at: 30, duration: 8 },
+        { op: "addMarker", marker: { id: "m_mixed_sponsor", time: 38, kind: "todo", text: "Drop sponsor clip here.", resolved: false } },
+      ],
+    });
+    expect(countReviewDecisions({ notes: [], tasks: [run], changes: [mixedClipAndTodo] })).toBe(1);
+    expect(countReviewDecisions({
+      notes: [],
+      tasks: [run],
+      changes: [{ ...mixedClipAndTodo, kept: [{ spot: 1, threadId: "request", at: at(3) }] }],
+    })).toBe(0);
+
     // Sending a flagged edit back for revision moves it to Working (0), and when that revision asks a question it counts once (not twice).
     const revisingEdit = task("rev_edit", { kind: "revise", state: "running", context: { threadId: "request", branch: "main", changeId: "c_edit", editIndex: 0 }, createdAt: at(3) });
     expect(countReviewDecisions({ notes: [], tasks: [run, revisingEdit], changes: [flaggedEdit] })).toBe(0);

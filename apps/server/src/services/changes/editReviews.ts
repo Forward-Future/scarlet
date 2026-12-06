@@ -1,4 +1,4 @@
-import { editFlagGroup, namedTimelineEdits, threadTimeline, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
+import { editFlagGroup, namedTimelineEdits, threadTimeline, unlistedTodoMarkers, type FlagEditRequest, type KeepEditsRequest, type KeptEdit, type RepeatAuditResult, type Task, type ThreadEdit, type UnkeepEditsRequest } from "@scarlet/shared";
 import { timelineDuration, type Change } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { now } from "../../db.js";
@@ -32,6 +32,8 @@ export function flaggedCheckOf(change: Change, spot: number, keptCheck?: string)
   if (flag?.check) return flag.check;
   const join = change.appliedReview?.joins[spot];
   if (join) return change.cutReasons?.find(r => r.check && r.start < join.removed.end && r.end > join.removed.start)?.check;
+  const unlisted = unlistedTodoMarkers(change).find(t => t.spot === spot);
+  if (unlisted) return unlisted.text;
   return undefined;
 }
 

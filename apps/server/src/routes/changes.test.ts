@@ -405,3 +405,75 @@ it("avoids repeating failed left-out refreshes on subsequent polls and measures 
   expect((await api("GET", `/projects/${project.id}/changes`)).status).toBe(200);
   expect(lines.filter(l => l.includes("chg_unreadable"))).toHaveLength(1);
 });
+
+it("gives an unresolved todo marker saved alongside clip edits its own Needs review row and supports Add on already-saved mixed changes", async () => {
+  const { ctx } = workspace;
+  const editor = { type: "human", name: "Editor" } as const;
+  const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "gemini", instruction: "/matt-talking-head", createdBy: editor });
+  const startedAt = new Date().toISOString();
+  ctx.repos.tasks.put({ ...task, state: "running", startedAt });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "Cam", path: "cam.mp4", kind: "video", duration: 60, hasVideo: true, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "segue_src", name: "Segue", path: "segue.mp4", kind: "video", duration: 10, hasVideo: true, hasAudio: true }, "ready");
+  ctx.repos.projects.putMedia(project.id, { id: "sponsor", name: "Sponsor", path: "sponsor.mp4", kind: "video", duration: 10, hasVideo: true, hasAudio: true }, "ready");
+  proposeChange(ctx, localUser(ctx), project.id, { autoApprove: true, description: "Assemble",
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "main", kind: "media", mediaId: "cam", timelineIn: 0, sourceIn: 0, sourceOut: 40 } }] });
+  const attempt = { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
+
+  // Save a mixed change (clip insert + unresolved todo marker) where timelineEdits only names the clip edit.
+  const mixedRes = await api("POST", `/projects/${project.id}/changes?summary=true`, {
+    taskId: task.id,
+    intent: "requested",
+    description: "Placed the sponsor segue and marked the sponsor slot",
+    skipRender: true,
+    ops: [
+      { op: "rippleInsertGap", at: 20, duration: 5 },
+      { op: "addClip", trackId: "v1", clip: { id: "segue", kind: "media", mediaId: "segue_src", timelineIn: 20, sourceIn: 0, sourceOut: 5 } },
+      { op: "addMarker", marker: { id: "mk_sponsor_slot", time: 25, kind: "todo", text: "Drop the sponsor integration clip here right after the segue.", resolved: false } },
+    ],
+    timelineEdits: [{ label: "Placed sponsor segue", range: { start: 20, end: 25 } }],
+  }, attempt);
+  expect(mixedRes.status, await mixedRes.clone().text()).toBe(201);
+
+  const { edits } = await (await api("GET", `/projects/${project.id}/threads/${task.id}/edits`)).json() as
+    { edits: Array<{ changeId: string; spot: number; label: string; marker?: boolean; todo?: string; check?: string; at?: number }> };
+  expect(edits).toHaveLength(2);
+  expect(edits[0]).toMatchObject({ spot: 0, label: "Placed sponsor segue" });
+  expect(edits[0]!.marker).toBeUndefined();
+  expect(edits[1]).toMatchObject({
+    spot: 1,
+    label: "Drop the sponsor integration clip here right after the segue.",
+    marker: true,
+    todo: "Drop the sponsor integration clip here right after the segue.",
+    check: "Drop the sponsor integration clip here right after the segue.",
+    at: 25,
+  });
+
+  // Also test Add against an already-saved mixed change whose stored timelineEdits has only 1 entry (pre-fix data).
+  const legacyId = edits[0]!.changeId;
+  const legacy = ctx.repos.changes.get(legacyId)!;
+  ctx.repos.changes.put({ ...legacy, timelineEdits: [legacy.timelineEdits![0]!] });
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(task.id)!, state: "done" });
+
+  // Thread edits still surface the unlisted todo at spot 1.
+  const legacyListed = await (await api("GET", `/projects/${project.id}/threads/${task.id}/edits`)).json() as
+    { edits: Array<{ changeId: string; spot: number; marker?: boolean; check?: string }> };
+  expect(legacyListed.edits).toHaveLength(2);
+  expect(legacyListed.edits[1]).toMatchObject({ changeId: legacyId, spot: 1, marker: true });
+
+  // Add on spot 1 succeeds, replaces spot 1, and resolves mk_sponsor_slot.
+  const add = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", createdBy: editor,
+    instruction: "The editor asked you to add what this to-do asks for.",
+    context: { changeId: legacyId, editIndex: 1, time: 25, end: 25, threadId: task.id, message: ADD_MESSAGE } });
+  ctx.repos.tasks.put({ ...add, state: "running", startedAt: new Date().toISOString() });
+  const filled = proposeChange(ctx, localUser(ctx), project.id, {
+    taskId: add.id,
+    intent: "requested",
+    description: "Inserted sponsor clip",
+    ops: [{ op: "addClip", trackId: "v1", clip: { id: "sp_clip", kind: "media", mediaId: "sponsor", timelineIn: 25, sourceIn: 0, sourceOut: 10 } }],
+    timelineEdits: [{ label: "Sponsor integration", range: { start: 25, end: 35 } }],
+  }).change;
+  expect(filled.timelineEdits?.[0]?.replaces).toEqual({ changeId: legacyId, spot: 1 });
+  expect(resolveTimeline(ctx, ctx.repos.projects.header(project.id)!, filled.toVersion).markers).toEqual([
+    expect.objectContaining({ id: "mk_sponsor_slot", resolved: true }),
+  ]);
+});

@@ -444,6 +444,9 @@ describe("saying each thing once", () => {
     expect(handOff).not.toContain("Don’t mention source seconds, clip IDs");
     expect(handOff).toContain("## Why you made each edit\n\n- Always save why you made each edit");
     expect(handOff).toContain("say what you saved, with the change ids");
+    expect(handOff).toContain("Unflagged edits go straight into Done");
+    expect(handOff).toContain("Never pad a quota");
+    expect(handOff).toContain("instead of only mentioning it in your closing words");
   });
 
   it("names the kinds of work given to other models and leaves the rest to hand_off", () => {
@@ -452,6 +455,7 @@ describe("saying each thing once", () => {
       { name: "Cutting", by: { agent: "codex" } },
     ] });
     expect(prompt).toContain("# Work the editor gives to other models\n\nIn Scarlet's settings the editor gave Motion graphics and Cutting to other models. `hand_off` says what counts as each");
+    expect(prompt).toContain("flag the matching edit with `edit_flag`");
     expect(prompt).not.toContain("Titles, lower thirds");
     expect(prompt).not.toContain("instead of doing it yourself");
   });
