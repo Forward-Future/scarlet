@@ -49,6 +49,8 @@ import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeli
 import { expandDips, type DipReport } from "./music-dips.js";
 import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
+import type { SnappedEdge } from "./framing.js";
+import { computeFramingPlan, emptySideShiftError, findEmptySideShifts, FramingSpecSchema } from "./framing-plan.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
 import { registerMulticamTools } from "./multicam-tools.js";
@@ -79,8 +81,8 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
     headTimelineOrNull, transcriptWords, measureTimelinesInOrder,
     edgesInSound, edgeInSoundText,
   } = session;
-  const { without, withoutUnlessPreparing, withoutOnce } = errors;
-  const { ripplesOnFrames, propose, presetInsetOver, presetInsetText } = proposePipeline;
+  const { without, withoutUnlessPreparing, withoutOnce, unavailableOnce } = errors;
+  const { ripplesOnFrames, recordingAreas, propose, presetInsetOver, presetInsetText } = proposePipeline;
   const intentInput = makeIntentInput(Boolean(taskId));
 
   tool(
@@ -174,6 +176,9 @@ ${OPS_DOC}`,
         framing: InsetFraming.optional(),
       }), z.literal("asPlaced")]).optional()
         .describe("A camera inset over the two clips' overlap, placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted); `framing` sets the transform outright instead. Omit pictureLayout to use the submitted clip transforms."),
+      framing: z.union([FramingSpecSchema, z.array(FramingSpecSchema).min(1).max(20)]).optional()
+        .describe("Optional camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing, or an array of them) applied in this same atomic save after `ops`. Use this whenever placing graphics or overlays that need the speaker shifted or zoomed beside them — so the camera move and graphic land together (never leaving empty zooms ahead of time), appear as one clean graphic edit, and undo together if rejected."),
+      withoutVisual: z.boolean().optional().describe("Allow `framing` side-shifts (`align: \"left\" | \"right\"`) with no graphic or visual beside the speaker; pass only when the editor explicitly asked for empty space beside them."),
       intent: intentInput,
       timelineEdits: timelineEditsInput,
       ...(!taskId && { autoApprove: z.boolean().optional().describe("Apply a standalone edit authored directly by the editor") }),
@@ -182,7 +187,7 @@ ${OPS_DOC}`,
       layeredSound: z.boolean().optional().describe("The same moment of a recording is meant to play on two clips at once, louder together: the save keeps them and lists each such stretch in `layeredSound`. Leave it out otherwise"),
       briefPictures: BriefPicturesInput,
     },
-    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, withdraws, layeredSound, briefPictures }) => {
+    async ({ ops, timeline, description, reason, noteIds, fromVersion, intent, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, withoutVisual, withdraws, layeredSound, briefPictures }) => {
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
       // a clip inside the end of an “uh”; the revision the editor then asked for trimmed that join by one frame, into
@@ -228,6 +233,31 @@ ${OPS_DOC}`,
       const inset = typeof pictureLayout === "object" ? pictureLayout : undefined;
       let insetNote: string | undefined;
       let dips: DipReport[] = [];
+      const framingSnappedEdges: SnappedEdge[] = [];
+      const applyBundledFraming = async (cur: Timeline): Promise<{ timeline: Timeline; ops: TimelineOp[] }> => {
+        if (!framing) return { timeline: cur, ops: [] };
+        const { project } = await getProject();
+        const specs = Array.isArray(framing) ? framing : [framing];
+        const generated: TimelineOp[] = [];
+        let next = cur;
+        for (const spec of specs) {
+          const { plan } = await computeFramingPlan(
+            { client, projectId, recordingAreas, withoutOnce, unavailableOnce },
+            next,
+            project,
+            spec,
+            { readText: false, areaWaitSeconds: 5 },
+          );
+          if (!withoutVisual) {
+            const emptyShifts = findEmptySideShifts(next, spec.mediaId, spec.trackId, spec.framings, plan);
+            if (emptyShifts.length) throw new Error(emptySideShiftError(emptyShifts, "timeline_propose"));
+          }
+          generated.push(...plan.ops);
+          framingSnappedEdges.push(...plan.snappedEdges);
+          next = applyOps(next, plan.ops);
+        }
+        return { timeline: next, ops: generated };
+      };
       /** The inset as given, or the preset on the presenter where no framing was. Roles are checked before faces are read. */
       const insetLayout = async (placed: Timeline): Promise<NonNullable<typeof inset>> => {
         if (inset?.presenter && inset.framing) throw new Error("Give pictureLayout presenter or framing, not both.");
@@ -332,7 +362,17 @@ ${OPS_DOC}`,
             ". Nothing was saved. Remove dialogue with dialogue_apply_cuts, where a word reference puts each edge in the recording's silence, or move the edge onto quiet (dialogue_check_join measures it).");
         }
         await refuseEdgesInSound(before, placed);
-        if (inset) body.ops = [...body.ops, ...syncPictureOps((await getProject()).project, placed, await insetLayout(placed))];
+        let cur = placed;
+        if (inset) {
+          const insetOps = syncPictureOps((await getProject()).project, cur, await insetLayout(cur));
+          body.ops = [...body.ops, ...insetOps];
+          cur = applyOps(cur, insetOps);
+        }
+        if (framing) {
+          if (!before || before.version === "draft") throw new Error("There is no saved timeline to frame yet.");
+          const framed = await applyBundledFraming(cur);
+          body.ops = [...body.ops, ...framed.ops];
+        }
       } else {
         const parsed = WritableTimeline.safeParse({ ...timeline, projectId, version: (timeline as { version?: string })?.version ?? "draft" });
         if (!parsed.success) {
@@ -342,11 +382,13 @@ ${OPS_DOC}`,
         await refuseClipIssues(parsed.data);
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
+        if (framing) body.timeline = (await applyBundledFraming(body.timeline)).timeline;
       }
       const result = await propose(body, before, frameChanges, { briefPictures });
       const fast = result.isError ? [] : fastReleases(ops ?? timeline);
       const notes = [insetNote, fast.length ? `${FAST_RELEASE}: ${JSON.stringify(fast)}` : undefined,
         dips.length ? `musicDips: ${JSON.stringify(dips)}` : undefined,
+        framingSnappedEdges.length ? `framingSnappedEdges: ${JSON.stringify(framingSnappedEdges)}` : undefined,
         cutEdits.length ? `cutEdits: ${JSON.stringify(cutEdits.map(e => ({ op: e.op, at: round3(e.at), shift: round3(e.shift), ...(e.restored && { restored: true }), range: { start: round3(e.range.start), end: round3(e.range.end) } })))}` : undefined,
         layered.length ? `layeredSound (copies of one moment playing together, louder than the edit started): ${JSON.stringify(layered)}` : undefined].filter((n): n is string => !!n);
       // Each split join as it will play: when each voice comes in and goes out, and the words it brings in or drops.

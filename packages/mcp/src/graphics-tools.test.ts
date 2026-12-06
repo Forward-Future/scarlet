@@ -169,6 +169,49 @@ describe("graphic_render", () => {
     expect(out.missingFonts).toHaveLength(1);
   });
 
+  it("passes planned camera framing privately as checkOps + checkVersion without saving to the timeline", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "v_head";
+    tl.tracks[0]!.clips.push(makeMediaClip("speaker", 0, 30, 0));
+    let form: FormData | undefined;
+    routes["GET /projects/prj_1"] = () => ({
+      project: {
+        id: "prj_1", name: "Demo", head: "v_head",
+        settings: { width: 1920, height: 1080, fps: 30, sampleRate: 48000 },
+        media: [{ id: "speaker", name: "speaker.mov", path: "speaker.mov", kind: "video", duration: 30, width: 1920, height: 1080 }],
+      },
+    });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["POST /projects/prj_1/graphics"] = init => { form = init?.body as FormData; return renderResult({ checkAt: 10, checkVersion: "v_head" }); };
+    const c = await connect();
+    const r = await call(c, "graphic_render", {
+      html: "<p>Card</p>",
+      duration: 5,
+      checkAt: 10,
+      framing: {
+        mediaId: "speaker",
+        framings: [
+          { at: 9.25, show: [35, 5, 65, 85], align: "left", over: 0.75, ease: [0.3, 0, 0.2, 1] },
+          { at: 15, show: [0, 0, 100, 100], over: 0.75, ease: [0.3, 0, 0.2, 1] },
+        ],
+        to: 15.75,
+      },
+    });
+    expect(r.isError).toBeFalsy();
+    const options = JSON.parse(String(form!.get("options")));
+    expect(options.checkVersion).toBe("v_head");
+    expect(Array.isArray(options.checkOps)).toBe(true);
+    expect(options.checkOps.length).toBeGreaterThan(0);
+    // Must never save a change to the live timeline during graphic_render.
+    expect(sentTo("POST /projects/prj_1/changes")).toEqual([]);
+    // Passing framing with jobId is refused cleanly.
+    const withJob = await call(c, "graphic_render", {
+      jobId: "grj_1",
+      framing: { mediaId: "speaker", framings: [{ at: 0, show: [35, 5, 65, 85], align: "left", over: 0 }] },
+    });
+    expect(withJob.isError).toBe(true);
+  });
+
   it("reads a page from the task folder with the linked files that exist beside it", async () => {
     writeFileSync(join(workDir, "page.html"), `<img src="logo.svg"><img src="missing.png"><img src="https://x.test/a.png">`);
     writeFileSync(join(workDir, "logo.svg"), "<svg/>");

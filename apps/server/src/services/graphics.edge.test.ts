@@ -317,6 +317,52 @@ describe("drawing a graphic", () => {
     expect(drawing.graphicOver).not.toHaveBeenCalled();
   });
 
+  it("applies checkOps strictly in memory for preview backgrounds without modifying project head, and fails fast on invalid checkOps", async () => {
+    missingFont();
+    const { ctx } = workspace;
+    ctx.repos.projects.putMedia(project.id, { id: "camera", name: "camera.mov", path: "camera.mov", kind: "video", duration: 60 }, "ready");
+    const tl = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 60 }]);
+    const clipId = tl.tracks[0]!.clips[0]!.id;
+    const v = storeVersion(ctx, project.id, tl, { parent: null });
+    ctx.repos.projects.update(project.id, { head: v.version });
+
+    const seenTimelines: Timeline[] = [];
+    drawing.renderTimelineFrame.mockImplementation(async (_p: Project, renderedTl: Timeline) => {
+      seenTimelines.push(renderedTl);
+      return Buffer.from("framed");
+    });
+    drawing.graphicOver.mockResolvedValue(Buffer.from("over-framed"));
+
+    const result = await draw({
+      options: {
+        duration: 2,
+        checkTimes: [0.5],
+        checkAt: 10,
+        checkVersion: v.version,
+        checkOps: [{ op: "updateClip", clipId, patch: { transform: { x: -0.22, y: 0.27, scale: 1.62 } } }],
+        pictures: true,
+      },
+    });
+    expect(result).toMatchObject({ checkAt: 10, checkVersion: v.version, checks: [{ time: 0.5, jpeg: Buffer.from("over-framed").toString("base64") }] });
+    // Preview frame saw the shifted camera transform...
+    expect(seenTimelines[0]!.tracks[0]!.clips[0]).toMatchObject({ transform: { x: -0.22, y: 0.27, scale: 1.62 } });
+    // ...while the saved project head and stored version stayed untouched.
+    expect(ctx.repos.projects.get(project.id)!.head).toBe(v.version);
+    expect((ctx.repos.versions.get(project.id, v.version)!.timeline.tracks[0]!.clips[0] as { transform?: unknown }).transform).toBeUndefined();
+
+    // Invalid checkOps fail fast before launching Chrome / renderGraphic.
+    drawing.renderGraphic.mockClear();
+    await expect(draw({
+      options: {
+        duration: 2,
+        checkAt: 10,
+        checkOps: [{ op: "updateClip", clipId: "missing_clip", patch: { transform: { scale: 1.5 } } }],
+        pictures: true,
+      },
+    })).rejects.toMatchObject({ code: "bad_check_ops" });
+    expect(drawing.renderGraphic).not.toHaveBeenCalled();
+  });
+
   it("goes on without a check picture it couldn't make, saying why, and quietly once the caller has gone", async () => {
     missingFont();
     const { ctx } = workspace;

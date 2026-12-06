@@ -23,7 +23,7 @@ import {
   type TaskAttempt,
   type User,
 } from "@scarlet/shared";
-import { newId, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
+import { applyOps, newId, OpError, TimelineOp, type MediaAsset, type Project, type StyleGuide } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -543,6 +543,30 @@ function checkGraphicLegibility(
 
 const NO_MOTION = "Every rendered frame was identical. Check the saved design's entrance, timed highlights and image swaps if this should move.";
 
+/**
+ * Resolve the timeline used as background for graphic check pictures, applying any unsaved `checkOps`
+ * (such as planned camera framing) strictly in memory without saving to the project.
+ */
+function resolveCheckTimeline(ctx: Ctx, project: Project, o: GraphicRenderRequest) {
+  if (o.checkOps?.length) {
+    const checked = TimelineOp.array().safeParse(o.checkOps);
+    if (!checked.success) {
+      throw badRequest("bad_check_ops", checked.error.issues.slice(0, 5).map(i => `checkOps[${i.path.join(".")}]: ${i.message}`).join("; "));
+    }
+    if (!project.head || o.checkAt === undefined) return { base: null, preview: null };
+    const base = resolveTimeline(ctx, project, o.checkVersion ?? "head");
+    try {
+      return { base, preview: applyOps(base, checked.data) };
+    } catch (error) {
+      if (error instanceof OpError) throw badRequest("bad_check_ops", error.message);
+      throw badRequest("bad_check_ops", errorMessage(error));
+    }
+  }
+  if (!project.head || o.checkAt === undefined) return { base: null, preview: null };
+  const base = resolveTimeline(ctx, project, o.checkVersion ?? "head");
+  return { base, preview: base };
+}
+
 /** Measure coverage and optional preview check pictures over the edit for a rendered graphic artifact. */
 async function collectGraphicChecks(
   ctx: Ctx,
@@ -556,9 +580,9 @@ async function collectGraphicChecks(
   const checkTimes = (o.checkTimes?.length ? o.checkTimes : defaultCheckTimes(dims.duration, dims.fps))
     .map(t => Math.min(t, Math.max(0, dims.duration - 1 / dims.fps)));
   const coverage = await graphicCoverage(artifact, checkTimes, { width: dims.width, height: dims.height }, { signal });
-  const timeline = project.head && o.checkAt !== undefined ? resolveTimeline(ctx, project, "head") : null;
+  const { base: baseTimeline, preview: timeline } = resolveCheckTimeline(ctx, project, o);
   const checkAt = timeline ? o.checkAt : undefined;
-  const checkVersion = timeline?.version;
+  const checkVersion = baseTimeline?.version;
   let pictures: Array<Buffer | undefined> = [];
   if (o.pictures) {
     const size = { width: 960, height: Math.round(960 * dims.height / dims.width) };
@@ -618,6 +642,11 @@ interface GraphicExecutionHooks {
 /** Validate graphic options and instantiate any saved style template before entering the serialized render lane. */
 async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicInput): Promise<PreparedProjectGraphic> {
   const o = input.options;
+  if (o.checkOps?.length) {
+    const pinned = !o.checkVersion && project.head ? { ...o, checkVersion: project.head } : o;
+    resolveCheckTimeline(ctx, project, pinned);
+    input = pinned === o ? input : { ...input, options: pinned };
+  }
   const hasStyleRef = Boolean(o.styleGuideId || o.graphicId);
   if (hasStyleRef && (!o.styleGuideId || !o.graphicId)) {
     throw badRequest("incomplete_style_graphic", "Provide both styleGuideId and graphicId to render a saved style graphic.");

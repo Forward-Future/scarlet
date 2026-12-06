@@ -157,4 +157,32 @@ describe("a save that lands after the footage moved", () => {
   it("leaves a look on a clip another request split to its request", () => {
     expect(merge([{ op: "splitClip", clipId: "a", at: 12, newClipId: "a2" }], edits.look)).toBeNull();
   });
+
+  it("merges bundled framing + graphics on adjacent clips that touch at a cut boundary", () => {
+    const base = applyOps(video(), [track("visuals", "video", [])]);
+    const first: TimelineOp[] = [
+      { op: "addClip", trackId: "visuals", clip: media("g1", "g1", 10, 8) } as TimelineOp,
+      { op: "splitClip", clipId: "a", at: 9.5, newClipId: "a_mid" },
+      { op: "splitClip", clipId: "a_mid", at: 18.5, newClipId: "a_end" },
+      patch("a_mid", { transform: { x: -0.2, y: 0.2, scale: 1.5 } }),
+    ];
+    const second: TimelineOp[] = [
+      { op: "addClip", trackId: "visuals", clip: media("g2", "g2", 40, 8) } as TimelineOp,
+      { op: "splitClip", clipId: "b", at: 39.5, newClipId: "b_mid" },
+      { op: "splitClip", clipId: "b_mid", at: 48.5, newClipId: "b_end" },
+      patch("b_mid", { transform: { x: -0.2, y: 0.2, scale: 1.5 } }),
+    ];
+    const merged = merge(first, second, base);
+    expect(clips(merged, "visuals")?.map(c => c.id)).toEqual(["g1", "g2"]);
+    expect(clips(merged, "v1")?.map(c => c.id)).toEqual(["a", "a_mid", "a_end", "b", "b_mid", "b_end"]);
+  });
+
+  it("keeps later graphics on a track whose creating change was reverted", () => {
+    const v0 = video();
+    const v1 = applyOps(v0, [track("visuals", "video", [media("g1", "g1", 10, 8)])]);
+    const v2 = applyOps(v1, [{ op: "addClip", trackId: "visuals", clip: media("g2", "g2", 40, 8) } as TimelineOp]);
+    // Reverting v1 onto v0 while replaying v2 removes g1 and keeps visuals with g2.
+    const merged = mergeSave(v1, v2, v0, 30);
+    expect(clips(merged, "visuals")?.map(c => c.id)).toEqual(["g2"]);
+  });
 });
