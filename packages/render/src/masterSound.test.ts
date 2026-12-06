@@ -6,8 +6,9 @@ import { createProject, emptyTimeline, makeMediaClip, type Effect, type Project,
 import * as ffmpeg from "./exec.js";
 import { runCapture, resolveFfmpeg, resolveFfprobe } from "./exec.js";
 import { loudnessReady, renderProgramAudio, renderSectionSound, resolveLoudness } from "./programAudio.js";
+import { auditionEdit, auditionRange } from "./inspection.js";
 import { sectionSoundKey } from "./masterSound.js";
-import { renderRange } from "./render.js";
+import { renderRange, renderRangeAudio } from "./render.js";
 import { renderFullCached, renderPlaybackSegment } from "./segments.js";
 
 /**
@@ -190,6 +191,30 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     expect(level(section, SR / 10, SR / 2)).toBeGreaterThan(-10);
     expect(level(section, SR, 2 * SR)).toBeGreaterThan(-35);
   }, 60_000);
+
+  it("auditions the exact preview samples across a cut with frame rounding and compressor pre-roll, without video", async () => {
+    const timeline = withMaster([{ type: "compressor", params: { thresholdDb: -30, ratio: 8, attack: 10, release: 1500 }, enabled: true }]);
+    timeline.tracks[1]!.clips = [makeMediaClip("tone", 0, 3.5, 0), makeMediaClip("tone", 4.1, 6, 3.5)];
+    const asked = { start: 3.021, end: 4.009 };
+    const range = auditionRange(asked, project.settings.fps);
+    expect(range).toEqual({ start: 3, end: 121 / 30 });
+    const opts = { mediaRoot: dir, hwaccel: "none" as const };
+    const video = path.join(dir, "preview.mp4"), audio = path.join(dir, "audition.mp4");
+    await renderRange(project, timeline, range, video, opts);
+    await renderRangeAudio(project, timeline, range, audio, opts);
+    const { stdout } = await runCapture(resolveFfprobe(), ["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", audio]);
+    expect(stdout.toString().trim()).toBe("audio");
+    const expected = await samples(video), actual = await samples(audio);
+    expect(expected.length).toBeGreaterThan(SR);
+    expect(Buffer.from(actual.buffer).equals(Buffer.from(expected.buffer))).toBe(true);
+    for (const start of [0, Number.EPSILON, asked.start - range.start]) {
+      const heard = { start, end: asked.end - range.start };
+      const wav = Buffer.from(await auditionEdit(audio, heard), "base64");
+      expect(wav.equals(Buffer.from(await auditionEdit(video, heard), "base64"))).toBe(true);
+      expect(wav.length).toBe(44 + 2 * Math.round((heard.end - start) * 16000));
+      expect(wav.subarray(44, 44 + 320).some(byte => byte !== 0)).toBe(true);
+    }
+  });
 
   it("plays a compressor and a limiter on the whole mix as the export has them, mid-video", async () => {
     const timeline = withMaster([

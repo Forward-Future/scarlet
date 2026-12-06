@@ -61,6 +61,7 @@ export interface RenderInput {
   playbackPriority?: "standby" | "next" | "ahead" | "playback";
   hdrPreview?: true;
   temporaryLevels?: true;
+  audioOnly?: true;
   changeId?: string;
   exportOptions?: Render["exportOptions"];
   /** Explicit format settings (e.g. from a non-active project version); defaults to the active branch's settings. */
@@ -181,6 +182,7 @@ export function renderKeyFor(
     stableStringify({
       renderer: RENDER_REVISION,
       ...(input.hdrPreview && { hdrPreview: true }),
+      ...(input.audioOnly && { audioOnly: true }),
       ...(input.temporaryLevels && { temporaryLevels: true }),
       ...(input.kind === "full" && input.quality === "delivery" ? { programAudio: 1 } : {}),
       ...(input.kind === "export" ? { exportOptions: input.exportOptions } : {}),
@@ -414,6 +416,6 @@ export function computeRenderContentKey(
   // path and physical stamp identify its bytes both before and after that hash arrives.
   const content = segmentKey(originals, timeline, range, drawn, undefined, legacyTransitions);
   return "range-v2-" + sha256(stableStringify([input.kind, input.projectId, input.range, content, stamps, luts, pictureInputs, ...(captions ? [captions] : []),
-    ...(input.temporaryLevels ? ["temporary-levels"] : [])])) +
+    ...(input.audioOnly ? ["audio-only"] : []), ...(input.temporaryLevels ? ["temporary-levels"] : [])])) +
     ASSEMBLY_REVISION + clockSuffix();
 }

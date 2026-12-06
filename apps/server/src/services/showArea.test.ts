@@ -2,14 +2,16 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { resolveFfmpeg, runCapture } from "@scarlet/render";
-import type { Task } from "@scarlet/shared";
+import { SHOW_EDGE_VERSION, type Task } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { askAreas, editShowAreas, showArea } from "./showArea.js";
 import { createTask } from "./tasks.js";
 import type { VideoMedia } from "./pictureReading.js";
+import * as pictureReading from "./pictureReading.js";
+import * as pictureCuts from "./pictureCuts.js";
 
 let directory: string, workspace: ScarletApp, projectId: string;
 const recordings: Record<string, VideoMedia> = {};
@@ -57,6 +59,27 @@ function asker(): Task {
   return createTask(workspace.ctx, { projectId, kind: "edit", agent: "codex", instruction: "Frame the demo", createdBy: { type: "human", name: "Editor" } });
 }
 
+it("answers an unset or single whole picture without scanning, then measures a cropped window", async () => {
+  const { ctx } = workspace;
+  const media = { ...recordings.screen!, id: "changing", duration: 1199.73 };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const edges = join(ctx.paths.waveforms(projectId), `${media.id}.show-edges.v${SHOW_EDGE_VERSION}.bin`);
+  const read = (waitMs = 0) => showArea(ctx, media, { waitMs });
+  expect(await read()).toMatchObject({ done: true, areas: [], unset: [[0, media.duration]] });
+  await editShowAreas(ctx, media, { set: [{ at: 100, area: [0, 0, 1, 1] }] });
+  expect(await read()).toMatchObject({ done: true, areas: [{ noLine: [], holds: [[0, media.duration]] }], unset: [] });
+  expect(existsSync(edges)).toBe(false);
+
+  await editShowAreas(ctx, media, { set: [{ at: 800, area: [0.375, 30 / 180, 0.875, 140 / 180] }] });
+  const mixed = await read(60_000);
+  expect(mixed.done).toBe(true);
+  expect(existsSync(edges)).toBe(true);
+  expect(mixed.areas[0]!.holds[0]![0]).toBe(0);
+  expect(mixed.areas[1]!.holds.at(-1)![1]).toBe(media.duration);
+  await editShowAreas(ctx, media, { remove: [100, 800] });
+  expect(await read()).toMatchObject({ done: true, areas: [], unset: [[0, media.duration]] });
+}, 90_000);
+
 it("looks at one frame of a recording with no area before the rest, and stops once the whole picture may show", async () => {
   const { ctx } = workspace, camera = recordings.camera!;
   const seconds = [100, 400, 700, 1000];
@@ -92,6 +115,47 @@ it("goes on to the other stretches of a recording whose first look found a windo
     expect(state.areas.map(a => a.holds.length)).toEqual(state.areas.map(() => 1));
   } finally { await answers.stop(); }
 }, 60_000);
+
+it.each([[20_000, 2], [8_000, 1]])("uses the time left in a %i ms ask for the first crop's edges", async (waitMs, asked) => {
+  const { ctx } = workspace;
+  const media = { ...recordings.screen!, id: `slow-${waitMs}` };
+  ctx.repos.projects.putMedia(projectId, media, "ready");
+  const scanning = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const frames = vi.spyOn(pictureReading, "withFrames").mockImplementation(async (_ctx, _media, _file, name, size, keep) => {
+    if (name === "show-edges") { scanning.resolve(); await resume.promise; }
+    // No lines hold the first crop on the next frame. That stretch needs another look.
+    const blank = Buffer.alloc(size.width * size.height * 3);
+    keep(0, blank);
+    keep(5, blank);
+    return [];
+  });
+  const changes = vi.spyOn(pictureCuts, "pictureChanges").mockResolvedValue({ read: [], at: [] });
+  const queued = () => ctx.repos.tasks.select("project_id = ? AND kind = 'area_check' AND state = 'queued'", [projectId])
+    .filter(t => t.context.areaCheck?.mediaId === media.id);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    const result = askAreas(ctx, media, { seconds: [0, 700], taskId: asker().id, waitMs });
+    await vi.advanceTimersByTimeAsync(4000);
+    const first = queued()[0]!;
+    await editShowAreas(ctx, media, { set: [{ at: 0, area: [0.1, 0.1, 0.9, 0.9] }] });
+    ctx.repos.tasks.put({ ...first, state: "done", finishedAt: new Date().toISOString() });
+    await vi.advanceTimersByTimeAsync(500);
+    await scanning.promise;
+    await vi.advanceTimersByTimeAsync(6000);
+    resume.resolve();
+    await showArea(ctx, media, { waitMs: 20_000 });
+    await vi.advanceTimersByTimeAsync(waitMs);
+    expect(await result).toEqual({ asked, answered: 1, waiting: asked - 1 });
+    // Only the required edge scan gets the longer wait. Optional picture changes stay bounded.
+    expect(changes.mock.calls[0]![3]).toBeLessThanOrEqual(Math.min(5000, waitMs - 4000));
+  } finally {
+    resume.resolve();
+    vi.useRealTimers();
+    frames.mockRestore();
+    changes.mockRestore();
+    for (const task of queued()) ctx.repos.tasks.put({ ...task, state: "cancelled", finishedAt: new Date().toISOString() });
+  }
+});
 
 it("starts no look when the asking model can't see images, says so, and still asks for one that can", async () => {
   const { ctx } = workspace, screen = recordings.screen!;
