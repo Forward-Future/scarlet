@@ -1799,6 +1799,155 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(afterResolve).toHaveLength(1);
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
   });
+
+  it("does not turn moving a later clip earlier into a giant phantom cut or swallow its edit and to-do marker", () => {
+    // Mirrors the real sponsor-segue move: earlier dialogue passes cut a pause at 100 s, 130 s of sponsor
+    // brainstorming before the segue, and 10 s of wrap-up chatter after the segue; then a later save moves
+    // the 8 s sponsor segue from the end to 100 s (also clearing a hidden backup track tail) and leaves a to-do marker.
+    const fps = 30;
+    const raw = { ...timelineFromKeepRanges("p", "cam", [{ start: 0, end: 700 }]), version: "v0" };
+    // Cut 1: 18 s pause at 100..118 (source 100..118).
+    const v1 = { ...timelineFromKeepRanges("p", "cam", [{ start: 0, end: 100 }, { start: 118, end: 700 }]), version: "v1", parent: "v0" };
+    const pauseCut = {
+      ...change, id: "chg_pause", fromVersion: "v0", toVersion: "v1", createdAt: "2026-01-01T00:00:01Z",
+      ops: [{ op: "rippleDelete", start: 100, end: 118 }],
+      ranges: [{ start: 100, end: 100 }],
+      cutReasons: [{ start: 100, end: 118, kind: "pause" as const, summary: "Shortened pause after section 1", reason: "Tightened pause." }],
+    };
+    // Cut 2: 130 s sponsor brainstorming (timeline 500..630, source 518..648) and 10 s wrap-up (timeline 638..648, source 656..666)
+    // plus trailing 34 s (666..700) left out, leaving 8 s sponsor segue (source 648..656) at 500..508.
+    const v2 = {
+      ...timelineFromKeepRanges("p", "cam", [
+        { start: 0, end: 100 },
+        { start: 118, end: 518 },
+        { start: 648, end: 656 },
+      ]),
+      version: "v2", parent: "v1",
+    };
+    // Add a hidden muted multicam backup track with a 4 s stray tail clip sticking past v2's end.
+    v2.tracks.push({
+      id: "mc_2", kind: "video", name: "Screen backup", muted: true, hidden: true,
+      clips: [
+        makeMediaClip("scr", 0, 100, 0, { id: "mc_1", volume: 0 }),
+        makeMediaClip("scr", 118, 518, 100, { id: "mc_2c", volume: 0 }),
+        makeMediaClip("scr", 648, 656, 500, { id: "mc_3", volume: 0 }),
+        makeMediaClip("scr", 666, 670, 508, { id: "mc_tail", volume: 0 }),
+      ],
+    });
+    const sponsorCuts = {
+      ...change, id: "chg_brainstorm", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-01T00:00:02Z",
+      ops: [
+        { op: "rippleDelete", start: 638, end: 682 },
+        { op: "rippleDelete", start: 500, end: 630 },
+      ],
+      ranges: [{ start: 500, end: 500 }, { start: 508, end: 508 }],
+      cutReasons: [
+        { start: 500, end: 630, kind: "coaching" as const, summary: "Cut sponsor brainstorming before segue", reason: "Cut brainstorming." },
+        { start: 638, end: 682, kind: "coaching" as const, summary: "Cut wrap-up chatter after segue", reason: "Cut chatter." },
+      ],
+    };
+    // Move the 8 s sponsor segue (source 648..656) from 500..508 to 100..108, delete the hidden tail, and add a to-do marker at 108.
+    const sponsorTodo = { id: "mk_sponsor_ad", time: 108, kind: "todo" as const, text: "Insert the sponsor integration clip here.", resolved: false };
+    const v3 = {
+      ...timelineFromKeepRanges("p", "cam", [
+        { start: 0, end: 100 },
+        { start: 648, end: 656 },
+        { start: 118, end: 518 },
+      ]),
+      version: "v3", parent: "v2",
+      markers: [sponsorTodo],
+    };
+    const moveSponsor = {
+      ...change, id: "chg_move", fromVersion: "v2", toVersion: "v3", createdAt: "2026-01-01T00:00:03Z",
+      description: "Move the sponsor segue from after the outro to 1:40",
+      ops: [
+        { op: "rippleDelete", start: 500, end: 512 },
+        { op: "rippleInsertGap", at: 100, duration: 8 },
+        { op: "addClip", trackId: "v1", clip: makeMediaClip("cam", 648, 656, 100, { id: "sp_v1" }) },
+        { op: "addMarker", marker: sponsorTodo },
+      ],
+      timelineEdits: [
+        { label: "Placed sponsor segue at 1:40", range: { start: 100, end: 108 }, check: "Check sponsor segue placement around 1:40", reason: "Moved segue to the natural break." },
+        { label: "Mark sponsor integration spot", range: { start: 108, end: 108 }, reason: "No sponsor ad clip in Media yet." },
+      ],
+    };
+
+    const versions: Record<string, typeof raw> = { v0: raw, v1, v2, v3 };
+    const tree = [
+      { version: "v0", parent: null },
+      { version: "v1", parent: "v0" },
+      { version: "v2", parent: "v1" },
+      { version: "v3", parent: "v2" },
+    ];
+    const edits = threadTimeline(thread([pauseCut, sponsorCuts, moveSponsor]), v3, tree, v => versions[v], fps);
+
+    // Flagged items stay their own distinct rows: the moved sponsor segue edit and the to-do marker.
+    const flagged = edits.filter(e => e.check);
+    expect(flagged).toHaveLength(2);
+    expect(flagged[0]).toMatchObject({
+      changeId: "chg_move", spot: 0, label: "Placed sponsor segue at 1:40",
+      range: { start: 100, end: 108 }, check: "Check sponsor segue placement around 1:40",
+    });
+    expect(flagged[0]!.beforeCut).toBeUndefined();
+    expect(flagged[1]).toMatchObject({
+      changeId: "chg_move", spot: 1, label: "Mark sponsor integration spot",
+      marker: true, at: 108, todo: sponsorTodo.text, check: sponsorTodo.text,
+    });
+
+    // Earlier cuts keep their true lengths (18 s, 130 s, 44 s) — never inflated across the 400 s kept middle section.
+    const brainstorm = edits.find(e => e.changeId === "chg_brainstorm" && e.spot === 0)!;
+    expect(brainstorm.check).toBeUndefined();
+    expect(brainstorm.beforeCut!.removed.end - brainstorm.beforeCut!.removed.start).toBeCloseTo(130, 1);
+
+    const pause = edits.find(e => e.changeId === "chg_pause" && e.spot === 0)!;
+    expect(pause.check).toBeUndefined();
+    expect(pause.beforeCut!.removed.end - pause.beforeCut!.removed.start).toBeCloseTo(18, 1);
+
+    const chatter = edits.find(e => e.changeId === "chg_brainstorm" && e.spot === 1)!;
+    expect(chatter.at).toBeCloseTo(108, 1);
+    expect(chatter.beforeCut!.removed.end - chatter.beforeCut!.removed.start).toBeCloseTo(44, 1);
+
+    // No phantom cuts were created by the move.
+    expect(edits.filter(e => e.changeId === "chg_move")).toHaveLength(2);
+  });
+
+  it("keeps a to-do marker separate from an existing cut at the same timestamp even when the same save also cuts footage elsewhere", () => {
+    const fps = 30;
+    const v0 = { ...timelineFromKeepRanges("p", "cam", [{ start: 0, end: 100 }]), version: "v0" };
+    const v1 = { ...timelineFromKeepRanges("p", "cam", [{ start: 0, end: 20 }, { start: 25, end: 100 }]), version: "v1", parent: "v0" };
+    const cut1 = {
+      ...change, id: "chg_cut1", fromVersion: "v0", toVersion: "v1", createdAt: "2026-01-01T00:00:01Z",
+      ops: [{ op: "rippleDelete", start: 20, end: 25 }],
+      ranges: [{ start: 20, end: 20 }],
+      cutReasons: [{ start: 20, end: 25, kind: "pause" as const, summary: "Shortened pause" }],
+    };
+    const todo = { id: "mk_ad", time: 20, kind: "todo" as const, text: "Drop sponsor clip here.", resolved: false };
+    // Cuts 3 s later in the video (50..53 -> 55..58 source) AND adds a to-do marker right at the 20 s join.
+    const v2 = {
+      ...timelineFromKeepRanges("p", "cam", [{ start: 0, end: 20 }, { start: 25, end: 55 }, { start: 58, end: 100 }]),
+      version: "v2", parent: "v1",
+      markers: [todo],
+    };
+    const mixed = {
+      ...change, id: "chg_mixed", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-01T00:00:02Z",
+      ops: [
+        { op: "rippleDelete", start: 50, end: 53 },
+        { op: "addMarker", marker: todo },
+      ],
+      timelineEdits: [
+        { label: "Cut late stumble", range: { start: 50, end: 50 } },
+        { label: "Mark sponsor spot", range: { start: 20, end: 20 } },
+      ],
+    };
+    const versions: Record<string, typeof v0> = { v0, v1, v2 };
+    const tree = [{ version: "v0", parent: null }, { version: "v1", parent: "v0" }, { version: "v2", parent: "v1" }];
+    const edits = threadTimeline(thread([cut1, mixed]), v2, tree, v => versions[v], fps);
+
+    const markerRow = edits.find(e => e.changeId === "chg_mixed" && e.spot === 1);
+    expect(markerRow).toMatchObject({ label: "Mark sponsor spot", marker: true, at: 20, check: todo.text });
+    const earlierCut = edits.find(e => e.changeId === "chg_cut1" && e.spot === 0);
+    expect(earlierCut?.check).toBeUndefined();
+  });
 });
 
 it("names a cut saved without a summary by what came out, not by why it was made", () => {

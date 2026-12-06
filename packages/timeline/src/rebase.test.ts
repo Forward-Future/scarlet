@@ -142,6 +142,64 @@ describe("removedJoins", () => {
     // The join itself stayed, half a second shorter.
     expect(removedJoins(cut, refined)).toEqual([]);
   });
+
+  it("ignores moved/reordered clips from the same recording and hidden backup tails in both directions", () => {
+    const fps = 30;
+    const assets: MediaAsset[] = [{ id: "cam", kind: "video", name: "cam.mp4", path: "cam.mp4", duration: 1000, hasAudio: true }];
+    // Base timeline: section A (0..100), section B (120..520), sponsor segue (660..668) after an earlier cut,
+    // with audio crossfades at joins and a stray hidden muted multicam tail clip sticking past the end.
+    const cut = timelineFromKeepRanges("p", "cam", [
+      { start: 0, end: 100 },
+      { start: 120, end: 520 },
+      { start: 660, end: 668 },
+    ]);
+    const before = crossfadeJoins(cut, assets, [100, 500], 2 / fps).timeline;
+    before.tracks.push({
+      id: "mc_2", kind: "video", name: "Screen backup", muted: true, hidden: true,
+      clips: [
+        makeMediaClip("scr", 0, 100, 0, { id: "mc_a", volume: 0 }),
+        makeMediaClip("scr", 120, 520, 100, { id: "mc_b", volume: 0 }),
+        makeMediaClip("scr", 660, 668, 500, { id: "mc_s", volume: 0 }),
+        makeMediaClip("scr", 675, 680, 508, { id: "mc_tail", volume: 0 }),
+      ],
+    });
+    // Move the sponsor segue (500..508) to 100..108, also removing the hidden mc_2 tail (508..513).
+    const after = applyOps(before, [
+      { op: "rippleDelete", start: 500, end: 513 },
+      { op: "rippleInsertGap", at: 100, duration: 8 },
+      { op: "addClip", trackId: "v1", clip: makeMediaClip("cam", 660, 668, 100, { id: "sp_v1", volume: 0 }) },
+      { op: "addClip", trackId: "v1_dialogue", clip: makeMediaClip("cam", 660, 668, 100, { id: "sp_a1", volume: 1 }) },
+    ]);
+    // Nothing visible or audible was removed, and nothing was newly put back.
+    expect(removedJoins(before, after, fps)).toEqual([]);
+    expect(removedJoins(after, before, fps)).toEqual([]);
+
+    // Moving the segue while ALSO genuinely cutting 3 s (200..203) elsewhere reports only the 3 s cut.
+    const movedAndCut = applyOps(after, [{ op: "rippleDelete", start: 208, end: 211 }]);
+    expect(removedJoins(before, movedAndCut, fps)).toEqual([{ at: 208, removed: { start: 200, end: 203 } }]);
+    expect(removedJoins(movedAndCut, before, fps)).toEqual([]);
+  });
+
+  it("still reports a removed duplicate clip when another copy of the same footage survives", () => {
+    const twice: Timeline = {
+      ...emptyTimeline("p"),
+      tracks: [{
+        id: "v1", kind: "video", name: "V1", muted: false, hidden: false,
+        clips: [
+          makeMediaClip("m", 0, 10, 0, { id: "first" }),
+          makeMediaClip("m", 0, 10, 10, { id: "second" }),
+        ],
+      }],
+    };
+    const once: Timeline = {
+      ...emptyTimeline("p"),
+      tracks: [{
+        id: "v1", kind: "video", name: "V1", muted: false, hidden: false,
+        clips: [makeMediaClip("m", 0, 10, 0, { id: "second" })],
+      }],
+    };
+    expect(removedJoins(twice, once, 30)).toEqual([{ at: 0, removed: { start: 0, end: 10 } }]);
+  });
 });
 
 describe("replacedStretches", () => {
