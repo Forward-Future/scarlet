@@ -424,6 +424,77 @@ describe.skipIf(!hasChrome())("graphics", () => {
     </body></html>`);
     const fixed = await call("graphic_render", { path: "fixed-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
     expect(fixed.isError, textOf(fixed)).toBeFalsy();
+
+    // Bare text-and-arrow box (e.g. "Bitcoin ↓ / Cloudflare ↑") is rejected.
+    const bareArrows = await call("graphic_render", {
+      html: `<!doctype html><html><head><style>
+        body{margin:0;width:320px;height:180px;background:transparent}
+        article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:36%;background:#101010;color:#faf8f7;padding:4%;border-radius:14px;font:600 12px Helvetica,Arial,sans-serif}
+      </style></head><body><article>Bitcoin ↓<br>Cloudflare ↑</article></body></html>`,
+      width: 320,
+      height: 180,
+      duration: 0.6,
+      fps: 5,
+    });
+    expect(bareArrows.isError, textOf(bareArrows)).toBe(true);
+    expect(textOf(bareArrows)).toContain("graphic_bare_arrow_card");
+
+    // Flat unseparated dark floating card (no rim, shadow, blur, gradient, scrim, or SVG) is rejected.
+    const flatDark = await call("graphic_render", {
+      html: `<!doctype html><html><head><style>
+        body{margin:0;width:320px;height:180px;background:transparent}
+        article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:36%;background:#101010;color:#faf8f7;padding:4%;border-radius:14px;font:600 12px Helvetica,Arial,sans-serif}
+      </style></head><body><article>Bitcoin dropped<br>Cloudflare jumped</article></body></html>`,
+      width: 320,
+      height: 180,
+      duration: 0.6,
+      fps: 5,
+    });
+    expect(flatDark.isError, textOf(flatDark)).toBe(true);
+    expect(textOf(flatDark)).toContain("graphic_flat_dark_card");
+
+    // Custom graphic with a broken scarletSeek hook whose frames render identically is rejected.
+    const deadAnim = await call("graphic_render", {
+      html: `<!doctype html><html><head><style>
+        body{margin:0;width:320px;height:180px;background:transparent}
+        article{position:absolute;right:5%;top:50%;transform:translateY(-50%);width:36%;background:#101010;color:#faf8f7;padding:4%;border-radius:12px;border:1px solid rgba(255,255,255,0.16);box-shadow:0 8px 20px rgba(0,0,0,0.5);font:600 12px Helvetica,Arial,sans-serif}
+      </style></head><body><article>Market reaction</article><script>
+        window.scarletSeek = t => document.querySelectorAll('div').forEach(e => e.style.opacity = String(Math.min(1, Math.max(0, t - 13))));
+      </script></body></html>`,
+      width: 320,
+      height: 180,
+      duration: 0.6,
+      fps: 5,
+    });
+    expect(deadAnim.isError, textOf(deadAnim)).toBe(true);
+    expect(textOf(deadAnim)).toContain("graphic_static_animation");
+
+    // Crafted custom graphic with inline SVG sparklines, 1px rim, soft shadow, edge scrim, and working animation passes!
+    const crafted = await call("graphic_render", {
+      html: `<!doctype html><html><head><style>
+        body{margin:0;width:320px;height:180px;background:transparent;font-family:Helvetica,Arial,sans-serif}
+        .scrim{position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,8,10,0) 52%,rgba(8,8,10,0.82) 100%)}
+        .card{position:absolute;right:14px;top:40px;width:132px;padding:10px 12px;border-radius:10px;background:rgba(16,16,18,0.92);border:1px solid rgba(255,255,255,0.14);box-shadow:0 10px 24px rgba(0,0,0,0.55);color:#faf8f7}
+        .row{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;margin:4px 0}
+      </style></head><body>
+        <div class="scrim"></div>
+        <div class="card">
+          <div class="row" id="r1"><span>Bitcoin</span><svg width="28" height="16" viewBox="0 0 28 16"><polyline points="2,4 12,8 26,14" fill="none" stroke="#ff5033" stroke-width="2"/></svg></div>
+          <div class="row" id="r2"><span>Cloudflare</span><svg width="28" height="16" viewBox="0 0 28 16"><polyline points="2,14 14,9 26,3" fill="none" stroke="#4ade80" stroke-width="2"/></svg></div>
+        </div>
+        <script>
+          window.scarletSeek = t => {
+            document.getElementById("r1").style.opacity = String(Math.min(1, t / 0.2));
+            document.getElementById("r2").style.opacity = String(Math.min(1, Math.max(0, (t - 0.2) / 0.2)));
+          };
+        </script>
+      </body></html>`,
+      width: 320,
+      height: 180,
+      duration: 0.6,
+      fps: 5,
+    });
+    expect(crafted.isError, textOf(crafted)).toBeFalsy();
     await rm(work, { recursive: true });
   });
 

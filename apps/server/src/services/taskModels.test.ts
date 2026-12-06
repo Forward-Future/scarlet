@@ -258,3 +258,45 @@ it("drops an unsupported saved effort so a hand-off never stalls waiting for a h
   expect(run?.effort).toBeUndefined();
   expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(run!.id);
 });
+
+it("includes the matching enabled motion-graphics skill in full on motion-graphics hand-offs", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
+  const host = hostWith([
+    { id: "claude", installed: true },
+    { id: "gemini", installed: true, models: ["gemini-3-pro"] },
+  ]);
+  const workflowSkill = ctx.repos.skills.put({
+    id: "skl_workflow", name: "custom-talking-head", description: "Workflow", scope: "team", ownerId: null, projectId: null,
+    content: "---\nname: custom-talking-head\n---\nEdit the talking head video.", enabled: true, version: 1,
+    createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
+  });
+  ctx.repos.skills.put({
+    id: "skl_mg", name: "motion-graphics", description: "Motion graphics craft", scope: "team", ownerId: null, projectId: null,
+    content: "---\nname: motion-graphics\n---\nNever ship a flat dark box or bare text-and-arrow card.", enabled: true, version: 1,
+    source: "bundled", bundledName: "motion-graphics",
+    createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
+  });
+  const project = ctx.repos.projects.insert(createProject("Talking Head"));
+  const parentWithSkill = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "claude", instruction: "/custom-talking-head",
+    context: { skillIds: [workflowSkill.id] }, createdBy: by,
+  });
+  expect(claimTask(ctx, host, parentWithSkill.id)?.state).toBe("claimed");
+  await handOff(ctx, parentWithSkill.id, { type: "Motion graphics", brief: "Build opening visuals" }, 0);
+  const [runWithSkill] = ctx.repos.tasks.select("kind = 'hand_off'");
+  const promptWithSkill = taskPrompt(ctx, runWithSkill!, { workDir: "/tmp/run1" }).systemPrompt;
+  expect(promptWithSkill).toContain("Edit the talking head video.");
+  expect(promptWithSkill).toContain("Never ship a flat dark box or bare text-and-arrow card.");
+
+  // Even when the parent chose no explicit skillIds, a stock motion-graphics skill is expanded in full for the hand-off.
+  const project2 = ctx.repos.projects.insert(createProject("Talking Head 2"));
+  const parentNoSkill = createTask(ctx, {
+    projectId: project2.id, kind: "edit", agent: "claude", instruction: "Add visuals",
+    context: {}, createdBy: by,
+  });
+  expect(claimTask(ctx, host, parentNoSkill.id)?.state).toBe("claimed");
+  await handOff(ctx, parentNoSkill.id, { type: "Motion graphics", brief: "Build market card" }, 0);
+  const runs = ctx.repos.tasks.select("project_id = ? AND kind = 'hand_off'", [project2.id]);
+  const promptNoSkill = taskPrompt(ctx, runs[0]!, { workDir: "/tmp/run2" }).systemPrompt;
+  expect(promptNoSkill).toContain("Never ship a flat dark box or bare text-and-arrow card.");
+});

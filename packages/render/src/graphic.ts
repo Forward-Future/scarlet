@@ -579,7 +579,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
   return samples;
 })()`;
 
-/** Legibility problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, or invisible highlights. */
+/** Legibility and visual-craft problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, invisible highlights, bare text-and-arrow cards, or flat unseparated dark boxes. */
 export interface GraphicLegibilitySample {
   /** Visible text with no solid or frosted backing card, pill, or panel behind it. */
   unbackedText: Array<{ text: string }>;
@@ -589,6 +589,10 @@ export interface GraphicLegibilitySample {
   skinnyImageCrops: Array<{ path: string; width: number; height: number; aspect: number; sourceHeightFraction: number }>;
   /** Highlight bar or mark that blends into its underlying surface (multiply over dark, or near-invisible contrast). */
   invisibleHighlights: Array<{ reason: "multiply-on-dark" | "low-contrast"; surfaceLum: number; blendMode: string }>;
+  /** Plain text card relying on raw Unicode trend arrows (↑/↓/▲/▼) with no real visual element (SVG, image, or canvas). */
+  bareArrowTextCards: Array<{ text: string }>;
+  /** Flat dark floating card over a transparent canvas with no rim/border, shadow, blur, gradient, edge-fade scrim, or visual element. */
+  flatDarkCards: Array<{ text: string; width: number; height: number }>;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -596,6 +600,8 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   const unbackedImageStrips = [];
   const skinnyImageCrops = [];
   const invisibleHighlights = [];
+  const bareArrowTextCards = [];
+  const flatDarkCards = [];
   const parseColor = (str) => {
     if (!str || str === "transparent" || str === "none") return { r: 0, g: 0, b: 0, a: 0 };
     let m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(str);
@@ -697,8 +703,10 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   const orderOf = new Map();
   const backers = [];
   const visibleImages = [];
+  const scrims = [];
   const viewportBox = { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight };
   let rootBacked = false;
+  let hasVisualMedia = false;
 
   for (let idx = 0; idx < all.length; idx++) {
     const el = all[idx];
@@ -706,13 +714,39 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     orderOf.set(el, idx);
     const s = getStyle(el);
     if (s.display === "none" || s.visibility !== "visible") continue;
+    const tag = el.tagName.toUpperCase();
+    // Detect real visual media (images, canvas, video, or substantive vector SVGs) even while an element is fading in,
+    // so staggered SVG reveals never trip the bare-text-card checks on early entrance frames.
+    if (!hasVisualMedia) {
+      if (tag === "IMG" && el.naturalWidth && el.naturalHeight) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 16 && r.height >= 16) hasVisualMedia = true;
+      } else if (tag === "CANVAS" || tag === "VIDEO") {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 16 && r.height >= 16) hasVisualMedia = true;
+      } else if (tag === "SVG") {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 14 && r.height >= 14 && el.querySelector("path, polyline, polygon, line, rect, circle, ellipse")) {
+          hasVisualMedia = true;
+        }
+      } else if (el !== document.documentElement && el !== document.body && /url\(/i.test(s.backgroundImage || "")) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 16 && r.height >= 16) hasVisualMedia = true;
+      }
+    }
     const effOp = getEffOp(el);
     if (effOp < 0.15) continue;
-    const tag = el.tagName.toUpperCase();
     const isRoot = el === document.documentElement || el === document.body;
     const bgClipText = s.backgroundClip === "text" || s.webkitBackgroundClip === "text";
     const bgc = parseColor(s.backgroundColor);
     const bgi = bgImageInfo(s);
+
+    if (!isRoot && !bgClipText && s.backgroundImage && s.backgroundImage !== "none" && !/url\(/i.test(s.backgroundImage) && bgi.fill && bgi.fill.a >= 0.25) {
+      const box = clippedBox(el);
+      if (box && box.width >= 32 && box.height >= 32) {
+        scrims.push({ el, order: idx, z: getZ(el), box, effOp });
+      }
+    }
 
     if (isRoot) {
       if (!bgClipText && (bgc.a >= 0.55 || bgi.backed)) {
@@ -1002,7 +1036,105 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  return { unbackedText, unbackedImageStrips, skinnyImageCrops, invisibleHighlights };
+  // 4. Bare text-and-arrow cards: raw Unicode trend arrows (↑/↓/▲/▼) in plain text with no real visual element.
+  if (!hasVisualMedia && document.body) {
+    const trendArrowRe = /[↑↓↗↘↖↙⬆⬇▲▼△▽]/;
+    const seen = new Set();
+    const range = document.createRange();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (bareArrowTextCards.length >= 3) break;
+      const text = (node.textContent || "").trim();
+      if (!text || !trendArrowRe.test(text)) continue;
+      const el = node.parentElement;
+      if (!el) continue;
+      const tag = el.tagName.toUpperCase();
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
+      const s = getStyle(el);
+      if (s.visibility !== "visible") continue;
+      const effOp = getEffOp(el);
+      if (effOp < 0.15) continue;
+      const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
+      if (ink.a < 0.05) continue;
+      let rect;
+      if (el instanceof SVGElement) rect = el.getBoundingClientRect();
+      else { range.selectNodeContents(node); rect = range.getBoundingClientRect(); }
+      const box = clippedBox(el, rect);
+      if (!box || box.width < 2 || box.height < 2 || box.inView < 0.5) continue;
+      const snippet = text.replace(/\s+/g, " ").slice(0, 80);
+      if (!seen.has(snippet)) { seen.add(snippet); bareArrowTextCards.push({ text: snippet }); }
+    }
+  }
+
+  // 5. Flat unseparated dark floating cards over a transparent canvas (no rim/border, shadow, blur, gradient, edge-fade scrim, or visual element).
+  if (!rootBacked && !hasVisualMedia && document.body) {
+    const hasBorderOrShadow = (el, fillLum) => {
+      let cur = el;
+      for (let depth = 0; depth < 3 && cur && cur !== document.body && cur !== document.documentElement; depth++, cur = cur.parentElement) {
+        const s = getStyle(cur);
+        if (depth === 0 && s.backgroundImage && s.backgroundImage !== "none") return true;
+        if (s.boxShadow && s.boxShadow !== "none") return true;
+        if (s.filter && /drop-shadow\(/i.test(s.filter)) return true;
+        if ((s.backdropFilter && s.backdropFilter !== "none") || (s.webkitBackdropFilter && s.webkitBackdropFilter !== "none")) return true;
+        for (const side of ["Top", "Right", "Bottom", "Left"]) {
+          const bw = parseFloat(s["border" + side + "Width"]);
+          if (bw >= 0.5 && s["border" + side + "Style"] !== "none") {
+            const bc = parseColor(s["border" + side + "Color"]);
+            if (bc.a >= 0.08 && Math.abs(lum(bc.r, bc.g, bc.b) - fillLum) >= 18) return true;
+          }
+        }
+        const ow = parseFloat(s.outlineWidth);
+        if (ow >= 0.5 && s.outlineStyle !== "none") {
+          const oc = parseColor(s.outlineColor);
+          if (oc.a >= 0.08 && Math.abs(lum(oc.r, oc.g, oc.b) - fillLum) >= 18) return true;
+        }
+      }
+      return false;
+    };
+    const visibleTextInside = (rootEl) => {
+      const parts = [];
+      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const t = (node.textContent || "").trim();
+        if (!t) continue;
+        const p = node.parentElement;
+        if (!p) continue;
+        const tag = p.tagName.toUpperCase();
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
+        const ps = getStyle(p);
+        if (ps.visibility !== "visible" || getEffOp(p) < 0.15) continue;
+        parts.push(t.replace(/\s+/g, " "));
+        if (parts.join(" ").length >= 80) break;
+      }
+      return parts.join(" ").slice(0, 80);
+    };
+    const seenCards = new Set();
+    for (const bk of backers) {
+      if (flatDarkCards.length >= 3) break;
+      if (bk.isImage || bk.el === document.documentElement || bk.el === document.body || bk.el instanceof SVGElement || !bk.rgb) continue;
+      if (bk.effOp < 0.5) continue;
+      const fillLum = lum(bk.rgb.r, bk.rgb.g, bk.rgb.b);
+      if (fillLum >= 60) continue;
+      const wFrac = bk.box.width / innerWidth;
+      const hFrac = bk.box.height / innerHeight;
+      if (wFrac < 0.22 || hFrac < 0.12 || wFrac >= 0.90 || hFrac >= 0.90) continue;
+      if (hasBorderOrShadow(bk.el, fillLum)) continue;
+      const hasScrimBehind = scrims.some(sc =>
+        sc.el !== bk.el && !bk.el.contains(sc.el) && isBehind(sc, bk.el)
+        && overlapRatio(bk.box, sc.box) >= 0.6
+        && (sc.box.width >= bk.box.width + 20 || sc.box.height >= bk.box.height + 20),
+      );
+      if (hasScrimBehind) continue;
+      const text = visibleTextInside(bk.el);
+      if (!text) continue;
+      if (!seenCards.has(text)) {
+        seenCards.add(text);
+        flatDarkCards.push({ text, width: Math.round(bk.box.width), height: Math.round(bk.box.height) });
+      }
+    }
+  }
+
+  return { unbackedText, unbackedImageStrips, skinnyImageCrops, invisibleHighlights, bareArrowTextCards, flatDarkCards };
 })()`;
 
 type CheckImages = (samples: GraphicImageSample[]) => void;
@@ -1080,6 +1212,8 @@ export interface GraphicRenderResult {
   problems: string[];
   /** The drawn frames were byte-identical before encoding, even with a running page clock. */
   identicalFrames?: boolean;
+  /** The page defined `window.scarletSeek` or active CSS/Web Animations. */
+  hasAnimationHook?: boolean;
   /** Source-time intervals (seconds) where consecutive frames are byte-identical (≥ 4 frames). */
   holds?: Array<{ start: number; end: number }>;
   /** Frames Chrome drew. A page that doesn't change is drawn at its first and last frame, and the first is held. */
@@ -1373,6 +1507,11 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
     ];
     const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
+    const hasAnimationHook = await evaluate<boolean>(
+      firstBrowser,
+      slots[0]!.page,
+      'typeof window.scarletSeek === "function" || document.getAnimations().length > 0',
+    ).catch(() => false);
     const checkLegibility = missingFonts.length ? undefined : opts.checkLegibility;
     const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
       ? { images: opts.checkImages, legibility: checkLegibility }
@@ -1697,6 +1836,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       `${missingFonts.length ? `, ${missingFonts.length} fonts missing` : ""}${problems.length ? `, ${problems.length} page problems` : ""}`);
     return {
       output: targetOutput, format, frames: total, missingFonts, installedFonts, identicalFrames,
+      ...(hasAnimationHook && { hasAnimationHook: true }),
       ...(holds && { holds }),
       problems,
       drawn, elapsedMs: Math.round(performance.now() - started),
