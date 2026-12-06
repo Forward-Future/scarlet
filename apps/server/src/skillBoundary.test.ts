@@ -88,5 +88,7 @@ it("ships every skill in its own words, with nothing a skill needs from code", (
     expect(/^name:\s*(.+)$/m.exec(text)?.[1]?.trim(), file).toBe(entry.name);
     // A skill names no model or provider: which model does a kind of work is the editor's choice (Settings → Models).
     expect(text, file).not.toMatch(/\b(claude|gemini|gpt-\d|codex|opus|sonnet|openai|anthropic)\b/i);
+    // Catch unresolved git merge conflict markers before they ship into bundled skills.
+    expect(text, file).not.toMatch(/^(?:<{7}\s|={7}$|>{7}\s)/m);
   }
 });
