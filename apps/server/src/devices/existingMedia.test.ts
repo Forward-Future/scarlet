@@ -243,9 +243,11 @@ it("keeps a link to a private library file out of both folder listings and trans
   const file = join(ctx.paths.root, "private.mp4");
   writeFileSync(file, "private fixture");
   symlinkSync(file, join(sandbox, "alias.mp4"));
+  // The standard video folder also gets a direct lookup by name after the scan.
+  symlinkSync(sandbox, join(homeDir, process.platform === "darwin" ? "Movies" : "Videos"), "dir");
   const { size, quickHash } = await quickFingerprint(file);
   const videos = await listFolderVideos(ctx, { probeMissing: false });
-  const matches = await findLocalMatches(ctx, [{ size, quickHash, sha256: sha256Of(readFileSync(file)) }]);
+  const matches = await findLocalMatches(ctx, [{ name: "alias.mp4", size, quickHash, sha256: sha256Of(readFileSync(file)) }]);
   expect({ videos, matches }).toEqual({ videos: [], matches: [{ status: "missing" }] });
 });
 

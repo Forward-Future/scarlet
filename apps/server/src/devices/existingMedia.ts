@@ -123,9 +123,9 @@ function isInsideProjectMediaDir(libraryReal: string, candidateReal: string): bo
 function isAllowedCandidatePath(
   libraryReal: string,
   candidateReal: string,
-  opts: { inAllowedRoot: boolean; inHomeMovies?: boolean; fromMediaRow?: boolean },
+  opts: { inAllowedRoot: boolean; fromMediaRow?: boolean },
 ): boolean {
-  if (opts.inAllowedRoot || opts.inHomeMovies) return true;
+  if (opts.inAllowedRoot) return true;
   if (!isInsideDir(libraryReal, candidateReal)) return true;
   if (isInsideProjectMediaDir(libraryReal, candidateReal)) return true;
   // A linked media row explicitly registered in SQLite may point anywhere readable,
@@ -487,12 +487,11 @@ export async function findLocalMatches(
   const addCandidate = (
     realPath: string,
     info: { size: number; mtimeMs: number; ctimeMs: number },
-    meta: { ownedByProject: boolean; inDefaultFolder: boolean; knownSha256?: string; inAllowedRoot?: boolean; inHomeMovies?: boolean; fromMediaRow?: boolean },
+    meta: { ownedByProject: boolean; inDefaultFolder: boolean; knownSha256?: string; inAllowedRoot?: boolean; fromMediaRow?: boolean },
   ) => {
     if (!wantedSizes.has(info.size)) return;
     if (!isAllowedCandidatePath(libraryReal, realPath, {
       inAllowedRoot: Boolean(meta.inAllowedRoot || rootMatchFor(realPath)),
-      inHomeMovies: meta.inHomeMovies,
       fromMediaRow: meta.fromMediaRow,
     })) return;
     const key = samePathKey(realPath);
@@ -701,15 +700,15 @@ export async function findLocalMatches(
         const info = await stat(candidatePath).catch(() => null);
         if (!info?.isFile() || !wantedSizes.has(info.size)) continue;
         const real = await realpath(candidatePath).catch(() => null);
-        if (!real) continue;
-        if (!target.isHomeMovies && isInsideDir(libraryReal, real)) continue;
+        // A filename lookup is implicit. Only the project and enabled-folder checks above
+        // may select files inside the library, even if the library lives under Movies.
+        if (!real || isInsideDir(libraryReal, real)) continue;
         if (target.isHomeMovies && !isInsideDir(target.dir, real)) continue;
         const root = rootMatchFor(real);
         addCandidate(real, info, {
           ownedByProject: false,
           inDefaultFolder: Boolean(root?.isDefaultFolder),
           inAllowedRoot: Boolean(root),
-          inHomeMovies: target.isHomeMovies,
         });
       }
     }
