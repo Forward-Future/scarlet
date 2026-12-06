@@ -662,17 +662,19 @@ describe("AgentHost", { timeout: 30_000 }, () => {
       const srv = await startServer();
       srv.workspace = workspace;
       const seen: RunAgentOptions[] = [];
+      let launcher: string | undefined;
       const { host } = makeHost(srv, async (opts) => {
         seen.push(opts);
+        if (opts.workspace?.binDir) launcher = await readFile(join(opts.workspace.binDir, "ffmpeg"), "utf8");
         return { ok: true, summary: "" };
       }, undefined, { env: { PATH: bin, SCARLET_CHROME: "" } });
       await startHostAndWait(host, once(srv.events, "complete", { signal }));
       if (!workspace) { expect(seen[0]!.workspace).toBeUndefined(); continue; }
       const ws = seen[0]!.workspace!;
-      expect(ws.binDir).toBe(join(seen[0]!.cwd, ".tools"));
-      // The ffmpeg on its PATH, by a launcher in the task folder; the folder it lives in is what the shell may read.
-      expect(ws.readDirs).toContain(bin);
-      expect(await readFile(join(ws.binDir!, "ffmpeg"), "utf8")).toBe(`#!/bin/sh\nexec '${join(bin, "ffmpeg")}' "$@"\n`);
+      expect(dirname(ws.binDir!)).toBe(dirname(seen[0]!.cwd));
+      expect(ws.readDirs).toEqual(expect.arrayContaining([ws.binDir, bin]));
+      expect(launcher).toBe(`#!/bin/sh\nexec '${join(bin, "ffmpeg")}' "$@"\n`);
+      await expect(readdir(ws.binDir!)).rejects.toMatchObject({ code: "ENOENT" });
     }
   });
 
