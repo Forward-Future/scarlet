@@ -761,6 +761,37 @@ describe("timeline_framing", () => {
       })).split("\n")[0]!);
       expect(fixed.graphicEndsBeforeCut).toBeUndefined();
       expect(fixed.graphicEndsBeforeCutNext).toBeUndefined();
+
+      // Now add a smooth return-to-full-screen move beneath the frozen overlay: surfaces graphicHoldsDuringReturn, not graphicEndsBeforeCut.
+      const heldOverReturn = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [{
+          op: "updateClip",
+          clipId: "cam_a",
+          patch: {
+            transform: { x: -0.22, y: 0.27, scale: 1.6, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+            keyframes: [
+              { time: 9.25, transform: { x: -0.22, y: 0.27, scale: 1.6 }, ease: [0.3, 0, 0.2, 1] },
+              { time: 10, transform: { x: 0, y: 0, scale: 1 }, ease: "linear" },
+            ],
+          },
+        }],
+        description: "Transitioned camera smoothly back to full screen",
+        reason: "Removes the 1/3 side layout.",
+      })).split("\n")[0]!);
+      expect(heldOverReturn.graphicEndsBeforeCut).toBeUndefined();
+      expect(heldOverReturn.graphicHoldsDuringReturn).toEqual([
+        { clip: "gfx_lt", mediaId: "lt1", graphicEnd: 10, moveFrom: 9.25, moveTo: 10, underClip: "cam_a", underMediaId: "m1" },
+      ]);
+      expect(heldOverReturn.graphicHoldsDuringReturnNext).toContain("exit seamlessly together all at once");
+
+      // Giving the overlay a smooth exit clears graphicHoldsDuringReturn without triggering graphicEndsBeforeCut.
+      const smoothExit = JSON.parse(textOf(await ok(c, "timeline_propose", {
+        ops: [{ op: "updateClip", clipId: "gfx_lt", patch: { videoFadeOut: 0.7 } }],
+        description: "Faded overlay smoothly with camera return",
+        reason: "Overlay leaves smoothly as speaker returns to full screen.",
+      })).split("\n")[0]!);
+      expect(smoothExit.graphicHoldsDuringReturn).toBeUndefined();
+      expect(smoothExit.graphicEndsBeforeCut).toBeUndefined();
     } finally { await c.close(); }
   });
 

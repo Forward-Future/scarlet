@@ -30,7 +30,7 @@ interface EditorialCardPageOptions {
   /** Highlight sweep timing window in seconds (completes by 1.45s so static previews show it fully swept). */
   highlightStart?: number;
   highlightEnd?: number;
-  /** Optional exit animation duration in seconds; 0 by default so the graphic survives at full presence until the cut. */
+  /** Optional exit animation duration in seconds; defaults to 0.75 on transparent overlays (matching a 0.75s camera return to full screen) and 0 on opaque full-screen stages. */
   exitDuration?: number;
 }
 
@@ -81,8 +81,8 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const centerY = Boolean(opts.centerY);
   const hlStart = opts.highlightStart ?? 0.72;
   const hlEnd = opts.highlightEnd ?? 1.42;
-  const exitDuration = opts.exitDuration ?? 0;
   const opaque = opts.backdrop?.mode === "full";
+  const exitDuration = opts.exitDuration ?? (opaque ? 0 : 0.75);
   const backdropMode = opts.backdrop?.mode ?? "none";
 
   return `<!doctype html>
@@ -561,20 +561,21 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 
   const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
   const easeOutCubic = (v) => 1 - Math.pow(1 - clamp01(v), 3);
-  const easeInCubic = (v) => Math.pow(clamp01(v), 3);
 
   window.scarletSeek = function(seconds) {
     const t = Math.max(0, Number(seconds) || 0);
-    const exitStart = Math.max(0.9, DURATION - EXIT_DUR);
-    const exitP = EXIT_DUR > 0 && t > exitStart ? easeInCubic((t - exitStart) / EXIT_DUR) : 0;
+    const exitDur = EXIT_DUR > 0 ? Math.min(EXIT_DUR, Math.max(0.15, DURATION * 0.35)) : 0;
+    const exitStart = DURATION - exitDur;
+    // Ease-out exit matches a smooth camera return to full screen so the card and edge fade clear out immediately instead of lingering over the speaker.
+    const exitP = exitDur > 0 && t > exitStart ? easeOutCubic((t - exitStart) / exitDur) : 0;
 
-    // 0. Soft edge scrim wash behind floating cards (fades in smoothly with the card and holds to the cut)
+    // 0. Soft edge scrim wash behind floating cards (fades in smoothly and exits with the card)
     if (scrim) {
       const scrimIn = easeOutCubic(t / 0.34);
       scrim.style.opacity = String(clamp01(scrimIn * 1.25) * (1 - exitP));
     }
 
-    // 1. Backdrop fade-in + slow ticker (holds to the cut unless EXIT_DUR > 0)
+    // 1. Backdrop fade-in + slow ticker (exits smoothly with the card when EXIT_DUR > 0)
     if (backdrop) {
       if (BACKDROP_MODE === "rail-right") {
         const bgIn = easeOutCubic(t / 0.34);
@@ -591,13 +592,13 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
       }
     }
 
-    // 2. Crisp Forward Future card entrance and subtle continuous life (holds to the cut unless EXIT_DUR > 0)
+    // 2. Crisp Forward Future card entrance, subtle continuous life, and smooth glide-away exit when EXIT_DUR > 0
     const cardDelay = BACKDROP_MODE === "none" ? 0 : 0.08;
     const cardIn = easeOutCubic((t - cardDelay) / 0.34);
     const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
-    const scale = 0.98 + 0.02 * cardIn + 0.012 * settleFrac - 0.012 * exitP;
-    const dx = (1 - cardIn) * ENTER_X + exitP * ENTER_X * 0.85;
-    const dy = (1 - cardIn) * ENTER_Y + exitP * (ENTER_Y || 12);
+    const scale = 0.98 + 0.02 * cardIn + 0.012 * settleFrac - 0.028 * exitP;
+    const dx = (1 - cardIn) * ENTER_X + exitP * ENTER_X * 1.6;
+    const dy = (1 - cardIn) * ENTER_Y + exitP * (ENTER_Y || 8);
     const tx = CENTER_X ? "calc(-50% + " + dx.toFixed(2) + "px)" : dx.toFixed(2) + "px";
     const ty = CENTER_Y ? "calc(-50% + " + dy.toFixed(2) + "px)" : dy.toFixed(2) + "px";
     card.style.transform = "translate3d(" + tx + ", " + ty + ", 0) scale(" + scale.toFixed(4) + ")";
@@ -674,7 +675,7 @@ function buildFloatingPhotoCardHtml(opts: {
   exitDuration?: number;
 }): string {
   const duration = opts.duration;
-  const exitDuration = opts.exitDuration ?? 0;
+  const exitDuration = opts.exitDuration ?? 0.75;
 
   return `<!doctype html>
 <html lang="en">
@@ -819,20 +820,20 @@ function buildFloatingPhotoCardHtml(opts: {
 
   const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
   const easeOutCubic = (v) => 1 - Math.pow(1 - clamp01(v), 3);
-  const easeInCubic = (v) => Math.pow(clamp01(v), 3);
 
   window.scarletSeek = function(seconds) {
     const t = Math.max(0, Number(seconds) || 0);
-    const exitStart = Math.max(0.9, DURATION - EXIT_DUR);
-    const exitP = EXIT_DUR > 0 && t > exitStart ? easeInCubic((t - exitStart) / EXIT_DUR) : 0;
+    const exitDur = EXIT_DUR > 0 ? Math.min(EXIT_DUR, Math.max(0.15, DURATION * 0.35)) : 0;
+    const exitStart = DURATION - exitDur;
+    const exitP = exitDur > 0 && t > exitStart ? easeOutCubic((t - exitStart) / exitDur) : 0;
 
     const pIn = easeOutCubic(t / 0.34);
     scrim.style.opacity = String(clamp01(pIn * 1.25) * (1 - exitP));
 
     const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
-    const scale = 0.97 + 0.03 * pIn + 0.012 * settleFrac - 0.014 * exitP;
-    const dx = (1 - pIn) * 40 + exitP * 34;
-    const dy = (1 - pIn) * 14 + exitP * 12;
+    const scale = 0.97 + 0.03 * pIn + 0.012 * settleFrac - 0.028 * exitP;
+    const dx = (1 - pIn) * 40 + exitP * 76;
+    const dy = (1 - pIn) * 14 + exitP * 10;
     card.style.transform = "translate3d(" + dx.toFixed(2) + "px, " + dy.toFixed(2) + "px, 0) scale(" + scale.toFixed(4) + ")";
     card.style.opacity = String(clamp01(pIn * 1.4) * (1 - exitP));
   };
