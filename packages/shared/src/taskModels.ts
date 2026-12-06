@@ -11,7 +11,7 @@ export const TaskModelType = z.object({
   name: z.string().trim().min(1).max(40),
   /** One plain sentence on what counts as this work. The model running a request reads it. */
   description: z.string().trim().max(300).default(""),
-  /** "same": the chat's model does it, as with no task models. Otherwise one model as "agent:model" (`taskModelKey`). */
+  /** "same": the main model does it, as with no task models. Otherwise one model as "agent:model" (`taskModelKey`). */
   model: z.string().regex(/^(same|[a-z]+:[^\s]*)$/).default("same"),
   /** Optional thinking effort for this task's model (ignored when `model` is "same"). */
   effort: AgentEffort.optional(),
@@ -20,9 +20,8 @@ export const TaskModelType = z.object({
 });
 export type TaskModelType = z.infer<typeof TaskModelType>;
 
-/** The two kinds of work every editor starts with. They can be renamed, given a model or deleted like their own. */
+/** The starter kind of work every editor begins with. It can be renamed, given a model or deleted like any custom task. */
 export const DEFAULT_TASK_MODELS: TaskModelType[] = [
-  { id: "cutting", name: "Cutting", description: "Cutting words, pauses, retakes and mistakes, and tightening the video.", model: "same" },
   { id: "motion-graphics", name: "Motion graphics", description: "Titles, lower thirds, callouts, animated text, visual explainers, diagrams, mock screens and app interfaces, and end cards.", model: "same" },
 ];
 

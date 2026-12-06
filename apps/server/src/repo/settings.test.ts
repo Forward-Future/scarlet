@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { openDb } from "../db.js";
+import { Db, openDb } from "../db.js";
+import { migrate, retireDefaultCuttingTask } from "../dbMigrations.js";
 import { createRepos } from "./index.js";
 
 it("reads an Off saved before as the engine Scarlet ships with, since transcription can't be turned off", () => {
@@ -24,4 +25,37 @@ it("counts a number of render jobs as chosen only once someone saves a different
   expect(repos.settings.get().render).toMatchObject({ concurrency: 3, concurrencyChosen: true });
   repos.settings.update({ render: { concurrency: null } });
   expect(repos.settings.get().render.concurrencyChosen).toBeUndefined();
+});
+
+it("retires an untouched default Cutting task once while keeping a customized or newly added Cutting task", () => {
+  const db = new Db(":memory:");
+  migrate(db);
+  db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify({
+    taskModels: [
+      { id: "cutting", name: "Cutting", description: "Cutting words.", model: "same" },
+      { id: "motion-graphics", name: "Motion graphics", description: "Titles.", model: "codex:gpt-6.1-sol" },
+    ],
+  }));
+  retireDefaultCuttingTask(db);
+  const repos = createRepos(db, "none");
+  expect(repos.settings.get().taskModels.map(t => t.id)).toEqual(["motion-graphics"]);
+  // Adding a Cutting task manually later stays even before a separate model is picked.
+  repos.settings.update({ taskModels: [{ id: "cutting", name: "Cutting", description: "", model: "same" }, ...repos.settings.get().taskModels] });
+  retireDefaultCuttingTask(db);
+  expect(repos.settings.get().taskModels.map(t => t.id)).toEqual(["cutting", "motion-graphics"]);
+
+  // An existing Cutting task explicitly given a model of its own is preserved.
+  const customDb = new Db(":memory:");
+  migrate(customDb);
+  customDb.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify({
+    taskModels: [
+      { id: "cutting", name: "Cutting", description: "Cutting words.", model: "claude:opus" },
+      { id: "motion-graphics", name: "Motion graphics", description: "Titles.", model: "same" },
+    ],
+  }));
+  retireDefaultCuttingTask(customDb);
+  expect(createRepos(customDb, "none").settings.get().taskModels.map(t => [t.id, t.model])).toEqual([
+    ["cutting", "claude:opus"],
+    ["motion-graphics", "same"],
+  ]);
 });

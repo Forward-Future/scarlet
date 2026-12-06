@@ -20,8 +20,8 @@ export interface TaskModelSelection {
 }
 
 /**
- * The same model selector the chat's model button opens, for choosing which model (and thinking effort / speed) does a
- * kind of work in Task models: the same providers, search, rows, stars and tuning dock, with "Same as chat" first.
+ * The same model selector the main model button opens, for choosing which model (and thinking effort / speed) does a
+ * kind of work in Task models: the same providers, search, rows, stars and tuning dock, with "Main model" first.
  */
 export function TaskModelPicker({ id, label, value, effort, serviceTier, choices, agents, missing, onChange }: {
   id: string;
@@ -58,7 +58,7 @@ export function TaskModelPicker({ id, label, value, effort, serviceTier, choices
   const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active);
   const selectedInView = Boolean(chosen && scoped.some((m) => m.key === chosen.key));
   // While the models are still being read, a saved model has no name to show yet: "…" stands in, never its internal key.
-  const shown = value === "same" ? "Same as chat" : chosen?.label ?? (missing ? `${missing.name} (not signed in)` : "…");
+  const shown = value === "same" ? "Main model" : chosen?.label ?? (missing ? `${missing.name} (not signed in)` : "…");
   const shownAgent = value === "same" ? undefined : (chosen?.agent ?? missing?.agent) as AgentId | undefined;
   const tuningNote = chosen && options.hasOptions
     ? [
@@ -136,7 +136,7 @@ export function TaskModelPicker({ id, label, value, effort, serviceTier, choices
     });
   };
   const row = (m: ModelChoice) => <ModelRow key={m.key} choice={m} selected={m.key === value} multiProvider={multiProvider} onPick={() => pickModel(m)} />;
-  // "Same as chat" leads every list but a search's, and a saved model that isn't signed in follows it.
+  // "Main model" leads every list but a search's, and a saved model that isn't signed in follows it.
   const lead = !query;
 
   return (
@@ -153,10 +153,12 @@ export function TaskModelPicker({ id, label, value, effort, serviceTier, choices
           if (!open) { setScope(chosen?.agent ?? "all"); setSearch(""); setSearchOpen(false); setDrawer("none"); }
           setOpen(!open);
         }}
-        className={`task-model-trigger inline-flex w-full min-w-0 items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-[12px] hover:border-dim hover:text-fg aria-expanded:bg-raised aria-expanded:text-fg ${value === "same" ? "text-muted" : "text-fg"}`}
+        className={`task-model-trigger${value === "same" ? " is-muted" : ""}${missing ? " is-warn" : ""}`}
       >
-        {shownAgent && <span className="shrink-0 opacity-85"><ProviderIcon id={shownAgent} size={12} /></span>}
-        <span className="min-w-0 flex-1 truncate text-left">{shown}</span>
+        <span className="task-model-trigger-value">
+          {shownAgent && <span className="task-model-trigger-icon"><ProviderIcon id={shownAgent} size={13} /></span>}
+          <span className="min-w-0 flex-1 truncate text-left">{shown}</span>
+        </span>
         {chosen && options.efforts.length > 0 && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted" data-task-model-effort>
             <EffortDial level={options.dialLevel} size={13} />
@@ -170,7 +172,7 @@ export function TaskModelPicker({ id, label, value, effort, serviceTier, choices
             <span>{options.speedSummary}</span>
           </span>
         )}
-        <Icon name="down" size={11} />
+        <span className={`task-model-trigger-chevron ${open ? "-rotate-90" : "rotate-90"}`}><Icon name="chevron" size={12} /></span>
       </button>
       {open && (
         <div
@@ -206,8 +208,8 @@ export function TaskModelPicker({ id, label, value, effort, serviceTier, choices
                 <button type="button" role="radio" aria-checked={value === "same"} onClick={pickSame}
                   className={`flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-2.5 pr-1 text-left text-[13px] focus-visible:-outline-offset-2 ${value === "same" ? "font-medium text-fg" : "text-muted group-hover:text-fg"}`}>
                   <span className="flex w-3 shrink-0 items-center justify-center">{value === "same" && <Icon name="check" size={12} />}</span>
-                  <span className="truncate">Same as chat</span>
-                  <span className="ml-auto shrink-0 pr-1 text-[11.5px] text-dim">The chat’s model does it</span>
+                  <span className="truncate">Main model</span>
+                  <span className="ml-auto shrink-0 pr-1 text-[11.5px] text-dim">Your main model does it</span>
                 </button>
               </div>
               {missing && <ModelRow choice={{ agent: missing.agent as AgentId, label: missing.name }} label={`${missing.name} (not signed in)`}
