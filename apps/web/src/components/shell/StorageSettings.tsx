@@ -4,9 +4,11 @@ import { errorMessage } from "../../lib/client";
 import { computerApi } from "../../lib/computerApi";
 import { desktop, isDesktop, type DesktopInfo, type DeveloperStorage, type LibraryTargetInfo } from "../../lib/desktop";
 import { fmtBytes, plural, trashedLine } from "../../lib/format";
+import { useDeviceList } from "../../lib/linkedDevices";
 import { freedSpace, invalidateStorageScan, lastStorageScan, scanStorage, type MeasuredProject } from "../../lib/storage";
 import { useProjectStore } from "../../stores/project";
 import { ConfirmDialog, Icon, InlineError } from "../ui/primitives";
+import { EmptyTrashDialog } from "./EmptyTrashDialog";
 
 const INITIAL_STORAGE_ROWS = 6;
 
@@ -102,6 +104,11 @@ type PendingLibraryChange =
   | { kind: "reset"; defaultDir: string };
 
 export function StorageSettings() {
+  const { view: devices } = useDeviceList();
+  const thisComputer = useMemo(
+    () => (devices && devices.peers.some((d) => d.id !== devices.device.id) ? devices.device : undefined),
+    [devices],
+  );
   const [scan, setScan] = useState(lastStorageScan);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -224,12 +231,10 @@ export function StorageSettings() {
   const visibleCache = showAllCache ? notableCache : notableCache.slice(0, INITIAL_STORAGE_ROWS);
   const lock = loading || movingLibrary || !!error;
 
-  const confirmBody = selection
-    ? selection.kind === "trash"
-      ? `Permanently delete ${selection.rows.map(r => r.name).join(", ")}? This ${freedSpace(selection.rows) ? `frees ${freedSpace(selection.rows)} and ` : ""}cannot be undone.`
-      : selection.rows.length === 1
-        ? `Remove cached previews, finished exports, playback proxies, and unused graphic drafts for ${selection.rows[0]!.name}? Your edits, footage, and active graphics stay safe.`
-        : `Remove cached previews, finished exports, playback proxies, and unused graphic drafts for ${plural(selection.rows.length, "project")}? ${freedSpace(selection.rows) ? `This frees ${freedSpace(selection.rows)}. ` : ""}Your edits, footage, and active graphics stay safe.`
+  const cacheConfirmBody = selection && selection.kind === "cache"
+    ? selection.rows.length === 1
+      ? `Remove cached previews, finished exports, playback proxies, and unused graphic drafts for ${selection.rows[0]!.name}? Your edits, footage, and active graphics stay safe.`
+      : `Remove cached previews, finished exports, playback proxies, and unused graphic drafts for ${plural(selection.rows.length, "project")}? ${freedSpace(selection.rows) ? `This frees ${freedSpace(selection.rows)}. ` : ""}Your edits, footage, and active graphics stay safe.`
     : "";
 
   const libraryDialogCopy = libraryAction
@@ -556,23 +561,51 @@ export function StorageSettings() {
 
       {import.meta.env.DEV && <DeveloperCaches />}
 
-      {selection && (
-        <ConfirmDialog
+      {selection && selection.kind === "trash" && (
+        <EmptyTrashDialog
           open
-          danger={selection.kind === "trash"}
+          items={selection.rows.map((r) => ({
+            key: r.id,
+            name: r.name,
+            updatedAt: r.updatedAt,
+            deletedAt: r.deletedAt!,
+            device: thisComputer,
+            size: { bytes: r.bytes, estimated: r.estimated },
+          }))}
           onClose={() => select(undefined)}
-          title={selection.kind === "trash" ? "Empty Trash?" : "Clear cached files?"}
-          body={confirmBody}
-          confirmLabel={selection.kind === "trash" ? "Delete permanently" : "Clear cache"}
           onConfirm={async () => {
             // What the last cleanup said doesn't stand beside this one's failure.
             setNotice("");
             try {
               await computerApi().cleanStorage({
-                kind: selection.kind,
+                kind: "trash",
                 projects: selection.rows.map(({ id, deletedAt }) => ({ id, deletedAt })),
               });
-              setNotice(selection.kind === "trash" ? "Trash emptied." : "Cached files cleared.");
+              setNotice("Trash emptied.");
+            } finally {
+              invalidateStorageScan();
+              await refresh();
+            }
+          }}
+        />
+      )}
+
+      {selection && selection.kind === "cache" && (
+        <ConfirmDialog
+          open
+          onClose={() => select(undefined)}
+          title="Clear cached files?"
+          body={cacheConfirmBody}
+          confirmLabel="Clear cache"
+          onConfirm={async () => {
+            // What the last cleanup said doesn't stand beside this one's failure.
+            setNotice("");
+            try {
+              await computerApi().cleanStorage({
+                kind: "cache",
+                projects: selection.rows.map(({ id, deletedAt }) => ({ id, deletedAt })),
+              });
+              setNotice("Cached files cleared.");
             } finally {
               invalidateStorageScan();
               await refresh();

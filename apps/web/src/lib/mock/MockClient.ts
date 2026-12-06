@@ -220,7 +220,7 @@ export class MockClient implements ScarletApi {
   async storage(): Promise<{ projects: StorageProject[]; disk?: import("@scarlet/shared").StorageDisk }> {
     this.requireAuth();
     return { projects: [
-      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, deletedAt: null, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
+      ...this.store.db.projects.map(p => ({ id: p.id, name: p.name, ...(p.updatedAt && { updatedAt: p.updatedAt }), deletedAt: null, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
       ...this.trashBin.rows().map(row => ({ ...row, busy: false, missingSource: false, segments: [], renders: [], proxies: [], unusedGraphics: [] })),
     ] };
   }
@@ -251,7 +251,7 @@ export class MockClient implements ScarletApi {
     if (selection.kind === "trash") this.trashBin.purge(new Set(selection.projects.map(p => p.id)));
     return { projects: selection.projects.length };
   }
-  async trash(): Promise<{ projects: TrashedProject[] }> {
+  async trash(_opts?: { sizes?: boolean }): Promise<{ projects: TrashedProject[] }> {
     this.requireAuth();
     return this.latency({ projects: this.trashBin.rows() });
   }

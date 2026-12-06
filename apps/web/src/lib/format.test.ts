@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { absTime, authorLabel, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, removedSeconds, tokenBreakdown, tokenLabel, trashedLine } from "./format";
+import { absTime, authorLabel, clock, clockRange, distinctClock, fmtBytes, fmtRate, initials, inlineDay, pct, lengthLabel, playbackClock, plural, preciseRange, relTime, remainingTimeLabel, removedSeconds, sameCalendarDay, tokenBreakdown, tokenLabel, trashedLine } from "./format";
 
 afterEach(() => vi.useRealTimers());
 
@@ -140,6 +140,25 @@ it("leaves a missing or unreadable date blank", () => {
   vi.setSystemTime(new Date("2030-01-10T12:00:00Z"));
   // Older than a week reads as the day.
   expect(relTime("2030-01-01T12:00:00Z")).toBe(new Date("2030-01-01T12:00:00Z").toLocaleDateString());
+});
+
+it("formats inline dates cleanly and checks whether two timestamps share a calendar day", () => {
+  const now = new Date(2026, 11, 5, 14, 30, 0);
+  const todayMorning = new Date(2026, 11, 5, 9, 0, 0).toISOString();
+  const yesterday = new Date(2026, 11, 4, 18, 0, 0).toISOString();
+  const earlierThisYear = new Date(2026, 10, 18, 12, 0, 0).toISOString();
+  const previousYear = new Date(2025, 10, 18, 12, 0, 0).toISOString();
+
+  expect(inlineDay(todayMorning, now)).toBe("today");
+  expect(inlineDay(yesterday, now)).toBe("yesterday");
+  expect(inlineDay(earlierThisYear, now)).toBe(new Date(earlierThisYear).toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+  expect(inlineDay(previousYear, now)).toBe(new Date(previousYear).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }));
+  expect(inlineDay(undefined, now)).toBe("");
+  expect(inlineDay("bad", now)).toBe("");
+
+  expect(sameCalendarDay(todayMorning, now.toISOString())).toBe(true);
+  expect(sameCalendarDay(yesterday, now.toISOString())).toBe(false);
+  expect(sameCalendarDay(undefined, now.toISOString())).toBe(false);
 });
 
 it("keeps a share between 0 and 100 percent, counts things in the singular or plural, and reads frames as timecode", () => {

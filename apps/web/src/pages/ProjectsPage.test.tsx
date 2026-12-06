@@ -383,7 +383,11 @@ it("manages a project from either library layout", async () => {
     const measure = vi.spyOn(desktop, "measureProjectStorage").mockResolvedValue({ [PRJ]: { bytes: 3 * 1024 ** 3, files: 4, estimated: false } });
     await tap(textButton("Trash (1)")); await tap(textButton("Empty Trash"));
     expect(measure).toHaveBeenCalledWith([{ id: PRJ, deletedAt, segments: [] }]);
-    expect(document.querySelector("dialog[open]")?.textContent).toContain("This frees 3.00 GB and cannot be undone.");
+    const confirmDialog = document.querySelector("dialog[open]")?.textContent ?? "";
+    expect(confirmDialog).toContain("Space to be freed");
+    expect(confirmDialog).toContain("3.00 GB");
+    expect(confirmDialog).toContain(summary.name);
+    expect(confirmDialog).toContain("This cannot be undone.");
     expect(clean).not.toHaveBeenCalled();
     await tap(textButton("Cancel"));
     expect(textButton("Restore")).toBeTruthy();

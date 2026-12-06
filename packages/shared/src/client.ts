@@ -1185,8 +1185,8 @@ export class ScarletClient extends ClientTransport {
   serverActivity(q: { before?: string; beforeId?: string; limit?: number } = {}) {
     return this.get<{ activity: ActivityEntry[] }>(withQuery("/activity", q));
   }
-  trash() {
-    return this.get<{ projects: TrashedProject[] }>("/trash");
+  trash(opts?: { sizes?: boolean }) {
+    return this.get<{ projects: TrashedProject[] }>(opts?.sizes ? "/trash?sizes=1" : "/trash");
   }
   restoreProject(projectId: string) {
     return this.post<{ project: Project }>(`/projects/${projectId}/restore`);

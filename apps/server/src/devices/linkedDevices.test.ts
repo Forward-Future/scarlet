@@ -600,6 +600,13 @@ it("lists, restores and empties the Trash of another computer from this one", as
 
   const { projects } = await remote.trash();
   expect(projects.map(p => p.name).sort()).toEqual(["Gone", "Kept"]);
+  expect(projects.every(p => typeof p.updatedAt === "string" && p.bytes === undefined)).toBe(true);
+
+  studio.ctx.paths.ensureProject(gone.project.id);
+  await writeFile(join(studio.ctx.paths.media(gone.project.id), "clip.mp4"), Buffer.alloc(2048, 7));
+  const sized = (await remote.trash({ sizes: true })).projects;
+  expect(sized.find(p => p.id === gone.project.id)).toMatchObject({ bytes: 2048, estimated: true });
+  expect(sized.find(p => p.id === kept.project.id)).toMatchObject({ bytes: 0, estimated: false });
 
   await remote.restoreProject(kept.project.id);
   const left = (await remote.trash()).projects;

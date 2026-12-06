@@ -26,6 +26,12 @@ export class Trash {
     this.entries = this.entries.filter(t => !projectIds.has(t.project.id));
   }
   rows(): TrashedProject[] {
-    return this.entries.map((t) => ({ id: t.project.id, name: t.project.name, deletedAt: t.deletedAt, purgeAt: purgeDate(t.deletedAt) }));
+    return this.entries.map((t) => ({
+      id: t.project.id,
+      name: t.project.name,
+      ...(t.project.updatedAt && { updatedAt: t.project.updatedAt }),
+      deletedAt: t.deletedAt,
+      purgeAt: purgeDate(t.deletedAt),
+    }));
   }
 }

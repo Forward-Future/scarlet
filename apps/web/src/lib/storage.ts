@@ -35,10 +35,10 @@ export function scanStorage(catalog?: StorageProject[], diskOverride?: StorageDi
     const response = catalog ? { projects: catalog, disk: diskOverride } : await client.storage();
     const { projects, disk } = response;
     const sizes = await desktop.measureProjectStorage(projects);
-    const rows = projects.map(({ id, name, deletedAt, purgeAt, busy, missingSource }) => {
+    const rows = projects.map(({ id, name, updatedAt, deletedAt, purgeAt, busy, missingSource }) => {
       const size = sizes[id];
       if (!size) throw new Error("Project storage changed. Rescan to refresh.");
-      return { id, name, deletedAt, purgeAt, busy, missingSource, ...size };
+      return { id, name, ...(updatedAt && { updatedAt }), deletedAt, purgeAt, busy, missingSource, ...size };
     });
     return { at: Date.now(), projects: rows, ...(disk && { disk }) };
   })();
