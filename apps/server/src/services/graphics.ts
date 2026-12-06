@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame, type GraphicImageSample } from "@scarlet/render";
+import { fileInDirectoryAsync, findChrome, graphicCoverage, graphicOver, renderPdfDocument, renderGraphic, renderTimelineFrame, type GraphicImageSample, type GraphicLegibilitySample } from "@scarlet/render";
 import {
   extractGraphicSlots,
   instantiateGraphicTemplate,
@@ -379,8 +379,8 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders predate the source-resolution check.
-  hash.update("scarlet-graphic-v2\0");
+  // Earlier renders predate the background and highlight legibility checks.
+  hash.update("scarlet-graphic-v3\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -463,6 +463,33 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   const sizes = short.slice(0, 6).map(s =>
     `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`);
   throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
+}
+
+/** Reject bare transparent text, detached unbacked screenshot strips, and invisible highlights before adding the graphic. */
+function checkGraphicLegibility(sample: GraphicLegibilitySample) {
+  const issues: string[] = [];
+  let code = "";
+  if (sample.unbackedText.length) {
+    code ||= "graphic_transparent_text";
+    const labels = sample.unbackedText.slice(0, 3).map(t => quote(t.text)).join(", ");
+    issues.push(`Text (${labels}) sits on a transparent background with no backing card, pill, or panel. Always place text over a visible solid or frosted backing surface rather than floating bare text over footage.`);
+  }
+  if (sample.unbackedImageStrips.length) {
+    code ||= "graphic_unbacked_crops";
+    const first = sample.unbackedImageStrips[0]!;
+    const name = basename(picturePath(first.path)) || "the screenshot";
+    issues.push(`${first.count} cropped strips from ${name} float over a transparent background with gaps between them and no backing card or panel. Place split crops on a backing card, side-rail panel, or full-screen stage (or keep a single intact card crop).`);
+  }
+  if (sample.invisibleHighlights.length) {
+    code ||= "graphic_invisible_highlight";
+    const multiplyDark = sample.invisibleHighlights.some(h => h.reason === "multiply-on-dark");
+    issues.push(
+      multiplyDark
+        ? `A highlight uses multiply/darken blending over a dark surface, which makes the highlight bar invisible. Use a dark-surface highlight mode (such as screen or normal blending, ink="dark" or "underline" in a saved design, or a light-mode capture) so the highlight stands out clearly.`
+        : "A highlight has too little contrast against its background to be clearly visible. Use a brighter, higher-contrast highlight color or blend mode that stands out unmistakably over the surface.",
+    );
+  }
+  if (issues.length) throw badRequest(code, issues.join(" "));
 }
 
 const NO_MOTION = "Every rendered frame was identical. Check the saved design's entrance, timed highlights and image swaps if this should move.";
@@ -670,6 +697,7 @@ export async function renderProjectGraphic(ctx: Ctx, project: Project, input: Gr
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal,
         ...(pictureCheck && { checkImages: (samples: GraphicImageSample[]) => checkSourcePictures(pictureCheck, outputScale, samples) }),
+        checkLegibility: checkGraphicLegibility,
       });
       const identicalFrames = Boolean(design && drawn.identicalFrames);
       if (identicalFrames) notices.push(NO_MOTION);
