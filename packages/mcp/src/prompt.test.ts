@@ -477,8 +477,11 @@ describe("saying each thing once", () => {
     expect(prompt).toContain("Look at each graphic in `graphics`");
     expect(prompt).toContain("two separate points crammed into a single-stat card");
     expect(prompt).toContain("repetitive brand bar stamped onto every graphic");
+    expect(prompt).toContain("the whole graphic or clip when the issue applies to all of it");
     for (const said of ["Punch in on every key point.", "Never use a split box.", "gfx_float", "Show the chart here", "Plays twice: “we strongly support”",
       "NSA advisory", "Use gfx_mb_split with Matt in the left 62%."]) expect(prompt).toContain(said);
+    const watchPrompt = buildSystemPrompt({ project: "", skills: [], watchReviewCheck: { asked: "Edit it", version: "v1", duration: 60, watches: [], appliedEdits: [], todos: [] } });
+    expect(watchPrompt).toContain("the whole graphic or clip when the problem applies to all of it");
   });
 
   it("names the kinds of work given to other models and leaves the rest to hand_off", () => {
