@@ -15,6 +15,7 @@ import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
+import { SyncStatus } from "../components/ui/SyncStatus";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { chatFailure } from "./skills/chatFailure";
@@ -22,6 +23,7 @@ import { pastedWordsWithPicture } from "../lib/dropTargets";
 import { builtinStyleGuideByName } from "../lib/builtinStyleGuides";
 import { desktop, isDesktop } from "../lib/desktop";
 import { isComposing } from "../lib/hotkeys";
+import { useDeviceList } from "../lib/linkedDevices";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
 import { useEscapeToLeave, useFileDropTarget } from "../lib/uiHooks";
@@ -114,6 +116,7 @@ export function StyleGuideEditorPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
+  const { view: devices } = useDeviceList();
 
   const working = !!edit && isActiveTask(edit.state);
   const question = edit?.state === "waiting_for_user" ? edit.question : null;
@@ -542,6 +545,7 @@ export function StyleGuideEditorPage() {
           <Toggle checked={isDefault} onChange={checked => void toggleDefault(checked)} label="Use as default style" disabled={working || savingMeta} />
         </label>
         <div className="flex-1" />
+        {!isNew && guide && <SyncStatus query={{ devices, kinds: ["style"], itemId: guide.id }} />}
         <AgentChip direction="down" variant="icon" />
         {!isNew && guide && (
           <button

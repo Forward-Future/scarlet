@@ -85,6 +85,7 @@ export async function reconnectDevice(id?: string) {
 
 function isReconnecting(view: LinkedDevicesView | null, peers: DeviceProjects[]): boolean {
   if (view?.state === "starting" || view?.state === "signingIn") return true;
+  if (view?.librarySync?.syncing) return true;
   if (view?.peers.some(p => p.status === "reconnecting")) return true;
   if (peers.some(p => p.status === "reconnecting")) return true;
   return false;

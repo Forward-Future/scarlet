@@ -1446,3 +1446,83 @@ it("holds a request until the files chosen before it have arrived from the other
   await call("DELETE", "/" + again!.id);
   await vi.waitFor(() => expect(start()?.id).toBe(last.id), { timeout: 8000 });
 }, 60_000);
+
+it("reports live librarySync state across synced, syncing, out-of-sync, poke, and offline peers", async () => {
+  const { account, studio, laptop } = await paired();
+  // Before syncing any library index, an online peer starts in syncing until verified.
+  expect((await laptop.links.view()).librarySync).toMatchObject({
+    state: "syncing",
+    syncing: true,
+    peers: [{ id: studio.links.id, name: "Mac Studio", state: "syncing" }],
+  });
+
+  const { styleGuide } = await laptop.client.createStyleGuide({ name: "studio-look", instructions: "Clean white captions.", isDefault: true });
+  const { skill } = await laptop.client.createSkill({ name: "fast-cut", content: "Cut pauses." });
+  const lut = await importLut(laptop.ctx, { filename: "cool.cube", text: "LUT_3D_SIZE 2\n" + ["0 0 0", "1 0 0", "0 1 0", "1 1 0", "0 0 1", "1 0 1", "0 1 1", "1 1 1"].join("\n") });
+  const bytes = await readFile(new URL("../../../web/public/sample.mp4", import.meta.url));
+  vi.spyOn(studio.ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 1, width: 1920, height: 1080 } as never);
+  vi.spyOn(laptop.ctx.render, "probeMedia").mockResolvedValue({ kind: "video", duration: 1, width: 1920, height: 1080 } as never);
+  await importTransitionPack(laptop.ctx, { filename: "swipe.mp4", stream: (async function* () { yield bytes; })() });
+
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+
+  const syncedView = (await laptop.links.view()).librarySync!;
+  expect(syncedView.state).toBe("synced");
+  expect(syncedView.syncing).toBe(false);
+  expect(syncedView.kinds).toEqual({ style: "synced", skill: "synced", transition: "synced", lut: "synced" });
+  expect(syncedView.peers[0]).toMatchObject({
+    id: studio.links.id,
+    state: "synced",
+    pending: { style: [], skill: [], transition: [], lut: [] },
+  });
+  expect(syncedView.peers[0]?.lastSyncedAt).toBeTruthy();
+  expect(listLuts(studio.ctx).map(l => l.id)).toContain(lut.id);
+  expect(studio.ctx.repos.skills.get(skill.id)?.name).toBe("fast-cut");
+
+  // Editing a style locally immediately marks only style as syncing with that style id pending,
+  // and becomes out_of_sync if still unconfirmed past the grace window.
+  await laptop.client.updateStyleGuide(styleGuide.id, { instructions: "Use bold yellow captions." });
+  const afterEdit = laptop.links.library.status();
+  expect(afterEdit.kinds.style).toBe("syncing");
+  expect(afterEdit.kinds.skill).toBe("synced");
+  expect(afterEdit.peers[0]?.pending.style).toEqual([styleGuide.id]);
+  const pastGrace = laptop.links.library.status(Date.now() + 30_000);
+  expect(pastGrace.kinds.style).toBe("out_of_sync");
+  expect(pastGrace.state).toBe("out_of_sync");
+
+  // Poking the peer pulls the update immediately, and the next index check confirms exact match.
+  const poke = await laptop.links.request(studio.links.id, "/library/poke", { method: "POST" });
+  expect(poke.status).toBe(204);
+  await laptop.links.library.sync();
+  expect(studio.ctx.repos.styleGuides.get(styleGuide.id)?.instructions).toBe("Use bold yellow captions.");
+  expect(laptop.links.library.status()).toMatchObject({
+    state: "synced",
+    kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+  });
+
+  // Peer goes offline with no local changes since last verification -> calm "offline" state.
+  const studioNet = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
+  studioNet.online = false;
+  await laptop.links.refresh();
+  expect(laptop.links.library.status()).toMatchObject({
+    state: "offline",
+    kinds: { style: "offline", skill: "offline", transition: "offline", lut: "offline" },
+  });
+
+  // Editing while the peer is offline marks that specific kind/item out_of_sync until it returns.
+  await laptop.client.updateStyleGuide(styleGuide.id, { instructions: "Offline edit." });
+  expect(laptop.links.library.status()).toMatchObject({
+    state: "out_of_sync",
+    kinds: { style: "out_of_sync", skill: "offline" },
+    peers: [{ id: studio.links.id, pending: { style: [styleGuide.id] } }],
+  });
+
+  // Peer returns online and syncs -> back to synced.
+  studioNet.online = true;
+  (laptop.links as unknown as { unreachable: Map<string, number> }).unreachable.clear();
+  await laptop.links.refresh();
+  await studio.links.library.sync();
+  await laptop.links.library.sync();
+  expect(laptop.links.library.status().state).toBe("synced");
+}, 30_000);

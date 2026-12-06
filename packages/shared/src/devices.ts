@@ -40,6 +40,32 @@ export interface DeviceProjects extends DeviceIdentity {
   projects: ProjectSummary[];
 }
 
+export const sharedLibraryKinds = ["style", "skill", "transition", "lut"] as const;
+export type SharedLibraryKind = typeof sharedLibraryKinds[number];
+
+/** Live sync state between this computer and a linked computer (or across all linked computers). */
+export type LibrarySyncState = "synced" | "syncing" | "out_of_sync" | "offline";
+
+export interface PeerLibrarySync {
+  id: string;
+  name: string;
+  state: LibrarySyncState;
+  kinds: Record<SharedLibraryKind, LibrarySyncState>;
+  /** Item ids of each kind not yet confirmed matching on this peer (empty when synced). */
+  pending: Record<SharedLibraryKind, string[]>;
+  /** When this computer last verified this peer's shared library index. */
+  lastSyncedAt?: string;
+  /** Last sync error for this peer, if any. */
+  error?: string;
+}
+
+export interface LibrarySyncView {
+  state: LibrarySyncState;
+  kinds: Record<SharedLibraryKind, LibrarySyncState>;
+  syncing: boolean;
+  peers: PeerLibrarySync[];
+}
+
 export interface LinkedDevicesView {
   /**
    * unavailable: this build can't link computers. off: not signed in. signingIn: waiting for the editor to finish
@@ -55,6 +81,8 @@ export interface LinkedDevicesView {
   error?: string;
   device: DeviceIdentity;
   peers: LinkedComputer[];
+  /** Live sync status for shared library items (styles, skills, custom transitions, and LUTs). */
+  librarySync?: LibrarySyncView;
 }
 
 /**

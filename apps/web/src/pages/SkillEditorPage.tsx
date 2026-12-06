@@ -8,6 +8,7 @@ import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
 import { chatFailure } from "./skills/chatFailure";
 import { clockTime, dayName } from "../lib/format";
+import { useDeviceList } from "../lib/linkedDevices";
 import { isActiveTask } from "../lib/taskRun";
 import { diffLines } from "../lib/textDiff";
 import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
@@ -15,6 +16,7 @@ import { useAuthStore } from "../stores/auth";
 import { composeSkill, slugify, splitFrontmatter, type SplitSkill } from "../lib/frontmatter";
 import { useSkillsStore } from "../stores/skills";
 import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
+import { SyncStatus } from "../components/ui/SyncStatus";
 import { Said } from "../components/review/RunBundle";
 import { SkillCommandInput } from "../components/agent/SkillCommandInput";
 import { MarkedKeywords, SkillInstructions } from "../components/agent/SkillInstructions";
@@ -31,6 +33,7 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const create = useSkillsStore((s) => s.create);
   const update = useSkillsStore((s) => s.update);
   const remove = useSkillsStore((s) => s.remove);
+  const { view: devices } = useDeviceList();
 
   const [loaded, setLoaded] = useState<{ skill: Skill; versions: SkillVersion[] } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -447,6 +450,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
         {unsaved && <span className="chip bg-warn/15 text-warn">Unsaved</span>}
         <div className="flex-1" />
+        {!isNew && !unsaved && loaded && loaded.skill.source !== "bundled" && loaded.skill.source !== "seed" && (
+          <SyncStatus query={{ devices, kinds: ["skill"], itemId: loaded.skill.id }} />
+        )}
         <AgentChip direction="down" variant="icon" />
         {versionChoices.length > 1 && (
           <PreferenceSelect compact label="Version history" value={viewVersion === "other" ? "current" : viewVersion} onChange={setViewVersion} options={shownChoices} valueLabel="History"

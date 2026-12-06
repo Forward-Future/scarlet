@@ -478,7 +478,8 @@
 .tx-empty { padding: 18px 10px; border: 1px dashed var(--color-line); border-radius: 9px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .tx-empty-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--color-fg); }
 .tx-empty-copy { margin: 0 0 4px; font-size: 11.5px; line-height: 1.45; color: var(--color-dim); max-width: 240px; }
-.tx-foot { margin: 0; font-size: 11px; color: var(--color-dim); text-align: center; }
+.tx-foot { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; color: var(--color-dim); text-align: center; }
+.tx-foot .sync-status { font-size: 11px; }
 
 /* Signature resting midpoints so every built-in tile visually shows its style even before hover. */
 .tx-tile[data-tx="dissolve"] .tx-b { opacity: .48; }

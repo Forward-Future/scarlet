@@ -179,4 +179,31 @@ describe("LinkedDevicesSettings", () => {
     await show({ state: "unavailable", device, peers: [] });
     expect(el.innerHTML).toBe("");
   });
+
+  it("shows what syncs automatically and live sync status once another computer is linked", async () => {
+    await show({ state: "on", account: "you@gmail.com", device, peers: [] });
+    expect(text()).not.toContain("Synced automatically");
+
+    await show({
+      state: "on",
+      account: "you@gmail.com",
+      device,
+      peers: [{ ...studio, online: true, projects: 4 }],
+      librarySync: {
+        state: "synced",
+        kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+        syncing: false,
+        peers: [{
+          id: studio.id,
+          name: studio.name,
+          state: "synced",
+          kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+          pending: { style: [], skill: [], transition: [], lut: [] },
+        }],
+      },
+    });
+    expect(text()).toContain("Synced automatically");
+    expect(text()).toContain("Styles, skills, custom transitions, and LUTs sync across your computers.");
+    expect(el.querySelector(".linked-sync-row .sync-status")?.textContent).toBe("Up to date");
+  });
 });
