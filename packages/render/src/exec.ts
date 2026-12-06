@@ -273,7 +273,15 @@ export interface CaptureResult {
  * Told of every FFmpeg and FFprobe this package starts, as it starts. The engine lowers the priority of those started
  * for background work while the editor plays.
  */
-export const spawnObserver: { spawned?: (child: ChildProcess) => void } = {};
+export const spawnObserver: {
+  spawned?: (child: ChildProcess) => void;
+  /** A shared encode can gain or lose a foreground reader after its process has started. */
+  priority?: {
+    current(): (() => boolean) | undefined;
+    run<T>(stillBackground: () => boolean, work: () => Promise<T>): Promise<T>;
+    check(): void;
+  };
+} = {};
 
 /**
  * Where this package writes its diagnostic lines, in the engine log's voice ("[render] …"). Unset, they go nowhere.

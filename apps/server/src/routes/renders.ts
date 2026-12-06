@@ -13,6 +13,7 @@ import { badRequest, conflict, notFound } from "../errors.js";
 import { requestCutPlaybackFile, waitForPlayback } from "../services/playback.js";
 import { serveFile } from "../files.js";
 import { parseFmp4Start, serveFmp4Stream } from "../fmp4Stream.js";
+import { PreviewStreams } from "../previewStreams.js";
 import { clip, logId, throttledLog } from "../logText.js";
 import { branchForAttempt, ensureBranchHead, resolveBranchHeader } from "../services/branches.js";
 import { FrameCache, framePriority, machineBusy, pictureDecoder, type PicturePriority } from "../services/pictureWork.js";
@@ -97,6 +98,7 @@ export function frameKey(parts: unknown[], transitions: boolean) {
 
 export function renderRoutes(ctx: Ctx) {
   const r = new Hono<AppEnv>();
+  const previews = new PreviewStreams(ctx);
 
   const frames = new FrameCache();
   // A GPU or a preview copy that fails does so for every frame of a scrub, so the retry is logged once a minute.
@@ -478,12 +480,16 @@ export function renderRoutes(ctx: Ctx) {
   r.get("/renders/:renderId/file", async (c) => {
     const id = c.req.param("renderId");
     const render = requireRender(id);
+    const indexed = c.req.query("fmp4") === "preview";
+    if (indexed && (render.kind !== "full" || render.quality !== "preview" || render.hdrPreview || render.state !== "done"))
+      return new Response(null, { status: 415 });
     if (render.kind === "playback" && c.req.query("wait") === "1") {
       return playbackFile(c.req.raw, render);
     }
     if (render.state !== "done" || !render.path) throw notFound("render file (not finished)");
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("render file (not finished)");
+    if (indexed) return previews.serve(c.req.raw, file);
     if (c.req.query("fmp4") === "1") {
       return serveFmp4Stream(c.req.raw, file, {
         start: parseFmp4Start(c.req.query("start")),

@@ -6,12 +6,22 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- On Mac, clicking elsewhere or pausing while switching to fast playback now keeps your latest choice.
+- Letting go after a fast drag could leave the previous picture on screen. Scarlet now checks the frame at the playhead and shows a still there if the video falls behind.
+- Pausing and immediately playing again could leave a finished preview frozen on one frame. Scarlet now tries to resume from that frame automatically.
+- Clicking a part of the video that Scarlet is already preparing in the background gives that work priority while you wait.
+- When you start playing just before a section that is still being prepared, Scarlet gets it ready before starting so the picture and sound can keep going.
+- Clicking around the timeline right after Play or Pause keeps your choice. If the video has to reload, it picks up at the last place you clicked.
 - Linked computers now show live sync status for Styles, Skills, custom transitions, and LUTs across the project dropdown, Project settings, Settings, and the Transitions panel, and clicking a synced style in the project dropdown opens it directly.
 - Status dots for connected computers, offline computers, and customized shortcuts now sit beside their names instead of shifting rows out of alignment.
 - After an edit finishes, Scarlet gives it a final review: a fresh look and listen at every cut, the graphics and your style, and anything that plays wrong waits for you in Needs review.
 - Problems Scarlet's own check finds in a dialogue edit now always reach Needs review, instead of sometimes being left in silently.
 - Scarlet now listens to the cuts it makes in your dialogue before it finishes, and reads the notes and outline shown in your screen recording.
 - Graphics handed to another model now follow your style, even when the request describes a layout the style doesn't have.
+- Scarlet checks lip sync sooner by looking first at the parts of the recording it needs.
+- Scarlet skips transcribing completely silent audio and can check speech while reading a screen recording on computers with enough memory and processing power.
+- Scarlet checks full-frame shots sooner and can review the sound of an edit without waiting for its picture, including the first and last sounds you asked it to check.
+- Exporting full-size camera shots takes less processing, including when another picture sits over them.
 - Removed the separate update hover preview card so clicking Update Scarlet opens one clean popover.
 - Screenshots pulled from recordings for motion graphics now always stay at full resolution, and custom graphics check screenshot sharpness before rendering.
 - Edit thumbnails in the edits list and revising bar now show the entire video frame, including the video behind transparent graphics and overlays.

@@ -439,13 +439,14 @@ it("keeps a visible movie frame through the next hover seek", async () => {
 function attachMonitor() {
   const monitor = document.createElement("video");
   monitor.src = "/working-cut.mp4";
-  let callback: VideoFrameRequestCallback | undefined;
-  monitor.requestVideoFrameCallback = cb => { callback = cb; return 1; };
-  monitor.cancelVideoFrameCallback = () => { callback = undefined; };
+  let next = 0;
+  const callbacks = new Map<number, VideoFrameRequestCallback>();
+  monitor.requestVideoFrameCallback = cb => { callbacks.set(++next, cb); return next; };
+  monitor.cancelVideoFrameCallback = id => { callbacks.delete(id); };
   const present = (mediaTime: number) => {
-    const draw = callback;
-    callback = undefined;
-    draw?.(performance.now(), { mediaTime } as VideoFrameCallbackMetadata);
+    const pending = [...callbacks.values()];
+    callbacks.clear();
+    for (const draw of pending) draw(performance.now(), { mediaTime } as VideoFrameCallbackMetadata);
   };
   Object.defineProperties(monitor, {
     currentSrc: { value: monitor.src },

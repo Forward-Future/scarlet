@@ -1,9 +1,8 @@
 /**
- * Where the faces are in a video's frame over time, found once and kept beside its waveform. A video is decoded four
- * frames a second, a minute at a time, and its faces are looked for twice a second, and four times where they move
- * (faceModel.ts). Each face is followed from frame to frame as a track, and a track's time is split into spans over
- * which its box barely moves, so a long talking head comes back as a few dozen spans. This is evidence for the model:
- * the framing is its call.
+ * Where the faces are in a video, kept beside its waveform. Scarlet decodes a minute at a time at four frames a
+ * second. A lip-sync check sends only the ten-second batches it needs to the detector first. Within each batch
+ * the detector looks twice a second, and four times where faces move (faceModel.ts). Each face is followed as a
+ * track, split into spans where its box barely moves. The model decides the framing.
  */
 import { join } from "node:path";
 import type { MediaAsset } from "@scarlet/timeline";
@@ -16,12 +15,13 @@ import { pictureReader, r3, readingFrameSize, readingIdentity, withFrames, type 
 
 /** Bump when the reading changes: the model, the sampling or what a frame keeps. Kept readings are read again. 2: the eyes. 3: where they look, up and down. */
 const FACES_VERSION = 3;
-/** Seconds of a video read and kept together. */
-const FACES_WINDOW = 60;
+/** Keep full reads in minute-long decodes. A lip-sync check needs only the batches around its samples. */
+const DECODE_SECONDS = 60;
 /** Frames a second decoded. Half are looked at, and the rest where the faces moved between them. */
 const FACES_FPS = 4;
 /** Frames handed to the detector in one go: ten seconds, 40 frames of 640 by 360, about 28 MB. */
 const BATCH_FRAMES = 40;
+const FACES_WINDOW = BATCH_FRAMES / FACES_FPS;
 
 /** A face missing from frames for up to this long keeps its span: the detector misses a frame now and then. */
 const GAP = 1.5;
@@ -74,7 +74,16 @@ interface Seen { at: number; next: number; box: [number, number, number, number]
  * first frame that shows the face to the next frame looked at after its last, or the end of what has been read.
  */
 export function faceTracks(windows: ReadonlyArray<{ start: number; end: number; samples: readonly FaceSample[] }>): { tracks: FaceTrack[]; spans: FaceSpan[] } {
-  const ordered = [...windows].sort((a, b) => a.start - b.start);
+  // Restore each continuous stretch of the original minute. If the picture ends before
+  // the sound, empty batches still count towards the end of the last face's span.
+  const ordered: Array<{ start: number; end: number; samples: FaceSample[] }> = [];
+  for (const window of [...windows].sort((a, b) => a.start - b.start)) {
+    const last = ordered.at(-1);
+    if (last && last.end === window.start && Math.floor(last.start / DECODE_SECONDS) === Math.floor(window.start / DECODE_SECONDS)) {
+      last.end = window.end;
+      last.samples.push(...window.samples);
+    } else ordered.push({ ...window, samples: [...window.samples] });
+  }
   const tracks: Array<{ seen: Seen[]; usual?: Seen["box"] }> = [];
   // Where a track's face usually is: the middle of each side of its boxes, worked out once it has gone a while.
   const usual = (track: typeof tracks[number]) => track.usual ??= [0, 1, 2, 3].map(i => median(track.seen.map(s => s.box[i]!))) as Seen["box"];
@@ -175,8 +184,8 @@ function modelFor(ctx: Ctx, pinned: PinnedModel = FACE_MODEL) {
   return model;
 }
 
-function identity(media: MediaAsset) {
-  return readingIdentity(FACES_VERSION, media, FACE_MODEL.sha256, EYE_MODELS.mesh.sha256, EYE_MODELS.blendshapes.sha256, FACES_FPS, FACES_WINDOW);
+function identity(media: MediaAsset, previous = false) {
+  return readingIdentity(FACES_VERSION, media, FACE_MODEL.sha256, EYE_MODELS.mesh.sha256, EYE_MODELS.blendshapes.sha256, FACES_FPS, DECODE_SECONDS, ...(previous ? [] : [FACES_WINDOW]));
 }
 
 /**
@@ -185,17 +194,25 @@ function identity(media: MediaAsset) {
  * camera's 720p preview copy the boxes were the same to a hundredth, but how far the eyes look down moved by up to 0.5
  * and crossed the middle on 14 of 279 frames (2026-11-22).
  */
-async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked }: { start: number; end: number; unasked?: boolean }, signal: AbortSignal): Promise<FaceSample[]> {
+async function readWindow(ctx: Ctx, media: VideoMedia, file: string, { start, end, unasked, select }: { start: number; end: number; unasked?: boolean; select?: (at: number) => boolean }, signal: AbortSignal): Promise<FaceSample[]> {
   const { width, height } = await readingFrameSize(media, file, FACE_SIDE);
   const [model, mesh, blendshapes] = await Promise.all([modelFor(ctx).get(signal), modelFor(ctx, EYE_MODELS.mesh).get(signal), modelFor(ctx, EYE_MODELS.blendshapes).get(signal)]);
-  const batches = await withFrames(ctx, media, file, "faces", { start, end, fps: FACES_FPS, width, height, signal, batch: BATCH_FRAMES, background: unasked }, () => true, async (frames, times) => {
+  const batches = await withFrames(ctx, media, file, "faces", { start, end, fps: FACES_FPS, width, height, signal, batch: BATCH_FRAMES, background: unasked }, select ?? (() => true), async (frames, times) => {
     const found = await audioWorker.request<Array<Face[] | null>>({ kind: "faces", frames, width, height, model, eyes: { mesh, blendshapes } }, { signal });
     return times.flatMap((at, i) => found[i] ? [faceSample(at, found[i]!)] : []);
   });
   return batches.flat();
 }
 
-const reading = pictureReader<FaceSample[]>({ name: "faces", window: FACES_WINDOW, identity, read: readWindow });
+const reading = pictureReader<FaceSample[]>({
+  name: "faces", window: FACES_WINDOW, identity, read: readWindow,
+  // The detector compares neighboring frames within one batch. Keep those boundaries fixed.
+  group: {
+    windows: DECODE_SECONDS / FACES_WINDOW,
+    previousIdentity: media => identity(media, true),
+    slice: (samples, start, end) => samples.filter(s => s.at >= start && s.at < end),
+  },
+});
 /** The tracks followed through each video's windows, for the 32 videos asked about last. */
 const followed = new Map<string, { windows: string; result: ReturnType<typeof faceTracks> }>();
 const MAX_FOLLOWED = 32;
@@ -230,7 +247,7 @@ export interface FacesResult {
  */
 export async function faces(ctx: Ctx, media: MediaAsset & { projectId: string }, range: { from?: number; to?: number },
   opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<FacesResult> {
-  const read = await reading.read(ctx, media, range, opts);
+  const read = await reading.read(ctx, media, range, { ...opts, wholeGroups: true });
   // Following the faces through an hour took 50 ms: done again only when more of the video has been read.
   const key = `${ctx.paths.root}\0${media.id}\0${identity(media)}`, windows = read.all.map(w => w.index).join(",");
   let all = followed.get(key)?.windows === windows ? followed.get(key)!.result : undefined;

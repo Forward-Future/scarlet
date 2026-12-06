@@ -224,3 +224,4 @@ export class EditorFirst {
 export const editorFirst = new EditorFirst();
 
 spawnObserver.spawned = child => editorFirst.adoptChild(child);
+spawnObserver.priority = editorFirst;

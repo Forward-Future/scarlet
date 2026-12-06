@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { TimeRange } from "@scarlet/timeline";
-import { FFMPEG_QUIET_ARGS, SOURCE_AUDIO_CLOCK, even, failureReason, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
+import { FFMPEG_QUIET_ARGS, LOCAL_MEDIA_INPUT, SOURCE_AUDIO_CLOCK, even, failureReason, ffSeconds, hasDrawtext, resolveFfmpeg, runCapture } from "./exec.js";
 import { drawtextFontArg } from "./fonts.js";
 import { CUDA_FRAMES_INPUT, rangeInput } from "./mediaInput.js";
 import { withDecoderFallback } from "./probe.js";
@@ -399,6 +399,23 @@ export async function audition(file: string, range: TimeRange, signal?: AbortSig
   // 16 kHz mono 16-bit PCM is 32,000 bytes/s; allow headroom for up to SOURCE_AUDIO_MOST (60 s = ~1.92 MB).
   const maxStdout = Math.max(2 * 1024 * 1024, Math.ceil((range.end - range.start + 2) * 32_000));
   const { stdout } = await runCapture(resolveFfmpeg(), [...input(file, range), ...pcmOutputs(audio, [{ filter: auditionFilter(range), output: "-" }])], { signal, maxStdout });
+  return wavFromPcm(stdout);
+}
+
+/** Enclose the requested sound. Nearest-frame rounding can cut off either end of the words. */
+export function auditionRange(range: TimeRange, fps: number): TimeRange {
+  const start = Math.floor(range.start * fps + 1e-7);
+  return { start: start / fps, end: Math.max(start + 1, Math.ceil(range.end * fps - 1e-7)) / fps };
+}
+
+/** These short preview files start within one frame of the requested sound. Decode from the beginning:
+ * seeking even to zero can drop the first AAC packet, depending on the video encoder and its keyframes.
+ * Trim after decoding so a cached picture and an audio-only render give the listener the same samples. */
+export async function auditionEdit(file: string, range: TimeRange, signal?: AbortSignal) {
+  const samples = Math.max(1, Math.round((range.end - range.start) * 16000));
+  const filter = `atrim=start=${ffSeconds(Math.max(0, range.start))},asetpts=PTS-STARTPTS,aresample=16000,apad=whole_len=${samples},atrim=end_sample=${samples}`;
+  const { stdout } = await runCapture(resolveFfmpeg(), [...FFMPEG_QUIET_ARGS, ...LOCAL_MEDIA_INPUT, "-i", file,
+    ...pcmOutputs(undefined, [{ filter, output: "-" }])], { signal, maxStdout: samples * 2 + 4096 });
   return wavFromPcm(stdout);
 }
 

@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ctx } from "../context.js";
 import { ffmpeg } from "../render/ffmpeg.js";
+import { audioWorker } from "../transcribe/audioWorker.js";
+import { LocalWhisperModel } from "../transcribe/localModel.js";
 import { rememberLast } from "../util.js";
+import { faces, faceSamples } from "./faces.js";
 import { pictureReader, readingIdentity, withFrames, type VideoMedia } from "./pictureReading.js";
 import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 
@@ -60,6 +63,42 @@ describe("reading a video's picture a window at a time", () => {
     expect(again.reads).toEqual([]);
   });
 
+  it("keeps the original clock, analyzing requested batches first and filling gaps in one decode", async () => {
+    const reads: [number, number, boolean][] = [];
+    const reader = pictureReader<number[]>({
+      name: "samples", window: 10, identity: () => "new",
+      group: { windows: 6, previousIdentity: () => "old", slice: (values, start, end) => values.filter(t => t >= start && t < end) },
+      async read(_ctx, _media, _file, { start, end, unasked, select }) {
+        reads.push([start, end, !!unasked]);
+        return Array.from({ length: (end - start) / 10 }, (_, i) => start + i * 10).filter(select ?? (() => true));
+      },
+    });
+    const first = await reader.read(ctx(), video(), { from: 14, to: 46 });
+    expect(first.ready.map(w => w.value)).toEqual([[10], [20], [30], [40]]);
+    expect(reads[0]).toEqual([0, 60, false]);
+    expect(first.all.map(w => w.index)).toEqual([1, 2, 3, 4]);
+    const whole = await reader.read(ctx(), video(), {});
+    expect(whole.ready.flatMap(w => w.value)).toEqual(Array.from({ length: 15 }, (_, i) => i * 10));
+    expect(reads.map(([start, end]) => [start, end])).toEqual([[0, 60], [0, 60], [60, 120], [120, 150]]);
+  });
+
+  it("splits matching old readings, including empty batches and the short last window, but ignores stale ones", async () => {
+    const path = join(root, "waveforms", "med_1.samples.json");
+    mkdirSync(join(root, "waveforms"));
+    writeFileSync(path, JSON.stringify({ identity: "old:h1", chunks: { 0: [0, 10, 59], 2: [149] } }));
+    media.abort();
+    const reader = pictureReader<number[]>({
+      name: "samples", window: 10, identity: m => "new:" + m.hash,
+      group: { windows: 6, previousIdentity: m => "old:" + m.hash, slice: (values, start, end) => values.filter(t => t >= start && t < end) },
+      async read() { return [5]; },
+    });
+    const kept = await reader.read(ctx(), video(), { from: 0, to: 60 });
+    expect(kept.ready.map(w => w.value)).toEqual([[0], [10], [], [], [], [59]]);
+    expect(kept.all.slice(6).map(w => [w.index, w.value])).toEqual([[12, []], [13, []], [14, [149]]]);
+    const changed = await reader.read(ctx(), video({ hash: "h2" }), { from: 0, to: 10 });
+    expect(changed.ready[0]?.value).toEqual([5]);
+  });
+
   it("reads again what was kept under another reading", async () => {
     await counting(1).reader.read(ctx(), video(), {});
     const changed = counting(2);
@@ -97,6 +136,54 @@ describe("reading a video's picture a window at a time", () => {
     await expect(reader.read(ctx(), video({ duration: 0 }), {})).rejects.toThrow("still being prepared");
     await expect(reader.read(ctx(), video({ path: "gone.mp4" }), {})).rejects.toThrow("file is missing");
     await expect(reader.read(ctx(), video(), { from: 200 })).rejects.toThrow("Choose a range inside the recording's 150.00 s.");
+  });
+});
+
+describe("reading faces across detector batches", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // Only stand in for inference. A white frame stands for a sighting, so the decoder,
+  // sample clock, saved windows and tracker all work from the pictures in the file.
+  async function recording(filter: string) {
+    media.abort(); // Keep unrequested batches unread until the test asks for them.
+    await ffmpeg(["-f", "lavfi", "-i", "color=black:s=64x36:r=4:d=13", "-vf", filter,
+      "-fps_mode", "vfr", "-c:v", "libx264", "-y", join(root, "media", "clip.mp4")]);
+    vi.spyOn(LocalWhisperModel.prototype, "get").mockResolvedValue("model");
+    const worker = vi.spyOn(audioWorker, "request").mockImplementation(async message => {
+      if (message.kind !== "faces") throw new Error("Expected face detection");
+      const rgb = readFileSync(message.frames), size = message.width * message.height * 3;
+      const face = { box: [0.2, 0.2, 0.4, 0.6], score: 0.9, yaw: 0, eyes: [0.3, 0.3] };
+      return Array.from({ length: rgb.length / size }, (_, i) => rgb[i * size]! > 128 ? [face] : []);
+    });
+    return { clip: video({ duration: 13 }), worker };
+  }
+
+  it("keeps a short sync query on the same clock as a full read when its batch starts in a picture gap", async () => {
+    // A separate seek to 10 s would hand over the white picture at 12 s as frame zero.
+    const { clip, worker } = await recording("drawbox=c=white:t=fill:enable='eq(t,12)',select='lt(t,10)+gte(t,12)'");
+    const short = await faceSamples(ctx(), clip, { from: 10, to: 13 });
+    expect(short.done).toBe(true);
+    expect(short.samples.filter(s => s.faces.length).map(s => s.at)).toEqual([12]);
+    expect(worker).toHaveBeenCalledTimes(1);
+    const whole = await faceSamples(ctx(), { ...clip, id: "other" }, { from: 0, to: 13 });
+    expect(whole.done).toBe(true);
+    expect(whole.samples.filter(s => s.at >= 10)).toEqual(short.samples);
+  });
+
+  it("waits for the neighboring batch to confirm a face even when the requested samples are cached", async () => {
+    // The earlier pair would give a plausible but incomplete track on its own.
+    const { clip, worker } = await recording("drawbox=c=white:t=fill:enable='eq(t,4)+eq(t,4.5)+eq(t,9.5)+eq(t,10)'");
+    const range = { from: 4, to: 10 };
+    const short = await faceSamples(ctx(), clip, range);
+    expect(short.samples.filter(s => s.faces.length).map(s => s.at)).toEqual([4, 4.5, 9.5]);
+    worker.mockRejectedValueOnce(new Error("neighbor unavailable"));
+    expect(await faces(ctx(), clip, range)).toMatchObject({
+      done: false, readSeconds: 0, tracks: [], spans: [], error: "neighbor unavailable",
+    });
+    const result = await faces(ctx(), clip, range);
+    expect(result).toMatchObject({ done: true, readSeconds: 6, spans: [{ start: 4, end: 4.75 }, { start: 9.5, end: 10.25 }] });
+    expect(result.tracks).toHaveLength(1);
+    expect(worker).toHaveBeenCalledTimes(3);
   });
 });
 

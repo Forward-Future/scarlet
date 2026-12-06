@@ -131,7 +131,27 @@ export async function recordingWav(ctx: Paths, file: string, signal: AbortSignal
 
 /** Seekable samples and WAV windows in an already decoded recording. The caller owns the file. */
 export async function decodedRecording(wav: string) {
-  return pcmWindows({ wav, ...await wavLayout(wav) });
+  const decoded = { wav, ...await wavLayout(wav) };
+  return { ...pcmWindows(decoded), isSilent: (signal?: AbortSignal) => isSilent(decoded, signal) };
+}
+
+/** Check the exact mono samples the recognizer gets. A short read or an unexpected WAV length
+ * leaves recognition to the model. Most recordings need only the first block. */
+async function isSilent({ wav, samples, data }: Decode, signal?: AbortSignal) {
+  const handle = await open(wav, "r");
+  try {
+    const size = samples * 2;
+    if (!size || (await handle.stat()).size !== data + size) return false;
+    const zeros = Buffer.alloc(Math.min(size, 128 * 1024));
+    const block = Buffer.allocUnsafe(zeros.length);
+    for (let offset = 0; offset < size; offset += block.length) {
+      signal?.throwIfAborted();
+      const count = Math.min(block.length, size - offset);
+      const { bytesRead } = await handle.read(block, 0, count, data + offset);
+      if (bytesRead !== count || !block.subarray(0, count).equals(zeros.subarray(0, count))) return false;
+    }
+    return true;
+  } finally { await handle.close(); }
 }
 
 function pcmWindows({ wav, samples, data }: Decode): Omit<RecordingAudio, "release"> {

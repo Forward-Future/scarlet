@@ -324,6 +324,124 @@ function windowTiming() {
   return () => { for (const event of coming.splice(0)) video.dispatchEvent(new Event(event)); };
 }
 
+it("keeps playing from the last rapid click even before the window reports Play", () => {
+  const heard = windowTiming();
+  player.play();
+  press(75);
+  press(12);
+  heard();
+  expect([video.paused, video.currentTime]).toEqual([false, 12]);
+  expect(usePlayerStore.getState().playing).toBe(true);
+});
+
+it("keeps a newer click playing while it buffers if the previous play is interrupted", async () => {
+  let interrupt!: (error: Error) => void;
+  const firstPlay = new Promise<void>((_, reject) => { interrupt = reject; });
+  const play = video.play.bind(video);
+  vi.spyOn(video, "play").mockImplementationOnce(() => {
+    void play();
+    return firstPlay;
+  });
+  let ready!: () => void;
+  const nextBuffer = new Promise<void>(resolve => { ready = resolve; });
+  const bufferThrough = vi.fn().mockResolvedValueOnce(undefined).mockReturnValue(nextBuffer);
+  player.detach();
+  player.attach(video, {
+    duration: 120, prepare() {}, seek() {},
+    startBuffer: () => ({ start: video.currentTime, end: video.currentTime + 1 }),
+    bufferThrough,
+  });
+  player.play();
+  await Promise.resolve();
+  expect(video.paused).toBe(false);
+  press(42);
+  expect(bufferThrough).toHaveBeenCalledTimes(2);
+  interrupt(new DOMException("The seek interrupted playback", "AbortError"));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(player.isPlaying()).toBe(true);
+  expect(usePlayerStore.getState().playing).toBe(true);
+  ready();
+  await nextBuffer;
+  expect([video.paused, video.currentTime]).toEqual([false, 42]);
+});
+
+it("stays paused when the editor clicks before the window reports Pause", () => {
+  const heard = windowTiming();
+  player.play();
+  heard();
+  player.pause();
+  press(42);
+  heard();
+  expect([video.paused, video.currentTime]).toEqual([true, 42]);
+  expect(usePlayerStore.getState().playing).toBe(false);
+});
+
+function fileScrub(fps = 30000 / 1001) {
+  video.src = "/preview.mp4";
+  const callbacks: VideoFrameRequestCallback[] = [];
+  const cancel = vi.fn();
+  Object.defineProperties(video, {
+    requestVideoFrameCallback: { value: (cb: VideoFrameRequestCallback) => callbacks.push(cb) },
+    cancelVideoFrameCallback: { value: cancel },
+  });
+  const gesture = new AbortController();
+  const finish = pauseForScrub(gesture.signal, fps);
+  const present = (index: number, mediaTime: number) => callbacks[index]!(0, { mediaTime } as VideoFrameCallbackMetadata);
+  return { cancel, present, release() { gesture.abort(); finish(); } };
+}
+
+it("waits for a file picture before sending the last drag position, even if seeked came first", () => {
+  const drag = fileScrub();
+  player.seek(10.19, true);
+  video.dispatchEvent(new Event("seeked"));
+  player.seek(11.19, true);
+  player.seek(11.99, true);
+  drag.release();
+  video.dispatchEvent(new Event("timeupdate"));
+  expect(video.currentTime).toBe(10.19);
+  expect(usePlayerStore.getState().time).toBe(11.99);
+  expect(player.scrubPresentation(video)).toBeNull();
+  drag.present(0, 2); // A callback from before the drag is still on its way.
+  expect(video.currentTime).toBe(10.19);
+  drag.present(1, 10.1768);
+  expect(video.currentTime).toBe(11.99);
+  drag.present(2, 11.9786);
+  expect(player.scrubPresentation(video)).toBe(11.9786);
+  expect(video.paused).toBe(true);
+});
+
+it("commits a paused drag even without a frame callback and ignores the stale callback", () => {
+  vi.useFakeTimers();
+  try {
+    const drag = fileScrub();
+    player.seek(10, true);
+    player.seek(15, true);
+    drag.release();
+    vi.advanceTimersByTime(100);
+    expect(video.currentTime).toBe(15);
+    expect(drag.cancel).toHaveBeenCalledWith(1);
+    drag.present(0, 10);
+    expect(player.scrubPresentation(video)).toBeNull();
+    player.seek(28);
+    drag.present(1, 15);
+    vi.advanceTimersByTime(500);
+    expect(video.currentTime).toBe(28);
+    expect(player.scrubPresentation(video)).toBeUndefined();
+  } finally { vi.useRealTimers(); }
+});
+
+it("starts immediately at the final drag position when Play overtakes the decoder", () => {
+  const drag = fileScrub();
+  player.seek(9, true);
+  player.seek(37, true);
+  drag.release();
+  player.play();
+  expect([video.currentTime, video.paused]).toEqual([37, false]);
+  drag.present(0, 9);
+  expect(player.scrubPresentation(video)).toBeUndefined();
+  expect(video.currentTime).toBe(37);
+});
+
 it("coalesces a fast file scrub without letting stale events move the playhead and commits the release immediately", () => {
   const gesture = new AbortController();
   const finish = pauseForScrub(gesture.signal);

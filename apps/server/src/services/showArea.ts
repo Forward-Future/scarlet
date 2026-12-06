@@ -1,7 +1,7 @@
 /**
  * What of a recording's picture viewers may see: boxes an agent or the editor gave on single frames, kept with the
- * project, and where each still holds, read from the recording's edges. The edges are read once, a small frame every
- * few seconds, and kept beside the waveform; a box added later is placed against them in milliseconds.
+ * project, and where each still holds. When a box needs the recording's edges, they are read once, a small frame
+ * every few seconds, and kept beside the waveform for later boxes.
  */
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -77,17 +77,24 @@ function saved(ctx: Ctx, mediaId: string): ShowArea[] {
   return (ctx.db.prepare("SELECT json FROM show_areas WHERE media_id = ? ORDER BY at").all(mediaId) as Array<{ json: string }>).map(row => JSON.parse(row.json) as ShowArea);
 }
 
-/** A recording's areas and where each holds. Waits up to `waitMs` for a first reading of its edges. */
-export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: number }): Promise<ShowAreaState> {
+/** A recording's areas and where each holds. The optional picture change scan may have a shorter wait than the edges. */
+export async function showArea(ctx: Ctx, media: VideoMedia, opts: { waitMs: number; changesWaitMs?: number }): Promise<ShowAreaState> {
   const areas = saved(ctx, media.id), duration = media.duration ?? 0;
   const base = { mediaId: media.id, step: SHOW_EDGE_STEP };
+  // There is nothing to match until a box is given. A single whole picture holds for the
+  // recording. With several boxes the sampled frames still decide which one holds where.
+  if (duration > 0 && !areas.length) return { ...base, done: true, areas: [], unset: [[0, duration]] };
+  if (duration > 0 && areas.length === 1 && wholePicture(areas[0]!.area)) {
+    return { ...base, done: true, areas: [{ ...areas[0]!, holds: [[0, duration]] }], unset: [] };
+  }
   const run = edges(ctx, media);
   run.catch(() => {});
   // Where the picture changes at once, so a box with one edge to find holds until a switch to another app. Read beside
   // the edges; until it has been, such a box holds only on its own frame. The whole picture holds wherever no other box
   // does, whatever the picture does: with no other box there is nothing for the changes to decide, and on 2026-11-22
   // each of a pass's five checks of a camera waited 100 s for a reading of every frame of it.
-  const changes = areas.some(a => !wholePicture(a.area)) ? pictureChanges(ctx, media, AREA_PICTURE_CHANGE, opts.waitMs).catch(() => undefined) : Promise.resolve(undefined);
+  const changesWait = Math.min(opts.waitMs, opts.changesWaitMs ?? opts.waitMs);
+  const changes = areas.some(a => !wholePicture(a.area)) ? pictureChanges(ctx, media, AREA_PICTURE_CHANGE, changesWait).catch(() => undefined) : Promise.resolve(undefined);
   const found = await Promise.race([run.catch(() => undefined), new Promise<undefined>(done => { setTimeout(() => done(undefined), opts.waitMs).unref(); })]);
   if (!found) {
     const error = failed.get(media.id);
@@ -124,7 +131,7 @@ export async function editShowAreas(ctx: Ctx, media: VideoMedia, edit: ShowAreaE
       throw badRequest("bad_area", "An area is [left, top, right, bottom] as fractions of the picture, at least a twentieth of it each way.");
     }
     const box = area.map(n => Math.round(n * 10000) / 10000) as AreaBox;
-    const bits = await frameEdges(ctx, media, at);
+    const bits = wholePicture(box) ? undefined : await frameEdges(ctx, media, at);
     // A side given within a percent of a line goes onto the line: a box read from a picture is good to about half a
     // percent, and the line is what the area is held by. A side with no line near stays where it was given.
     if (bits) AREA_SIDES.forEach((side, i) => {
@@ -213,7 +220,9 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
   if (!state.areas.length) {
     if (!live.length) start(opts.seconds, 1);
     await settle();
-    state = await showArea(ctx, media, { waitMs: 5000 });
+    // The first crop can start the edge scan here. Give it the time left after the look,
+    // keeping the shorter wait for picture changes that can still be read in the background.
+    state = await showArea(ctx, media, { waitMs: Math.max(0, Math.min(deadline - Date.now(), 240_000)), changesWaitMs: 5000 });
     if (!state.done) return { asked, answered: watched.length - open().length, waiting: open().length };
   }
   start(opts.seconds, ASKS_AT_ONCE);

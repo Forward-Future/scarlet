@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resolveFontFile, spawnStats } from "@scarlet/render";
+import { resolveFfprobe, resolveFontFile, spawnStats } from "@scarlet/render";
 import { applyOps, createProject, planPlaybackSegments, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
 import type { Render, RenderFileInfo } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -578,4 +578,137 @@ it("streams a finished render file as fragmented MP4 when fmp4=1 is requested", 
   const bytes = Buffer.from(await res.arrayBuffer());
   expect(bytes.includes(Buffer.from("moof"))).toBe(true);
   expect(bytes.includes(Buffer.from("mdat"))).toBe(true);
+});
+
+async function finishedPreview(bFrames = 0) {
+  const { ctx } = workspace;
+  vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _c, out) => {
+    execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30000/1001:duration=4.137",
+      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4.137",
+      "-c:v", "libx264", "-bf", String(bFrames), "-g", "15", "-video_track_timescale", "612289",
+      "-c:a", "aac", "-movie_timescale", "48000", "-movflags", "+faststart", out]);
+  });
+  const full = ctx.renders.request({ projectId: project.id, version, kind: "full", quality: "preview", range: null });
+  await settle();
+  const path = join(ctx.paths.renders(project.id), ctx.repos.renders.get(full.id)!.path!);
+  const request = (query = "", signal?: AbortSignal) => workspace.app.request(`/api/renders/${full.id}/file?fmp4=preview${query}`, {
+    headers: { Authorization: `Bearer ${accessToken(ctx)}`, Origin: "http://localhost:5173" }, signal,
+  });
+  return { path, request };
+}
+
+it("declines indexed playback for a delivery section without remuxing it", async () => {
+  const { id } = section();
+  await settle();
+  const before = spawnStats.ffmpeg;
+  const res = await workspace.app.request(`/api/renders/${id}/file?fmp4=preview&wait=1`, {
+    headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}` },
+  });
+  expect(res.status).toBe(415);
+  expect(spawnStats.ffmpeg).toBe(before);
+});
+
+interface Packet { stream_index: number; pts: number; dts: number; duration: number; flags: string; data_hash: string }
+function packets(input: Buffer) {
+  const raw = execFileSync(resolveFfprobe(), ["-v", "error", "-show_packets", "-show_data_hash", "sha256",
+    "-show_entries", "stream=time_base:packet=stream_index,pts,dts,duration,flags,data_hash", "-of", "json", "pipe:0"], { input });
+  const { streams, packets } = JSON.parse(raw.toString()) as { streams: { time_base: string }[]; packets: Packet[] };
+  // A standalone slice has its own skip side data. Compare the packet clocks and payloads themselves.
+  const track = (index: number) => packets.filter(p => p.stream_index === index)
+    .map(({ pts, dts, duration, flags, data_hash }) => ({ pts, dts, duration, key: flags.includes("K"), hash: data_hash }));
+  return { clocks: streams.map(s => s.time_base), video: track(0), audio: track(1) };
+}
+
+it.each([0, 2])("serves concurrent seeks from one remux, preserving clocks, AAC priming and the tail with %i B frames", async bFrames => {
+  const { path, request } = await finishedPreview(bFrames);
+  const original = fs.readFileSync(path);
+  const expected = packets(original);
+  expect(expected.clocks).toEqual(["1/612289", "1/48000"]);
+  expect(expected.audio[0]!.pts).toBe(-1024);
+  const before = spawnStats.ffmpeg;
+  const [whole, mid, start] = await Promise.all([request(), request("&start=2.01&seconds=0.4"), request("&seconds=1")]);
+  expect([whole.status, mid.status, start.status]).toEqual([200, 200, 200]);
+  expect(whole.headers.get("Access-Control-Expose-Headers")).toContain("X-Scarlet-Next-Start");
+  expect(whole.headers.get("X-Scarlet-Next-Start")).toBe("end");
+  const full = Buffer.from(await whole.arrayBuffer());
+  expect(Number(whole.headers.get("Content-Length"))).toBe(full.length);
+  const indexed = packets(full);
+  expect(indexed.clocks).toEqual(["1/1000000", "1/48000"]);
+  expect(indexed.audio).toEqual(expected.audio);
+  expect(indexed.video).toHaveLength(expected.video.length);
+  const micros = (ticks: number) => Math.round(ticks * 1_000_000 / 612289);
+  for (const [i, packet] of indexed.video.entries()) {
+    const source = expected.video[i]!;
+    expect(packet).toMatchObject({ hash: source.hash, key: source.key, pts: micros(source.pts), dts: micros(source.dts) });
+    // Rounding the two ends of a sample can change its length by one tick.
+    expect(Math.abs(packet.duration - micros(source.duration))).toBeLessThanOrEqual(1);
+  }
+  const pcm = (input: Buffer) => execFileSync(FFMPEG, ["-v", "error", "-i", "pipe:0", "-map", "0:a",
+    "-f", "f32le", "pipe:1"], { input });
+  const reference = pcm(original);
+  expect(pcm(full).subarray(0, reference.length).equals(reference)).toBe(true);
+  const middle = packets(Buffer.from(await mid.arrayBuffer()));
+  expect(middle.video[0]!.pts / 1_000_000).toBeCloseTo(1.5015);
+  expect(middle.video[0]!.key).toBe(true);
+  expect(middle.audio[0]!.pts / 48000).toBeLessThan(2.01);
+
+  // Follow the exact next-start cursor across fractional boundaries to EOF.
+  const pages: ReturnType<typeof packets>[] = [];
+  let page = start;
+  for (let i = 0; i < 8; i++) {
+    pages.push(packets(Buffer.from(await page.arrayBuffer())));
+    const next = page.headers.get("X-Scarlet-Next-Start");
+    if (next === "end") break;
+    page = await request(`&start=${next}&seconds=1&continue=1`);
+  }
+  expect(pages.flatMap(p => p.video)).toEqual(indexed.video);
+  expect(pages.flatMap(p => p.audio)).toEqual(indexed.audio);
+  expect(spawnStats.ffmpeg - before).toBe(1);
+});
+
+it("isolates canceled preview readers and rejects changed or unsupported sources without serving stale bytes", async () => {
+  const { path, request } = await finishedPreview();
+  const original = fs.readFileSync(path);
+  const before = spawnStats.ffmpeg;
+  const cancel = new AbortController();
+  const abandoned = request("", cancel.signal);
+  const survivor = request("&start=3.8");
+  await vi.waitFor(() => expect(spawnStats.ffmpeg).toBeGreaterThan(before));
+  cancel.abort();
+  const stopped = await abandoned;
+  if (stopped.ok) await expect(stopped.arrayBuffer()).rejects.toThrow();
+  else expect(stopped.status).toBe(499);
+  expect((await (await survivor).arrayBuffer()).byteLength).toBeGreaterThan(1000);
+  const unused = await request();
+  await unused.body!.cancel();
+  expect(spawnStats.ffmpeg - before).toBe(1);
+  fs.writeFileSync(path, "changed");
+  expect((await request()).status).toBe(415);
+  fs.writeFileSync(path, original);
+  const replaced = await request();
+  expect(replaced.status).toBe(200);
+  await replaced.body!.cancel();
+  makeSolidClip(path, "green"); // No AAC track.
+  expect((await request()).status).toBe(415);
+});
+
+it("pins active preview reads and reuses an idle slot when more versions arrive", async () => {
+  const { path, request } = await finishedPreview();
+  const open: Response[] = [];
+  for (let i = 0; i < 4; i++) {
+    fs.utimesSync(path, 1, 100 + i);
+    open.push(await request());
+  }
+  expect(open.map(r => r.status)).toEqual([200, 200, 200, 200]);
+  fs.utimesSync(path, 1, 105);
+  const count = spawnStats.ffmpeg;
+  expect((await request()).status).toBe(415);
+  expect(spawnStats.ffmpeg).toBe(count);
+  await open.shift()!.body!.cancel();
+  const next = await request();
+  expect(next.status).toBe(200);
+  expect(spawnStats.ffmpeg).toBe(count + 1);
+  const expected = packets(Buffer.from(await next.arrayBuffer()));
+  for (const active of open) expect(packets(Buffer.from(await active.arrayBuffer()))).toEqual(expected);
 });

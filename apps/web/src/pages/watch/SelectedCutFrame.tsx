@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import type { JoinClock } from "../../lib/joinClock";
 import { player } from "../../lib/player";
+import { isPreparedPreview } from "../../lib/fastFileStream";
 import { CachedVideo } from "../../components/player/CachedVideo";
 import { CutStream } from "../../components/player/CutStream";
 import type { CutPlaybackWindow } from "../../components/review/usePrepareNextCut";
@@ -14,23 +15,49 @@ export function SelectedCutFrame({ url, time, fps }: { url: string; time: number
   useLayoutEffect(() => {
     const video = player.element();
     const target = player.elementTime(time);
-    const decoded = () => !!video && !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - target) < 0.5 / fps;
+    // A fast file scrub can finish seeking while WebKit still shows an earlier frame.
+    // Keep checking the displayed picture after the transport stops following the drag.
+    let presented = video ? player.scrubPresentation(video) : undefined;
+    const wanted = Math.floor(target * fps + 1e-7);
+    const decoded = () => {
+      if (!video || video.seeking || video.readyState < 2) return false;
+      if (presented === undefined) return Math.abs(video.currentTime - target) < 0.5 / fps;
+      if (presented === null) return false;
+      const frame = Math.round(presented * fps);
+      return (frame === wanted && Math.abs(video.currentTime - target) < 0.5 / fps) ||
+        (!video.paused && frame > wanted && video.currentTime * fps >= wanted + 1);
+    };
     if (decoded()) { setNeeded(false); return; }
     // A local file or buffered fragment often wins the race against a JPEG.
     // An unbuffered edit fragment must first render; request its exact still now.
     const buffered = video?.buffered;
-    const missingFragment = video?.currentSrc.startsWith("blob:") && buffered &&
+    const missingFragment = video?.currentSrc.startsWith("blob:") && !isPreparedPreview(video) && buffered &&
       !Array.from({ length: buffered.length }, (_, i) => i).some(i => buffered.start(i) <= target && target < buffered.end(i));
     const timer = video?.readyState && !missingFragment ? setTimeout(() => setNeeded(!decoded()), 120) : undefined;
     if (timer === undefined) setNeeded(true);
-    const ready = () => {
-      if (decoded()) { clearTimeout(timer); setNeeded(false); }
+    let callback: number | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      if (callback !== undefined) video?.cancelVideoFrameCallback(callback);
+      callback = undefined;
     };
+    const ready = () => {
+      if (decoded()) { stop(); setNeeded(false); }
+    };
+    if (video && presented !== undefined) {
+      const observe: VideoFrameRequestCallback = (_, frame) => {
+        if (callback === undefined || player.element() !== video) return;
+        presented = frame.mediaTime;
+        ready();
+        if (callback !== undefined) callback = video.requestVideoFrameCallback(observe);
+      };
+      callback = video.requestVideoFrameCallback(observe);
+    }
     video?.addEventListener("seeked", ready);
     video?.addEventListener("loadeddata", ready);
     video?.addEventListener("canplay", ready);
     return () => {
-      clearTimeout(timer);
+      stop();
       video?.removeEventListener("seeked", ready);
       video?.removeEventListener("loadeddata", ready);
       video?.removeEventListener("canplay", ready);

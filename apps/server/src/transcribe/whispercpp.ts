@@ -135,6 +135,8 @@ export class WhisperCppProvider implements TranscriptionProvider {
   constructor(private readonly opts: {
     binary: string; model?: string | ((signal?: AbortSignal) => Promise<string>); language?: string;
     crisperScript?: string;
+    /** Only for Scarlet's presets. Custom adapters still report their own result and model. */
+    skipSilentRecordings?: boolean;
     beforeRun?: () => void;
     /** Tried first. A run that fails there, for example without a Vulkan driver, runs again on `binary`. */
     gpuBinary?: string;
@@ -195,6 +197,16 @@ export class WhisperCppProvider implements TranscriptionProvider {
     const duration = audio.samples / SAMPLE_RATE;
     const { onProgress } = input;
     const result = { ...checkpoint.result, segments: [...checkpoint.result.segments] };
+    const selectedLanguage = input.language || this.opts.language;
+    // Only a fresh, entirely silent recording can skip recognition. Even one nonzero sample
+    // keeps every window and seam on the usual path.
+    if (this.opts.skipSilentRecordings && !checkpoint.through && !result.segments.length && await audio.isSilent(input.signal)) {
+      input.signal?.throwIfAborted();
+      if (selectedLanguage && selectedLanguage !== "auto") result.language = selectedLanguage;
+      checkpoint.save(duration, result, 1);
+      onProgress?.(1);
+      return result;
+    }
     const part = join(input.tmpDir, newId("wcpp") + ".wav");
     const windows = savedWindows(checkpoint.through, (through, segments) => {
       checkpoint.save(through, { language: result.language, modelLabel: result.modelLabel, segments }, through / duration);
@@ -209,7 +221,6 @@ export class WhisperCppProvider implements TranscriptionProvider {
         // How far this window's words are saved once it is read: the last SEAM_CONTEXT waits for the next window.
         const reach = seam >= duration ? seam : Math.max(from, seam - SEAM_CONTEXT);
         if (!whole) await audio.writeWindow(part, readFrom, readTo);
-        const selectedLanguage = input.language || this.opts.language;
         const language = selectedLanguage && selectedLanguage !== "auto" ? selectedLanguage : result.language;
         const chunk = await this.transcribeWav(whole ? wav : part, input.tmpDir, input.signal, language, undefined,
           onProgress && (fraction => onProgress((from + (reach - from) * fraction) / duration)));

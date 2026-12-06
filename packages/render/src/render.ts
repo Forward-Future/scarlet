@@ -61,6 +61,8 @@ export interface RenderOptions extends FontOptions {
   editorWaiting?: boolean;
   /** Retry without skipping lower layers when a recording did not supply every expected picture. */
   verifyCoverEdges?: boolean;
+  /** Retry a full-size export with ordinary alpha overlays if the opaque layers could not be copied. */
+  copyOpaque?: boolean;
   /** Set false to force a packet scan on every movie input. */
   indexedInputs?: boolean;
   onProgress?: (fraction: number) => void;
@@ -131,6 +133,41 @@ export function snapRange(range: TimeRange, fps: number): TimeRange {
   return { start, end };
 }
 
+function audioEncoding(settings: ProjectSettings, compressed = false) {
+  return ["-c:a", "aac", "-b:a", compressed ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE,
+    "-ar", String(settings.sampleRate), "-ac", String(settings.audioChannels)];
+}
+
+// FFmpeg chooses different MP4 movie clocks depending on the video rate and whether a
+// picture is present. Use the sample clock for both standalone previews so the edit list
+// cannot round away the last fraction of a millisecond of the requested sound.
+function previewClock(settings: ProjectSettings) {
+  return ["-movie_timescale", String(settings.sampleRate)];
+}
+
+/** The sound of a standalone preview, including its frame rounding, surrounding mix and AAC encoder delay. */
+export async function renderRangeAudio(project: Project, timeline: Timeline, range: TimeRange, output: string, opts: RenderOptions) {
+  const settings = project.settings;
+  const snapped = snapRange(range, settings.fps);
+  const graph = await buildFilterGraph(project, timeline, snapped, {
+    mediaRoot: opts.mediaRoot, tempDir: opts.tempDir, probes: opts.probes, signal: opts.signal,
+    ffmpegPath: opts.ffmpegPath, ffprobePath: opts.ffprobePath,
+    transitions: opts.transitions, transitionPacks: opts.transitionPacks,
+    audioOnly: "range", audioSamples: Math.max(1, sampleCount(snapped.start, snapped.end, settings.sampleRate)),
+  });
+  try {
+    await fs.mkdir(path.dirname(path.resolve(output)), { recursive: true });
+    await runFfmpeg(["-y", ...graph.args, "-map_chapters", "-1", ...audioEncoding(settings), ...previewClock(settings), output], {
+      ffmpegPath: opts.ffmpegPath, signal: opts.signal,
+      onProgress: t => opts.onProgress?.(Math.min(1, t / graph.duration)),
+    });
+    opts.onProgress?.(1);
+    return { warnings: graph.warnings };
+  } finally {
+    await graph.cleanup();
+  }
+}
+
 /** Render `range` of the timeline to `output` (mp4). Time 0 of the file is `range.start`. */
 export async function renderRange(
   project: Project,
@@ -177,6 +214,7 @@ export async function renderRange(
     outputHdr: opts.videoEncoder.hdr,
     directPicture: !!device,
     verifyCoverEdges: opts.verifyCoverEdges ?? true,
+    copyOpaque: exporting && (opts.copyOpaque ?? true),
     transitions: opts.transitions,
     transitionPacks: opts.transitionPacks,
     indexedInputs: opts.indexedInputs ?? true,
@@ -212,10 +250,8 @@ export async function renderRange(
     ...(quality === "preview" ? ["-g", String(Math.max(1, Math.round(settings.fps / 2)))] : []),
     "-pix_fmt", pixelFormat,
     "-r", fnum(settings.fps),
-    ...(opts.pictureOnly ? [] : [
-      "-c:a", "aac", "-b:a", quality === "preview" && opts.exportHeight !== undefined ? COMPRESSED_AUDIO_BITRATE : PROGRAM_AUDIO_BITRATE,
-      "-ar", String(settings.sampleRate), "-ac", String(settings.audioChannels),
-    ]),
+    ...(opts.pictureOnly ? [] : audioEncoding(settings, quality === "preview" && opts.exportHeight !== undefined)),
+    ...(quality === "preview" && !opts.pictureOnly && !opts.splits?.length ? previewClock(settings) : []),
     ...(opts.cacheIntermediate ? [] : ["-movflags", "+faststart"]),
     ...(opts.extraArgs ?? []),
   ];
@@ -265,7 +301,15 @@ export async function renderRange(
         notes.push(`A movie's index could not be used for this range (${failureReason(error)}); scanned the file instead.`);
       });
     } catch (error) {
-      if (!(error instanceof FfmpegError) || opts.signal?.aborted || hardwareEncoderFailure(error, encoder) || !args.includes("-hwaccel")) throw error;
+      if (!(error instanceof FfmpegError) || opts.signal?.aborted) throw error;
+      // A source can change shape after the header was read. Blend then rejects the mismatched
+      // frames. Retry before publishing any section, just as when the filter is unavailable.
+      if (graph.copiedOpaque && /blend|reinitializing filters/i.test(error.stderr)) {
+        return await retryWith({ copyOpaque: false }, `Could not copy a full-size layer (${failureReason(error)}). Used normal overlays.`);
+      }
+      // A rejected filter can also leave a hardware encoder with no first frame. Retry the
+      // compositor above before treating that secondary diagnostic as a device failure.
+      if (hardwareEncoderFailure(error, encoder) || !args.includes("-hwaccel")) throw error;
       const fallback = await retryWith({ softwareDecode: true },
         `Hardware decoding was unavailable for this range (${failureReason(error)}); used software decoding.`);
       if (isPlatformDecoder(decoder)) platformDecoderFailed(decoder, error);

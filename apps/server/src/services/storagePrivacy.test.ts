@@ -180,6 +180,9 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const crashedGraphic = join(paths.tmp, `graphic-${uuid}`);
   mkdirSync(crashedGraphic);
   writeFileSync(join(crashedGraphic, "graphic.mov"), "unfinished");
+  const crashedPreview = join(paths.tmp, `preview-stream-${uuid}`);
+  mkdirSync(crashedPreview);
+  writeFileSync(join(crashedPreview, "indexed.mp4"), "unfinished");
   // What a killed engine leaves outside the temporary folder: a model's download, the joined parts of an export, a
   // full source cache's part, a screen-text or face save and a voice note's recording that never became a note.
   mkdirSync(join(paths.root, "models"), { recursive: true });
@@ -198,8 +201,9 @@ it.skipIf(process.platform === "win32")("sweeps ordinary temporary files and ski
   const later = Date.now() + 2 * 86_400_000;
   // Nothing written in the last day goes: a job here or in another engine may still be writing it.
   expect(sweepLeftovers(ctx)).toBe(0);
-  expect(sweepLeftovers(ctx, later)).toBe(working.length + elsewhere.length + 1);
+  expect(sweepLeftovers(ctx, later)).toBe(working.length + elsewhere.length + 2);
   expect(existsSync(crashedGraphic)).toBe(false);
+  expect(existsSync(crashedPreview)).toBe(false);
   for (const name of working) expect(existsSync(join(paths.tmp, name))).toBe(false);
   for (const file of elsewhere) expect(existsSync(file)).toBe(false);
   for (const file of stays) expect(existsSync(file)).toBe(true);

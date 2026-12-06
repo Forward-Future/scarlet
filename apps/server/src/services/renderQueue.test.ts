@@ -63,6 +63,42 @@ afterEach(async () => {
 const settle = async () => { while (workspace.ctx.pending.size) await Promise.allSettled([...workspace.ctx.pending]); };
 const section = () => ({ projectId: project.id, version, kind: "segment", quality: "delivery", range: { start: 1, end: 3 } }) as const;
 
+it("shares an audition only with listeners, then reuses the finished picture for the same sound", async () => {
+  const { ctx } = workspace;
+  const draw = vi.spyOn(ctx.render, "renderRange");
+  const input = { ...section(), quality: "preview" as const };
+  const sound = { ...input, audioOnly: true as const };
+  const first = ctx.renders.request(sound);
+  expect(ctx.renders.request(sound).id).toBe(first.id);
+  await settle();
+  expect(draw.mock.calls[0]![4].audioOnly).toBe(true);
+  expect(ctx.renders.request(sound).id).toBe(first.id);
+  const current = ctx.repos.projects.get(project.id)!;
+  expect(await ctx.renders.coveringPreview(current, version, input.range, 1)).toBeUndefined();
+  const picture = ctx.renders.request(input);
+  expect(picture.key).not.toBe(first.key);
+  expect(picture.previewContentKey).not.toBe(first.previewContentKey);
+  await settle();
+  expect(draw.mock.calls[1]![4].audioOnly).toBeUndefined();
+  expect(ctx.renders.request(sound).id).toBe(picture.id);
+  expect((await ctx.renders.coveringPreview(current, version, input.range, 1))?.id).toBe(picture.id);
+});
+
+it("uses the player's program mix when auditioning whole sections", async () => {
+  const { ctx } = workspace;
+  const assemble = vi.spyOn(ctx.render, "renderFullCached").mockImplementation(async (_p, _t, _cache, file) => {
+    writeFileSync(file, "assembled");
+    return { encoder: "copy", rendered: 0 };
+  });
+  const range = ctx.renders.sectionWindow(project, version, section().range);
+  const input = { ...section(), quality: "preview" as const, range };
+  const first = ctx.renders.request({ ...input, audioOnly: true });
+  expect(first.audioOnly).toBe(true);
+  await settle();
+  expect(assemble).toHaveBeenCalledOnce();
+  expect(assemble.mock.calls[0]![4]).toMatchObject({ audioOnly: true, exportRange: range });
+});
+
 it.each(["preview", "proxy"] as const)("rebuilds an older %s request that has no separate source key", async kind => {
   const { ctx } = workspace;
   const draw = vi.spyOn(ctx.render, "renderRange");

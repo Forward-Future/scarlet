@@ -1027,6 +1027,30 @@ export function fittedLayerSize(
   };
 }
 
+function cropFraction(before: number, after: number): string {
+  return fnum(Math.max(0.01, 1 - before - after));
+}
+
+/** Visible rectangle of a static, opaque 4:2:0 original with the canvas size and square pixels.
+ * Keep the normal crop and scale, then take exactly the pixels overlay would put on the canvas. */
+export function opaqueCanvasWindow(base: Transform, W: number, H: number): { crop?: string } | undefined {
+  if (base.scale < 1 || base.rotation || base.flipX || base.flipY || base.cornerRadius || base.borderWidth || base.shadow) return;
+  // crop rounds each dimension down to a whole chroma sample before contain-fit.
+  const iw = 2 * Math.floor(W * Number(cropFraction(base.cropLeft, base.cropRight)) / 2);
+  const ih = 2 * Math.floor(H * Number(cropFraction(base.cropTop, base.cropBottom)) / 2);
+  if (!iw || !ih) return;
+  const { w, h } = fittedLayerSize(iw, ih, W, H, base.scale);
+  // overlay truncates towards zero, then rounds down to an even pixel, including for negatives.
+  const origin = (canvas: number, layer: number, offset: number) =>
+    -2 * Math.floor(Math.trunc((canvas - layer) / 2 + Number(fnum(offset)) * canvas) / 2);
+  const x = origin(W, w, base.x), y = origin(H, h, base.y);
+  if (x < 0 || y < 0 || x + W > w || y + H > h) return;
+  if (w === W && h === H) return {}; // blend itself checks both dimensions.
+  // A changed source shape invalidates the computed origin. Fail the crop so delivery
+  // retries with normal overlays, even when the smaller rectangle would still fit.
+  return { crop: `crop=w='if(eq(iw,${w}),${W},0)':h='if(eq(ih,${h}),${H},0)':x=${x}:y=${y}` };
+}
+
 let fallbackTransformLabel = 0;
 export interface SmoothTransformContext {
   tenBit?: boolean;
@@ -1295,17 +1319,17 @@ export function transformChain(
   tf: AnimatedTransform,
   W: number,
   H: number,
-  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; name: () => string },
+  round?: { opaque: boolean; tenBit?: boolean; singleFrame?: boolean; copyOpaque?: boolean; name: () => string },
   frameAspect?: FrameAspect,
 ): string[] {
   const { base } = tf;
   const animCrop = hasAnimatedCrop(tf);
   const chain: string[] = [];
   if (!animCrop && (base.cropLeft || base.cropRight || base.cropTop || base.cropBottom)) {
-    const w = Math.max(0.01, 1 - base.cropLeft - base.cropRight);
-    const h = Math.max(0.01, 1 - base.cropTop - base.cropBottom);
+    const w = cropFraction(base.cropLeft, base.cropRight);
+    const h = cropFraction(base.cropTop, base.cropBottom);
     chain.push(
-      `crop=w='trunc(iw*${fnum(w)})':h='trunc(ih*${fnum(h)})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
+      `crop=w='trunc(iw*${w})':h='trunc(ih*${h})':x='trunc(iw*${fnum(base.cropLeft)})':y='trunc(ih*${fnum(base.cropTop)})'`,
     );
   }
   if (base.flipX) chain.push("hflip");
@@ -1315,7 +1339,7 @@ export function transformChain(
   const s = tf.scale ? `(${tf.scale.replaceAll(T, "t")})` : fnum(base.scale);
   const eval_ = tf.scale ? ":eval=frame" : "";
   chain.push(containScaleFilter(W, H, `*${s}`, eval_, frameAspect));
-  chain.push(round?.tenBit ? "format=yuva420p10le" : "format=yuva420p");
+  chain.push(round?.copyOpaque ? "format=yuv420p" : round?.tenBit ? "format=yuva420p10le" : "format=yuva420p");
   const nextName = round?.name ?? (() => `tf${fallbackTransformLabel++}`);
   if (animCrop) {
     chain.push(animatedCropFilter(tf));

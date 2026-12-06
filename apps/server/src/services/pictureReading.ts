@@ -27,8 +27,15 @@ export interface PictureReading<W> {
   window: number;
   /** What the kept reading depends on. A reading kept under another identity is read again. */
   identity(media: MediaAsset): string;
-  /** Read one window, `start`–`end` source seconds. `unasked` when no request asked for it: it is read behind those that were. */
-  read(ctx: Ctx, media: VideoMedia, file: string, window: { index: number; start: number; end: number; unasked?: boolean }, signal: AbortSignal): Promise<W>;
+  /** Read a fixed group on its original clock, selecting the windows of one priority. Split only readings whose
+   * samples are independent at these boundaries, including older files saved one group at a time. */
+  group?: {
+    windows: number;
+    previousIdentity(media: MediaAsset): string;
+    slice(value: W, start: number, end: number): W;
+  };
+  /** Read one window (or group), `start`–`end` source seconds. `unasked` when no request asked for it: it is read behind those that were. */
+  read(ctx: Ctx, media: VideoMedia, file: string, window: { index: number; start: number; end: number; unasked?: boolean; select?: (at: number) => boolean }, signal: AbortSignal): Promise<W>;
 }
 
 /** A kept reading's identity: its version, the recording, and every setting the reading depends on, in order. */
@@ -97,11 +104,38 @@ export function pictureReader<W>(spec: PictureReading<W>) {
   const recordings = new Map<string, Recording<W>>();
   const keptPath = (ctx: Ctx, media: VideoMedia) => join(ctx.paths.waveforms(media.projectId), `${media.id}.${spec.name}.json`);
 
+  const bounds = (media: VideoMedia, index: number) =>
+    ({ index, start: index * spec.window, end: Math.min(media.duration ?? 0, (index + 1) * spec.window) });
+
+  function groupOf(media: VideoMedia, index: number) {
+    const size = spec.group?.windows ?? 1;
+    const first = Math.floor(index / size) * size;
+    const count = Math.min(size, Math.ceil((media.duration ?? 0) / spec.window) - first);
+    return Array.from({ length: count }, (_, i) => first + i);
+  }
+
+  function store(kept: Kept<W>, media: VideoMedia, indices: number[], value: W) {
+    for (const i of indices) {
+      const { start, end } = bounds(media, i);
+      kept.chunks[i] = spec.group ? spec.group.slice(value, start, end) : value;
+    }
+  }
+
   async function loadKept(ctx: Ctx, media: VideoMedia): Promise<Kept<W>> {
     const id = spec.identity(media);
     try {
       const kept = JSON.parse(await readFile(keptPath(ctx, media), "utf8")) as Kept<W>;
-      if (kept.identity === id && kept.chunks && typeof kept.chunks === "object") return kept;
+      if (kept.chunks && typeof kept.chunks === "object") {
+        if (kept.identity === id) return kept;
+        if (spec.group && kept.identity === spec.group.previousIdentity(media)) {
+          const split: Kept<W> = { identity: id, chunks: {} };
+          for (const [index, value] of Object.entries(kept.chunks)) {
+            const first = Number(index) * spec.group.windows;
+            store(split, media, groupOf(media, first), value);
+          }
+          return split;
+        }
+      }
     } catch { /* Not read yet, or from another reading. */ }
     return { identity: id, chunks: {} };
   }
@@ -121,9 +155,6 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     return state;
   }
 
-  const bounds = (media: VideoMedia, index: number) =>
-    ({ index, start: index * spec.window, end: Math.min(media.duration ?? 0, (index + 1) * spec.window) });
-
   /** Read the windows queued for a recording, one after another, saving each as it is read. */
   function readQueued(ctx: Ctx, media: VideoMedia, file: string, state: Recording<W>) {
     if (state.reading) return;
@@ -139,7 +170,17 @@ export function pictureReader<W>(spec: PictureReading<W>) {
         }
         if (!kept.chunks[index]) {
           try {
-            kept.chunks[index] = await spec.read(ctx, media, file, { ...bounds(media, index), unasked: !state.asked.has(index) }, signal);
+            // Keep the original decode boundaries even for a short request. Seeking into a
+            // gap in a recording can move every later sample. Only analyze the batches needed
+            // now. Any gaps left for the background share a single pass through this group.
+            const asked = state.asked.has(index);
+            const group = groupOf(media, index);
+            const indices = group.filter(i => !kept.chunks[i] && state.asked.has(i) === asked);
+            const select = indices.length === group.length ? undefined : (at: number) => indices.includes(Math.floor(at / spec.window));
+            const value = await spec.read(ctx, media, file, {
+              ...bounds(media, group[0]!), end: bounds(media, group.at(-1)!).end, unasked: !asked, ...(select && { select }),
+            }, signal);
+            store(kept, media, indices, value);
             state.error = undefined;
             await save(ctx, media, kept);
           } catch (error) {
@@ -164,7 +205,7 @@ export function pictureReader<W>(spec: PictureReading<W>) {
    * reading carries on in the background.
    */
   async function read(ctx: Ctx, media: VideoMedia, range: { from?: number; to?: number },
-    opts: { waitMs?: number; signal?: AbortSignal } = {}): Promise<PictureReadResult<W>> {
+    opts: { waitMs?: number; signal?: AbortSignal; wholeGroups?: boolean } = {}): Promise<PictureReadResult<W>> {
     if (media.kind !== "video") throw new Error("Only a video has a picture to read.");
     const duration = media.duration;
     if (!duration) throw new Error("The recording is still being prepared. Ask again in a moment.");
@@ -176,7 +217,11 @@ export function pictureReader<W>(spec: PictureReading<W>) {
     const kept = await state.kept!;
     const wanted: number[] = [];
     for (let i = Math.floor(from / spec.window); i * spec.window < to; i++) wanted.push(i);
-    const missing = () => wanted.filter(i => !kept.chunks[i]);
+    // Following a face needs the neighbors on both sides, even when only the last
+    // frame of a batch was requested. Keep partial groups out of those answers.
+    const complete = (i: number) => opts.wholeGroups ? groupOf(media, i).every(j => kept.chunks[j]) : !!kept.chunks[i];
+    const requested = opts.wholeGroups ? [...new Set(wanted.flatMap(i => groupOf(media, i)))] : wanted;
+    const missing = () => requested.filter(i => !kept.chunks[i]);
     const windows = Math.ceil(duration / spec.window);
     // Windows already queued keep their place behind the asked ones.
     const every = Array.from({ length: windows }, (_, i) => i).filter(i => !kept.chunks[i]);
@@ -200,10 +245,10 @@ export function pictureReader<W>(spec: PictureReading<W>) {
       });
     }
     const window = (i: number) => ({ ...bounds(media, i), value: kept.chunks[i]! });
-    const ready = wanted.filter(i => kept.chunks[i]);
+    const ready = wanted.filter(complete);
     const readSeconds = ready.reduce((n, i) => n + Math.max(0, Math.min(to, (i + 1) * spec.window) - Math.max(from, i * spec.window)), 0);
     return { from, to, ready: ready.map(window),
-      all: Array.from({ length: windows }, (_, i) => i).filter(i => kept.chunks[i]).map(window),
+      all: Array.from({ length: windows }, (_, i) => i).filter(complete).map(window),
       readSeconds: r3(readSeconds), done: ready.length === wanted.length,
       ...(state.error && ready.length < wanted.length && { error: state.error }) };
   }

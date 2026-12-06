@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createProject, makeMediaClip, type MediaClip, type Timeline } from "@scarlet/timeline";
-import { resolveFfmpeg, runCapture } from "./exec.js";
+import * as exec from "./exec.js";
+import { resolveFfmpeg, resolveFfprobe, runCapture } from "./exec.js";
 import { buildFilterGraph, type GraphOptions } from "./graph.js";
 import { collectCanvasCovers } from "./graphOptimize.js";
 import { probeMedia } from "./probe.js";
@@ -45,6 +46,129 @@ const graph = (timeline: Timeline, opts?: Partial<GraphOptions>) => buildFilterG
   mediaRoot: dir, tempDir: dir, pictureOnly: true, verifyCoverEdges: true, ...opts,
 });
 const raw = ["-pix_fmt", "yuv420p", "-f", "rawvideo", "-"];
+
+async function canvasFixture(width = 64) {
+  const pathToVideo = path.join(dir, `canvas-${width}.mp4`);
+  // Leave a timestamp gap, then run out of picture before the end of the second clip.
+  await ffmpeg("-y", "-f", "lavfi", "-i", `testsrc2=s=${width}x36:r=30:d=0.42`, "-vf", "select='not(between(n,3,5))'",
+    "-fps_mode", "vfr", "-c:v", "libx264", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", pathToVideo);
+  const probe = await probeMedia(pathToVideo);
+  const p = { ...project, media: [{ id: "canvas", kind: "video" as const, name: "Canvas", path: pathToVideo,
+    width: 64, height: 36, duration: 1, fps: project.settings.fps, hasAlpha: false }] };
+  const t = edit();
+  const clips = [makeMediaClip("canvas", 0, 0.303, 0.031), makeMediaClip("canvas", 0.01, 0.665, 0.334)];
+  t.tracks = [{ ...t.tracks[0]!, clips }];
+  const render = async (copyOpaque: boolean) => {
+    const g = await buildFilterGraph(p, t, range, { mediaRoot: dir, pictureOnly: true, copyOpaque });
+    try {
+      expect(g.copiedOpaque).toBe(copyOpaque);
+      if (copyOpaque) expect(g.graph.match(/blend=all_mode=normal/g)).toHaveLength(2);
+      return await ffmpeg(...g.args, "-fps_mode", "passthrough", "-f", "framehash", "-");
+    } finally { await g.cleanup(); }
+  };
+  const encode = async (copyOpaque: boolean) => {
+    const output = path.join(dir, `canvas-${copyOpaque}.mp4`);
+    await renderRange(p, t, range, output, { mediaRoot: dir, quality: "delivery", pictureOnly: true, hwaccel: "none", copyOpaque });
+    const tags = await runCapture(resolveFfprobe(), ["-v", "error", "-show_entries",
+      "stream=pix_fmt,color_range,color_space,color_primaries,color_transfer,sample_aspect_ratio,time_base,nb_frames", output]);
+    return { video: await ffmpeg("-i", output, "-f", "framehash", "-"), tags: tags.stdout };
+  };
+  return { p, t, probe, clips, render, encode };
+}
+
+it("copies plain full-size layers with the same pictures, timestamps and canvas color across a join, gaps and early EOF", async () => {
+  const { p, t, render, encode } = await canvasFixture();
+  const expected = await render(false);
+  expect(expected.toString().match(/^0,/gm)).toHaveLength(30);
+  expect(await render(true)).toEqual(expected);
+  expect(await encode(true)).toEqual(await encode(false));
+
+  // A different frame rate puts the base on the project's clock before compositing.
+  // The inset still needs the usual alpha overlay above those copied pictures.
+  p.media[0]!.fps = 30;
+  t.tracks.push({ ...t.tracks[0]!, id: "inset", clips: [makeMediaClip("canvas", 0, 0.4, 0.2, {
+    transform: { x: 0.2, y: 0.2, scale: 0.5, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 },
+  })] });
+  expect(await render(true)).toEqual(await render(false));
+});
+
+const identity = { x: 0, y: 0, scale: 1, rotation: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
+
+it("copies the exact visible pixels of static crops and shifted zooms, including odd and fractional overlay offsets", async () => {
+  const { p, t, clips, render, encode } = await canvasFixture();
+  // The crop has an odd height before chroma alignment. At six decimal places
+  // the zoom's x lands exactly on an odd pixel. Its negative y stays fractional.
+  clips[0]!.transform = { ...identity, scale: 1.24, cropLeft: 0.13, cropRight: 0.08, cropTop: 0.11, cropBottom: 0.12 };
+  clips[1]!.transform = { ...identity, scale: 1.2, x: -0.0156249999, y: -0.04 };
+  expect(await render(true)).toEqual(await render(false));
+  expect(await encode(true)).toEqual(await encode(false));
+  clips[0]!.transform = identity;
+  clips[1]!.transform = { ...identity, scale: 1.06 };
+  p.media[0]!.fps = 30;
+  t.tracks.push({ ...t.tracks[0]!, id: "inset", clips: [makeMediaClip("canvas", 0, 0.4, 0.2, {
+    transform: { ...identity, scale: 0.5, cornerRadius: 0.1 },
+  })] });
+  expect(await render(true)).toEqual(await render(false));
+});
+
+it("keeps transparency, partial coverage, fades and unverified source shapes on ordinary overlays", async () => {
+  const { p, t, probe } = await canvasFixture();
+  const check = async (change: Partial<MediaClip>, source = probe, background = t.background) => {
+    const timeline = { ...t, background, tracks: [{ ...t.tracks[0]!, clips: [makeMediaClip("canvas", 0, 1, 0, change)] }] };
+    const g = await buildFilterGraph(p, timeline, range, { mediaRoot: dir, pictureOnly: true, copyOpaque: true, probes: new Map([["canvas", source]]) });
+    try { expect(g.copiedOpaque).toBe(false); } finally { await g.cleanup(); }
+  };
+  await check({ opacity: 0.5 });
+  await check({ videoFadeOut: 0.1 });
+  await check({ transform: { ...identity, scale: 0.5 } });
+  await check({ transform: { ...identity, scale: 1.12, y: 0.12 } });
+  await check({ transform: { ...identity, cropLeft: 0.03 } });
+  await check({ transform: { ...identity, scale: 1.4, cornerRadius: 0.1 } });
+  await check({ transform: { ...identity, scale: 1.4, rotation: 1 } });
+  await check({}, { ...probe, hasAlpha: true });
+  await check({}, { ...probe, rotation: 90 });
+  await check({}, { ...probe, pixFmt: "yuv420p10le" });
+  await check({}, probe, "#00000000");
+});
+
+it("keeps the hardware encoder when a failed filter leaves it without a first frame", async () => {
+  const { p, t } = await canvasFixture();
+  const encoder = "h264_videotoolbox";
+  const run = exec.runFfmpeg;
+  const worker = vi.spyOn(exec, "runFfmpeg").mockImplementation(async (args, opts) => {
+    expect(args).toContain(encoder);
+    if (worker.mock.calls.length === 1) {
+      throw new exec.FfmpegError("filter failed", "ffmpeg", [...args], 1,
+        `Error reinitializing filters!\n[vost#0:0/${encoder} @ 0] Could not open encoder before EOF`);
+    }
+    // Stand in for the device so this also exercises the fallback on machines without it.
+    return run(args.map(arg => arg === encoder ? "libx264" : arg), opts);
+  });
+  try {
+    const result = await renderRange(p, t, range, path.join(dir, "retry.mp4"), {
+      mediaRoot: dir, quality: "delivery", pictureOnly: true, softwareDecode: true,
+      videoEncoder: { name: encoder, cacheKey: "test", args: [], pixelFormat: "yuv420p" },
+    });
+    expect(worker).toHaveBeenCalledTimes(2);
+    expect(result.warnings.join(" ")).toContain("Used normal overlays");
+  } finally { worker.mockRestore(); }
+});
+
+it("retries the whole section with normal overlays when the decoded layer has a different shape", async () => {
+  const { p, t, probe, clips } = await canvasFixture(48);
+  const render = async (copyOpaque: boolean) => {
+    const output = path.join(dir, `shape-${copyOpaque}.mp4`);
+    const result = await renderRange(p, t, range, output, { mediaRoot: dir, quality: "delivery", pictureOnly: true, hwaccel: "none",
+      copyOpaque, probes: new Map([["canvas", { ...probe, width: 64 }]]) });
+    if (copyOpaque) expect(result.warnings.join(" ")).toContain("Used normal overlays");
+    return await ffmpeg("-i", output, "-f", "framehash", "-");
+  };
+  expect(await render(true)).toEqual(await render(false));
+  // Even if the actual enlarged layer still fits the crop, its centered origin
+  // has moved. Retry instead of allowing crop to silently clamp the rectangle.
+  for (const clip of clips) clip.transform = { ...identity, scale: 1.6, x: -0.03 };
+  expect(await render(true)).toEqual(await render(false));
+});
 
 it("avoids probing originals to check whether an inset or fade can hide the screen", async () => {
   const media = new Map(project.media.map(asset => [asset.id, asset]));

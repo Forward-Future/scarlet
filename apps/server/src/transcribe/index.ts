@@ -142,6 +142,7 @@ export function getTranscriptionProvider(ctx: Ctx, override?: string, snapshot =
       } : undefined;
       provider = new WhisperCppProvider({
         binary: runtime.binary, model, crisperScript: runtime.script,
+        skipSilentRecordings: localModel === "whispercpp" || localModel === "crisperwhisper",
         dictationModel: quick ? signal => dictationModelOnDisk(ctx, signal ?? background, background) : undefined,
         warmModel,
         beforeRun: runtime.script ? () => {
