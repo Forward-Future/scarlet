@@ -12,7 +12,7 @@ import type { Clip, Project, Timeline, TimeRange } from "@scarlet/timeline";
 import { hdrEncoder } from "./hdrExport.js";
 import { withRenderEncoder } from "./encoder.js";
 import { captionRendererKind, hasVisibleCaptions } from "./chromeCaptions.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, sampleCount } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, failureReason, logElapsed, logRender, requireDrawtext, runFfmpeg, sampleCount, spawnObserver } from "./exec.js";
 import { copyOriginalPicture, wholeOriginalPicture } from "./pictureCopy.js";
 import { renderProgramAudio, renderSectionSound } from "./programAudio.js";
 import { outputSize, renderRange, type RenderOptions } from "./render.js";
@@ -240,7 +240,7 @@ async function writeRun(project: Project, timeline: Timeline, segments: SegmentI
 
 interface SegmentJob {
   controller: AbortController;
-  progress: Set<(fraction: number) => void>;
+  readers: Map<(fraction: number) => void, (() => boolean) | undefined>;
   result: Promise<SegmentWrite>;
 }
 
@@ -251,22 +251,33 @@ async function fillSegment(project: Project, timeline: Timeline, segment: Segmen
   signal?.throwIfAborted();
   if (segment.cached) return [];
   const file = path.resolve(segment.file);
+  const priority = spawnObserver.priority;
+  const report = (fraction: number) => opts.onProgress?.(fraction);
   let job = writingSegments.get(file);
   if (!job || job.controller.signal.aborted) {
     const controller = new AbortController();
-    const progress = new Set<(fraction: number) => void>();
-    const result = writeSegment(project, timeline, segment, {
-      ...opts, signal: controller.signal, onProgress: fraction => { for (const report of progress) report(fraction); },
-    }).finally(() => {
+    const readers: SegmentJob["readers"] = new Map([[report, priority?.current()]]);
+    // A player joining an in-flight cache write needs that encoder at normal speed.
+    // Each reader can itself change priority while subscribed. Unmarked work is foreground.
+    const background = () => {
+      for (const stillBackground of readers.values()) if (!stillBackground?.()) return false;
+      return true;
+    };
+    const write = () => writeSegment(project, timeline, segment, {
+      ...opts, signal: controller.signal, onProgress: fraction => { for (const notify of readers.keys()) notify(fraction); },
+    });
+    const result = (priority ? priority.run(background, write) : write()).finally(() => {
       if (writingSegments.get(file)?.controller === controller) writingSegments.delete(file);
     });
-    job = { controller, progress, result };
+    job = { controller, readers, result };
     writingSegments.set(file, job);
-  } else segment.cached = true;
+  } else {
+    segment.cached = true;
+    job.readers.set(report, priority?.current());
+    priority?.check();
+  }
 
   // An export and a player can need the same bytes. Each can leave independently.
-  const report = (fraction: number) => opts.onProgress?.(fraction);
-  job.progress.add(report);
   let abort: (() => void) | undefined;
   try {
     const cancelled = signal && new Promise<never>((_, reject) => {
@@ -278,8 +289,9 @@ async function fillSegment(project: Project, timeline: Timeline, segment: Segmen
     return written.warnings;
   } finally {
     if (abort) signal?.removeEventListener("abort", abort);
-    job.progress.delete(report);
-    if (!job.progress.size && signal?.aborted) {
+    job.readers.delete(report);
+    if (job.readers.size && signal?.aborted) priority?.check();
+    if (!job.readers.size && signal?.aborted) {
       job.controller.abort();
       // The last subscriber owns shutdown. A still-active viewer can leave without waiting.
       await job.result.catch(() => undefined);
