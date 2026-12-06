@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timelineDuration, type Project, type Timeline } from "@scarlet/timeline";
 import type { JoinClock } from "../../lib/joinClock";
 import { player } from "../../lib/player";
+import { isPreparedPreview } from "../../lib/fastFileStream";
 import { CachedVideo } from "../../components/player/CachedVideo";
 import { CutStream } from "../../components/player/CutStream";
 import type { CutPlaybackWindow } from "../../components/review/usePrepareNextCut";
@@ -30,7 +31,7 @@ export function SelectedCutFrame({ url, time, fps }: { url: string; time: number
     // A local file or buffered fragment often wins the race against a JPEG.
     // An unbuffered edit fragment must first render; request its exact still now.
     const buffered = video?.buffered;
-    const missingFragment = video?.currentSrc.startsWith("blob:") && buffered &&
+    const missingFragment = video?.currentSrc.startsWith("blob:") && !isPreparedPreview(video) && buffered &&
       !Array.from({ length: buffered.length }, (_, i) => i).some(i => buffered.start(i) <= target && target < buffered.end(i));
     const timer = video?.readyState && !missingFragment ? setTimeout(() => setNeeded(!decoded()), 120) : undefined;
     if (timer === undefined) setNeeded(true);

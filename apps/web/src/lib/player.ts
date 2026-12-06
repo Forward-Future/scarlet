@@ -5,7 +5,7 @@
  */
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { usePlayerStore } from "../stores/player";
-import { isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubStart, notifyFastStreamSeek } from "./fastFileStream";
+import { isPreparedPreview, isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubStart, notifyFastStreamSeek } from "./fastFileStream";
 import type { JoinClock } from "./joinClock";
 import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
 
@@ -571,7 +571,7 @@ export const player = {
         if (video.readyState >= 1 && !isFastStreamSwapping(video)) {
           // Only local file seeks share the decoder's presentation queue. Streams manage their own buffers.
           if (st.scrubGesture && !borrower && video.paused && (!stream || stream.offset !== undefined) &&
-              video.getAttribute("src") && !video.currentSrc.startsWith("blob:") && typeof video.requestVideoFrameCallback === "function") {
+              video.getAttribute("src") && (!video.currentSrc.startsWith("blob:") || isPreparedPreview(video)) && typeof video.requestVideoFrameCallback === "function") {
             if (fileFrame?.cancel) queuedScrub = elementAt;
             else seekFileFrame(video, elementAt);
           } else if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
@@ -658,6 +658,31 @@ export const player = {
     if (isFastStreamSwapping(el)) {
       notifyFastStreamPlay(el);
       usePlayerStore.getState().setPlaying(true);
+      return;
+    }
+    // Starting the Mac decoder while it still has the old position buffered can
+    // strand its clock on the new frame. Start as soon as that seek lands. Keep
+    // Pause and newer clicks live, even if WebKit omits the event.
+    if (el.paused && el.seeking && isPreparedPreview(el)) {
+      const controller = new AbortController();
+      pendingPlay = controller;
+      usePlayerStore.getState().setPlaying(true);
+      const start = () => {
+        if (pendingPlay !== controller) return;
+        pendingPlay = undefined;
+        controller.abort();
+        if (video !== el) return;
+        if (isFastStreamSwapping(el)) notifyFastStreamPlay(el);
+        else void el.play().catch(refused);
+      };
+      // A queued event for the previous click can outlive its listener.
+      const landed = () => { if (!el.seeking) start(); };
+      const timer = setTimeout(start, 180);
+      controller.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        el.removeEventListener("seeked", landed);
+      }, { once: true });
+      el.addEventListener("seeked", landed);
       return;
     }
     // A file that doesn't know its length yet can't be put at the playhead: played now, WebKit starts it from its
@@ -855,6 +880,7 @@ export const player = {
   /** Only the same paused file on the timeline's own clock can supply its exact drag picture. */
   scrubVideo(file: string) {
     if (!video?.paused || clock || stream || borrower || !usePlayerStore.getState().scrubGesture) return;
+    if (isPreparedPreview(video, file)) return video;
     if (video.getAttribute("src") === file && video.currentSrc && video.currentSrc === video.src) return video;
   },
   /** Whether playback is running on the attached player or a clip borrowing the playhead (Before). */

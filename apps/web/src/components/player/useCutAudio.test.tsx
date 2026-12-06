@@ -29,7 +29,7 @@ it("opens the device when the editor comes to the video, and closes it two minut
   const show = (review: boolean) => act(async () => root.render(<Monitor review={review} />));
   try {
     await show(false);
-    expect(output).toEqual([]);
+    expect(open()).toHaveLength(1);
     window.dispatchEvent(new Event("pointermove"));
     expect(open()).toHaveLength(1);
     const [device] = open();
