@@ -359,6 +359,7 @@ class FastFileStreamController {
   private queue: QueueItem[] = [];
   private lastKnownTime = 0;
   private pendingSeek: number | undefined;
+  private openingSeek: number | undefined;
   private pendingRate: number | undefined;
   private cancelRestoreWait: (() => void) | null = null;
   private onUpdateEnd = () => this.drain();
@@ -405,7 +406,7 @@ class FastFileStreamController {
   };
 
   private onPause = () => {
-    if (this.disposed || isFastStreamSwapping(this.video)) return;
+    if (this.disposed || isFastStreamSwapping(this.video) || !this.video.paused) return;
     if (this.state === "opening") {
       this.abortOpening();
     } else if (this.state === "mse") {
@@ -430,6 +431,11 @@ class FastFileStreamController {
       return;
     }
     if (this.state !== "mse") return;
+    // The swap already started reading here. Its queued seeking event can arrive
+    // after controls are live, with only a fraction of a second buffered.
+    const openingSeek = this.openingSeek;
+    this.openingSeek = undefined;
+    if (!this.video.paused && t === openingSeek) return;
     if (this.video.paused && this.video.playbackRate <= 2) {
       void this.restoreDirect(t, false);
       return;
@@ -437,6 +443,8 @@ class FastFileStreamController {
     const rng = this.bufferedRangeAt(t);
     const coveredToEnd = !!rng && this.eof && this.duration > 0 && rng[1] >= this.duration - 0.5;
     if (rng && (rng[1] - t > 0.35 || coveredToEnd)) {
+      // Returning to buffered footage supersedes an outstanding request at the old position.
+      if (this.reading && !this.reader) this.abortFetch();
       this.maybePull();
       return;
     }
@@ -497,6 +505,9 @@ class FastFileStreamController {
   noteExternalPause() {
     this.pausedExternally = true;
     this.resumeAfterSwap = false;
+    // Once the URL has changed, the opening swap still needs its reader. It
+    // applies the latest Pause or Play when the first fragment is attached.
+    if (isFastStreamSwapping(this.video)) return;
     if (this.state === "opening") this.abortOpening();
     else if (this.state === "mse") this.abortFetch();
   }
@@ -515,6 +526,7 @@ class FastFileStreamController {
 
   noteExternalSeek(time: number) {
     if (this.disposed) return;
+    this.openingSeek = undefined;
     this.lastKnownTime = time;
     if (isFastStreamSwapping(this.video) || this.state === "opening") {
       this.pendingSeek = Math.max(0, time);
@@ -549,6 +561,7 @@ class FastFileStreamController {
 
   private teardownMse() {
     this.abortFetch();
+    this.openingSeek = undefined;
     this.queue = [];
     this.eof = false;
     if (this.sb) {
@@ -564,11 +577,15 @@ class FastFileStreamController {
     this.state = "direct";
   }
 
-  private async fetchStart(baseUrl: string, from: number): Promise<FetchedStreamStart | null> {
+  private beginFetch(): AbortSignal {
+    // Drop the old reader before marking a new seek or continuation as busy.
     this.abortFetch();
-    const abort = new AbortController();
-    this.fetchAbort = abort;
-    const resp = await loggedFetch(fmp4StreamUrl(baseUrl, from), { signal: abort.signal });
+    this.fetchAbort = new AbortController();
+    return this.fetchAbort.signal;
+  }
+
+  private async fetchStart(baseUrl: string, from: number, signal: AbortSignal): Promise<FetchedStreamStart | null> {
+    const resp = await loggedFetch(fmp4StreamUrl(baseUrl, from), { signal });
     if (!resp.ok || !resp.body) {
       if (resp.status === 415) rememberUnsupported(baseUrl);
       return null;
@@ -583,7 +600,7 @@ class FastFileStreamController {
 
     while (!firstFrags.length) {
       const { value, done } = await reader.read();
-      if (abort.signal.aborted) {
+      if (signal.aborted) {
         try { void reader.cancel().catch(() => {}); } catch { /* ignore */ }
         return null;
       }
@@ -660,15 +677,16 @@ class FastFileStreamController {
     const gen = ++this.generation;
     this.state = "opening";
     const startAt = Math.max(0, this.video.currentTime);
+    const signal = this.beginFetch();
     let fetched: FetchedStreamStart | null;
     try {
-      fetched = await this.fetchStart(url, startAt);
+      fetched = await this.fetchStart(url, startAt, signal);
     } catch {
       if (this.generation === gen && this.state === "opening") this.state = "direct";
       return;
     }
     if (this.disposed || this.generation !== gen || this.state !== "opening" || this.directUrl !== url) {
-      this.abortFetch();
+      if (!signal.aborted) this.abortFetch();
       return;
     }
     if (!fetched || !fetched.initBytes.length || !fetched.firstFrag.length) {
@@ -710,6 +728,7 @@ class FastFileStreamController {
     swappingVideos.add(v);
 
     let soughtDuringSwap: number | undefined;
+    let fallback = false;
     try {
       const opened = new Promise<void>(resolve => ms.addEventListener("sourceopen", () => resolve(), { once: true }));
       v.src = objectUrl;
@@ -765,37 +784,32 @@ class FastFileStreamController {
       this.pendingRate = undefined;
       const clampedTarget = duration > 0 ? Math.min(resumeAt, duration) : resumeAt;
       v.currentTime = clampedTarget;
+      this.openingSeek = v.currentTime;
       v.defaultPlaybackRate = finalRate;
       v.playbackRate = finalRate;
       this.state = "mse";
       playbackLog("fast-stream open", { el: logId(v), rate: finalRate, at: clampedTarget, mime });
-
-      if (this.resumeAfterSwap && !this.pausedExternally) {
-        if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(clampedTarget)) {
-          // Don't block play() waiting on an unbuffered seek target; start playback and restart stream right after.
-          void v.play().catch(() => {});
-        } else {
-          await v.play().catch(() => {});
-        }
-      }
     } catch (error) {
       if (!this.disposed && !this.parked && this.generation === gen && this.directUrl === url) {
         playbackLog("fast-stream failed", { el: logId(v), error: String(error) });
         rememberUnsupported(url);
-        swappingVideos.delete(v);
-        await this.restoreDirect(resumeAt, this.resumeAfterSwap && !this.pausedExternally);
-        return;
-      }
-      this.teardownMse();
+        fallback = true;
+      } else this.teardownMse();
     } finally {
       swappingVideos.delete(v);
     }
 
+    if (fallback) return this.restoreDirect(this.pendingSeek ?? resumeAt, this.resumeAfterSwap && !this.pausedExternally);
     if (this.disposed || this.parked || this.state !== "mse") return;
     if (this.pausedExternally || !this.resumeAfterSwap) {
       v.pause();
       this.abortFetch();
-    } else if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(v.currentTime)) {
+      return;
+    }
+    // The new source can seek now. Waiting for play() would trap subsequent seeks in
+    // pendingSeek after its last read, and an unbuffered target can itself hold up play().
+    void v.play().catch(() => {});
+    if (soughtDuringSwap !== undefined && !this.bufferedRangeAt(v.currentTime)) {
       void this.restartAt(v.currentTime);
     } else {
       this.maybePull();
@@ -888,7 +902,9 @@ class FastFileStreamController {
           this.queue.push({ kind: "append", bytes: res.bytes });
         }
       } catch {
-        // Aborted or stream closed; handled cleanly on next pull or seek.
+        // A rejected reader stays rejected. Retire it before drain can read it again.
+        // A pause or newer seek has already let go of its reader.
+        if (this.generation === gen && this.reader === reader) this.handleMseFailure("stream-read");
       } finally {
         if (this.generation === gen) {
           this.reading = false;
@@ -902,24 +918,25 @@ class FastFileStreamController {
     if (!this.directUrl || this.reading || this.state !== "mse") return;
     const url = this.directUrl;
     const gen = ++this.generation;
+    const signal = this.beginFetch();
     this.reading = true;
     this.eof = false;
     try {
-      const fetched = await this.fetchStart(url, from);
-      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
-      if (!fetched) return;
+      const fetched = await this.fetchStart(url, from, signal);
+      if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (!fetched?.firstFrag.length) return this.handleMseFailure("stream-continuation");
       if (this.sb.updating) {
         await new Promise<void>(resolve => this.sb!.addEventListener("updateend", () => resolve(), { once: true }));
       }
-      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
       if (this.ms.readyState === "open") this.sb.abort();
-      if (fetched.firstFrag.length) this.queue.push({ kind: "append", bytes: fetched.firstFrag });
+      this.queue.push({ kind: "append", bytes: fetched.firstFrag });
       this.reader = fetched.eof ? null : fetched.reader;
       this.framer = fetched.eof ? null : fetched.framer;
       this.pendingMoof = fetched.pendingMoof;
       this.eof = fetched.eof;
     } catch {
-      /* aborted */
+      if (!signal.aborted && this.generation === gen) this.handleMseFailure("stream-continuation");
     } finally {
       if (this.generation === gen) {
         this.reading = false;
@@ -932,18 +949,18 @@ class FastFileStreamController {
     if (!this.directUrl || this.state !== "mse") return;
     const url = this.directUrl;
     const gen = ++this.generation;
-    this.abortFetch();
+    const signal = this.beginFetch();
     this.queue = [];
     this.eof = false;
     this.reading = true;
     try {
-      const fetched = await this.fetchStart(url, target);
-      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
-      if (!fetched || !fetched.firstFrag.length) return;
+      const fetched = await this.fetchStart(url, target, signal);
+      if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (!fetched?.firstFrag.length) return this.handleMseFailure("stream-seek");
       if (this.sb.updating) {
         await new Promise<void>(resolve => this.sb!.addEventListener("updateend", () => resolve(), { once: true }));
       }
-      if (this.disposed || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
+      if (signal.aborted || this.generation !== gen || this.state !== "mse" || !this.sb || !this.ms) return;
       if (this.ms.readyState === "open") this.sb.abort();
       // Keep distant disjoint ranges bounded across repeated seeks.
       try {
@@ -983,7 +1000,7 @@ class FastFileStreamController {
       if (this.sb.updating) this.sb.addEventListener("updateend", onSeekLanded, { once: true });
       else onSeekLanded();
     } catch {
-      if (this.generation === gen) this.reading = false;
+      if (!signal.aborted && this.generation === gen) this.handleMseFailure("stream-seek");
     }
   }
 
