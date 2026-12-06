@@ -102,11 +102,27 @@ it("lists Ollama, LM Studio, OpenRouter and a custom endpoint with where each st
   expect(status("lmstudio")).toBe("Couldn’t reach LM Studio at http://gpu:1234.");
   expect(status("openrouter")).toBe("Add your OpenRouter key to use its models.");
   expect(status("custom")).toBe("Add the address of a server or proxy that speaks Anthropic’s API.");
-  expect(button(row("custom"), "Set up")).toBeDefined();
-  expect(button(row("ollama"), "Address")).toBeDefined();
-  expect(button(row("openrouter"), "Add key")?.getAttribute("aria-expanded")).toBe("false");
-  expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter")].map(t => t.getAttribute("aria-checked"))).toEqual(["true", "true", "true"]);
-  expect(toggle("Ollama").disabled).toBe(false);
+  expect(button(row("custom"), "Configure")).toBeDefined();
+  expect(button(row("ollama"), "Configure")).toBeDefined();
+  expect(button(row("lmstudio"), "Configure")).toBeDefined();
+  expect(button(row("openrouter"), "Configure")?.getAttribute("aria-expanded")).toBe("false");
+  // Running/configured providers have interactive on/off switches; unconfigured ones show off and disabled.
+  expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter"), toggle("Custom endpoint")].map(t => [t.getAttribute("aria-checked"), t.disabled]))
+    .toEqual([["true", false], ["true", false], ["false", true], ["false", true]]);
+});
+
+it("disables switches on local servers that aren't running and have no custom address", async () => {
+  saved = { ...saved, lmstudio: { url: null, disabled: false } };
+  vi.mocked(desktop.hostStatus).mockResolvedValue(host([
+    claude,
+    { id: "ollama", installed: false },
+    { id: "lmstudio", installed: false },
+  ]));
+  await show();
+  expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter"), toggle("Custom endpoint")].map(t => [t.getAttribute("aria-checked"), t.disabled]))
+    .toEqual([["false", true], ["false", true], ["false", true], ["false", true]]);
+  expect(button(row("ollama"), "Configure")).toBeDefined();
+  expect(button(row("lmstudio"), "Configure")).toBeDefined();
 });
 
 it("keeps its switches off until it has read the saved settings", async () => {
@@ -120,11 +136,12 @@ it("follows the host's live report", async () => {
   await show();
   await act(async () => report(host([claude, { id: "ollama", installed: false }])));
   expect(status("ollama")).toBe("Not running. Start Ollama on this computer.");
+  expect([toggle("Ollama").getAttribute("aria-checked"), toggle("Ollama").disabled]).toEqual(["false", true]);
 });
 
 it("saves an address, shows what the host found with it, and reloads the hosts", async () => {
   await show();
-  await act(async () => button(row("ollama"), "Address")!.click());
+  await act(async () => button(row("ollama"), "Configure")!.click());
   const address = field("Ollama address");
   expect(address.placeholder).toBe("http://127.0.0.1:11434");
   expect(row("ollama").textContent).toContain("Leave empty for http://127.0.0.1:11434.");
@@ -141,22 +158,23 @@ it("saves an address, shows what the host found with it, and reloads the hosts",
 
 it("clears an address saved empty, and offers Use default for one that was set", async () => {
   await show();
-  await act(async () => button(row("lmstudio"), "Address")!.click());
+  await act(async () => button(row("lmstudio"), "Configure")!.click());
   const address = field("LM Studio address");
   expect(address.value).toBe("http://gpu:1234");
   await act(async () => button(row("lmstudio"), "Use default")!.click());
   expect(save).toHaveBeenLastCalledWith({ provider: "lmstudio", url: null });
-  await act(async () => button(row("lmstudio"), "Address")!.click());
+  await act(async () => button(row("lmstudio"), "Configure")!.click());
   await typeInto(field("LM Studio address"), "   ");
   await submit(field("LM Studio address"));
   expect(save).toHaveBeenLastCalledWith({ provider: "lmstudio", url: null });
 });
 
-it("adds an OpenRouter key, then offers to change or remove it", async () => {
+it("adds an OpenRouter key, enables its row switch, then removes it", async () => {
   await show();
-  const add = button(row("openrouter"), "Add key")!;
-  await act(async () => add.click());
-  expect(add.getAttribute("aria-expanded")).toBe("true");
+  expect([toggle("OpenRouter").getAttribute("aria-checked"), toggle("OpenRouter").disabled]).toEqual(["false", true]);
+  const configure = button(row("openrouter"), "Configure")!;
+  await act(async () => configure.click());
+  expect(configure.getAttribute("aria-expanded")).toBe("true");
   const key = field("OpenRouter key");
   expect(key.type).toBe("password");
   expect(key.placeholder).toBe("sk-or-…");
@@ -168,7 +186,8 @@ it("adds an OpenRouter key, then offers to change or remove it", async () => {
   await submit(key);
   expect(save).toHaveBeenCalledWith({ provider: "openrouter", apiKey: "sk-or-123" });
   expect(status("openrouter")).toBe("1 model. Turn on the ones you want in Model selector above.");
-  await act(async () => button(row("openrouter"), "Change key")!.click());
+  expect([toggle("OpenRouter").getAttribute("aria-checked"), toggle("OpenRouter").disabled]).toEqual(["true", false]);
+  await act(async () => button(row("openrouter"), "Configure")!.click());
   expect(field("OpenRouter key").value).toBe("");
   // Remove key asks first: the key is still saved until the editor says so.
   await act(async () => button(row("openrouter"), "Remove key")!.click());
@@ -178,12 +197,14 @@ it("adds an OpenRouter key, then offers to change or remove it", async () => {
   await act(async () => [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "Remove key")!.click());
   expect(save).toHaveBeenLastCalledWith({ provider: "openrouter", apiKey: null });
   expect(container.querySelector("dialog")).toBeNull();
-  expect(button(row("openrouter"), "Add key")).toBeDefined();
+  expect(button(row("openrouter"), "Configure")).toBeDefined();
+  expect([toggle("OpenRouter").getAttribute("aria-checked"), toggle("OpenRouter").disabled]).toEqual(["false", true]);
 });
 
 it("sets up a custom endpoint with an address and an optional key, keeping a saved key unless one is typed", async () => {
   await show();
-  await act(async () => button(row("custom"), "Set up")!.click());
+  expect([toggle("Custom endpoint").getAttribute("aria-checked"), toggle("Custom endpoint").disabled]).toEqual(["false", true]);
+  await act(async () => button(row("custom"), "Configure")!.click());
   const address = field("Custom endpoint address");
   const key = field("Custom endpoint key");
   expect([address.type, key.type, address.placeholder, key.placeholder]).toEqual(["text", "password", "http://127.0.0.1:4000", "Key (optional)"]);
@@ -193,8 +214,9 @@ it("sets up a custom endpoint with an address and an optional key, keeping a sav
   await typeInto(key, " sk-gw-1 ");
   await submit(address);
   expect(save).toHaveBeenLastCalledWith({ provider: "custom", url: "http://127.0.0.1:10100", apiKey: "sk-gw-1" });
+  expect([toggle("Custom endpoint").getAttribute("aria-checked"), toggle("Custom endpoint").disabled]).toEqual(["true", false]);
   // Opened again: the address, and the key saved but never shown.
-  await act(async () => button(row("custom"), "Change")!.click());
+  await act(async () => button(row("custom"), "Configure")!.click());
   expect(field("Custom endpoint address").value).toBe("http://127.0.0.1:10100");
   expect(field("Custom endpoint key").value).toBe("");
   expect(field("Custom endpoint key").placeholder).toBe("Key saved · type to replace");
@@ -206,7 +228,7 @@ it("sets up a custom endpoint with an address and an optional key, keeping a sav
   await submit(field("Custom endpoint address"));
   expect(save).toHaveBeenLastCalledWith({ provider: "custom", url: "https://gw.example" });
   // Remove key asks first.
-  await act(async () => button(row("custom"), "Change")!.click());
+  await act(async () => button(row("custom"), "Configure")!.click());
   await act(async () => button(row("custom"), "Remove key")!.click());
   const dialog = container.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Remove your custom endpoint’s key?");
@@ -214,10 +236,22 @@ it("sets up a custom endpoint with an address and an optional key, keeping a sav
   expect(save).toHaveBeenLastCalledWith({ provider: "custom", apiKey: null });
 });
 
+it("re-enables a legacy-disabled unconfigured OpenRouter row when a key is saved", async () => {
+  saved = { ...saved, openrouter: { hasKey: false, keyFromEnv: false, disabled: true } };
+  await show();
+  expect(status("openrouter")).toBe("Add your OpenRouter key to use its models.");
+  expect([toggle("OpenRouter").getAttribute("aria-checked"), toggle("OpenRouter").disabled]).toEqual(["false", true]);
+  await act(async () => button(row("openrouter"), "Configure")!.click());
+  await typeInto(field("OpenRouter key"), "sk-or-fresh");
+  await submit(field("OpenRouter key"));
+  expect(save).toHaveBeenCalledWith({ provider: "openrouter", apiKey: "sk-or-fresh", disabled: false });
+  expect([toggle("OpenRouter").getAttribute("aria-checked"), toggle("OpenRouter").disabled]).toEqual(["true", false]);
+});
+
 it("says a custom endpoint's address and key come from the environment, and leaves them there unless changed", async () => {
   saved = { ...saved, custom: { url: "http://127.0.0.1:10100", urlFromEnv: true, hasKey: true, keyFromEnv: true, disabled: false } };
   await show();
-  await act(async () => button(row("custom"), "Change")!.click());
+  await act(async () => button(row("custom"), "Configure")!.click());
   expect(row("custom").textContent).toContain("Using SCARLET_CUSTOM_URL from your environment until you save an address here.");
   expect(row("custom").textContent).toContain("Using SCARLET_CUSTOM_API_KEY from your environment until you save a key here.");
   expect(button(row("custom"), "Remove key")).toBeUndefined();
@@ -228,21 +262,24 @@ it("says a custom endpoint's address and key come from the environment, and leav
 it("says a key comes from the environment, with no Remove for it", async () => {
   saved = { ...saved, openrouter: { hasKey: true, keyFromEnv: true, disabled: false } };
   await show();
-  await act(async () => button(row("openrouter"), "Change key")!.click());
+  await act(async () => button(row("openrouter"), "Configure")!.click());
   expect(row("openrouter").textContent).toContain("Using OPENROUTER_API_KEY from your environment until you save one here.");
   expect(button(row("openrouter"), "Remove key")).toBeUndefined();
 });
 
-it("turns a provider off and back on, hiding its address while it's off", async () => {
+it("turns a provider off and back on, keeping Configure aligned on the row", async () => {
   await show();
+  await act(async () => button(row("ollama"), "Configure")!.click());
+  expect(container.querySelector("form")).not.toBeNull();
   await act(async () => toggle("Ollama").click());
   expect(save).toHaveBeenCalledWith({ provider: "ollama", disabled: true });
   expect(status("ollama")).toBe("Off");
-  expect(toggle("Ollama").getAttribute("aria-checked")).toBe("false");
-  expect(button(row("ollama"), "Address")).toBeUndefined();
+  expect([toggle("Ollama").getAttribute("aria-checked"), toggle("Ollama").disabled]).toEqual(["false", false]);
+  expect(container.querySelector("form")).toBeNull();
+  expect(button(row("ollama"), "Configure")).toBeDefined();
   await act(async () => toggle("Ollama").click());
   expect(save).toHaveBeenLastCalledWith({ provider: "ollama", disabled: false });
-  expect(button(row("ollama"), "Address")).toBeDefined();
+  expect(button(row("ollama"), "Configure")).toBeDefined();
 });
 
 it("moves a switch at once and leaves every switch usable while the host is looked at again", async () => {
@@ -250,23 +287,25 @@ it("moves a switch at once and leaves every switch usable while the host is look
   let answer!: (status: HostStatus) => void;
   const store = save.getMockImplementation()!;
   save.mockImplementationOnce(change => { void store(change); return new Promise(resolve => { answer = resolve; }); });
+  saved = { ...saved, openrouter: { hasKey: true, keyFromEnv: false, disabled: false } };
   await show();
-  await act(async () => toggle("Ollama").click());
-  expect(toggle("Ollama").getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle("Ollama")!.click());
+  expect(toggle("Ollama")!.getAttribute("aria-checked")).toBe("false");
   expect(status("ollama")).toBe("Off");
-  expect([toggle("Ollama"), toggle("LM Studio"), toggle("OpenRouter")].map(t => t.disabled)).toEqual([false, false, false]);
-  await act(async () => toggle("LM Studio").click());
-  expect(toggle("LM Studio").getAttribute("aria-checked")).toBe("false");
+  expect([toggle("Ollama")!, toggle("LM Studio")!, toggle("OpenRouter")!].map(t => t.disabled)).toEqual([false, false, false]);
+  await act(async () => toggle("LM Studio")!.click());
+  expect(toggle("LM Studio")!.getAttribute("aria-checked")).toBe("false");
   await act(async () => answer(host([claude])));
-  expect(toggle("Ollama").getAttribute("aria-checked")).toBe("false");
-  expect(toggle("LM Studio").getAttribute("aria-checked")).toBe("false");
+  expect(toggle("Ollama")!.getAttribute("aria-checked")).toBe("false");
+  expect(toggle("LM Studio")!.getAttribute("aria-checked")).toBe("false");
 });
 
 it("puts a switch back when its save fails", async () => {
+  saved = { ...saved, openrouter: { hasKey: true, keyFromEnv: false, disabled: false } };
   save.mockRejectedValueOnce(new Error("Could not save the settings: disk full"));
   await show();
-  await act(async () => toggle("OpenRouter").click());
-  expect(toggle("OpenRouter").getAttribute("aria-checked")).toBe("true");
+  await act(async () => toggle("OpenRouter")!.click());
+  expect(toggle("OpenRouter")!.getAttribute("aria-checked")).toBe("true");
   expect(alert()).toBe("Could not save the settings: disk full");
 });
 
@@ -274,28 +313,28 @@ it("says Checking… and keeps everything still while a save is out", async () =
   let answer!: (status: HostStatus) => void;
   save.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   await show();
-  await act(async () => button(row("ollama"), "Address")!.click());
+  await act(async () => button(row("ollama"), "Configure")!.click());
   await typeInto(field("Ollama address"), "http://gpu:11434");
   await submit(field("Ollama address"));
   expect(button(row("ollama"), "Checking…")!.disabled).toBe(true);
   expect(button(row("ollama"), "Cancel")!.disabled).toBe(true);
-  expect(toggle("LM Studio").disabled).toBe(true);
+  expect(toggle("LM Studio")!.disabled).toBe(true);
   await act(async () => answer(host([claude])));
   expect(container.querySelector("form")).toBeNull();
-  expect(toggle("LM Studio").disabled).toBe(false);
+  expect(toggle("LM Studio")!.disabled).toBe(false);
 });
 
 it("shows why a save failed and keeps what was typed", async () => {
   save.mockRejectedValueOnce(new Error("Couldn’t reach http://nowhere:1"));
   await show();
-  await act(async () => button(row("ollama"), "Address")!.click());
+  await act(async () => button(row("ollama"), "Configure")!.click());
   await typeInto(field("Ollama address"), "http://nowhere:1");
   await submit(field("Ollama address"));
   expect(alert()).toBe("Couldn’t reach http://nowhere:1");
   expect(field("Ollama address").value).toBe("http://nowhere:1");
   expect(load).not.toHaveBeenCalled();
   // Opening another row clears the error.
-  await act(async () => button(row("lmstudio"), "Address")!.click());
+  await act(async () => button(row("lmstudio"), "Configure")!.click());
   expect(alert()).toBeUndefined();
   expect(field("Ollama address")).toBeNull();
 });
@@ -303,22 +342,22 @@ it("shows why a save failed and keeps what was typed", async () => {
 it("shows a failure that isn't an Error as it came", async () => {
   save.mockRejectedValueOnce("save_provider_settings failed");
   await show();
-  await act(async () => toggle("LM Studio").click());
+  await act(async () => toggle("LM Studio")!.click());
   expect(alert()).toBe("save_provider_settings failed");
 });
 
 it("closes the form with Cancel, Esc or its button again, but leaves Esc to an input method", async () => {
   await show();
-  const address = () => button(row("ollama"), "Address")!;
-  await act(async () => address().click());
-  await act(async () => address().click());
+  const configure = () => button(row("ollama"), "Configure")!;
+  await act(async () => configure().click());
+  await act(async () => configure().click());
   expect(container.querySelector("form")).toBeNull();
 
-  await act(async () => address().click());
+  await act(async () => configure().click());
   await act(async () => button(row("ollama"), "Cancel")!.click());
   expect(container.querySelector("form")).toBeNull();
 
-  await act(async () => address().click());
+  await act(async () => configure().click());
   const input = field("Ollama address");
   const esc = (init: KeyboardEventInit = {}) => {
     const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
