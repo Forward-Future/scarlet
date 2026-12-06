@@ -315,4 +315,35 @@ describe("graphicTemplate", () => {
     expect(restored.html).toContain('<span data-slot="likes" data-slot-optional>854</span>');
     expect(restored.html).toContain('<span data-slot="views" data-slot-optional>190.7K</span>');
   });
+
+  it("discovers and replaces data-slot-src image attributes without altering data-slot-src", () => {
+    const html = `<!doctype html><html><body>
+      <img class="portrait" data-slot-src="photo" src="data:image/svg+xml;utf8,%3Csvg/%3E" alt="" />
+      <img class="badge" data-slot-src="logo" data-slot-optional alt="" />
+      <div data-slot="name">Sample Name</div>
+    </body></html>`;
+
+    const slots = extractGraphicSlots(html);
+    expect(slots).toEqual([
+      { name: "photo", kind: "text", sample: "(sample image)" },
+      { name: "logo", kind: "text", sample: "", optional: true },
+      { name: "name", kind: "text", sample: "Sample Name" },
+    ]);
+
+    const filled = instantiateGraphicTemplate(html, {
+      fields: { photo: "picture-1/portrait.png", logo: "picture-2/mark.png", name: "Alex Rivera" },
+    });
+    expect(filled.unknownFields).toEqual([]);
+    expect(filled.appliedFields).toEqual(["photo", "logo", "name"]);
+    expect(filled.html).toContain('<img class="portrait" data-slot-src="photo" src="picture-1/portrait.png" alt="" />');
+    expect(filled.html).toContain('<img class="badge" data-slot-src="logo" data-slot-optional alt="" src="picture-2/mark.png" />');
+
+    const cleared = instantiateGraphicTemplate(filled.html, { fields: { logo: "" } });
+    expect(cleared.html).toContain('data-slot-src="logo"');
+    expect(cleared.html).toContain('style="display:none !important"');
+
+    const restored = instantiateGraphicTemplate(cleared.html, { fields: { logo: "picture-3/new.png" } });
+    expect(restored.html).not.toContain("display:none");
+    expect(restored.html).toContain('src="picture-3/new.png"');
+  });
 });
