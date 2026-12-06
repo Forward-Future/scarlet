@@ -1,0 +1,95 @@
+import type { Stats } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
+
+const IGNORED_DIRS = new Set([
+  "__macosx",
+  "$recycle.bin",
+  "system volume information",
+  "node_modules",
+  ".git",
+  ".trash",
+  ".trashes",
+]);
+const BUNDLE_DIR_EXTS = new Set([
+  ".app",
+  ".photoslibrary",
+  ".fcpbundle",
+  ".imovielibrary",
+  ".logicx",
+  ".pkg",
+  ".framework",
+  ".bundle",
+  ".xcodeproj",
+  ".xcworkspace",
+]);
+
+const MAX_DEPTH = 6;
+const MAX_ENTRIES_PER_FOLDER = 5_000;
+
+/** Whether `candidate` is equal to or strictly inside `root` (both canonicalized paths). */
+export function isInsideDir(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function samePathKey(p: string, platform: NodeJS.Platform = process.platform): string {
+  const normalized = resolve(p);
+  return platform === "darwin" || platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+interface FolderFile {
+  name: string;
+  realPath: string;
+  info: Stats;
+}
+
+/**
+ * Walk one enabled folder, yielding its files before its subfolders. The picker
+ * stops after enough videos, while transfer matching also needs audio and images.
+ * Keep the entry name for display even when it links to a differently named file.
+ */
+export function scanVideoFolder(root: string, library: string, signal?: AbortSignal): AsyncGenerator<FolderFile> {
+  const visited = new Set<string>();
+  const skipLibrary = !isInsideDir(library, root);
+  let scanned = 0;
+
+  async function* walk(dir: string, depth: number): AsyncGenerator<FolderFile> {
+    signal?.throwIfAborted();
+    if (depth > MAX_DEPTH || scanned >= MAX_ENTRIES_PER_FOLDER) return;
+    const current = await realpath(dir).catch(() => null);
+    if (!current || !isInsideDir(root, current)) return;
+    if (skipLibrary && isInsideDir(library, current)) return;
+    const key = samePathKey(current);
+    if (visited.has(key)) return;
+    visited.add(key);
+
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    const subdirs: string[] = [];
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      if (scanned >= MAX_ENTRIES_PER_FOLDER) break;
+      scanned++;
+      if (entry.name.startsWith(".")) continue;
+      const full = join(current, entry.name);
+      const linked = entry.isSymbolicLink();
+      const target = linked ? await realpath(full).catch(() => null) : full;
+      if (!target || (linked && !isInsideDir(root, target))) continue;
+
+      // Ordinary directories need no stat. Resolve links before deciding whether to descend.
+      const info = linked || entry.isFile() ? await stat(target).catch(() => null) : null;
+      if (entry.isDirectory() || (linked && info?.isDirectory())) {
+        const lower = entry.name.toLowerCase();
+        if (!IGNORED_DIRS.has(lower) && !BUNDLE_DIR_EXTS.has(extname(lower))) subdirs.push(target);
+      } else if (info?.isFile()) {
+        yield { name: entry.name, realPath: target, info };
+      }
+    }
+    for (const sub of subdirs) {
+      if (scanned >= MAX_ENTRIES_PER_FOLDER) break;
+      yield* walk(sub, depth + 1);
+    }
+  }
+
+  return walk(root, 0);
+}

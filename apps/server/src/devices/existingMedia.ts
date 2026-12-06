@@ -1,17 +1,15 @@
 import { createHash } from "node:crypto";
-import type { Dirent } from "node:fs";
 import { createReadStream } from "node:fs";
-import { open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
-import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
+import { open, realpath, stat, type FileHandle } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { resolveMediaFileAsync } from "@scarlet/render";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { conflict } from "../errors.js";
+import { isInsideDir, samePathKey, scanVideoFolder } from "../services/videoFolderScan.js";
 import {
   allowedVideoFolderRoots,
-  isInsideDir,
   resolveHomeDir,
-  samePathKey,
   type AllowedVideoFolderRoot,
 } from "../services/videoFolders.js";
 
@@ -57,32 +55,8 @@ const SAMPLE_BYTES = 64 * 1024;
 const FULL_QUICK_THRESHOLD = SAMPLE_BYTES * 4;
 const MAX_CANDIDATES_PER_QUERY = 32;
 const MAX_LINKED_DIRS = 64;
-const MAX_DEPTH = 6;
-const MAX_ENTRIES_PER_FOLDER = 5_000;
 const MAX_WARM_CONCURRENCY = 2;
 const WARM_TIMEOUT_MS = 10 * 60_000;
-
-const IGNORED_DIRS = new Set([
-  "__macosx",
-  "$recycle.bin",
-  "system volume information",
-  "node_modules",
-  ".git",
-  ".trash",
-  ".trashes",
-]);
-const BUNDLE_DIR_EXTS = new Set([
-  ".app",
-  ".photoslibrary",
-  ".fcpbundle",
-  ".imovielibrary",
-  ".logicx",
-  ".pkg",
-  ".framework",
-  ".bundle",
-  ".xcodeproj",
-  ".xcworkspace",
-]);
 
 const fingerprintTablesReady = new WeakSet<Ctx>();
 const warmStateByCtx = new WeakMap<Ctx, { active: number; inFlight: Map<string, Promise<string | undefined>> }>();
@@ -685,78 +659,13 @@ export async function findLocalMatches(
 
   // 3. Walk allowed video folders (Scarlet default video folder + enabled Settings › Media › Video folders).
   for (const root of roots) {
-    signal?.throwIfAborted();
-    const visitedDirs = new Set<string>();
-    const skipLibrary = !isInsideDir(libraryReal, root.realPath);
-    let scannedEntries = 0;
-
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      signal?.throwIfAborted();
-      if (depth > MAX_DEPTH || scannedEntries >= MAX_ENTRIES_PER_FOLDER) return;
-      const dirReal = await realpath(dir).catch(() => null);
-      if (!dirReal || !isInsideDir(root.realPath, dirReal)) return;
-      if (skipLibrary && isInsideDir(libraryReal, dirReal)) return;
-      const dirKey = samePathKey(dirReal);
-      if (visitedDirs.has(dirKey)) return;
-      visitedDirs.add(dirKey);
-
-      let entries: Dirent[];
-      try {
-        entries = await readdir(dirReal, { withFileTypes: true });
-      } catch {
-        return;
-      }
-
-      const subdirs: string[] = [];
-      for (const entry of entries) {
-        signal?.throwIfAborted();
-        if (scannedEntries >= MAX_ENTRIES_PER_FOLDER) break;
-        scannedEntries++;
-        if (entry.name.startsWith(".")) continue;
-        const lower = entry.name.toLowerCase();
-        const full = join(dirReal, entry.name);
-
-        if (entry.isDirectory()) {
-          if (IGNORED_DIRS.has(lower) || BUNDLE_DIR_EXTS.has(extname(lower))) continue;
-          subdirs.push(full);
-          continue;
-        }
-
-        let fileReal: string | null = null;
-        let info: Awaited<ReturnType<typeof stat>> | null = null;
-        if (entry.isFile()) {
-          fileReal = full;
-          info = await stat(full).catch(() => null);
-        } else if (entry.isSymbolicLink()) {
-          const target = await realpath(full).catch(() => null);
-          if (!target || !isInsideDir(root.realPath, target)) continue;
-          const targetInfo = await stat(target).catch(() => null);
-          if (!targetInfo) continue;
-          if (targetInfo.isDirectory()) {
-            if (!IGNORED_DIRS.has(lower) && !BUNDLE_DIR_EXTS.has(extname(lower))) subdirs.push(target);
-            continue;
-          }
-          if (targetInfo.isFile()) {
-            fileReal = target;
-            info = targetInfo;
-          }
-        }
-
-        if (!fileReal || !info?.isFile() || !wantedSizes.has(info.size)) continue;
-        addCandidate(fileReal, info, {
-          ownedByProject: false,
-          inDefaultFolder: root.isDefaultFolder,
-          inAllowedRoot: true,
-        });
-      }
-
-      for (const sub of subdirs) {
-        if (scannedEntries >= MAX_ENTRIES_PER_FOLDER) break;
-        await walk(sub, depth + 1);
-      }
-    };
-
-    await walk(root.realPath, 0);
+    for await (const { realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal)) {
+      addCandidate(realPath, info, {
+        ownedByProject: false,
+        inDefaultFolder: root.isDefaultFolder,
+        inAllowedRoot: true,
+      });
+    }
   }
 
   await evaluateUnresolved(checkedPerQuery);
