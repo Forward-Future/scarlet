@@ -177,7 +177,8 @@ describe("the × on a queued request", () => {
       ["All", "1:27 make the screenshots bigger everywhere"],
       ["0:06", "Cut this"],
     ]);
-    expect(rows().map(r => r.querySelector(".simple-edit-check")?.textContent)).toEqual(["Working…", "Up next", "Queued", "Working…"]);
+    expect(rows().map(r => r.querySelector(".simple-edit-check :is(.working-text, .review-work-status)")?.textContent)).toEqual(["Working…", "Up next", "Queued", "Working…"]);
+    expect(rows().every(r => !!r.querySelector(".review-work-elapsed-time")?.textContent)).toBe(true);
     // A press shows the request in the chat: its block while Scarlet is on it, its bubble while it waits.
     await act(async () => rows()[0]!.click());
     expect(container.querySelector('#simple-chat [data-run="task_all"]')?.matches("[data-flash], :has([data-flash])")).toBe(true);

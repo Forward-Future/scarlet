@@ -99,6 +99,8 @@ export interface RailRow {
   workingTaskIds?: readonly string[];
   /** Root run ID of the active task in Working, so TimelineWorking can scroll and flash this row. */
   workingRunId?: string;
+  /** Fallback start timestamp for a Working row before a server task exists (e.g. optimistic Sending…). */
+  workingSince?: string;
   /** True when the row's pending work came from a card button (Add / Reject) rather than a typed chat message. */
   isCardAction?: boolean;
   /** Decision label shown in Done ("Kept", "Done", "Rejected"). */
@@ -813,6 +815,7 @@ export class RailStore {
   private doneShown = false;
   private immediateWorking = false;
   private sendingRevision?: string;
+  private sendingSince?: string;
   private lowSort: SafeEditsSort = "time";
   private prevHeldKeys = new Set<string>();
   /** The rows that have just arrived, each with the rows that arrived with it: those share one timer, so their flag clears in one change. */
@@ -850,6 +853,7 @@ export class RailStore {
   setRevisionDisplay(immediate: boolean, sending?: string) {
     const key = immediate ? sending : undefined;
     if (this.immediateWorking === immediate && this.sendingRevision === key) return;
+    if (this.sendingRevision !== key) this.sendingSince = key ? new Date().toISOString() : undefined;
     this.sendingRevision = key;
     if (this.immediateWorking !== immediate) {
       this.immediateWorking = immediate;
@@ -1052,6 +1056,7 @@ export class RailStore {
     // If sending fails the original edit (including its review state) is still intact.
     const displayed = sending ? rows?.map((row): UnifiedRailRow => row.key !== sending || row.place === "working" ? row : {
       ...row, place: "working", section: "working", pending: true, busy: true, workingStatus: "Sending…",
+      workingSince: this.sendingSince,
       decided: false, decision: undefined, needs: false, asks: false, workingTaskIds: undefined,
     }) : rows;
     return (this.cachedView = buildUnifiedRail(this.infos, {

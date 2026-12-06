@@ -1057,7 +1057,8 @@ it("says Revising… on the row of an edit the editor had kept while Scarlet rev
   // edit's row went on reading as kept, with its amount, while Scarlet revised it). It is Working's, not Done's.
   await showPart("Working");
   const wrap = [...editRows()].find(r => r.getAttribute("aria-label")?.startsWith("0:11: wrap"))!;
-  expect([wrap.getAttribute("aria-label"), wrap.querySelector(".simple-pass-check")?.textContent]).toEqual(["0:11: wrap, revising", "Revising…"]);
+  expect([wrap.getAttribute("aria-label"), wrap.querySelector(".simple-pass-check :is(.working-text, .review-work-status)")?.textContent]).toEqual(["0:11: wrap, revising", "Revising…"]);
+  expect(wrap.querySelector(".review-work-elapsed-time")?.textContent).toBeTruthy();
 });
 
 it("takes the card off an edit sent back for revision until its new version lands, which asks for a look again", async () => {
@@ -3543,7 +3544,7 @@ it("marks the right call Revising… when its revision named an earlier part who
   // The call that waits is Needs review's, and the one sent back is Working's.
   expect(passRows().find(r => r.textContent?.includes("Breath before the price."))!.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Cut");
   await showPart("Working");
-  expect(passRows().filter(r => r.matches(NO_REQUEST)).map(r => [r.querySelector(".simple-pass-label")?.textContent, r.querySelector(".simple-pass-value, .simple-pass-check")?.textContent])).toEqual([["Repeated aside.", "Up next"]]);
+  expect(passRows().filter(r => r.matches(NO_REQUEST)).map(r => [r.querySelector(".simple-pass-label")?.textContent, r.querySelector(".simple-pass-value, .simple-pass-check :is(.working-text, .review-work-status)")?.textContent])).toEqual([["Repeated aside.", "Up next"]]);
 });
 
 it("follows the call's cut when the next part applies a cut that ends exactly where it starts", async () => {
@@ -3799,7 +3800,7 @@ it("keeps a call Revising… when a request that waited its turn revised it and 
   expect(waitingCount()).toBe("2 need you");
   await showPart("Working");
   const row = passRows().find(r => r.textContent?.includes("Starts in the pause."))!;
-  expect(row.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Revising…");
+  expect(row.querySelector(".simple-pass-value, .simple-pass-check :is(.working-text, .review-work-status)")?.textContent).toBe("Revising…");
   await openWaiting();
   await click(passRows().find(r => !r.disabled)!);
   await press("k");
@@ -3880,7 +3881,7 @@ it("keeps a call Revising… when its revision named an earlier part and a later
   expect(waitingCount()).toBe("2 need you");
   await showPart("Working");
   const row = passRows().find(r => r.textContent?.includes("Repeated aside."))!;
-  expect(row.querySelector(".simple-pass-value, .simple-pass-check")?.textContent).toBe("Up next");
+  expect(row.querySelector(".simple-pass-value, .simple-pass-check :is(.working-text, .review-work-status)")?.textContent).toBe("Up next");
   expect(row.querySelector(".simple-pass-time.is-need")).toBeNull();
 });
 

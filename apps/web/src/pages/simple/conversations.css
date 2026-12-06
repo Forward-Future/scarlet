@@ -89,10 +89,11 @@
 [data-conversations] .is-on .review-poster-time.is-need { color: var(--color-warn); }
 [data-conversations] :is(.conversation-row, .with-poster) > svg { flex: none; color: var(--color-dim); }
 [data-conversations] .review-work-line {
-  display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
+  display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--color-muted);
 }
-[data-conversations] .review-work-line .review-poster-time { flex: none; margin: 0 3px 0 0; }
-[data-conversations] .review-work-step { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[data-conversations] .review-work-line .review-poster-time { flex: none; margin: 0 4px 0 0; }
+[data-conversations] .review-work-line .review-work-spin { margin-right: 1px; }
+[data-conversations] .review-work-step { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 [data-conversations] .conversation-label small.review-work-line { display: flex; font-family: inherit; }
 /* Reserve a separate column for the fading action so the title and arrow stay put. */
 [data-conversations] .review-rail .review-sec-body .simple-pass-list.simple-edits {
