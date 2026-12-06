@@ -366,12 +366,14 @@ export class ScarletClient extends ClientTransport {
   timeline(projectId: string, version = "head", signal?: AbortSignal) {
     return this.request<{ timeline: Timeline }>("GET", `/projects/${projectId}/timeline?version=${encodeURIComponent(version)}`, undefined, { signal });
   }
-  preparePlayback(projectId: string, version: string, times: number[], signal: AbortSignal) {
-    return this.request<void>("POST", `/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/prepare-playback`, { times }, { signal });
+  /** `urgent`: for the card the editor has open, which the engine prepares ahead of guesses at what they'll open next. */
+  preparePlayback(projectId: string, version: string, times: number[], signal: AbortSignal, urgent?: boolean) {
+    return this.request<void>("POST", `/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/prepare-playback`,
+      { times, ...(urgent && { urgent: true }) }, { signal });
   }
-  async cutPlaybackFile(projectId: string, version: string, range: TimeRange, signal: AbortSignal) {
+  async cutPlaybackFile(projectId: string, version: string, range: TimeRange, signal: AbortSignal, urgent?: boolean) {
     const { renderId, ...file } = await this.request<{ renderId: string; start: number; end: number; full?: true; temporaryLevels?: true }>("POST",
-      `/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/cut-playback-file`, range, { signal });
+      `/projects/${apiPathId(projectId)}/versions/${apiPathId(version)}/cut-playback-file`, { ...range, ...(urgent && { urgent: true }) }, { signal });
     return { url: this.renderFileUrl(renderId), ...file };
   }
   versions(projectId: string, branch?: string) {

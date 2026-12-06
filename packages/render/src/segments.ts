@@ -121,6 +121,12 @@ export interface CachedRenderOptions extends RenderOptions {
   shortPreviewRuns?: boolean;
   /** Let interactive work go first between batches, before acquiring any shared segment. */
   beforePictureBatch?(signal: AbortSignal): void | Promise<void>;
+  /**
+   * Once aborted, start no more batches but let the ones encoding finish, so the sections they publish stay in the cache
+   * for the next version; then the render rejects with this signal's reason. A cache let go of mid-way (each Keep,
+   * Reject or undo makes a new version) used to kill its encoders and throw their half-done sections away.
+   */
+  stopBeforeBatch?: AbortSignal;
   /** Both sound and picture are complete. The final copy needs no encoder. */
   onAssembling?(): void;
   onCachedRanges?: (ranges: TimeRange[]) => void;
@@ -548,12 +554,14 @@ export async function renderFullCached(
     messages.forEach(warn);
   };
   const encodePictures = async (signal: AbortSignal) => {
+    const stop = opts.stopBeforeBatch;
     await renderBatch(runs.length, concurrency, signal, async (index, workerSignal) => {
       const run = runs[index]!;
       const partOpts = { ...opts, transitions, signal: workerSignal, probes, quality, pictureOnly: true };
       if (run.length > 1) {
         await opts.beforePictureBatch?.(workerSignal);
         workerSignal.throwIfAborted();
+        stop?.throwIfAborted();
         for (const [, i] of run) eta?.markStarted(i);
         const messages = await writeRun(project, transitions.timeline, run.map(([seg]) => seg), partOpts).catch((error: unknown) => {
           // A driver can refuse several encoder sessions in one process. Encode the parts one at a time.
@@ -572,6 +580,7 @@ export async function renderFullCached(
       for (const [seg, i] of run) {
         await opts.beforePictureBatch?.(workerSignal);
         workerSignal.throwIfAborted();
+        stop?.throwIfAborted();
         eta?.markStarted(i);
         const messages = await fillSegment(project, parts[i]!, seg, {
           ...partOpts,
@@ -583,7 +592,7 @@ export async function renderFullCached(
         if (eta) opts.onRemainingSeconds?.(seg.cached ? eta.markCachedMidRun(i) : eta.complete(i, true));
         complete(seg, i, messages);
       }
-    });
+    }, stop);
     opts.onRemainingSeconds?.(undefined);
   };
   // One continuous AAC encode keeps priming and frame padding out of interior joins.

@@ -63,6 +63,7 @@ import {
   keyframeExpr,
   needsPerspectiveStage,
   overlayPosition,
+  previewCopyHeight,
   proxyHeightForClip,
   resolveTransform,
   roundedCanvasAspect,
@@ -76,8 +77,19 @@ import {
   type Placement,
 } from "./graphTransform.js";
 import { CUDA_FRAMES_INPUT } from "./mediaInput.js";
+import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isStillAsset, probeMedia, sampleAspectRatio, storedAsShown, type ProbeResult } from "./probe.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
+
+/**
+ * The preview copy a layer reads: one as tall as it needs, else, for a moving preview, a whole copy up to a third
+ * smaller (`previewCopyHeight`) rather than the original. A still is read at the size it's shown.
+ */
+async function previewCopy(source: NonNullable<GraphOptions["pictureSource"]>, asset: MediaAsset, from: number, to: number, needed: number, still: boolean) {
+  const copy = await source(asset, from, to, needed);
+  const smaller = previewCopyHeight(needed);
+  return copy ?? (still || smaller >= needed ? undefined : await source(asset, from, to, smaller, true));
+}
 
 export {
   atempoFactors,
@@ -98,7 +110,7 @@ export interface GraphOptions extends FontOptions {
   outputHdr?: HdrTransfer;
   /** Only a caller that checks coversComplete after decoding may omit layers behind untimed recordings. */
   verifyCoverEdges?: boolean;
-  decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda";
+  decoder?: "videotoolbox" | "videotoolbox-hevc" | "cuda" | PlatformDecoder;
   /** Look for an original picture the delivery encoder can read directly. */
   directPicture?: boolean;
   /** When the timeline was sliced after planning, use the original transitions and picture-only layers. */
@@ -113,7 +125,8 @@ export interface GraphOptions extends FontOptions {
    */
   rowThreads?: boolean;
   signal?: AbortSignal;
-  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number) => Promise<{ file: string; start: number } | undefined>;
+  /** `stretched`: no copy as tall as the layer needs was found, and a moving preview asks again for a smaller whole one. */
+  pictureSource?: (asset: MediaAsset, from: number, to: number, minimumHeight: number, stretched?: boolean) => Promise<{ file: string; start: number } | undefined>;
   audioOnly?: boolean;
   /** Exact sample count for a lossless delivery mix segment. */
   audioSamples?: number;
@@ -827,7 +840,7 @@ async function writeFilterGraph(
   // this graph is being built, so remember misses as well as hits for this graph only.
   const selected = new Map<MediaClip, { file: string; start: number } | undefined>();
   const sharedReads = opts.indexedInputs && opts.pictureOnly && !opts.singleFrame &&
-    (!opts.decoder || opts.decoder === "videotoolbox-hevc") && W * H <= 1920 * 1080
+    (!opts.decoder || opts.decoder.endsWith("-hevc")) && W * H <= 1920 * 1080
     ? await adjacentPictureReads(timeline, range, media, fps, covered, verifiedProbe, async (clip, asset, p, effects) => {
       if (motionsOf(clip.id).length) return false;
       if (hdrOutput || !opts.pictureSource) return true;
@@ -838,7 +851,7 @@ async function writeFilterGraph(
       const needed = proxyHeightForClip(clip, asset, W, H, effects);
       if (needed === undefined) return true;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
-      const proxy = await opts.pictureSource(asset, win.start, win.start + win.duration, needed);
+      const proxy = await previewCopy(opts.pictureSource, asset, win.start, win.start + win.duration, needed, false);
       selected.set(clip, proxy);
       return !proxy;
     }) : undefined;
@@ -931,8 +944,9 @@ async function writeFilterGraph(
         let proxy: { file: string; start: number } | undefined;
         if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
+          // A moving preview may stretch a copy a little; a still is read at the size it's shown.
           if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
-            : await opts.pictureSource(asset, pictureSeek, pictureSeek + pictureDuration, needed);
+            : await previewCopy(opts.pictureSource, asset, pictureSeek, pictureSeek + pictureDuration, needed, !!opts.singleFrame);
           // A chunk that begins after the requested read cannot supply its clock origin.
           if (clock && proxy && proxy.start > pictureSeek + 1e-6) proxy = undefined;
           // A held picture needs the recording's own time origin, not a partial copy's offset.
@@ -948,7 +962,7 @@ async function writeFilterGraph(
           ? (await verifiedProbe(asset))?.videoCodec : undefined;
         const hardwareCodec = codec ?? (mkvCodec === "hevc" ? "hvc1" : mkvCodec === "h264" ? "avc1" : undefined);
         const accelerate = !proxy && opts.decoder && asset.kind === "video" && hardwareCodec &&
-          (opts.decoder !== "videotoolbox-hevc" || hardwareCodec === "hvc1");
+          (!opts.decoder.endsWith("-hevc") || hardwareCodec === "hvc1");
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
@@ -963,6 +977,7 @@ async function writeFilterGraph(
         const shortAvc = !proxy && opts.singleFrame && threadedAvcPreview && !accelerate && indexedOriginal &&
           (asset.width ?? 0) * (asset.height ?? 0) >= 3840 * 2160;
         originalDecode = cudaScale ? CUDA_FRAMES_INPUT :
+          accelerate && isPlatformDecoder(opts.decoder) ? platformDecodeArgs(opts.decoder) :
           accelerate && opts.decoder !== "cuda" ? ["-hwaccel", "videotoolbox"] :
           rowThreads ? ["-thread_type", "slice"] : shortAvc ? ["-threads", "8"] : [];
         // Older imports lack a saved picture clock. Validate the current file once

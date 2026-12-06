@@ -8,7 +8,7 @@
  */
 import { execFile } from "node:child_process";
 import { statfsSync } from "node:fs";
-import { arch, cpus, freemem, platform, release, totalmem } from "node:os";
+import { arch, availableParallelism, cpus, freemem, platform, release, totalmem } from "node:os";
 import { ffmpegEncoders, ffmpegVersion, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { selectedLocalModel, type ServerSettings } from "@scarlet/shared";
 
@@ -64,8 +64,24 @@ export async function mediaToolsLine(bin = resolveFfmpeg()): Promise<string> {
  */
 export function settingsLine(settings: Pick<ServerSettings, "render" | "transcription" | "mediaStorage" | "checkIn">): string {
   const { render, transcription } = settings;
-  return `hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${render.concurrency} ` +
+  return `hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${renderConcurrency(settings)} ` +
     `transcription=${transcription.provider} local_model=${selectedLocalModel(transcription)} media_storage=${settings.mediaStorage} check_in=${settings.checkIn}`;
+}
+
+/**
+ * How many render jobs the engine runs side by side on this computer, and how many encoders a whole-video cache runs at
+ * once. Every library saved the old default of 2, whatever it ran on, and on 2026-12-05 an 18-core, 36 GB Mac sat
+ * mostly idle while the editor waited on sections: two jobs at once, and a running one killed for each more urgent one
+ * (600 times that day). So unless someone chose a number (`concurrencyChosen`, set when one is saved), the computer
+ * sets it: one job for every four cores (each 4K decode keeps about that many busy) and every 4 GB of memory, from 2
+ * to 8. Windows, Linux and macOS alike.
+ */
+export function autoRenderConcurrency(cores = availableParallelism(), memory = totalmem()): number {
+  return Math.max(2, Math.min(8, Math.floor(cores / 4), Math.floor(memory / (4 * GB))));
+}
+
+export function renderConcurrency(settings: Pick<ServerSettings, "render">, auto = autoRenderConcurrency()): number {
+  return Math.max(1, settings.render.concurrencyChosen ? settings.render.concurrency : auto);
 }
 
 /** Time every core has spent at work and in all, since the computer started. */

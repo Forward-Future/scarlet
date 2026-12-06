@@ -437,7 +437,7 @@ it.each([41, 44.2])("limits standby reads to the lead-in through %s, then restor
   stream.dispose();
 });
 
-it("appends the next section and keeps earlier neighbors compressed until needed", async () => {
+it("appends the next sections while paused and keeps earlier neighbors compressed until needed", async () => {
   const fixture = mediaFixture();
   const { video, offsets } = fixture;
   vi.spyOn(video, "paused", "get").mockReturnValue(true);
@@ -454,14 +454,15 @@ it("appends the next section and keeps earlier neighbors compressed until needed
   };
   await jump(72, 75);
   await vi.advanceTimersByTimeAsync(1000);
-  expect(offsets).toEqual([0, 70, 80]);
+  // Paused, the next three sections come in so Play starts warm.
+  expect(offsets).toEqual([0, 70, 80, 90, 100]);
   await jump(2, 0);
   await jump(82, 0);
-  expect(offsets).toEqual([0, 70, 80, 0, 80]);
-  expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 70, 80, 60, 50]);
+  expect(offsets).toEqual([0, 70, 80, 90, 100, 0, 80]);
+  expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 70, 80, 90, 100, 60, 50]);
   stream.dispose();
   await vi.advanceTimersByTimeAsync(1000);
-  expect(load).toHaveBeenCalledTimes(5);
+  expect(load).toHaveBeenCalledTimes(7);
 });
 
 it("serves four successive backward clicks from spare work without another request at any click", async () => {
@@ -542,7 +543,8 @@ it("evicts old fragments by total bytes and retries failed idle work on demand",
     video.currentTime = time;
     await vi.advanceTimersByTimeAsync(75);
   }
-  expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 10, 10, 50, 0]);
+  // Paused at the start, the three sections after it come in (the second fails and is asked for again when needed).
+  expect(load.mock.calls.map(([range]) => range.start)).toEqual([0, 10, 20, 30, 10, 50, 0]);
   expect(fail).not.toHaveBeenCalled();
   stream.dispose();
 });

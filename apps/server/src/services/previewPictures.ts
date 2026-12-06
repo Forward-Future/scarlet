@@ -140,7 +140,11 @@ export function previewSound(mediaRoot: string) {
   };
 }
 
-/** Source preview chunks are independently decodable. Use picture only, and only at adequate resolution. */
+/**
+ * Source preview chunks are independently decodable. Use picture only, and only at adequate resolution. `stretched`: a
+ * moving preview found no copy as tall as the layer needs and asks for a smaller whole one, which it scales up; never
+ * a short chunk, so sections that read the original or a whole copy keep reading what they did.
+ */
 export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSignal }) {
   const root = join(dirname(mediaRoot), "proxies");
   return async (
@@ -148,6 +152,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
     from: number,
     to: number,
     minimumHeight: number,
+    stretched = false,
   ) => {
     if (
       asset.hasAlpha !== false ||
@@ -170,7 +175,7 @@ export function previewPictures(mediaRoot: string, frame?: { signal?: AbortSigna
       }
     }
     const legacy = await legacyFullPicture(mediaRoot, asset, legacyKeys, minimumHeight, frame?.signal);
-    if (legacy) return legacy;
+    if (legacy || stretched) return legacy;
     const stream = asset.previewClock,
       rate = stream?.frameRate?.split("/").map(Number);
     if (

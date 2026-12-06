@@ -132,7 +132,7 @@ it("keeps moving pictures, padding, fades and translucent colour identical when 
   expect(varying.graph.match(/alphamerge=ts_sync_mode=nearest/g)).toHaveLength(2);
 });
 
-it("draws stationary masks once across audio/color/video effects while keeping animated masks per frame", async () => {
+it("draws stationary masks once across audio/color/video effects, and a moving mask per frame only while it moves", async () => {
   const { timeline, clip, render } = fixture();
   clip.mask = { shape: "linear", angle: 12, progress: 0.55, feather: 0.03, invert: false };
   clip.effects = [
@@ -155,12 +155,18 @@ it("draws stationary masks once across audio/color/video effects while keeping a
   clip.effects = [];
   timeline.tracks[0]!.effects = [];
   clip.keyframes = [
-    { time: 0, transform: {}, mask: { progress: 0 }, ease: "linear" },
-    { time: 1, transform: {}, mask: { progress: 1 }, ease: "linear" },
+    { time: 0.3, transform: {}, mask: { progress: 0 }, ease: "linear" },
+    { time: 0.6, transform: {}, mask: { progress: 1 }, ease: "linear" },
   ];
+  // A moving mask is drawn per frame only between its keyframes; each hold is drawn once. The pictures are the same.
   const graph = await render();
-  expect(graph.graph).toContain("geq=");
-  expect(graph.graph).not.toContain("trim=end_frame=1");
+  expect(graph.graph).toContain("enable='between(t,0.3,0.6)'");
+  const moving = maskFilter(resolveTransform({ id: "ref", mask: clip.mask, keyframes: clip.keyframes }).mask!);
+  const everyFrame = graph.graph.replace(/split=4\[(\w+)a\][\s\S]*?enable='between\(t,0\.3,0\.6\)'/, moving);
+  expect(everyFrame).not.toContain("between(t,0.3,0.6)");
+  const everyFramePath = path.join(dir, "ref-moving-mask.txt");
+  await fs.writeFile(everyFramePath, everyFrame, "utf8");
+  expect(await frames(graph.args)).toEqual(await frames(graph.args.map(a => a === graph.scriptPath ? everyFramePath : a)));
 });
 
 it("draws stationary masks once on split-screen transforms, borders, shadows, zooms, and transformed colour clips", async () => {

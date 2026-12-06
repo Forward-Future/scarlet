@@ -8,6 +8,7 @@ import {
   hasAnimatedTransform,
   maskFilter,
   needsPerspectiveStage,
+  previewCopyHeight,
   proxyHeightForClip,
   resolveTransform,
   roundedCanvasAspect,
@@ -26,6 +27,23 @@ it("asks for a full-size picture, not a negative one, when a clip's crops add up
   for (const crop of [{ cropLeft: 0.7, cropRight: 0.6 }, { cropTop: 0.5, cropBottom: 0.5 }, { cropTop: 1, cropBottom: 1 }]) {
     expect(proxyHeightForClip(clip(crop), asset, 1920, 1080)).toBeGreaterThanOrEqual(1080);
   }
+});
+
+it("asks a moving or zooming clip for the picture its closest pose needs, which a preview may stretch a little", () => {
+  const asset = { id: "a", kind: "video", name: "A", path: "a.mp4", width: 3840, height: 2160 } as MediaAsset;
+  const transform = { x: 0, y: 0, scale: 1, rotation: 0 };
+  const zoom = { kind: "media", effects: [], transform,
+    keyframes: [{ time: 0, transform: { scale: 1 }, ease: "linear" }, { time: 2, transform: { scale: 1.28 }, ease: "linear" }] } as unknown as MediaClip;
+  // Before, any keyframe sent the clip to the 4K original.
+  expect(proxyHeightForClip(zoom, asset, 1280, 720)).toBe(Math.ceil(720 * 1.28));
+  // An animated crop counts at its tightest.
+  const crop = { ...zoom, keyframes: [{ time: 0, transform: {}, ease: "linear" }, { time: 1, transform: { cropLeft: 0.25, cropRight: 0.25 }, ease: "linear" }] } as unknown as MediaClip;
+  expect(proxyHeightForClip(crop, asset, 1280, 720)).toBe(Math.ceil(Math.min(720, 1280 * 2160 / (3840 * 0.5))));
+  // A 720 copy serves that punch-in in the player.
+  expect(previewCopyHeight(proxyHeightForClip(zoom, asset, 1280, 720)!)).toBeLessThanOrEqual(720);
+  expect(previewCopyHeight(720)).toBe(534);
+  // Reversed or speed-ramped clips still read the original.
+  expect(proxyHeightForClip({ ...zoom, reverse: true } as MediaClip, asset, 1280, 720)).toBeUndefined();
 });
 
 it("asks for the original picture, not a smaller copy, under a track effect that works in pixels", () => {
@@ -189,7 +207,8 @@ describe("smooth animated transforms", () => {
     // Animated crop runs per frame before premultiply & perspective, and canvas mask runs after unpremultiply.
     expect(stages.animate[0]).toBe(animatedCropFilter(tf));
     expect(stages.animate.some((f) => f.startsWith("perspective=") && f.includes("cos(") && f.includes("sin("))).toBe(true);
-    expect(stages.animate.at(-1)).toBe(maskFilter(tf.mask!));
+    // A moving mask is drawn per frame only between its keyframes, each hold once.
+    expect(stages.animate.at(-1)!.endsWith(`${maskFilter(tf.mask!)}:enable='between(t,0,1)'`)).toBe(true);
   });
 
   it("skips perspective for mask-only or crop-only animations and prepares static masks once", () => {
@@ -223,7 +242,7 @@ describe("smooth animated transforms", () => {
     expect(animMask.mask?.animated).toBe(true);
     const animStages = smoothTransformStages(animMask, 960, 540, { fps: 30, startTime: 0 });
     expect(animStages.animate).toHaveLength(1);
-    expect(animStages.animate[0]).toBe(maskFilter(animMask.mask!));
+    expect(animStages.animate[0]!.endsWith(`${maskFilter(animMask.mask!)}:enable='between(t,0,0.8)'`)).toBe(true);
     expect(animStages.animate[0]).toContain("hypot(");
   });
 
@@ -272,7 +291,7 @@ describe("smooth animated transforms", () => {
       ],
     });
     const animStages = smoothTransformStages(animatedMask, 1920, 1080, { fps: 30, startTime: 0 });
-    expect([...animStages.prepare, ...animStages.animate].at(-1)).toBe(maskFilter(animatedMask.mask!));
+    expect([...animStages.prepare, ...animStages.animate].at(-1)!.endsWith(`${maskFilter(animatedMask.mask!)}:enable='between(t,0,1)'`)).toBe(true);
   });
 
   it("caches stationary masks across transformed, zooming, cropped, shadowed, and 10-bit layers", () => {

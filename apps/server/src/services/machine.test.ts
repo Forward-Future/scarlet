@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { ServerSettings } from "@scarlet/shared";
-import { cpuBusy, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, settingsLine } from "./machine.js";
+import { autoRenderConcurrency, cpuBusy, graphicsChips, graphicsLoad, loadText, logMachine, machineLine, mediaToolsLine, parseHwaccels, renderConcurrency, settingsLine } from "./machine.js";
 
 it("says what computer the engine runs on in fields the log export lets through", () => {
   expect(machineLine()).toMatch(/^os=[a-z0-9]+ os_release=[A-Za-z0-9._+-]+ arch=[a-z0-9_]+ cpu_model="[A-Za-z0-9 ()@.,+\/_#:-]+" cores=\d+ memory_gb=\d+\.\d$/);
@@ -20,8 +20,22 @@ it("says which FFmpeg runs, and the hardware decoders and encoders its build has
 });
 
 it("says the settings that change decoding, encoding and transcription", () => {
-  const settings = ServerSettings.parse({ transcription: { provider: "whispercpp" }, render: { previewHeight: 720 } });
+  const settings = ServerSettings.parse({ transcription: { provider: "whispercpp" }, render: { previewHeight: 720, concurrency: 2, concurrencyChosen: true } });
   expect(settingsLine(settings)).toBe("hwaccel=auto preview_height=720 render_concurrency=2 transcription=whispercpp local_model=whispercpp media_storage=auto check_in=balanced");
+});
+
+it("runs as many render jobs as the computer has room for, unless someone chose a number", () => {
+  const GB = 1024 ** 3;
+  // A laptop keeps the two it always had; an 18-core, 36 GB Mac runs four; a workstation stops at eight.
+  expect(autoRenderConcurrency(8, 16 * GB)).toBe(2);
+  expect(autoRenderConcurrency(4, 8 * GB)).toBe(2);
+  expect(autoRenderConcurrency(18, 36 * GB)).toBe(4);
+  expect(autoRenderConcurrency(32, 12 * GB)).toBe(3);
+  expect(autoRenderConcurrency(64, 256 * GB)).toBe(8);
+  // Every library saved the old default of 2 without anyone choosing it.
+  const saved = ServerSettings.parse({ transcription: {}, render: { concurrency: 2 } });
+  expect(renderConcurrency(saved, 4)).toBe(4);
+  expect(renderConcurrency({ render: { ...saved.render, concurrency: 1, concurrencyChosen: true } }, 4)).toBe(1);
 });
 
 it("reads how busy the cores were between two readings", () => {

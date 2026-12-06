@@ -241,7 +241,7 @@ export function renderRoutes(ctx: Ctx) {
   }
 
   r.post("/projects/:id/versions/:version/prepare-playback", async c => {
-    const { times } = await jsonBody(c, z.object({ times: z.array(z.number().finite().nonnegative()).min(1).max(3) }));
+    const { times, urgent } = await jsonBody(c, z.object({ times: z.array(z.number().finite().nonnegative()).min(1).max(3), urgent: z.boolean().optional() }));
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const version = c.req.param("version");
     if (!ctx.repos.versions.exists(project.id, version)) throw notFound(`version ${version}`);
@@ -259,8 +259,10 @@ export function renderRoutes(ctx: Ctx) {
       const renders = await ctx.renders.withSources(project.id, version, () => {
         const current = ctx.repos.projects.header(project.id);
         if (signal.aborted || !current || current.mediaPaused || current.settings.fps !== project.settings.fps || ctx.renders.fullPreview(current, version)) return [];
-        // Queue every range at once: the render queue runs them side by side instead of one after another.
-        return [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview", speculative: true, temporaryLevels }, owner));
+        // Queue every range at once: the render queue runs them side by side instead of one after another. The open
+        // card's sections come next after what's playing, at normal priority; any other card's are a guess.
+        return [...ranges].map(range => ctx.renders.request({ projectId: project.id, version, range, kind: "playback", quality: "preview",
+          ...(urgent ? { playbackPriority: "ahead" as const } : { speculative: true }), temporaryLevels }, owner));
       }, { ranges: [...ranges], settings: project.settings, checkFullPreview: true });
       if (!renders.length) return;
       try { await Promise.all(renders.map(render => waitForPlayback(ctx, render, signal))); }
@@ -273,7 +275,7 @@ export function renderRoutes(ctx: Ctx) {
   // A self-contained review movie lets the player decode both sides of the join before the editor opens it.
   r.post("/projects/:id/versions/:version/cut-playback-file", async c => {
     const seconds = z.number().finite().nonnegative();
-    const desired = await jsonBody(c, z.object({ start: seconds, end: seconds }));
+    const desired = await jsonBody(c, z.object({ start: seconds, end: seconds, urgent: z.boolean().optional() }));
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const version = c.req.param("version");
     const savedDuration = ctx.repos.versions.duration(project.id, version);
@@ -287,7 +289,7 @@ export function renderRoutes(ctx: Ctx) {
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
     const owner = randomUUID();
     const temporaryLevels = await ctx.renders.playbackLevels(project, version);
-    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels),
+    const render = await ctx.renders.withSources(project.id, version, () => requestCutPlaybackFile(ctx, project, version, range, owner, temporaryLevels, desired.urgent),
       { ranges: [ctx.renders.sectionWindow(project, version, range)], settings: project.settings, checkFullPreview: true });
     const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id)]);
     try {
