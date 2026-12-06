@@ -25,6 +25,8 @@ export function historyRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const q = page(c);
     const where = ["project_id = ?"];
+    // The permanent upload record includes the link to the video, even when it is unlisted.
+    if (!c.var.editor) where.push("type <> 'youtube.published'");
     const params: unknown[] = [project.id];
     if (q.before) {
       where.push(q.beforeId ? "(created_at, id) < (?, ?)" : "created_at < ?");

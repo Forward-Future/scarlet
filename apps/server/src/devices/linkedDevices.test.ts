@@ -853,7 +853,7 @@ it("keeps a request sent from another computer off the YouTube channel connected
   const { project } = await studio.client.createProject({ name: "Channel" });
   const away = laptop.remote(studio.links);
   const ask = { kind: "edit" as const, agent: "claude" as const, instruction: "Publish it" };
-  // What the run's publishing tool asks of the engine.
+  // A request from an older agent host still has to pass the engine's check.
   const publish = async (taskId: string) => {
     const res = await fetch(`${studio.baseUrl}/api/projects/${project.id}/youtube/publish`, { method: "POST",
       headers: { authorization: "Bearer " + studio.token, "content-type": "application/json", "x-scarlet-task": taskId }, body: JSON.stringify({ title: "Cut" }) });
@@ -864,14 +864,14 @@ it("keeps a request sent from another computer off the YouTube channel connected
   // Picked up again here, it is still that computer's request.
   studio.ctx.repos.tasks.put({ ...studio.ctx.repos.tasks.get(sent.id)!, state: "failed" });
   const { task: retried } = await studio.client.retryTask(sent.id);
-  expect((await publish(retried.id)).status).toBe(403);
+  expect(await publish(retried.id)).toMatchObject({ status: 403, text: expect.stringContaining("came from another computer") });
 
   const { task: own } = await studio.client.createTask(project.id, ask);
-  expect((await publish(own.id)).status).not.toBe(403);
+  expect(await publish(own.id)).toMatchObject({ status: 403, text: expect.stringContaining("Only the editor") });
   // Words added to it from the other computer count as that computer's.
   studio.ctx.repos.tasks.put({ ...studio.ctx.repos.tasks.get(own.id)!, state: "waiting_for_user", question: "Public?" });
   await away.answerTask(own.id, "Yes, public");
-  expect((await publish(own.id)).status).toBe(403);
+  expect(await publish(own.id)).toMatchObject({ status: 403, text: expect.stringContaining("came from another computer") });
 }, 60000);
 
 it("survives a malformed link token and a reply with no end", async () => {

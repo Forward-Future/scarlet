@@ -9,7 +9,9 @@ import { WebSocket, type WebSocketServer } from "ws";
 import { createProject, type Project } from "@scarlet/timeline";
 import type { WsEvent } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "./app.js";
-import { accessToken } from "./auth.js";
+import { accessToken, editorToken } from "./auth.js";
+import { projectRows } from "./devices/projectSnapshot.js";
+import { logActivity } from "./services/activity.js";
 import { attachWebSocket } from "./ws.js";
 
 let directory: string;
@@ -160,6 +162,32 @@ it("sends a project's events to the clients following it, and everything else to
   publish({ type: "render.settings.updated" });
   await follower.settled();
   expect(follower.events().slice(2 + 1 + everyone.length)).toEqual([{ type: "render.settings.updated" }]);
+});
+
+it("keeps channel updates and private video links with the native editor", async () => {
+  const ctx = workspace.ctx;
+  const host = await client(), editor = await client(`?token=${editorToken(ctx)}`);
+  for (const c of [host, editor]) c.say({ type: "subscribe", projectId: project.id });
+  await Promise.all([host.settled(), editor.settled()]);
+  const connection = { type: "youtube.connection.updated", status: { authUrl: "https://google.test/consent" } };
+  const upload = { type: "youtube.upload.updated", projectId: project.id, upload: { title: "Private draft" } };
+  ctx.bus.publish(connection as WsEvent);
+  ctx.bus.publish(upload as WsEvent);
+  const entry = logActivity(ctx, { projectId: project.id, actor: { type: "scarlet", name: "Scarlet" },
+    type: "youtube.published", summary: "Uploaded to YouTube (unlisted)", data: { videoId: "private-id", studioUrl: "https://studio.test/private-id" } });
+  ctx.bus.publish({ type: "render.settings.updated" });
+  await Promise.all([host.settled(), editor.settled()]);
+  expect(editor.events().slice(2)).toEqual([connection, upload, { type: "activity.added", projectId: project.id, entry }, { type: "render.settings.updated" }]);
+  expect(host.events().slice(2)).toEqual([{ type: "render.settings.updated" }]);
+
+  const history = async (token: string) => (await workspace.app.request(`/api/projects/${project.id}/activity?type=youtube`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })).json();
+  expect(await history(editorToken(ctx))).toEqual({ activity: [entry] });
+  expect(await history(accessToken(ctx))).toEqual({ activity: [] });
+  const rows = projectRows(ctx, project.id);
+  expect(JSON.parse(String(rows.activity![0]!.json))).toMatchObject({ type: entry.type, summary: "Uploaded to YouTube", data: {} });
+  expect(JSON.stringify(rows.activity)).not.toContain("private-id");
 });
 
 it("logs a client leaving, and stops sending to it", async () => {

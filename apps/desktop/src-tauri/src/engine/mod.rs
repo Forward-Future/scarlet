@@ -524,7 +524,8 @@ impl EngineManager {
                 self.update(|s| {
                     s.state = "ready".into();
                     s.url = Some(info.url.clone());
-                    s.token = Some(info.token.clone());
+                    // Older dev engines only supply one token. The agent host below always gets the workspace token.
+                    s.token = Some(info.editor_token.clone().unwrap_or_else(|| info.token.clone()));
                     s.user_id = info.user_id.clone();
                     s.engine_version = info.version.clone();
                     s.error = None;
