@@ -106,7 +106,9 @@ const untouched = (key: SettingKey, value: unknown) => stableStringify(value) ==
 function said(key: SettingKey, settings: KitSettings): string {
   if (key === "taskModels") return (settings.taskModels ?? []).map(type => {
     const choice = taskModelChoice(type);
-    return `${type.name}: ${choice ? choice.model ?? choice.agent : "same as chat"}`;
+    if (!choice) return `${type.name}: same as chat`;
+    const tuning = [choice.effort, choice.serviceTier].filter(Boolean).join(", ");
+    return `${type.name}: ${choice.model ?? choice.agent}${tuning ? ` (${tuning})` : ""}`;
   }).join(", ") || "None";
   const value = settings[key];
   if (typeof value === "boolean") return value ? "On" : "Off";

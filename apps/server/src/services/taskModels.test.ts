@@ -18,7 +18,8 @@ let dataDir: string;
 let workspace: ScarletApp;
 let ctx: Ctx;
 const by = { type: "human", name: "Editor" } as const;
-const graphics = (model: string) => DEFAULT_TASK_MODELS.map(t => t.id === "motion-graphics" ? { ...t, model } : t);
+const graphics = (model: string, tuning: { effort?: string; serviceTier?: string } = {}) =>
+  DEFAULT_TASK_MODELS.map(t => t.id === "motion-graphics" ? { ...t, model, ...tuning } : t);
 
 beforeEach(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "scarlet-task-models-"));
@@ -34,10 +35,10 @@ function hostWith(agents: AgentAvailability[], seenAgo = 0): AgentHost {
   return ctx.repos.hosts.put({ id: "host", name: "Mac", userId: "user", platform: "darwin", online: true, agents,
     lastSeenAt: new Date(Date.now() - seenAgo).toISOString() });
 }
-function request(agent: "claude" | "gemini" = "claude", model?: string): Task {
+function request(agent: "claude" | "gemini" = "claude", model?: string, tuning: { effort?: string; serviceTier?: string } = {}): Task {
   const project = ctx.repos.projects.insert(createProject("Interview"));
   // Made as the message box sends a new request: the editor's words as its instruction, with no separate message.
-  return createTask(ctx, { projectId: project.id, kind: "edit", agent, model, instruction: "Tighten it and add a lower third for Ana at 0:05",
+  return createTask(ctx, { projectId: project.id, kind: "edit", agent, model, ...tuning, instruction: "Tighten it and add a lower third for Ana at 0:05",
     context: { time: 5 }, createdBy: by });
 }
 function api(method: string, path: string, body: unknown, headers: Record<string, string>) {
@@ -205,4 +206,54 @@ it("logs a hand-off's end as the hand-off's, so its request reads as finished on
     ["hand_off.done", "Gemini finished Motion graphics: “Add a title”", run.id],
     ["request.done", "Claude Code finished “Tighten it and add a lower third for Ana at 0:05”", claude.id],
   ]);
+});
+
+it("passes chosen thinking effort and speed tier to the hand-off task and hands off when effort differs from chat", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-4-neon", { effort: "xhigh", serviceTier: "fast" }) });
+  const host = hostWith([
+    { id: "claude", installed: true },
+    {
+      id: "gemini", installed: true, models: ["gemini-4-neon"], modelLabels: { "gemini-4-neon": "Gemini 4 Neon" },
+      modelOptions: {
+        "gemini-4-neon": {
+          efforts: [{ id: "medium" }, { id: "high" }, { id: "xhigh" }],
+          defaultEffort: "medium",
+          speeds: [{ id: "fast" }],
+        },
+      },
+    },
+  ]);
+
+  // Same model as chat, but at a different effort: still hands off to run at the task model's effort.
+  const mediumChat = request("gemini", "gemini-4-neon", { effort: "medium" });
+  expect(handOffTypes(ctx, mediumChat).map(t => [t.name, t.by])).toEqual([
+    ["Motion graphics", { agent: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon", effort: "xhigh", serviceTier: "fast" }],
+  ]);
+
+  // Same model, effort, and speed tier as chat: does the work itself without handing off.
+  expect(handOffTypes(ctx, request("gemini", "gemini-4-neon", { effort: "xhigh", serviceTier: "fast" }))).toEqual([]);
+
+  expect(claimTask(ctx, host, mediumChat.id)?.state).toBe("claimed");
+  const res = await handOff(ctx, mediumChat.id, { type: "Motion graphics", brief: "Add a callout card at 0:05." }, 0);
+  expect(res).toMatchObject({ state: "working", by: { agent: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon", effort: "xhigh", serviceTier: "fast" } });
+  const [run] = ctx.repos.tasks.select("kind = 'hand_off'");
+  expect(run).toMatchObject({ agent: "gemini", model: "gemini-4-neon", effort: "xhigh", serviceTier: "fast" });
+  expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(run!.id);
+});
+
+it("drops an unsupported saved effort so a hand-off never stalls waiting for a host capability", async () => {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro", { effort: "ultra" }) });
+  const host = hostWith([
+    { id: "claude", installed: true },
+    {
+      id: "gemini", installed: true, models: ["gemini-3-pro"],
+      modelOptions: { "gemini-3-pro": { efforts: [{ id: "low" }, { id: "high" }], defaultEffort: "high", speeds: [] } },
+    },
+  ]);
+  const claude = request("claude");
+  expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
+  await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a title" }, 0);
+  const [run] = ctx.repos.tasks.select("kind = 'hand_off'");
+  expect(run?.effort).toBeUndefined();
+  expect(claimTask(ctx, host, undefined, [], undefined, ["gemini"])?.id).toBe(run!.id);
 });

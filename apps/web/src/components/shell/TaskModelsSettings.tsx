@@ -30,7 +30,15 @@ export function TaskModelsSettings() {
   // The selector shows the models the editor shows in the chat's, and the one already chosen for a row.
   const all = modelChoices(agents);
   const save = (next: TaskModelType[]) => void choose(next);
-  const update = (id: string, patch: Partial<TaskModelType>) => save(value.map(t => t.id === id ? { ...t, ...patch } : t));
+  const clean = (type: TaskModelType): TaskModelType => ({
+    id: type.id,
+    name: type.name,
+    description: type.description,
+    model: type.model,
+    ...(type.model !== "same" && type.effort ? { effort: type.effort } : {}),
+    ...(type.model !== "same" && type.serviceTier ? { serviceTier: type.serviceTier } : {}),
+  });
+  const update = (id: string, patch: Partial<TaskModelType>) => save(value.map(t => t.id === id ? clean({ ...t, ...patch }) : t));
   const add = () => {
     const id = taskModelId("New task", value.map(t => t.id));
     setFocusId(id);
@@ -128,8 +136,9 @@ function TaskModelRow({ type, choices, agents, missing, focus, onFocused, onChan
           onChange={e => setDescription(e.target.value)} onBlur={saveDescription} onKeyDown={onEnter} />
       </div>
       <div className="task-model-pick">
-        <TaskModelPicker id={`task-model-${type.id}`} label={`Model for ${shownName}`} value={type.model} choices={choices} agents={agents}
-          missing={missing} onChange={model => onChange({ model })} />
+        <TaskModelPicker id={`task-model-${type.id}`} label={`Model for ${shownName}`} value={type.model}
+          effort={type.effort} serviceTier={type.serviceTier} choices={choices} agents={agents}
+          missing={missing} onChange={next => onChange({ model: next.model, effort: next.effort, serviceTier: next.serviceTier })} />
       </div>
       <button type="button" className="btn-icon task-model-delete" aria-label={`Delete ${shownName}`} title={`Delete ${shownName}`} onClick={onDelete}>
         <Icon name="x" size={12} />
