@@ -680,6 +680,10 @@ export class AgentHost {
     // runs are Claude Code's too.
     const real = harnessOf(task.agent) === "claude" ? await realpath(cwd).catch(() => undefined) : undefined;
     await removeControlFiles(cwd).catch((err) => this.log(`could not clean task folder: ${errMsg(err)}`));
+    if (this.sharedWithAnotherAttempt(task, signal, cwd)) {
+      this.log(`task ${task.id}: left its folder to another attempt at the same run`);
+      return;
+    }
     if (!landed || interrupted) return;
     const warmMs = warmUntil ? Date.parse(warmUntil) - Date.now() : Number.NaN;
     if (!this.stopped && Number.isFinite(warmMs) && warmMs > 0) {
@@ -687,7 +691,7 @@ export class AgentHost {
       this.cancelWarmCleanup(cwd);
       const waitMs = Math.min(15 * 60_000, warmMs + 60_000);
       const timer = setTimeout(() => {
-        this.warmCleanups.delete(cwd);
+        if (this.warmCleanups.get(cwd) === timer) this.warmCleanups.delete(cwd);
         if ([...this.running.values()].some((r) => r.cwd === cwd)) return;
         void this.removeCliSessions(task.agent, cwd, real);
       }, waitMs);
@@ -736,7 +740,7 @@ export class AgentHost {
 
     let prepared: Prepared;
     try {
-      prepared = await this.prepare(task);
+      prepared = await this.prepare(task, false, signal);
       setActiveCwd(prepared.cwd);
     } catch (err) {
       await events.post({ type: "error", text: `Could not prepare task: ${errMsg(err)}` });
@@ -816,7 +820,7 @@ export class AgentHost {
       this.log(`task ${task.id}: could not resume the CLI session (${result.error ?? "unknown"}); starting a fresh run`);
       try {
         const failedCwd = cwd;
-        const fresh = await this.prepare(task, true);
+        const fresh = await this.prepare(task, true, signal);
         if (failedCwd && fresh.cwd !== failedCwd && !this.sharedWithAnotherAttempt(task, signal, failedCwd)) {
           await removeControlFiles(failedCwd).catch((err) => this.log(`could not clean task folder: ${errMsg(err)}`));
         }
@@ -1000,7 +1004,7 @@ export class AgentHost {
   }
 
   /** Prepare the task folder, fetch the engine's prompt and build the MCP spec. `fresh` skips resuming the CLI session. */
-  async prepare(task: Task, fresh = false): Promise<Prepared> {
+  async prepare(task: Task, fresh = false, signal?: AbortSignal): Promise<Prepared> {
     const { task: current } = await this.client.task(task.id, "none");
     if (current.state === "cancelled") {
       this.running.get(task.id)?.controller.abort("server-cancelled");
@@ -1030,6 +1034,10 @@ export class AgentHost {
       artifacts = join(cwd, "artifacts");
       await privateDirectory(artifacts);
     }
+    // Claim ownership of the resolved workspace before cancelling delayed cleanup or creating control files,
+    // so a finishing predecessor sees this attempt in `cwd` and leaves the folder untouched.
+    const runningEntry = this.running.get(task.id);
+    if (runningEntry && (!signal || runningEntry.controller.signal === signal)) runningEntry.cwd = cwd;
     this.cancelWarmCleanup(cwd);
     const promptWithoutShell = () => this.client.taskPrompt(task.id, { ...promptOptions, workDir: artifacts, shell: false })
       .then(({ systemPrompt, instruction }) => ({ systemPrompt, instruction }));

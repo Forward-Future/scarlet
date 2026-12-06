@@ -18,7 +18,7 @@ use super::runner_gemini;
 use super::types::{self, CompleteTaskRequest, McpSpec, RunResult, RunnerEvent, Task, TaskEvent};
 use super::usage;
 use super::workspace::{self, real_path, remove_claude_sessions, remove_control_files, remove_token_file, TASKS_DIR};
-use super::{HostRuntime, RunningTask};
+use super::{HostRuntime, RunningTask, NEXT_WARM_SEQ};
 use crate::util::{child_env, now_iso, unix_now, unix_secs_from_iso};
 
 /// Save one event of a run with the engine, which shows it in the window.
@@ -110,7 +110,7 @@ impl HostRuntime {
     }
 
     fn cancel_warm_cleanup(&self, dir: &Path) {
-        if let Some(handle) = self.warm_cleanups.lock().unwrap().remove(dir) {
+        if let Some((_, handle)) = self.warm_cleanups.lock().unwrap().remove(dir) {
             handle.abort();
         }
     }
@@ -197,7 +197,7 @@ impl HostRuntime {
         // A completed project-edit session with `sessionWarmUntil` stays warm briefly for a follow-up request.
         // The folder's prune removes it if nothing ever does.
         let session_stays = !landed || interrupted || carries_on;
-        if !session_stays {
+        if !session_stays && !self.newer_attempt_in_dir(task, run, dir) {
             if let (Some(secs), false) = (warm_secs, self.cancel.is_cancelled()) {
                 self.cancel_warm_cleanup(dir);
                 let wait = Duration::from_secs(((secs as u64).saturating_add(60)).min(15 * 60));
@@ -205,14 +205,26 @@ impl HostRuntime {
                 let dir_buf = dir.to_path_buf();
                 let task_id_owned = task_id.clone();
                 let claude_dir = self.claude_dir.clone();
+                let running = self.running.clone();
+                let warm_cleanups = self.warm_cleanups.clone();
+                let seq = NEXT_WARM_SEQ.fetch_add(1, Ordering::SeqCst);
                 let handle = tokio::spawn(async move {
                     tokio::select! {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(wait) => {}
                     }
+                    {
+                        let mut map = warm_cleanups.lock().unwrap();
+                        if map.get(&dir_buf).is_some_and(|(id, _)| *id == seq) {
+                            map.remove(&dir_buf);
+                        }
+                    }
+                    if running.lock().unwrap().values().any(|r| *r.run_dir.lock().unwrap() == dir_buf) {
+                        return;
+                    }
                     remove_cli_sessions(&task_id_owned, &dir_buf, real.as_deref(), claude_dir.as_deref());
                 });
-                self.warm_cleanups.lock().unwrap().insert(dir.to_path_buf(), handle);
+                self.warm_cleanups.lock().unwrap().insert(dir.to_path_buf(), (seq, handle));
             } else {
                 self.cancel_warm_cleanup(dir);
                 remove_cli_sessions(task_id, dir, real.as_deref(), self.claude_dir.as_deref());
@@ -320,7 +332,7 @@ impl HostRuntime {
             return false;
         }
 
-        let prepared = match self.prepare(&task, false).await {
+        let prepared = match self.prepare_for_run(&task, false, run.as_ref()).await {
             Ok(p) => p,
             Err(e) => {
                 self.post_event(&task, "error", format!("Could not prepare task: {e}"), None).await;
@@ -378,7 +390,7 @@ impl HostRuntime {
         if result.resume_failed && !cancel.is_cancelled() {
             // The CLI no longer has the session. Start over with the answers in the prompt.
             log::info!("task {}: could not resume the CLI session ({}); starting a fresh run", task.id, result.error.as_deref().unwrap_or("unknown"));
-            match self.prepare(&task, true).await {
+            match self.prepare_for_run(&task, true, run.as_ref()).await {
                 Ok(p) => {
                     if p.cwd != active_dir && !self.newer_attempt_in_dir(&task, run.as_ref(), &active_dir) {
                         let _ = remove_control_files(&active_dir);
@@ -443,7 +455,12 @@ impl HostRuntime {
 
     /// Prepare the task folder, fetch the engine's prompt and build the MCP spec (mirrors host.ts `prepare`).
     /// `fresh` skips resuming the CLI session that asked a question or stayed warm.
+    #[cfg(test)]
     pub(super) async fn prepare(&self, task: &Task, fresh: bool) -> anyhow::Result<Prepared> {
+        self.prepare_for_run(task, fresh, None).await
+    }
+
+    pub(super) async fn prepare_for_run(&self, task: &Task, fresh: bool, run: Option<&Arc<RunningTask>>) -> anyhow::Result<Prepared> {
         // Resumed attempts share the folder, its artifacts and its CLI session. Each gets its own MCP identity.
         let mut cwd = if fresh {
             self.task_dir(&task.project_id, task.resume_root_id.as_deref().unwrap_or(&task.id))
@@ -464,6 +481,11 @@ impl HostRuntime {
                 crate::config::private_directory(&artifacts)?;
                 work_dir = artifacts.to_string_lossy().to_string();
             }
+        }
+        // Claim ownership of the resolved workspace before cancelling delayed cleanup or creating control files,
+        // so a finishing predecessor sees this attempt in `cwd` and leaves the folder untouched.
+        if let Some(r) = run {
+            *r.run_dir.lock().unwrap() = cwd.clone();
         }
         self.cancel_warm_cleanup(&cwd);
 

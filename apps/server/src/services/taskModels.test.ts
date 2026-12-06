@@ -265,11 +265,17 @@ it("includes the matching enabled motion-graphics skill in full on motion-graphi
     { id: "claude", installed: true },
     { id: "gemini", installed: true, models: ["gemini-3-pro"] },
   ]);
-  const workflowSkill = ctx.repos.skills.put({
-    id: "skl_workflow", name: "custom-talking-head", description: "Workflow", scope: "team", ownerId: null, projectId: null,
-    content: "---\nname: custom-talking-head\n---\nEdit the talking head video.", enabled: true, version: 1,
+  const dialogueGuide = ctx.repos.skills.put({
+    id: "skl_dp", name: "dialogue-pass", description: "Dialogue pass", scope: "team", ownerId: null, projectId: null,
+    content: "---\nname: dialogue-pass\nruns: dialogue-pass\n---\nCut pauses and retakes.", enabled: true, version: 1,
     createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
   });
+  const workflowSkill = ctx.repos.skills.put({
+    id: "skl_workflow", name: "custom-talking-head", description: "Workflow", scope: "team", ownerId: null, projectId: null,
+    content: "---\nname: custom-talking-head\n---\n1. Run /dialogue-pass.\n2. Edit the talking head video with visuals.", enabled: true, version: 1,
+    createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T00:00:00Z",
+  });
+  void dialogueGuide;
   // The skill names the kind of work it guides in its header, so it reaches the hand-off under any name of its own.
   ctx.repos.skills.put({
     id: "skl_mg", name: "my-graphics", description: "Motion graphics craft", scope: "team", ownerId: null, projectId: null,
@@ -287,13 +293,19 @@ it("includes the matching enabled motion-graphics skill in full on motion-graphi
     projectId: project.id, kind: "edit", agent: "claude", instruction: "/custom-talking-head",
     context: { skillIds: [workflowSkill.id] }, createdBy: by,
   });
+  expect(parentWithSkill.context.dialogueOperation).toBe("first-cut");
+  const parentPrompt = taskPrompt(ctx, parentWithSkill, { workDir: "/tmp/parent1" });
+  expect(parentPrompt.instruction).not.toContain("The editor chose a dialogue first cut.");
+  expect(parentPrompt.instruction).toContain("This request uses /custom-talking-head, which includes a dialogue first cut alongside other work.");
   expect(claimTask(ctx, host, parentWithSkill.id)?.state).toBe("claimed");
   await handOff(ctx, parentWithSkill.id, { type: "Motion graphics", brief: "Build opening visuals" }, 0);
   const [runWithSkill] = ctx.repos.tasks.select("kind = 'hand_off'");
-  const promptWithSkill = taskPrompt(ctx, runWithSkill!, { workDir: "/tmp/run1" }).systemPrompt;
-  expect(promptWithSkill).toContain("Edit the talking head video.");
-  expect(promptWithSkill).toContain("Never ship a flat dark box or bare text-and-arrow card.");
-  expect(promptWithSkill).not.toContain("Only named like the kind.");
+  const runPrompt = taskPrompt(ctx, runWithSkill!, { workDir: "/tmp/run1" });
+  expect(runPrompt.systemPrompt).toContain("Edit the talking head video with visuals.");
+  expect(runPrompt.systemPrompt).toContain("Never ship a flat dark box or bare text-and-arrow card.");
+  expect(runPrompt.systemPrompt).not.toContain("Only named like the kind.");
+  expect(runPrompt.instruction).not.toContain("dialogue first cut");
+  expect(runPrompt.instruction).not.toContain("dialogue_check_repeats");
 
   // Even when the parent chose no explicit skillIds, the skill that guides the kind is expanded in full for the hand-off.
   const project2 = ctx.repos.projects.insert(createProject("Talking Head 2"));

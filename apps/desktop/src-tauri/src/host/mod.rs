@@ -101,6 +101,7 @@ impl Undelivered {
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 static NEXT_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_WARM_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct RunningTask {
     project_id: String,
@@ -160,9 +161,9 @@ fn side_check_slots(max_parallel: usize) -> usize {
     (2 * max_parallel.max(1)).min(12)
 }
 
-type RunningTasks = StdMutex<HashMap<String, Arc<RunningTask>>>;
+type RunningTasks = Arc<StdMutex<HashMap<String, Arc<RunningTask>>>>;
 
-async fn heartbeat_workers(api: &Api, host_id: &str, agents: &[AgentAvailability], running: &RunningTasks) -> Result<(), api::ApiError> {
+async fn heartbeat_workers(api: &Api, host_id: &str, agents: &[AgentAvailability], running: &StdMutex<HashMap<String, Arc<RunningTask>>>) -> Result<(), api::ApiError> {
     let ids: Vec<_> = running.lock().unwrap().keys().cloned().collect();
     let cancelled = api.heartbeat(host_id, agents, &ids).await?;
     let workers = running.lock().unwrap();
@@ -209,7 +210,7 @@ pub struct HostRuntime {
     /// Shared by every runtime the manager starts: one stopping hands its completions to the next.
     undelivered: Arc<Undelivered>,
     /// Delayed CLI session cleanup tasks for warm follow-up folders, keyed by folder path.
-    warm_cleanups: StdMutex<HashMap<PathBuf, tokio::task::JoinHandle<()>>>,
+    warm_cleanups: Arc<StdMutex<HashMap<PathBuf, (u64, tokio::task::JoinHandle<()>)>>>,
 }
 
 impl HostRuntime {

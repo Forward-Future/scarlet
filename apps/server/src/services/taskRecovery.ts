@@ -285,7 +285,7 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, choice: RunCho
         const updated = saveTask(ctx, {
           ...task,
           ...runChoiceOverride(choice),
-          ...(switched && { session: undefined }),
+          ...(switched && { session: undefined, sessionWorkspaceId: undefined }),
         });
         if (switched) {
           // The prior attempt's CLI session belonged to the old model and won't be resumed.
@@ -597,7 +597,11 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   else saveTask(ctx, prior);
   ctx.log(`[task] ${id} ${action === "resume" ? "resumed" : "retried"} as ${retry.id}${carriesOn ? " in its CLI session" : ""}`);
   if (carriesOn) {
-    const resumed = saveTask(ctx, { ...retry, session: task.session });
+    const resumed = saveTask(ctx, {
+      ...retry,
+      session: task.session,
+      ...(task.sessionWorkspaceId && { sessionWorkspaceId: task.sessionWorkspaceId }),
+    });
     // The session still holds the plan it was working to, and reports it again only when a step changes. Until then
     // the plan stands as it was left, so the editor sees it where it stopped (2026-11-09: a plan of four steps was
     // gone after a restart while the run carried on).
