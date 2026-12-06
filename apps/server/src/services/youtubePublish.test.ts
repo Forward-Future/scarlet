@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
-import type { WsEvent, YouTubePublishRequest, YouTubeUploadJob } from "@scarlet/shared";
+import { ATTEMPT_HEADER, TASK_HEADER, type WsEvent, type YouTubePublishRequest, type YouTubeUploadJob } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken, localUser } from "../auth.js";
+import { accessToken, editorToken, localUser } from "../auth.js";
 import { scarletRenderAdapter } from "../render/scarletRender.js";
 import { pruneCaches } from "./storage.js";
 import { storeVersion } from "./timeline.js";
@@ -132,7 +132,7 @@ const settle = async () => { while (workspace.ctx.pending.size) await Promise.al
 async function api<T>(method: string, path: string, body?: unknown) {
   const res = await workspace.app.request(`/api${path}`, {
     method,
-    headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
+    headers: { Authorization: `Bearer ${editorToken(workspace.ctx)}`, ...(body !== undefined && { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, json: await res.json() as T & { error?: { code: string; message: string } } };
@@ -169,6 +169,35 @@ async function runOut(id: string) {
   await settle();
   return getYouTubeUpload(workspace.ctx, id)!;
 }
+
+it("rejects uploads with the agent host credential even when no task is named", async () => {
+  const response = await workspace.app.request(`/api/projects/${project.id}/youtube/publish`, {
+    method: "POST", headers: { Authorization: `Bearer ${accessToken(workspace.ctx)}`, "Content-Type": "application/json" },
+    body: JSON.stringify(request({ visibility: "public", version })),
+  });
+  expect(response.status).toBe(403);
+  expect(listProjectYouTubeUploads(workspace.ctx, project.id)).toEqual([]);
+  expect(calls).toEqual([]);
+});
+
+it("keeps channel details and upload controls with the editor, even for an incomplete task identity", async () => {
+  const path = `/api/projects/${project.id}/youtube`;
+  for (const identity of [{ [TASK_HEADER]: "task" }, { [ATTEMPT_HEADER]: "start" }, { [TASK_HEADER]: "", [ATTEMPT_HEADER]: "" }]) {
+    const headers = { Authorization: `Bearer ${editorToken(workspace.ctx)}`, "Content-Type": "application/json", ...identity };
+    const upload = await workspace.app.request(`${path}/publish`, {
+      method: "POST", headers, body: JSON.stringify(request({ visibility: "public", version })),
+    });
+    expect(upload.status).toBe(403);
+    expect((await workspace.app.request("/api/youtube/uploads/unknown/cancel", { method: "POST", headers })).status).toBe(403);
+    expect((await workspace.app.request("/api/settings/youtube", { headers })).status).toBe(403);
+    expect((await workspace.app.request(`${path}/uploads`, { headers })).status).toBe(403);
+    expect((await workspace.app.request("/api/youtube/uploads/unknown", { headers })).status).toBe(403);
+    expect((await workspace.app.request(`${path}/chapters`, { headers })).status).toBe(200);
+  }
+  expect(listProjectYouTubeUploads(workspace.ctx, project.id)).toEqual([]);
+  expect(events).toEqual([]);
+  expect(calls).toEqual([]);
+});
 
 it("renders the edit, uploads it in resumable chunks and links to the finished video", async () => {
   const res = await api<{ upload: YouTubeUploadJob }>("POST", `/projects/${project.id}/youtube/publish`, {
@@ -325,6 +354,11 @@ it("cancels an upload that is still rendering and lets its render go", async () 
   holdRender();
   const job = publish();
   await vi.waitFor(() => expect(events.some(e => e.id === job.id && e.progress === 0.5)).toBe(true));
+
+  // Only the upload pipeline owns this render. The ordinary export cleanup endpoint cannot cancel it.
+  const release = await api("DELETE", `/renders/${job.renderId}/owners/${job.id}`);
+  expect(release.status).toBe(400);
+  expect(workspace.ctx.repos.renders.get(job.renderId!)?.state).toBe("running");
 
   const res = await api<{ upload: YouTubeUploadJob }>("POST", `/youtube/uploads/${job.id}/cancel`, {});
   expect(res.status).toBe(200);

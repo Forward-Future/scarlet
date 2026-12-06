@@ -19,6 +19,8 @@ pub struct ReadyInfo {
     pub url: String,
     pub token: String,
     #[serde(default)]
+    pub editor_token: Option<String>,
+    #[serde(default)]
     pub user_id: Option<String>,
     #[serde(default)]
     pub data_dir: Option<String>,
@@ -328,11 +330,12 @@ mod tests {
 
     #[test]
     fn parses_the_ready_line() {
-        let line = r#"SCARLET_READY {"port":51234,"url":"http://127.0.0.1:51234","token":"sct_abc","userId":"usr_1","dataDir":"C:\\data","version":"0.1.700"}"#;
+        let line = r#"SCARLET_READY {"port":51234,"url":"http://127.0.0.1:51234","token":"sct_abc","editorToken":"sct_editor","userId":"usr_1","dataDir":"C:\\data","version":"0.1.700"}"#;
         let info = parse_ready_line(line).unwrap();
         assert_eq!(info.port, 51234);
         assert_eq!(info.url, "http://127.0.0.1:51234");
         assert_eq!(info.token, "sct_abc");
+        assert_eq!(info.editor_token.as_deref(), Some("sct_editor"));
         assert_eq!(info.user_id.as_deref(), Some("usr_1"));
         assert_eq!(info.data_dir.as_deref(), Some("C:\\data"));
         assert_eq!(info.version.as_deref(), Some("0.1.700"));
@@ -342,6 +345,7 @@ mod tests {
         // Minimal payload still parses (older sidecars omit `version`).
         let legacy = parse_ready_line(r#"SCARLET_READY {"port":1,"url":"http://127.0.0.1:1","token":"t"}"#).unwrap();
         assert_eq!(legacy.version, None);
+        assert_eq!(legacy.editor_token, None);
     }
 
     #[test]

@@ -418,7 +418,10 @@ export function renderRoutes(ctx: Ctx) {
   });
   r.get("/exports", c => c.json({ renders: ctx.renders.exports().filter(render => !render.export?.deviceId) }));
   r.delete("/renders/:renderId/owners/:owner", c => {
-    ctx.renders.release(c.req.param("renderId"), c.req.param("owner"));
+    // Only release client-owned renders. Uploads have an internal owner managed by the YouTube pipeline.
+    const owner = RenderRequest.shape.owner.unwrap().safeParse(c.req.param("owner"));
+    if (!owner.success) throw badRequest("invalid_owner", "Invalid render owner.");
+    ctx.renders.release(c.req.param("renderId"), owner.data);
     return c.body(null, 204);
   });
 

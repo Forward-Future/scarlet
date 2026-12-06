@@ -2,7 +2,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import { WsClientMessage, type WsEvent } from "@scarlet/shared";
-import { bearerToken, resolveToken } from "./auth.js";
+import { bearerToken, isEditorSession, resolveToken } from "./auth.js";
 import type { Ctx } from "./context.js";
 import { PEER_HEADER } from "./devices/origin.js";
 import { throttledLog } from "./logText.js";
@@ -12,6 +12,7 @@ interface Client {
   projects: Set<string>;
   alive: boolean;
   peer: boolean;
+  editor: boolean;
 }
 
 // Events owned exclusively by the local desktop session (not forwarded to linked peer sockets).
@@ -19,8 +20,6 @@ interface Client {
 // to pick models on remote projects and need live updates when the remote host finishes starting up
 // or changes model availability.
 const LOCAL_ONLY_WS_EVENTS = new Set<WsEvent["type"]>([
-  "youtube.connection.updated",
-  "youtube.upload.updated",
   "devices.updated",
   "host.quota_refresh",
   "render.settings.updated",
@@ -52,8 +51,9 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
       return;
     }
     const peer = req.headers[PEER_HEADER] === "1";
+    const editor = !peer && isEditorSession(ctx, token);
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const client: Client = { ws, projects: new Set(), alive: true, peer };
+      const client: Client = { ws, projects: new Set(), alive: true, peer, editor };
       clients.add(client);
       ctx.log(`[ws] a client connected (${clients.size} open)`);
       ws.on("message", (data) => {
@@ -110,9 +110,10 @@ export function attachWebSocket(server: Server, ctx: Ctx, otherUpgrade?: (req: I
   });
 
   const onEvent = (event: WsEvent) => {
+    const editorOnly = event.type.startsWith("youtube.") || (event.type === "activity.added" && event.entry.type === "youtube.published");
     const payload = JSON.stringify(event);
     for (const client of clients) {
-      if (client.ws.readyState !== client.ws.OPEN) continue;
+      if (client.ws.readyState !== client.ws.OPEN || (editorOnly && !client.editor)) continue;
       if (client.peer) {
         if (LOCAL_ONLY_WS_EVENTS.has(event.type)) continue;
         if ((event.type === "notification" || event.type === "activity.added") && (!event.projectId || !client.projects.has(event.projectId))) continue;
