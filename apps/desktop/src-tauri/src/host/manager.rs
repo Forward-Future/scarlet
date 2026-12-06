@@ -104,7 +104,7 @@ impl HostManager {
             quota_refreshing: Mutex::new(()),
             last_quota_at: StdMutex::new(HashMap::new()),
             live_quota: StdMutex::default(),
-            running: StdMutex::new(HashMap::new()),
+            running: Arc::new(StdMutex::new(HashMap::new())),
             host_id: StdMutex::new(None),
             connected: AtomicBool::new(false),
             wake: Notify::new(),
@@ -119,7 +119,7 @@ impl HostManager {
             last_error: StdMutex::new(None),
             on_host_id,
             undelivered: self.undelivered.clone(),
-            warm_cleanups: StdMutex::new(HashMap::new()),
+            warm_cleanups: Arc::new(StdMutex::new(HashMap::new())),
         });
         let limit = |d: Option<Duration>| d.map(human_duration).unwrap_or_else(|| "off".into());
         log::info!("agent host starting for {server} ({max_parallel} at once per assistant; stall limit {}; run limit {})", limit(stall), limit(timeout));
