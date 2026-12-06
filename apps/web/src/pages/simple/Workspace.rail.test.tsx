@@ -713,36 +713,50 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
-  it("steps through applied and kept edits in video order in Done", async () => {
+  it("steps through applied and kept edits in video order in Done without offering Keep or Unkeep on safe edits", async () => {
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;
-    const edits = ["Intro", "Pause", "Wrap"].map((label, spot) => ({
-      changeId: change.id, spot, label, range: { start: spot * 5 + 1, end: spot * 5 + 3 }, previous: [],
-    }));
+    const edits = [
+      { changeId: change.id, spot: 0, label: "Intro", range: { start: 1, end: 3 }, previous: [] },
+      { changeId: change.id, spot: 1, label: "Pause", range: { start: 6, end: 8 }, previous: [], check: "Check the pause." },
+      { changeId: change.id, spot: 2, label: "Wrap", range: { start: 11, end: 13 }, previous: [] },
+    ];
     vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
       version: data.project.head!, edits: id === change.id ? edits : [],
     }));
-    vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     const { keepEdits } = await import("../../lib/keptEdits");
-    keepEdits(PRJ, change.id, [edits[1]!], data.project.head!);
+    // Pause was flagged and kept; Wrap is a safe edit that was kept earlier (e.g. before or in the separate layout).
+    keepEdits(PRJ, change.id, [edits[1]!, edits[2]!], data.project.head!);
+    keepSpy.mockClear();
     useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] } });
     useUiStore.getState().setAlphaFeatures({ unifiedReview: true });
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => container.querySelector<HTMLButtonElement>(".review-rail-foot > .review-sec:last-of-type")!.click());
     const done = container.querySelector('.review-sec-body[aria-label="Done"]')!;
+    // Safe edits (even one previously kept) stay "Applied"; only the reviewed edit says "Kept".
     expect([...done.querySelectorAll(".review-poster-meta")].map(m => m.textContent))
       .toEqual(["0:01 · Applied", "0:06 · Kept", "0:11 · Applied"]);
+    // Done rows never show Unkeep, and safe edits carry no "Kept" metadata.
+    const doneItems = [...done.querySelectorAll<HTMLLIElement>("ol > li")];
+    expect(done.querySelector(".simple-unkeep")).toBeNull();
+    expect(doneItems[2]!.querySelector("button.simple-edit")?.getAttribute("data-row-meta") ?? "").not.toContain("Kept");
+
     await act(async () => done.querySelector<HTMLButtonElement>("button.simple-edit")!.click());
-    // An applied edit can still be kept. One already kept says so where Keep was, with nothing to press.
+    // Neither safe Applied edits nor already-Kept edits offer Keep; Kept edits show a quiet "Kept" label where Keep was.
     const keep = () => container.querySelector('.edit-card [data-log-control="keep-edit"]');
     const kept = () => container.querySelector(".edit-card .edit-card-kept")?.textContent;
-    expect(keep()).toBeTruthy();
+    expect(keep()).toBeNull();
     expect(kept()).toBeUndefined();
+    // Pressing K on a safe edit in Done does not mark it kept or close its card.
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true })); });
+    expect(keepSpy).not.toHaveBeenCalled();
+    expect(container.querySelector(".edit-card")).not.toBeNull();
     for (const [key, label] of [["ArrowDown", "Pause"], ["ArrowDown", "Wrap"], ["ArrowUp", "Pause"]]) {
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
       expect(done.querySelector('[aria-current="true"]')?.textContent).toContain(label);
       expect(kept()).toBe(label === "Pause" ? "Kept" : undefined);
-      expect(!!keep()).toBe(label !== "Pause");
+      expect(keep()).toBeNull();
     }
   });
 
@@ -1466,18 +1480,17 @@ describe("the workspace and its column of edits", () => {
     expect(sections[1]!.disabled).toBe(false);
     expect(sections[1]!.classList.contains("is-none")).toBe(false);
 
-    // Expanding Done shows the kept edit with Unkeep, which moves it back to Needs review without opening it.
+    // Expanding Done shows the kept edit with no Unkeep button; ⌘Z still undoes Keep and moves it back to Needs review.
     const unkeep = vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined as never);
     await act(async () => sections[1]!.click());
     await act(async () => {});
-    const unkeepBtn = container.querySelector<HTMLButtonElement>('.review-sec-body[aria-label="Done"] .simple-unkeep')!;
-    expect(unkeepBtn).not.toBeNull();
-    expect(unkeepBtn.textContent).toBe("Unkeep");
-    await act(async () => unkeepBtn.click());
+    expect(container.querySelector('.review-sec-body[aria-label="Done"] .simple-unkeep')).toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true }));
+    });
     await act(async () => {});
     expect(unkeep).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".review-rail-head .review-rail-count")?.textContent).toBe("1");
-    expect(container.querySelector('.review-sec-body[aria-label="Done"] .simple-unkeep')).toBeNull();
   });
 
   it("lets the middle edits column resize from its right edge, keeps rows single-line, and shows a full-line UI tooltip on hover", async () => {
