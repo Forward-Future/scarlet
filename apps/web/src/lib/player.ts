@@ -5,7 +5,7 @@
  */
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
 import { usePlayerStore } from "../stores/player";
-import { isPreparedPreview, isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubStart, notifyFastStreamSeek } from "./fastFileStream";
+import { awaitingPreviewSeek, isPreparedPreview, isFastStreamSwapping, notifyFastStreamPause, notifyFastStreamPlay, notifyFastStreamScrubStart, notifyFastStreamSeek, seekFile } from "./fastFileStream";
 import type { JoinClock } from "./joinClock";
 import { calledBy, logId, logPlayRefusal, playbackLog } from "./playbackLog";
 
@@ -61,7 +61,7 @@ function seekFileFrame(el: HTMLVideoElement, time: number) {
   let id = el.requestVideoFrameCallback(presented);
   const timer = setTimeout(done, 80);
   frame.cancel = () => { clearTimeout(timer); el.cancelVideoFrameCallback(id); };
-  el.currentTime = time;
+  seekFile(el, time);
 }
 function flushScrub(force = false) {
   if (fileFrame?.cancel && !force) return;
@@ -69,7 +69,7 @@ function flushScrub(force = false) {
   queuedScrub = undefined;
   if (at === undefined || !video || video.readyState < 1 || video.currentTime === at || isFastStreamSwapping(video)) return;
   if (fileFrame && !force) seekFileFrame(video, at);
-  else video.currentTime = at;
+  else seekFile(video, at);
 }
 /** The attached media plays a version with footage removed while the transport shows the version before it. */
 let clock: JoinClock | undefined;
@@ -237,7 +237,7 @@ function stopAtEnd(end: number) {
 }
 
 function readClock(el: HTMLVideoElement) {
-  if (el !== video || el.readyState < 1 || borrower || queuedScrub !== undefined || isFastStreamSwapping(el)) return;
+  if (el !== video || el.readyState < 1 || borrower || queuedScrub !== undefined || isFastStreamSwapping(el) || awaitingPreviewSeek(el)) return;
   const media = stream?.sourceTime?.() ?? el.currentTime + streamOffset();
   const t = clock ? clock.toView(media) : media;
   if (passage && (!el.paused || el.ended) && !el.seeking) {
@@ -575,7 +575,7 @@ export const player = {
             if (fileFrame?.cancel) queuedScrub = elementAt;
             else seekFileFrame(video, elementAt);
           } else if (previewFrame && st.scrubGesture && !stream && !clock && !borrower && video.paused && video.seeking) queuedScrub = media;
-          else video.currentTime = elementAt;
+          else seekFile(video, elementAt);
         }
       }
     }
