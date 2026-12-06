@@ -32,8 +32,10 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(byId.get("gfx_ff_rail_tweet")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("background: transparent;");
     expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("is-rail-right");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-flute");
-    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-seam-prism");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("rgba(12, 12, 12, 0) 0%");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).not.toContain("ff-flute");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).not.toContain("ff-seam-prism");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).not.toContain("ff-steps");
     expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-ticker-track");
     expect(byId.get("gfx_ff_full_tweet")?.hasAlpha).toBe(false);
     expect(byId.get("gfx_ff_full_tweet")?.html).toContain("background: var(--ff-charcoal);");
@@ -101,9 +103,9 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
       },
     });
     expect(instantiated.unknownFields).toEqual([]);
-    expect(instantiated.html).toContain(
-      "clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);",
-    );
+    expect(instantiated.html).not.toContain("ff-steps");
+    expect(instantiated.html).not.toContain("ff-flute");
+    expect(instantiated.html).not.toContain("clip-path: polygon(");
     expect(instantiated.html).toContain("CIRG.ORG // CRYPTOGRAPHIC RESILIENCE");
     expect(instantiated.html).not.toContain("FORWARD FUTURE // SPECIAL REPORT");
     expect(instantiated.html).toContain('<span data-slot="tag">MISSION</span>');

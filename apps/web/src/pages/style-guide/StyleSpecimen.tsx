@@ -187,7 +187,6 @@ function NewsroomSpecimen() {
             </div>
           ))}
         </div>
-        <div className="sg-nr-steps" />
       </div>
 
       <div className="sg-nr-card">
