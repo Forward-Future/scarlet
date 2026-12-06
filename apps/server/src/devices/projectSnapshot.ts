@@ -7,6 +7,7 @@ import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { conflict, notFound } from "../errors.js";
 import { checkedProjectDir, projectBusy } from "../services/storage.js";
+import { verifiedAssetHash } from "./fileFingerprints.js";
 import { digest, FileEntry, Id, listFiles, relativeFile, type LocalFile } from "./files.js";
 
 const filters = {
@@ -45,18 +46,6 @@ export type SnapshotFile = LocalFile & {
   knownHash?: string;
   isMedia?: boolean;
 };
-
-function verifiedAssetHash(
-  asset: { hash?: unknown; fingerprintStamp?: { size: number; mtimeMs: number; ctimeMs: number } },
-  info: { size: number; mtimeMs: number; ctimeMs: number },
-): string | undefined {
-  if (typeof asset.hash !== "string" || !/^[a-f0-9]{64}$/.test(asset.hash) || !asset.fingerprintStamp) return undefined;
-  const s = asset.fingerprintStamp;
-  if (s.size === info.size && Math.abs(s.mtimeMs - info.mtimeMs) <= 1 && Math.abs(s.ctimeMs - info.ctimeMs) <= 1) {
-    return asset.hash;
-  }
-  return undefined;
-}
 
 export async function snapshot(ctx: Ctx, project: string) {
   Id.parse(project);

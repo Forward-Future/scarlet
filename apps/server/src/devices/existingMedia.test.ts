@@ -6,13 +6,8 @@ import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../app.js";
 import { defaultVideoFolder, listFolderVideos, writeFolderVideoMeta } from "../services/videoFolders.js";
-import {
-  computeLocalSha256,
-  findLocalMatches,
-  inspectLocalFile,
-  quickFingerprint,
-  readCachedFingerprint,
-} from "./existingMedia.js";
+import { findLocalMatches } from "./existingMedia.js";
+import { computeLocalSha256, inspectLocalFile, quickFingerprint, readCachedFingerprint } from "./fileFingerprints.js";
 
 let sandbox: string;
 let homeDir: string;
@@ -276,4 +271,41 @@ it("invalidates cached fingerprints when a local file is modified in place", asy
   expect(fp2.sha256).toBeUndefined();
   const sha2 = await computeLocalSha256(ctx, file, fp2);
   expect(sha2).toBe(sha256Of(v2));
+});
+
+it("doesn't cache a full hash if the source changes or the sender cancels during a read", async () => {
+  const { ctx } = workspace;
+  const file = join(sandbox, "recording.mp4");
+  writeFileSync(file, makeLargeBytes(7));
+  const original = await inspectLocalFile(ctx, file);
+  await expect(computeLocalSha256(ctx, file, original, {
+    beforeChunk: async () => {
+      const later = new Date(original.mtimeMs + 5_000);
+      utimesSync(file, later, later);
+    },
+  })).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, original.realPath, original)?.sha256).toBeUndefined();
+
+  const current = await inspectLocalFile(ctx, file);
+  const stop = new AbortController();
+  await expect(computeLocalSha256(ctx, file, current, {
+    signal: stop.signal,
+    beforeChunk: async () => stop.abort(),
+  })).rejects.toMatchObject({ name: "AbortError" });
+  expect(readCachedFingerprint(ctx, current.realPath, current)?.sha256).toBeUndefined();
+});
+
+it("never lets an enabled parent folder override the library control-file denylist for linked rows", async () => {
+  const { ctx } = workspace;
+  ctx.repos.settings.update({ remoteVideoFolders: [sandbox] });
+  const proj = ctx.repos.projects.insert(createProject("Linked Guard"));
+  const tokenFile = join(ctx.paths.root, "access-token");
+  const bytes = Buffer.from("secret-access-token-bytes");
+  writeFileSync(tokenFile, bytes);
+  ctx.repos.projects.putMedia(proj.id, {
+    id: "med_token", kind: "video", name: "access-token",
+    path: tokenFile, storage: "linked", duration: 1,
+  }, "ready");
+  const { size, quickHash } = await quickFingerprint(tokenFile);
+  expect(await findLocalMatches(ctx, [{ size, quickHash, sha256: sha256Of(bytes) }])).toEqual([{ status: "missing" }]);
 });
