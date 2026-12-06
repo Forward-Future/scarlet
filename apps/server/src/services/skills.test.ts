@@ -891,4 +891,16 @@ describe("skills that the workflows replaced", () => {
     expect(createdRes.status).toBe(201);
     expect((await createdRes.json()).skill).toMatchObject({ name: "my-fav", favorite: true });
   });
+
+  it("ships clean skills with no merge conflict markers and prefers high-resolution real screenshots or pictures over plain text boxes", () => {
+    for (const skill of BUNDLED_SKILLS) {
+      expect(skill.content, `${skill.folder} contains merge conflict markers`).not.toMatch(/^(?:<<<<<<< |=======$|>>>>>>> )/m);
+    }
+    const byFolder = (folder: string) => BUNDLED_SKILLS.find(s => s.folder === folder)!.content;
+    expect(byFolder("motion-graphics")).toContain("Always prefer a high-resolution, easy-to-read real screenshot, picture, or visual diagram over a plain text-only box");
+    expect(byFolder("b-roll")).toContain("Always prefer a high-resolution, easy-to-read screenshot of the actual article, tweet/post, or chart");
+    expect(byFolder("find-sources")).toContain("prefer real visuals over a plain text box");
+    expect(byFolder("find-sources")).toContain("screen_text");
+    expect(byFolder("matt-talking-head")).toContain("Always prefer an actual high-resolution, easy-to-read screenshot of the article, tweet/post, announcement, or price chart");
+  });
 });

@@ -480,6 +480,7 @@ describe("saying each thing once", () => {
     // A clear counts once the review heard it close up, and says every word it heard.
     expect(prompt).toContain("at most 20 s around it");
     expect(prompt).toContain("Look at each graphic in `graphics`");
+    expect(prompt).toContain("plain text-only floating box with just a few words");
     expect(prompt).toContain("two separate points crammed into a single-stat card");
     expect(prompt).toContain("repetitive brand bar stamped onto every graphic");
     expect(prompt).toContain("the whole graphic or clip when the issue applies to all of it");

@@ -579,7 +579,7 @@ const IMAGE_SAMPLES = String.raw`(() => {
   return samples;
 })()`;
 
-/** Legibility and visual-craft problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, invisible highlights, bare text-and-arrow cards, or flat unseparated dark boxes. */
+/** Legibility and visual-craft problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, invisible highlights, bare text-and-arrow cards, flat unseparated dark boxes, or plain text-only floating cards. */
 export interface GraphicLegibilitySample {
   /** Visible text with no solid or frosted backing card, pill, or panel behind it. */
   unbackedText: Array<{ text: string }>;
@@ -593,6 +593,8 @@ export interface GraphicLegibilitySample {
   bareArrowTextCards: Array<{ text: string }>;
   /** Flat dark floating card over a transparent canvas with no rim/border, shadow, blur, gradient, edge-fade scrim, or visual element. */
   flatDarkCards: Array<{ text: string; width: number; height: number }>;
+  /** Floating overlay box containing only plain text (such as a typed-out quote, arrow box, or word list) with no real screenshot, photo, or drawn visual. */
+  plainTextCards: Array<{ width: number; height: number; lines: number; words: number; text: string; reason: "quote-box" | "arrow-box" | "text-only-card" }>;
 }
 
 const LEGIBILITY_SAMPLES = String.raw`(() => {
@@ -602,6 +604,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
   const invisibleHighlights = [];
   const bareArrowTextCards = [];
   const flatDarkCards = [];
+  const plainTextCards = [];
   const parseColor = (str) => {
     if (!str || str === "transparent" || str === "none") return { r: 0, g: 0, b: 0, a: 0 };
     let m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(str);
@@ -1134,7 +1137,156 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  return { unbackedText, unbackedImageStrips, skinnyImageCrops, invisibleHighlights, bareArrowTextCards, flatDarkCards };
+  // 6. Plain text-only floating overlay cards (no real screenshot, photo, canvas, or drawn SVG illustration — even if styled with a rim/shadow).
+  if (!rootBacked && document.body) {
+    const hasSvgIllustration = (svg) => {
+      const s = getStyle(svg);
+      if (s.display === "none" || s.visibility === "hidden") return false;
+      const r = svg.getBoundingClientRect();
+      const minDim = Math.max(16, innerHeight * 0.02);
+      if (r.width < 24 || r.height < 16 || Math.min(r.width, r.height) < minDim) return false;
+      for (const sh of svg.querySelectorAll("path, circle, ellipse, polygon, polyline, line")) {
+        const ss = getStyle(sh);
+        if (ss.display === "none" || ss.visibility === "hidden") continue;
+        const sr = sh.getBoundingClientRect();
+        if (sr.width >= 4 || sr.height >= 4) return true;
+      }
+      let graphicRects = 0;
+      for (const sh of svg.querySelectorAll("rect")) {
+        const ss = getStyle(sh);
+        if (ss.display === "none" || ss.visibility === "hidden") continue;
+        const sr = sh.getBoundingClientRect();
+        if (sr.width < 4 || sr.height < 4) continue;
+        const coversSvg = sr.width >= r.width * 0.85 && sr.height >= r.height * 0.85;
+        if (!coversSvg) graphicRects++;
+      }
+      return graphicRects >= 2;
+    };
+
+    let hasRealVisualMedia = false;
+    for (const el of all) {
+      if (!el || el === document.documentElement || el === document.body) continue;
+      const s = getStyle(el);
+      if (s.display === "none" || s.visibility === "hidden") continue;
+      const tag = el.tagName.toUpperCase();
+      if (tag === "IMG") {
+        if (el.naturalWidth >= 16 && el.naturalHeight >= 16) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 16 && r.height >= 16) { hasRealVisualMedia = true; break; }
+        }
+      } else if (tag === "CANVAS" || tag === "VIDEO") {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 24 && r.height >= 24) { hasRealVisualMedia = true; break; }
+      } else if (tag === "SVG") {
+        if (hasSvgIllustration(el)) { hasRealVisualMedia = true; break; }
+      } else if (/url\(/i.test(s.backgroundImage || "") && !/data:image\/svg\+xml/i.test(s.backgroundImage || "")) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 24 && r.height >= 24) { hasRealVisualMedia = true; break; }
+      }
+    }
+
+    if (!hasRealVisualMedia) {
+      const textParts = [];
+      const lineBands = [];
+      let cardLeft = Infinity, cardTop = Infinity, cardRight = -Infinity, cardBottom = -Infinity;
+      let hasCardBacker = false;
+      let hasBigHeroNumberToken = false;
+      const heroNumRe = /^[+\-$€£¥~≈<>]?\d[\d,.:]*(?:\s*[kKmMbBtT%xX+])?$/;
+      const range = document.createRange();
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = (node.textContent || "").trim();
+        if (!text) continue;
+        const el = node.parentElement;
+        if (!el) continue;
+        const tag = el.tagName.toUpperCase();
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
+        const s = getStyle(el);
+        if (s.visibility !== "visible") continue;
+        const effOp = getEffOp(el);
+        if (effOp < 0.25) continue;
+        const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
+        if (ink.a < 0.05) continue;
+        let rects;
+        if (el instanceof SVGElement) {
+          rects = [el.getBoundingClientRect()];
+        } else {
+          range.selectNodeContents(node);
+          rects = [...range.getClientRects()];
+          if (!rects.length) rects = [range.getBoundingClientRect()];
+        }
+        const visibleRects = [];
+        for (const r of rects) {
+          const box = clippedBox(el, r);
+          if (!box || box.width < 2 || box.height < 2 || box.inView < 0.5) continue;
+          visibleRects.push(box);
+          const cy = (box.top + box.bottom) / 2;
+          const existing = lineBands.find(b => Math.abs(cy - b.cy) <= Math.max(6, Math.min(box.height, b.h) * 0.55));
+          if (existing) {
+            existing.cy = (existing.cy + cy) / 2;
+            existing.h = Math.max(existing.h, box.height);
+          } else {
+            lineBands.push({ cy, h: box.height });
+          }
+        }
+        if (!visibleRects.length) continue;
+        textParts.push(text);
+        const fs = parseFloat(s.fontSize) || 0;
+        if (fs >= innerHeight * 0.08 && heroNumRe.test(text)) hasBigHeroNumberToken = true;
+        // Find the tightest non-root backer behind this text so full-frame edge scrims don't distort card bounds.
+        let tightest = null;
+        for (const bk of backers) {
+          if (bk.el === document.documentElement || bk.el === document.body || bk.isImage) continue;
+          if (bk.effOp < effOp * 0.5 || !isBehind(bk, el)) continue;
+          if (!visibleRects.some(vr => overlapRatio(vr, bk.box) >= 0.35)) continue;
+          const area = bk.box.width * bk.box.height;
+          if (!tightest || area < tightest.area) tightest = { box: bk.box, area };
+        }
+        if (tightest) {
+          hasCardBacker = true;
+          cardLeft = Math.min(cardLeft, tightest.box.left);
+          cardTop = Math.min(cardTop, tightest.box.top);
+          cardRight = Math.max(cardRight, tightest.box.right);
+          cardBottom = Math.max(cardBottom, tightest.box.bottom);
+        }
+      }
+
+      if (textParts.length && hasCardBacker && cardRight > cardLeft && cardBottom > cardTop) {
+        const joinedText = textParts.join(" ").replace(/\s+/g, " ").trim();
+        const words = joinedText ? joinedText.split(/\s+/).length : 0;
+        const lines = lineBands.length;
+        const cardW = cardRight - cardLeft;
+        const cardH = cardBottom - cardTop;
+        const hasQuotedSpeech = /(?:“[^”]*\s+[^”]*”|"[^"]*\s+[^"]*")/.test(joinedText)
+          || (joinedText.includes("“") && words >= 3);
+        const hasTrendArrows = /[↑↓▲▼⬆⬇↗↘]/u.test(joinedText);
+        const isLowerThird = cardTop >= innerHeight * 0.62 && cardH <= innerHeight * 0.30
+          && lines <= 2 && words <= 10 && !hasQuotedSpeech && !hasTrendArrows;
+        const isCompactSingleLineBadge = lines <= 1 && words <= 4 && cardH <= innerHeight * 0.28
+          && !hasQuotedSpeech && !hasTrendArrows;
+        const isBigHeroStat = hasBigHeroNumberToken && lines <= 2 && words <= 8
+          && !hasQuotedSpeech && !hasTrendArrows;
+
+        let reason = null;
+        if (hasQuotedSpeech) reason = "quote-box";
+        else if (hasTrendArrows) reason = "arrow-box";
+        else if (!isLowerThird && !isCompactSingleLineBadge && !isBigHeroStat) reason = "text-only-card";
+
+        if (reason) {
+          plainTextCards.push({
+            width: Math.round(cardW),
+            height: Math.round(cardH),
+            lines,
+            words,
+            text: joinedText.slice(0, 120),
+            reason,
+          });
+        }
+      }
+    }
+  }
+
+  return { unbackedText, unbackedImageStrips, skinnyImageCrops, invisibleHighlights, bareArrowTextCards, flatDarkCards, plainTextCards };
 })()`;
 
 type CheckImages = (samples: GraphicImageSample[]) => void;

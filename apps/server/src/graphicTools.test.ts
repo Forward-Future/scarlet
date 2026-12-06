@@ -416,6 +416,66 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(textOf(invisibleHl)).toContain("multiply/darken blending over a dark surface");
     expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
 
+    // Styled plain text-only floating cards pass the flat-card check but warn (nudging toward high-resolution real screenshots or pictures) without hard-blocking.
+    const plainQuoteBox = await call("graphic_render", {
+      html: `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+        <article style="position:absolute;right:5%;top:50%;transform:translateY(-50%);width:42%;background:#101010;color:#faf8f7;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);box-shadow:0 8px 20px rgba(0,0,0,0.6);font:600 11px Helvetica,Arial,sans-serif">
+          Elon Musk
+          <section style="font:400 8px Helvetica,Arial,sans-serif;margin-top:6px">“I’ve heard this from a few people.”</section>
+        </article>
+      </body></html>`,
+      duration: 0.4,
+      fps: 10,
+    });
+    expect(plainQuoteBox.isError, textOf(plainQuoteBox)).toBeFalsy();
+    expect(JSON.parse(textOf(plainQuoteBox)).problems).toEqual([
+      expect.stringContaining("high-resolution, easy-to-read screenshot of the actual tweet, post, or article"),
+    ]);
+
+    const plainTextCard = await call("graphic_render", {
+      html: `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+        <article style="position:absolute;right:5%;top:50%;transform:translateY(-50%);width:42%;background:#101010;color:#faf8f7;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);box-shadow:0 8px 20px rgba(0,0,0,0.6);font:600 11px Helvetica,Arial,sans-serif">
+          RSA-2048
+          <section style="font:400 8px Helvetica,Arial,sans-serif;margin-top:6px">Rumor of an Anthropic breakthrough</section>
+        </article>
+      </body></html>`,
+      duration: 0.4,
+      fps: 10,
+    });
+    expect(plainTextCard.isError, textOf(plainTextCard)).toBeFalsy();
+    expect(JSON.parse(textOf(plainTextCard)).problems).toEqual([
+      expect.stringContaining("only shows plain text in a box"),
+    ]);
+
+    // An approved saved style template renders cleanly with no plain-text warning.
+    const { styleGuide: approvedGuide } = await api.createStyleGuide({ name: "approved-text-card", instructions: "Approved text template." });
+    await api.updateStyleGuide(approvedGuide.id, {
+      graphics: [{
+        id: "gfx_approved_card",
+        name: "Approved callout",
+        kind: "graphic",
+        editableText: true,
+        hasAlpha: true,
+        duration: 0.4,
+        width: 320,
+        height: 180,
+        html: `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+          <div style="position:absolute;right:12px;top:40px;width:130px;padding:10px;background:#101010;color:#faf8f7;border-radius:8px;font:600 10px Helvetica,Arial,sans-serif;animation:in .2s both">
+            <div data-slot="title">Title</div>
+            <div data-slot="body" style="font:400 8px Helvetica,Arial,sans-serif;margin-top:4px">Details</div>
+          </div>
+          <style>@keyframes in{from{opacity:0}to{opacity:1}}</style>
+        </body></html>`,
+      }],
+    });
+    const savedTemplateOk = await call("graphic_render", {
+      styleGuideId: approvedGuide.id,
+      graphicId: "gfx_approved_card",
+      fields: { title: "Step 1", body: "Check the approved list" },
+    });
+    expect(savedTemplateOk.isError, textOf(savedTemplateOk)).toBeFalsy();
+    expect(JSON.parse(textOf(savedTemplateOk)).problems).toBeUndefined();
+
     await writeFile(join(work, "fixed-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
       <div style="position:absolute;left:60px;top:30px;width:200px;height:120px;overflow:hidden">
         <img src="dark-article.png" style="position:absolute;left:0;top:0;width:320px;height:180px">

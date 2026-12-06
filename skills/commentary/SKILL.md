@@ -46,7 +46,7 @@ Follow /frame-screen to keep both the watched clip and the creator’s reaction 
 
 - **Reaction punch-ins.** Use /punch-in on full-screen commentary jump cuts and big emphasis lines, plus occasional tight punch-ins on genuine high-impact reactions (shock, disbelief, big laughs) when the creator is on camera — returning cleanly once the moment passes.
 - **Bridging clips.** Use quick /split-edits where a short voice lead-in bridges smoothly from full-screen commentary back into the watched clip or vice versa, keeping straight cuts when a comedic hard cut hits harder.
-- **Receipts and labels.** Keep /b-roll and /motion-graphics focused and sparing: a clean source title/credit label when introducing a new clip, or a direct real screenshot/quote card when the creator pulls up a receipt, tweet, or comparison to back up a point.
+- **Receipts and labels.** Keep /b-roll and /motion-graphics focused and sparing: a clean source title/credit label when introducing a new clip, or a high-resolution, easy-to-read actual screenshot of the receipt, tweet, article, or picture when the creator backs up a point — preferring real screenshots over plain text-only boxes.
 
 ## Transitions and color
 
