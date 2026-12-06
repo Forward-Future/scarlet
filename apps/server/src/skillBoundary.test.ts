@@ -40,6 +40,7 @@ const OTHER_MEANINGS: Record<string, string> = {
   transitions: "the style-guide transitions field and transition-pack routes (styleGuides.ts, routes/transitions.ts)",
   short: "Intl date month formatting ({ month: 'short' }) and short-clip refusal/trim bounds (joinCrossfade.ts, format.ts)",
   clips: "the timeline track clips field (Timeline['tracks'][number]['clips']) and evals clips directory",
+  vlog: "FFmpeg's Panasonic V-Log camera transfer tag and LogCurveId (hdr.ts, logConversion.ts)",
 };
 const COMMANDS_FILE = "packages/shared/src/skillCommands.ts";
 
