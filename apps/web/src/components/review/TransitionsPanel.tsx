@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BUILTIN_TRANSITIONS, type BuiltinTransitionInfo, type TransitionCategory } from "@scarlet/timeline";
 import { isLutFileName, type SavedLut, type TransitionPack } from "@scarlet/shared";
-import { api, errorMessage } from "../../lib/client";
+import { activeDevice, api, errorMessage } from "../../lib/client";
 import { isComposing } from "../../lib/hotkeys";
+import { describeLibrarySync } from "../../lib/librarySync";
+import { useDeviceList } from "../../lib/linkedDevices";
 import { useFileDropTarget } from "../../lib/uiHooks";
 import { lutMention, useLutsStore } from "../../stores/luts";
 import { useProjectStore } from "../../stores/project";
 import { insertInDraft, useUiStore } from "../../stores/ui";
 import { interactiveFrameUrl } from "./thumbs";
 import { ConfirmDialog, Icon } from "../ui/primitives";
+import { SyncStatusView } from "../ui/SyncStatus";
 
 type Filter = "all" | TransitionCategory | "packs" | "luts";
 
@@ -42,6 +45,7 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const luts = useLutsStore(s => s.luts);
   const lutStatus = useLutsStore(s => s.status);
   const loadLuts = useLutsStore(s => s.load);
+  const { view: devices } = useDeviceList();
   useEffect(() => { if (lutStatus === "idle") void loadLuts(); }, [lutStatus, loadLuts]);
   // The desktop app hands a dropped file to the drop zone under the pointer, by its path: the panel is one, so a
   // file dropped on it becomes a pack here and not footage in the project or a file on the next message.
@@ -345,7 +349,29 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
         )}
       </div>
 
-      <p className="tx-foot">Hover to preview · Click to use in chat</p>
+      <div className="tx-foot">
+        <span>Hover to preview · Click to use in chat</span>
+        {(() => {
+          const showCustom = packs.length > 0 || luts.length > 0 || filter === "packs" || filter === "luts";
+          if (!showCustom) return null;
+          const display = describeLibrarySync({
+            devices,
+            kinds: ["transition", "lut"],
+            peerId: activeDevice || undefined,
+            remoteHost: !!activeDevice,
+            subject: "Imported packs and LUTs",
+          });
+          if (!display) return null;
+          const label = display.state === "synced"
+            ? (activeDevice ? "Imported packs & LUTs synced with this computer" : "Imported packs & LUTs synced across your computers")
+            : display.state === "syncing"
+              ? "Syncing imported packs & LUTs…"
+              : display.state === "out_of_sync"
+                ? "Imported packs & LUTs out of sync"
+                : `Imported packs & LUTs · ${display.label.toLowerCase()}`;
+          return <SyncStatusView display={display} label={label} />;
+        })()}
+      </div>
       <ConfirmDialog
         open={!!removing}
         onClose={() => setRemoving(undefined)}

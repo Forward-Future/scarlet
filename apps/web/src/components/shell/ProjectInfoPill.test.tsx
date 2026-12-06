@@ -287,3 +287,69 @@ it("prefers the project's own style over the default style and formats custom as
     ["Style", "Brand guide.pdf"],
   ]);
 });
+
+it("shows live monochrome Synced (and amber Out of sync) on library styles for remote projects, but never for project-only style files", async () => {
+  const studioId = "22222222-2222-4222-8222-222222222222";
+  mocks.activeDevice = studioId;
+  seedProject({ name: "Crypto2 Mac Studio" });
+  useStyleGuidesStore.setState({
+    styleGuides: [{
+      id: "sg_1",
+      name: "matthew-berman",
+      isDefault: true,
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+    } as StyleGuideRecord],
+  });
+  mocks.devicesView = {
+    state: "on",
+    device: { id: "11111111-1111-4111-8111-111111111111", name: "Matthew’s MacBook Pro", kind: "laptop" },
+    peers: [{ id: studioId, name: "Matthew’s Mac Studio", kind: "mac-studio", online: true, status: "online" }],
+    librarySync: {
+      state: "synced",
+      kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+      syncing: false,
+      peers: [{
+        id: studioId,
+        name: "Matthew’s Mac Studio",
+        state: "synced",
+        kinds: { style: "synced", skill: "synced", transition: "synced", lut: "synced" },
+        pending: { style: [], skill: [], transition: [], lut: [] },
+      }],
+    },
+  };
+
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  await click(el.querySelector(".project-info-trigger")!);
+  const syncEl = el.querySelector<HTMLElement>(".project-info-menu .sync-status")!;
+  expect(syncEl).not.toBeNull();
+  expect(syncEl.textContent).toBe("Synced");
+  expect(syncEl.classList.contains("is-warn")).toBe(false);
+  expect(syncEl.getAttribute("title")).toBe("Same version as on this computer — click to open");
+
+  // Out of sync switches to amber warning state.
+  mocks.devicesView = {
+    ...mocks.devicesView,
+    librarySync: {
+      state: "out_of_sync",
+      kinds: { style: "out_of_sync", skill: "synced", transition: "synced", lut: "synced" },
+      syncing: false,
+      peers: [{
+        id: studioId,
+        name: "Matthew’s Mac Studio",
+        state: "out_of_sync",
+        kinds: { style: "out_of_sync", skill: "synced", transition: "synced", lut: "synced" },
+        pending: { style: ["sg_1"], skill: [], transition: [], lut: [] },
+      }],
+    },
+  };
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  const warnEl = el.querySelector<HTMLElement>(".project-info-menu .sync-status")!;
+  expect(warnEl.textContent).toBe("Out of sync");
+  expect(warnEl.classList.contains("is-warn")).toBe(true);
+
+  // Project-only legacy style guide never claims to be synced.
+  seedProject({ name: "Crypto2 Mac Studio", styleGuide: { name: "Brand.pdf", savedAt: "2026-12-01T00:00:00Z" } });
+  await act(async () => { root.render(<ProjectInfoPill />); });
+  expect(el.querySelector(".project-info-menu .sync-status")).toBeNull();
+});

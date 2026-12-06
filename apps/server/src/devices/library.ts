@@ -4,7 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { lutProblem } from "@scarlet/render";
-import { SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack } from "@scarlet/shared";
+import {
+  SavedLut, Skill, SkillVersion, StyleGuideRecord, TransitionPack, sharedLibraryKinds,
+  type LibrarySyncState, type LibrarySyncView, type PeerLibrarySync, type SharedLibraryKind, type WsEvent,
+} from "@scarlet/shared";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { conflict, notFound } from "../errors.js";
@@ -31,6 +34,10 @@ type Item = Skill | StyleGuideRecord | SavedLut | TransitionPack;
 type Local = {kind:Kind; item:Item};
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 const MAX_REVISIONS = 5000;
+/** Grace window before a local edit not yet reflected on an online peer switches from "syncing" to "out_of_sync". */
+const SYNC_GRACE_MS = 25_000;
+/** Debounce before poking online peers after a local library change so rapid edits coalesce cleanly. */
+const POKE_DEBOUNCE_MS = 1_500;
 // A skill comes with every version of its text.
 const MAX_DESCRIPTOR_BYTES = 64 * 1024 * 1024;
 const MAX_STYLE_FILES = 256;
@@ -40,22 +47,271 @@ const Descriptor = z.object({revision:Revision, item:z.unknown(), versions:z.arr
 const itemKey = (kind:Kind,id:string) => kind + "/" + id;
 const newer = (a:Revision,b:Revision|undefined) => !b || a.time > b.time || a.time === b.time && a.origin > b.origin;
 
+const STATE_RANK: Record<LibrarySyncState, number> = { synced: 0, offline: 1, syncing: 2, out_of_sync: 3 };
+function worstState(states: readonly LibrarySyncState[]): LibrarySyncState {
+  let worst: LibrarySyncState = "synced";
+  for (const s of states) if (STATE_RANK[s] > STATE_RANK[worst]) worst = s;
+  return worst;
+}
+function revisionsMatch(a: Revision | undefined, b: Revision | undefined): boolean {
+  if (!a && !b) return true;
+  if (a?.deleted && !b) return true;
+  if (!a && b?.deleted) return true;
+  if (!a || !b) return false;
+  if (a.deleted !== b.deleted) return false;
+  if (a.deleted && b.deleted) return true;
+  return a.time === b.time && a.origin === b.origin;
+}
+function emptyKinds(state: LibrarySyncState): Record<SharedLibraryKind, LibrarySyncState> {
+  return { style: state, skill: state, transition: state, lut: state };
+}
+function emptyPending(): Record<SharedLibraryKind, string[]> {
+  return { style: [], skill: [], transition: [], lut: [] };
+}
+
+interface PeerTrack {
+  revisions: Map<string, Revision>;
+  verifiedAt: number;
+  errors: Partial<Record<Kind, string>>;
+  fetchError?: string;
+  aheadSince: Map<string, number>;
+}
+
+const LOCAL_LIBRARY_EVENTS = new Set<WsEvent["type"]>([
+  "style_guide.updated",
+  "style_guide.deleted",
+  "skill.updated",
+]);
+
 export class SharedLibrary {
   private timer?: NodeJS.Timeout;
+  private startTimer?: NodeJS.Timeout;
+  private pokeTimer?: NodeJS.Timeout;
   private running?: Promise<void>;
   /** A skill came in since names were last put right, or none were yet. */
   private unchecked = true;
+  private applying = false;
+  private initializedScan = false;
+  private localEditsSinceStart = new Set<string>();
+  private peerState = new Map<string, PeerTrack>();
+  private lastStatusSig = "";
+  private readonly onBusEvent = (event: WsEvent) => {
+    if (this.applying || !LOCAL_LIBRARY_EVENTS.has(event.type)) return;
+    this.notifyLocalChange();
+  };
   constructor(private links:DeviceLinks) {
     this.ctx.db.exec(`CREATE TABLE IF NOT EXISTS linked_assets (kind TEXT NOT NULL,id TEXT NOT NULL,time INTEGER NOT NULL,
       origin TEXT NOT NULL,deleted INTEGER NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(kind,id))`);
+    this.ctx.bus.on("ws", this.onBusEvent);
+    this.ctx.shutdown.addEventListener("abort", () => {
+      this.ctx.bus.off("ws", this.onBusEvent);
+      this.stop();
+    }, { once: true });
   }
   private get ctx():Ctx { return this.links.ctx; }
   start() {
     if (this.timer) return;
     this.timer = setInterval(() => { void this.sync(); },12000);
     this.timer.unref();
+    if (!this.startTimer) {
+      this.startTimer = setTimeout(() => { this.startTimer = undefined; void this.sync(); }, 1500);
+      this.startTimer.unref();
+    }
   }
-  stop() { clearInterval(this.timer); this.timer = undefined; }
+  stop() {
+    clearInterval(this.timer); this.timer = undefined;
+    clearTimeout(this.startTimer); this.startTimer = undefined;
+    clearTimeout(this.pokeTimer); this.pokeTimer = undefined;
+  }
+  /** Called when a local style, skill, LUT, or transition changes: records the revision and schedules a peer poke. */
+  notifyLocalChange() {
+    if (!this.links.enabled() || this.ctx.shutdown.aborted) return;
+    this.scan();
+    this.publishIfChanged();
+    if (this.pokeTimer) clearTimeout(this.pokeTimer);
+    this.pokeTimer = setTimeout(() => {
+      this.pokeTimer = undefined;
+      void this.pokePeers();
+    }, POKE_DEBOUNCE_MS);
+    this.pokeTimer.unref();
+  }
+  private async pokePeers() {
+    if (!this.links.enabled() || this.ctx.shutdown.aborted) return;
+    const onlinePeers = this.links.peers().filter(p => p.online);
+    if (!onlinePeers.length) return;
+    await Promise.allSettled(onlinePeers.map(async peer => {
+      try {
+        await this.links.request(peer.id, "/library/poke", { method: "POST", signal: AbortSignal.timeout(8000) });
+      } catch {
+        // Older peers without /library/poke or transiently busy peers catch up on their normal poll.
+      }
+    }));
+    if (!this.ctx.shutdown.aborted) await this.sync();
+  }
+  private trackFor(peerId: string): PeerTrack {
+    let track = this.peerState.get(peerId);
+    if (!track) {
+      track = { revisions: new Map(), verifiedAt: 0, errors: {}, aheadSince: new Map() };
+      this.peerState.set(peerId, track);
+    }
+    return track;
+  }
+  private publishIfChanged() {
+    if (this.ctx.shutdown.aborted) return;
+    const view = this.status();
+    const sig = JSON.stringify({
+      state: view.state,
+      kinds: view.kinds,
+      syncing: view.syncing,
+      peers: view.peers.map(p => ({ id: p.id, state: p.state, kinds: p.kinds, pending: p.pending, error: p.error })),
+    });
+    if (sig === this.lastStatusSig) return;
+    this.lastStatusSig = sig;
+    this.ctx.bus.publish({ type: "devices.updated" });
+  }
+  /** Live, truthful sync status across all linked computers for styles, skills, transitions, and LUTs. */
+  status(now = Date.now()): LibrarySyncView {
+    const peers = this.links.enabled() ? this.links.peers() : [];
+    const peerIds = new Set(peers.map(p => p.id));
+    for (const trackedId of this.peerState.keys()) {
+      if (!peerIds.has(trackedId)) this.peerState.delete(trackedId);
+    }
+    if (!peers.length) {
+      return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [] };
+    }
+    const { saved, current } = this.scan();
+    const localMap = new Map<string, Revision>();
+    for (const [k, r] of saved) if (r.deleted || current.has(k)) localMap.set(k, r);
+
+    const peerViews: PeerLibrarySync[] = peers.map(peer => {
+      const track = this.peerState.get(peer.id);
+      const kinds = emptyKinds("synced");
+      const pending = emptyPending();
+
+      if (!peer.online) {
+        if (!track || track.verifiedAt === 0) {
+          for (const kind of sharedLibraryKinds) {
+            const editedIds: string[] = [];
+            for (const key of this.localEditsSinceStart) {
+              if (!key.startsWith(kind + "/")) continue;
+              editedIds.push(key.slice(kind.length + 1));
+            }
+            if (editedIds.length > 0) {
+              pending[kind] = editedIds;
+              kinds[kind] = "out_of_sync";
+            } else {
+              kinds[kind] = "offline";
+            }
+          }
+        } else {
+          const allKeys = new Set([...localMap.keys(), ...track.revisions.keys()]);
+          for (const kind of sharedLibraryKinds) {
+            const prefix = kind + "/";
+            const diffIds: string[] = [];
+            for (const key of allKeys) {
+              if (!key.startsWith(prefix)) continue;
+              if (!revisionsMatch(localMap.get(key), track.revisions.get(key))) {
+                diffIds.push(key.slice(prefix.length));
+              }
+            }
+            if (diffIds.length > 0 || track.errors[kind]) {
+              pending[kind] = diffIds;
+              kinds[kind] = "out_of_sync";
+            } else {
+              kinds[kind] = "offline";
+            }
+          }
+        }
+        const error = track ? Object.values(track.errors).find(Boolean) ?? track.fetchError : undefined;
+        return {
+          id: peer.id,
+          name: peer.name,
+          state: worstState(Object.values(kinds)),
+          kinds,
+          pending,
+          ...(track && track.verifiedAt > 0 && { lastSyncedAt: new Date(track.verifiedAt).toISOString() }),
+          ...(error && { error }),
+        };
+      }
+
+      // Peer is online
+      if (!track || track.verifiedAt === 0) {
+        if (track?.fetchError) {
+          for (const kind of sharedLibraryKinds) kinds[kind] = "out_of_sync";
+          return { id: peer.id, name: peer.name, state: "out_of_sync", kinds, pending, error: track.fetchError };
+        }
+        for (const kind of sharedLibraryKinds) kinds[kind] = "syncing";
+        return { id: peer.id, name: peer.name, state: "syncing", kinds, pending };
+      }
+
+      if (track.fetchError) {
+        for (const kind of sharedLibraryKinds) kinds[kind] = "out_of_sync";
+        return {
+          id: peer.id,
+          name: peer.name,
+          state: "out_of_sync",
+          kinds,
+          pending,
+          lastSyncedAt: new Date(track.verifiedAt).toISOString(),
+          error: track.fetchError,
+        };
+      }
+
+      const allKeys = new Set([...localMap.keys(), ...track.revisions.keys()]);
+      for (const kind of sharedLibraryKinds) {
+        const prefix = kind + "/";
+        const diffKeys: string[] = [];
+        for (const key of allKeys) {
+          if (!key.startsWith(prefix)) continue;
+          if (!revisionsMatch(localMap.get(key), track.revisions.get(key))) {
+            diffKeys.push(key);
+          } else {
+            track.aheadSince.delete(key);
+          }
+        }
+        if (track.errors[kind]) {
+          pending[kind] = diffKeys.map(k => k.slice(prefix.length));
+          kinds[kind] = "out_of_sync";
+        } else if (diffKeys.length > 0) {
+          pending[kind] = diffKeys.map(k => k.slice(prefix.length));
+          let oldest = now;
+          for (const key of diffKeys) {
+            let since = track.aheadSince.get(key);
+            if (since === undefined) {
+              since = now;
+              track.aheadSince.set(key, since);
+            }
+            if (since < oldest) oldest = since;
+          }
+          kinds[kind] = now - oldest < SYNC_GRACE_MS ? "syncing" : "out_of_sync";
+        } else {
+          kinds[kind] = "synced";
+        }
+      }
+      const error = Object.values(track.errors).find(Boolean);
+      return {
+        id: peer.id,
+        name: peer.name,
+        state: worstState(Object.values(kinds)),
+        kinds,
+        pending,
+        lastSyncedAt: new Date(track.verifiedAt).toISOString(),
+        ...(error && { error }),
+      };
+    });
+
+    const aggKinds = emptyKinds("synced");
+    for (const kind of sharedLibraryKinds) {
+      aggKinds[kind] = worstState(peerViews.map(p => p.kinds[kind]));
+    }
+    const aggState = worstState(Object.values(aggKinds));
+    return {
+      state: aggState,
+      kinds: aggKinds,
+      syncing: aggState === "syncing" || peerViews.some(p => p.state === "syncing"),
+      peers: peerViews,
+    };
+  }
   private locals(): Local[] {
     return [
       ...this.ctx.repos.skills.select("1=1").filter(s => !outOfBoxSkill(s)).map(item=>({kind:"skill" as const,item})),
@@ -82,13 +338,16 @@ export class SharedLibrary {
       if (old?.fingerprint === hash && !old.deleted) continue;
       const r = {kind,id:item.id,time:++time,origin:this.links.id,deleted:false,fingerprint:hash};
       this.record(r,item); saved.set(k,r);
+      if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
     // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
     const stock = new Set(this.ctx.repos.skills.select("1=1").filter(outOfBoxSkill).map(s => itemKey("skill",s.id)));
     for (const [k,r] of saved) if (!r.deleted && !current.has(k) && !stock.has(k)) {
       const gone = {...r,over:r.time,time:++time,origin:this.links.id,deleted:true,fingerprint:""};
       this.record(gone); saved.set(k,gone);
+      if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
     }
+    this.initializedScan = true;
     return {saved,current};
   }
   sync() {
@@ -101,23 +360,51 @@ export class SharedLibrary {
     if (!this.links.enabled()) return;
     for (const peer of this.links.peers().filter(p => p.online)) {
       if (this.ctx.shutdown.aborted) return;
+      const track = this.trackFor(peer.id);
       let revisions:Revision[];
       try {
         revisions = z.array(Revision).max(MAX_REVISIONS).parse(await readReply(await this.links.request(peer.id,"/library/index",{signal:AbortSignal.timeout(7000)})));
-      } catch { continue; }
+        track.fetchError = undefined;
+        track.verifiedAt = Date.now();
+        track.revisions = new Map(revisions.map(r => [itemKey(r.kind, r.id), r]));
+      } catch (e) {
+        track.fetchError = e instanceof Error ? e.message : "Couldn’t check shared library.";
+        this.publishIfChanged();
+        continue;
+      }
       if (this.unchecked) this.restoreNames();
       const {saved} = this.scan();
       const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
+      const failedKinds = new Set<Kind>();
       // Skills are deleted last: one that took another's place brings along what used it.
       for (const r of [...revisions.filter(r => !deleted.has(r.id)),...deleted.values()]) {
         if (r.time > Date.now() + MAX_FUTURE_SKEW_MS) continue;
         const k = itemKey(r.kind,r.id);
         if (!newer(r,saved.get(k))) continue;
-        try { await this.apply(peer.id,r,k,deleted); } catch(e) {
+        try {
+          await this.apply(peer.id,r,k,deleted);
+        } catch(e) {
+          failedKinds.add(r.kind);
+          track.errors[r.kind] = e instanceof Error ? e.message : "Couldn’t sync item.";
           if (!this.ctx.shutdown.aborted) this.ctx.log("[devices] Couldn’t sync " + r.kind + ": " + (e as Error).message);
         }
       }
+      for (const kind of sharedLibraryKinds) {
+        if (!failedKinds.has(kind)) delete track.errors[kind];
+      }
+      const after = this.scan();
+      const localMap = new Map<string, Revision>();
+      for (const [k, r] of after.saved) if (r.deleted || after.current.has(k)) localMap.set(k, r);
+      const now = Date.now();
+      for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
+        if (revisionsMatch(localMap.get(key), track.revisions.get(key))) {
+          track.aheadSince.delete(key);
+        } else if (!track.aheadSince.has(key)) {
+          track.aheadSince.set(key, now);
+        }
+      }
     }
+    this.publishIfChanged();
   }
   private async assets(kind:Kind,item:Item) {
     if (kind === "style") return listFiles(this.ctx.paths.styleGuideDir(item.id));
@@ -132,6 +419,10 @@ export class SharedLibrary {
     return inside(kind === "lut" ? this.ctx.paths.luts : this.ctx.paths.transitions,item.path);
   }
   async receive(path:string,req:Request): Promise<Response> {
+    if (path === "/library/poke" && req.method === "POST") {
+      await this.sync();
+      return new Response(null, { status: 204 });
+    }
     if (req.method !== "GET") throw notFound("Shared asset");
     const {saved,current} = this.scan();
     if (path === "/library/index") return Response.json([...saved].filter(([k,r]) => r.deleted || current.has(k)).map(([,r]) => r).map(({fingerprint,...r})=>r));
@@ -206,16 +497,19 @@ export class SharedLibrary {
     const current = () => newer(revision,this.scan().saved.get(key));
     if (revision.deleted) {
       if (!current()) return;
-      if (kind === "skill") {
-        const item=this.ctx.repos.skills.get(id), local=this.scan().saved.get(key);
-        // Edited here before this computer heard of the delete: the edit stays, on both.
-        if (item && local && revision.over !== undefined && local.time > revision.over) return this.touch(item,revision.time);
-        if (item) deleteSkill(this.ctx,item);
-      }
-      if (kind === "style") { const item=this.ctx.repos.styleGuides.get(id); if(item) deleteStyleGuide(this.ctx,item); }
-      if (kind === "lut" && listLuts(this.ctx).some(l=>l.id===id)) await deleteLut(this.ctx,id);
-      if (kind === "transition" && listTransitionPacks(this.ctx).some(l=>l.id===id)) await deleteTransitionPack(this.ctx,id);
-      this.record(revision);
+      this.applying = true;
+      try {
+        if (kind === "skill") {
+          const item=this.ctx.repos.skills.get(id), local=this.scan().saved.get(key);
+          // Edited here before this computer heard of the delete: the edit stays, on both.
+          if (item && local && revision.over !== undefined && local.time > revision.over) return this.touch(item,revision.time);
+          if (item) deleteSkill(this.ctx,item);
+        }
+        if (kind === "style") { const item=this.ctx.repos.styleGuides.get(id); if(item) deleteStyleGuide(this.ctx,item); }
+        if (kind === "lut" && listLuts(this.ctx).some(l=>l.id===id)) await deleteLut(this.ctx,id);
+        if (kind === "transition" && listTransitionPacks(this.ctx).some(l=>l.id===id)) await deleteTransitionPack(this.ctx,id);
+        this.record(revision);
+      } finally { this.applying = false; }
       return;
     }
     const url = "/library/" + key;
@@ -242,52 +536,55 @@ export class SharedLibrary {
         await receiveFile(tmp,f,res.body,this.ctx.shutdown);
       }
       if (!current()) return;
-      if (kind === "skill") {
-        this.placeSkill(Skill.parse(item),descriptor.versions,revision,deleted);
-        this.unchecked = true;
-      } else if (kind === "style") {
-        const guide = StyleGuideRecord.parse(item);
-        if (findDuplicateStyleGuide(this.ctx,guide.name,id)) guide.name += "-" + id.slice(-6).toLowerCase();
-        const {saved} = this.scan(), defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);
-        // The default changed last stays the default, so every computer settles on the same one.
-        if (defaults.some(g => newer(saved.get(itemKey(kind,g.id))!,revision))) guide.isDefault = false;
-        for (const a of guide.assets) { Id.parse(a.id); relativeFile(a.name); if(basename(a.name)!==a.name) throw new Error("Invalid style asset."); }
-        const target = this.ctx.paths.styleGuideDir(id), backup = tmp + "-old-" + randomUUID();
-        if (existsSync(target)) renameSync(target,backup);
-        try {
-          renameSync(tmp,target);
-          this.ctx.db.transaction(()=>{
-            // Giving up the default is not an edit: a new revision here would outrank the style's delete on another computer.
-            if (guide.isDefault) for (const old of defaults) {
-              const cleared = {...old,isDefault:false};
-              this.ctx.repos.styleGuides.put(cleared); this.record(saved.get(itemKey(kind,old.id))!,cleared);
-            }
-            this.ctx.repos.styleGuides.put(guide); this.record(revision,guide);
-          },"immediate")();
-        } catch(err) {
-          if (existsSync(target)) renameSync(target,tmp);
-          if (existsSync(backup)) renameSync(backup,target);
-          throw err;
-        }
-        await rm(backup,{recursive:true,force:true});
-        this.ctx.bus.publish({type:"style_guide.updated",styleGuide:guide});
-      } else {
-        const asset = item as SavedLut | TransitionPack;
-        const target = this.assetFile(kind,asset);
-        const staged = inside(tmp,asset.path);
-        if (kind === "lut") {
-          const problem = lutProblem(await readFile(staged,"utf8"),extname(asset.path).toLowerCase());
-          if (problem) throw new Error(problem);
+      this.applying = true;
+      try {
+        if (kind === "skill") {
+          this.placeSkill(Skill.parse(item),descriptor.versions,revision,deleted);
+          this.unchecked = true;
+        } else if (kind === "style") {
+          const guide = StyleGuideRecord.parse(item);
+          if (findDuplicateStyleGuide(this.ctx,guide.name,id)) guide.name += "-" + id.slice(-6).toLowerCase();
+          const {saved} = this.scan(), defaults = listStyleGuides(this.ctx).filter(g => g.isDefault && g.id !== id);
+          // The default changed last stays the default, so every computer settles on the same one.
+          if (defaults.some(g => newer(saved.get(itemKey(kind,g.id))!,revision))) guide.isDefault = false;
+          for (const a of guide.assets) { Id.parse(a.id); relativeFile(a.name); if(basename(a.name)!==a.name) throw new Error("Invalid style asset."); }
+          const target = this.ctx.paths.styleGuideDir(id), backup = tmp + "-old-" + randomUUID();
+          if (existsSync(target)) renameSync(target,backup);
+          try {
+            renameSync(tmp,target);
+            this.ctx.db.transaction(()=>{
+              // Giving up the default is not an edit: a new revision here would outrank the style's delete on another computer.
+              if (guide.isDefault) for (const old of defaults) {
+                const cleared = {...old,isDefault:false};
+                this.ctx.repos.styleGuides.put(cleared); this.record(saved.get(itemKey(kind,old.id))!,cleared);
+              }
+              this.ctx.repos.styleGuides.put(guide); this.record(revision,guide);
+            },"immediate")();
+          } catch(err) {
+            if (existsSync(target)) renameSync(target,tmp);
+            if (existsSync(backup)) renameSync(backup,target);
+            throw err;
+          }
+          await rm(backup,{recursive:true,force:true});
+          this.ctx.bus.publish({type:"style_guide.updated",styleGuide:guide});
         } else {
-          const probe = await this.ctx.render.probeMedia(staged,this.ctx.shutdown);
-          if (probe.kind !== "video" && probe.kind !== "graphic") throw new Error("That file doesn’t have a video picture Scarlet can use as a transition.");
+          const asset = item as SavedLut | TransitionPack;
+          const target = this.assetFile(kind,asset);
+          const staged = inside(tmp,asset.path);
+          if (kind === "lut") {
+            const problem = lutProblem(await readFile(staged,"utf8"),extname(asset.path).toLowerCase());
+            if (problem) throw new Error(problem);
+          } else {
+            const probe = await this.ctx.render.probeMedia(staged,this.ctx.shutdown);
+            if (probe.kind !== "video" && probe.kind !== "graphic") throw new Error("That file doesn’t have a video picture Scarlet can use as a transition.");
+          }
+          await mkdir(kind === "lut" ? this.ctx.paths.luts : this.ctx.paths.transitions,{recursive:true,mode:0o700});
+          renameSync(staged,target);
+          if (kind === "lut") await setLinkedLut(this.ctx,SavedLut.parse(item));
+          else await setLinkedTransition(this.ctx,TransitionPack.parse(item));
+          this.record(revision,item);
         }
-        await mkdir(kind === "lut" ? this.ctx.paths.luts : this.ctx.paths.transitions,{recursive:true,mode:0o700});
-        renameSync(staged,target);
-        if (kind === "lut") await setLinkedLut(this.ctx,SavedLut.parse(item));
-        else await setLinkedTransition(this.ctx,TransitionPack.parse(item));
-        this.record(revision,item);
-      }
+      } finally { this.applying = false; }
     } finally { await rm(tmp,{recursive:true,force:true}); }
   }
 }

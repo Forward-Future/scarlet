@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { RESOLUTION_SHORT_SIDES, sizeForShortSide, type ProjectSettings } from "@scarlet/timeline";
-import { errorMessage } from "../../lib/client";
+import { activeDevice, errorMessage } from "../../lib/client";
+import { useDeviceList } from "../../lib/linkedDevices";
 import { useProjectStore } from "../../stores/project";
 import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, DotList, Drawer, Field, InlineError, Spinner } from "../ui/primitives";
+import { SyncStatus } from "../ui/SyncStatus";
 import { versionDisplayName } from "./VersionSwitcher";
 
 const ASPECTS: Array<{ value: Exclude<ProjectSettings["aspect"], "custom">; label: string }> = [
@@ -29,6 +31,7 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
   const updateProject = useProjectStore((s) => s.updateProject);
   const deleteProject = useProjectStore((s) => s.deleteProject);
   const styleGuides = useStyleGuidesStore((s) => s.styleGuides);
+  const { view: devices } = useDeviceList();
   const [name, setName] = useState("");
   // Unset until the editor picks one: a format matched to the first clip while the drawer is open shows, and a Save
   // that only renames doesn't put the old format back.
@@ -174,7 +177,6 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
         </div>
       </form>
       <div className="mt-6 pt-4 border-t border-line">
-        <div className="eyebrow mb-2">Style</div>
         {(() => {
           const defaultGuide = styleGuides.find(g => g.isDefault);
           const openStyleGuides = (path: string) => {
@@ -184,6 +186,12 @@ export function ProjectSettingsDrawer({ onDeleted }: { onDeleted: () => void }) 
           };
           return (
             <>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="eyebrow">Style</div>
+                {defaultGuide && !project.styleGuide && (
+                  <SyncStatus query={{ devices, kinds: ["style"], itemId: defaultGuide.id, peerId: activeDevice || undefined, remoteHost: !!activeDevice }} />
+                )}
+              </div>
               {project.styleGuide && (
                 <p className="text-fg text-[12.5px] mb-1.5 [overflow-wrap:anywhere]">
                   Project style: <span className="font-medium">{project.styleGuide.name}</span>

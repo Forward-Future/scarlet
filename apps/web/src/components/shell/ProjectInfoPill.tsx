@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { DeviceIdentity, LinkedDevicesView } from "@scarlet/shared";
 import type { MediaAsset, ProjectSettings } from "@scarlet/timeline";
 import { activeDevice } from "../../lib/client";
 import { peerStatus, rememberedDevice } from "../../lib/deviceScope";
 import { fmtBytes, plural } from "../../lib/format";
+import { describeLibrarySync, type SyncDisplay } from "../../lib/librarySync";
 import { useDeviceList } from "../../lib/linkedDevices";
 import { lastStorageScan } from "../../lib/storage";
 import { useProjectStore } from "../../stores/project";
@@ -11,6 +13,7 @@ import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { useUiStore } from "../../stores/ui";
 import { Icon } from "../ui/primitives";
 import { ComputerIcon } from "../ui/ComputerIcon";
+import { SyncStatusView } from "../ui/SyncStatus";
 
 type DotTone = "ok" | "bad" | "dim";
 type WsStatus = "connecting" | "open" | "closed";
@@ -74,6 +77,38 @@ function mediaSummary(projectId: string, media: readonly MediaAsset[], isRemote:
   return bytes > 0 ? `${count} · ${fmtBytes(bytes)}` : count;
 }
 
+function RouterStyleButton({ path, label, sync, onClose }: { path: string; label: string; sync: SyncDisplay | null; onClose(): void }) {
+  const navigate = useNavigate();
+  return (
+    <button
+      type="button"
+      className="project-info-style-btn"
+      title={sync?.title ?? `Open ${label}`}
+      onClick={() => {
+        onClose();
+        navigate(path);
+      }}
+    >
+      <span className="project-info-style">{label}</span>
+      {sync && <SyncStatusView display={sync} />}
+    </button>
+  );
+}
+
+function StyleRowValue({ path, label, sync, onClose }: { path?: string; label: string; sync: SyncDisplay | null; onClose(): void }) {
+  const inRouter = useInRouterContext();
+  if (path && inRouter) return <RouterStyleButton path={path} label={label} sync={sync} onClose={onClose} />;
+  if (path) {
+    return (
+      <button type="button" className="project-info-style-btn" title={sync?.title ?? `Open ${label}`} onClick={onClose}>
+        <span className="project-info-style">{label}</span>
+        {sync && <SyncStatusView display={sync} />}
+      </button>
+    );
+  }
+  return <span className={label.startsWith("@") ? "project-info-style" : undefined} title={label}>{label}</span>;
+}
+
 /**
  * Quiet centered project title over the video player (Option 1 + Clean list dropdown):
  * shows the project name (and computer badge when linked computers are active), and opens
@@ -134,7 +169,17 @@ export function ProjectInfoPill() {
   const format = formatSummary(project.settings);
   const mediaText = mediaSummary(project.id, media ?? [], !!activeDevice);
   const defaultStyle = styleGuides.find(g => g.isDefault);
+  const libraryStyle = !project.styleGuide ? defaultStyle : undefined;
   const styleLabel = project.styleGuide?.name ?? (defaultStyle ? `@${defaultStyle.name}` : undefined);
+  const styleSync = libraryStyle ? describeLibrarySync({
+    devices,
+    kinds: ["style"],
+    itemId: libraryStyle.id,
+    peerId: activeDevice || undefined,
+    remoteHost: !!activeDevice,
+    clickHint: "click to open",
+  }) : null;
+  const stylePath = libraryStyle ? `/settings/styles/${libraryStyle.id}` : undefined;
   const triggerLabel = badge
     ? `Project: ${project.name}, on ${badge.name}`
     : `Project: ${project.name}`;
@@ -211,9 +256,11 @@ export function ProjectInfoPill() {
               <dd className="tnum">{mediaText}</dd>
             </div>
             {styleLabel && (
-              <div className="project-info-kv-row">
+              <div className={`project-info-kv-row${stylePath ? " is-style-link" : ""}`}>
                 <dt>Style</dt>
-                <dd className={styleLabel.startsWith("@") ? "project-info-style" : undefined} title={styleLabel}>{styleLabel}</dd>
+                <dd className={!stylePath && styleLabel.startsWith("@") ? "project-info-style" : undefined} title={!stylePath ? styleLabel : undefined}>
+                  <StyleRowValue path={stylePath} label={styleLabel} sync={styleSync} onClose={() => setOpen(false)} />
+                </dd>
               </div>
             )}
           </dl>

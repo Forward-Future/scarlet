@@ -7,6 +7,7 @@ import { z } from "zod/v3";
 import { TransitionPackMode } from "@scarlet/timeline";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { linkedDevices } from "../devices/links.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { serveOriginal } from "../files.js";
 import {
@@ -42,6 +43,7 @@ export function transitionRoutes(ctx: Ctx) {
         name: body.name,
         mode: body.mode,
       }, c.req.raw.signal);
+      linkedDevices(ctx)?.library.notifyLocalChange();
       return c.json({ pack }, 201);
     }
     if (Number(c.req.header("content-length")) > MAX_TRANSITION_PACK_BYTES + 64 * 1024) throw tooLarge();
@@ -71,11 +73,13 @@ export function transitionRoutes(ctx: Ctx) {
       name,
       mode,
     }, c.req.raw.signal);
+    linkedDevices(ctx)?.library.notifyLocalChange();
     return c.json({ pack }, 201);
   });
 
   r.delete("/transitions/:packId", async (c) => {
     await deleteTransitionPack(ctx, c.req.param("packId"));
+    linkedDevices(ctx)?.library.notifyLocalChange();
     return c.json({});
   });
 
