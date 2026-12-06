@@ -13,6 +13,8 @@ interface EditorialCardPageOptions {
   title: string;
   duration: number;
   backdrop: TickerBackdropSpec | null;
+  /** Subtle dark gradient edge wash behind a floating card so busy studio backgrounds quiet down without hiding the room. */
+  scrim?: "right" | "left";
   /** Extra CSS rules positioning the card and styling its contents. */
   cardCss: string;
   /** Inner HTML of the elevated FF Light editorial card. */
@@ -133,6 +135,31 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   }
 
   /* Forward Future architectural Charcoal backdrops with subtle moving smoked flutes and spectrum seam line */
+  .ff-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    will-change: opacity;
+  }
+  .ff-scrim.is-right {
+    background: linear-gradient(
+      90deg,
+      rgba(8, 8, 10, 0) 54%,
+      rgba(8, 8, 10, 0.52) 69%,
+      rgba(8, 8, 10, 0.80) 88%,
+      rgba(8, 8, 10, 0.86) 100%
+    );
+  }
+  .ff-scrim.is-left {
+    background: linear-gradient(
+      270deg,
+      rgba(8, 8, 10, 0) 54%,
+      rgba(8, 8, 10, 0.52) 69%,
+      rgba(8, 8, 10, 0.80) 88%,
+      rgba(8, 8, 10, 0.86) 100%
+    );
+  }
   .ff-backdrop {
     position: absolute;
     top: 0;
@@ -579,6 +606,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
 </head>
 <body>
 <div class="ff-stage">
+  ${opts.scrim ? `<div class="ff-scrim is-${opts.scrim}" id="ff-scrim" aria-hidden="true"></div>` : ""}
   ${opts.backdrop ? buildTickerMarkup(opts.backdrop) : ""}
   <article class="ff-card" id="ff-card">
     ${opts.cardHtml}
@@ -596,6 +624,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const HL_END = ${hlEnd};
   const EXIT_DUR = ${exitDuration};
 
+  const scrim = document.getElementById("ff-scrim");
   const backdrop = document.getElementById("ff-backdrop");
   const glowWarm = document.getElementById("ff-glow-warm");
   const glowViolet = document.getElementById("ff-glow-violet");
@@ -664,6 +693,12 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     const t = Math.max(0, Number(seconds) || 0);
     const exitStart = Math.max(0.9, DURATION - EXIT_DUR);
     const exitP = EXIT_DUR > 0 && t > exitStart ? easeInCubic((t - exitStart) / EXIT_DUR) : 0;
+
+    // 0. Soft edge scrim wash behind floating cards (fades in smoothly with the card and holds to the cut)
+    if (scrim) {
+      const scrimIn = easeOutCubic(t / 0.34);
+      scrim.style.opacity = String(clamp01(scrimIn * 1.25) * (1 - exitP));
+    }
 
     // 1. Backdrop entrance + super subtle deterministic fluted drift & slow ticker (holds to the cut unless EXIT_DUR > 0)
     if (backdrop) {
@@ -749,6 +784,206 @@ function buildXStatsMarkup(sample: { replies: string; reposts: string; likes: st
           <span class="ff-x-stat">${X_VIEWS_SVG}<span data-slot="views" data-slot-optional>${escapeHtml(sample.views)}</span></span>
           <span class="ff-x-stat-actions">${X_BOOKMARK_SVG}${X_SHARE_SVG}</span>
         </footer>`;
+}
+
+const SAMPLE_PORTRAIT_SVG_URI =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="984" height="1168" viewBox="0 0 984 1168" fill="none">` +
+      `<defs>` +
+      `<linearGradient id="bg" x1="0" y1="0" x2="984" y2="1168" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#34353A"/>` +
+      `<stop offset="52%" stop-color="#222327"/>` +
+      `<stop offset="100%" stop-color="#141417"/>` +
+      `</linearGradient>` +
+      `<radialGradient id="key" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(560 320) rotate(120) scale(640 520)">` +
+      `<stop offset="0%" stop-color="#FAF8F7" stop-opacity="0.16"/>` +
+      `<stop offset="100%" stop-color="#FAF8F7" stop-opacity="0"/>` +
+      `</radialGradient>` +
+      `</defs>` +
+      `<rect width="984" height="1168" fill="url(#bg)"/>` +
+      `<rect width="984" height="1168" fill="url(#key)"/>` +
+      `<circle cx="492" cy="404" r="168" fill="#52535A"/>` +
+      `<path d="M188 1060C208 824 336 694 492 694C648 694 776 824 796 1060V1168H188V1060Z" fill="#3E3F46"/>` +
+      `</svg>`,
+  );
+
+function buildFloatingPhotoCardHtml(opts: {
+  title: string;
+  duration: number;
+  name: string;
+  subtitle: string;
+  exitDuration?: number;
+}): string {
+  const duration = opts.duration;
+  const exitDuration = opts.exitDuration ?? 0;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(opts.title)}</title>
+<style>
+  :root {
+    --ff-orange: #FF5033;
+    --ff-charcoal: #101010;
+    --ff-charcoal-90: #181817;
+    --ff-light: #FAF8F7;
+    --ff-violet: #CCA5FF;
+    --ff-butter: #FDF3BA;
+    --ff-sans: system-ui, -apple-system, "Inter", "Arial", Helvetica, sans-serif;
+    --ff-mono: ui-monospace, "IBM Plex Mono", "Menlo", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: transparent;
+    font-family: var(--ff-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  .ff-stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+  }
+  /* Soft dark edge wash behind the floating photo to quiet busy studio shelves while keeping the speaker clear */
+  .ff-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    background: linear-gradient(
+      90deg,
+      rgba(8, 8, 10, 0) 54%,
+      rgba(8, 8, 10, 0.52) 69%,
+      rgba(8, 8, 10, 0.80) 88%,
+      rgba(8, 8, 10, 0.86) 100%
+    );
+    will-change: opacity;
+  }
+  .ff-photo-card {
+    position: absolute;
+    right: 64px;
+    top: 118px;
+    width: 492px;
+    height: 584px;
+    z-index: 4;
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--ff-charcoal);
+    box-shadow:
+      0 28px 68px rgba(0, 0, 0, 0.88),
+      0 8px 22px rgba(0, 0, 0, 0.65),
+      0 0 0 1px rgba(255, 255, 255, 0.24);
+    will-change: transform, opacity;
+  }
+  .ff-photo-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 12px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .ff-photo-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 20%;
+    display: block;
+  }
+  .ff-photo-caption {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    padding: 110px 30px 26px;
+    background: linear-gradient(
+      180deg,
+      rgba(16, 16, 16, 0) 0%,
+      rgba(16, 16, 16, 0.72) 48%,
+      rgba(16, 16, 16, 0.96) 100%
+    );
+  }
+  .ff-photo-name {
+    font-size: 38px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+    color: var(--ff-light);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  }
+  .ff-photo-sub {
+    margin-top: 6px;
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 1.28;
+    color: rgba(250, 248, 247, 0.74);
+  }
+  .ff-photo-accent {
+    margin-top: 14px;
+    width: 112px;
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, #CCA5FF 0%, #C0D8D8 16%, #FDF3BA 32%, #FF5033 58%, #FF5033 100%);
+  }
+</style>
+</head>
+<body>
+<div class="ff-stage">
+  <div class="ff-scrim is-right" id="ff-scrim" aria-hidden="true"></div>
+  <figure class="ff-photo-card" id="ff-card">
+    <img class="ff-photo-img" data-slot-src="photo" src="${SAMPLE_PORTRAIT_SVG_URI}" alt="" />
+    <figcaption class="ff-photo-caption">
+      <div class="ff-photo-name" data-slot="name">${escapeHtml(opts.name)}</div>
+      <div class="ff-photo-sub" data-slot="subtitle" data-slot-optional>${escapeHtml(opts.subtitle)}</div>
+      <div class="ff-photo-accent" aria-hidden="true"></div>
+    </figcaption>
+  </figure>
+</div>
+<script>
+(() => {
+  const DURATION = ${duration};
+  const EXIT_DUR = ${exitDuration};
+
+  const scrim = document.getElementById("ff-scrim");
+  const card = document.getElementById("ff-card");
+
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const easeOutCubic = (v) => 1 - Math.pow(1 - clamp01(v), 3);
+  const easeInCubic = (v) => Math.pow(clamp01(v), 3);
+
+  window.scarletSeek = function(seconds) {
+    const t = Math.max(0, Number(seconds) || 0);
+    const exitStart = Math.max(0.9, DURATION - EXIT_DUR);
+    const exitP = EXIT_DUR > 0 && t > exitStart ? easeInCubic((t - exitStart) / EXIT_DUR) : 0;
+
+    const pIn = easeOutCubic(t / 0.34);
+    scrim.style.opacity = String(clamp01(pIn * 1.25) * (1 - exitP));
+
+    const settleFrac = clamp01((t - 0.45) / Math.max(1, DURATION - 0.8));
+    const scale = 0.97 + 0.03 * pIn + 0.012 * settleFrac - 0.014 * exitP;
+    const dx = (1 - pIn) * 40 + exitP * 34;
+    const dy = (1 - pIn) * 14 + exitP * 12;
+    card.style.transform = "translate3d(" + dx.toFixed(2) + "px, " + dy.toFixed(2) + "px, 0) scale(" + scale.toFixed(4) + ")";
+    card.style.opacity = String(clamp01(pIn * 1.4) * (1 - exitP));
+  };
+
+  window.scarletSeek(1.5);
+})();
+</script>
+</body>
+</html>`;
 }
 
 /**
@@ -998,12 +1233,13 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "over speaker shoulder (no background)",
-    usageRule: "Float an FF Light post, quote, or headline card directly over the speaker's shoulder on uninterrupted live camera with no background panel",
+    placement: "over speaker shoulder (soft edge fade)",
+    usageRule: "Float an FF Light post, quote, or headline card over the speaker's shoulder with a soft dark edge wash behind the card, crisp rim, and deep drop shadow so busy backgrounds stay calm",
     html: buildEditorialCardHtml({
       title: "Forward Future PiP floating card",
       duration: 5,
       backdrop: null,
+      scrim: "right",
       enterX: 44,
       enterY: 16,
       cardCss: `
@@ -1012,6 +1248,10 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
           top: 108px;
           width: 688px;
           padding: 32px 38px 32px;
+          box-shadow:
+            0 36px 86px rgba(0, 0, 0, 0.74),
+            0 10px 26px rgba(0, 0, 0, 0.50),
+            0 0 0 1px rgba(255, 255, 255, 0.16);
         }
         .ff-body { font-size: 29px; line-height: 1.38; }
         .ff-hl-wrap { margin-top: 20px; }
@@ -1044,6 +1284,24 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
         </div>
         ${buildXStatsMarkup({ replies: "486", reposts: "1.3K", likes: "14.8K", views: "418K" })}
       `,
+    }),
+  },
+  {
+    id: "gfx_ff_floating_photo",
+    name: "Floating photo card",
+    kind: "graphic",
+    editableText: true,
+    duration: 5,
+    width: 1920,
+    height: 1080,
+    hasAlpha: true,
+    placement: "over speaker shoulder (soft edge fade)",
+    usageRule: "Float a portrait or photo card over the speaker's shoulder with a soft dark edge fade behind the card, crisp 1px rim, deep shadow, and solid anchored nameplate so it never melts into a dark or busy background",
+    html: buildFloatingPhotoCardHtml({
+      title: "Forward Future floating photo card",
+      duration: 5,
+      name: "Alex Rivera",
+      subtitle: "AI Researcher",
     }),
   },
 ];
