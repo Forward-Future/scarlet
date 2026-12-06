@@ -398,6 +398,9 @@ it("moves project records and linked footage, retains a recoverable original, an
   expect(imported.media[0]?.storage).not.toBe("linked");
   expect(await readFile(join(laptop.ctx.paths.media(project.id),imported.media[0]!.path))).toEqual(bytes);
   expect(await readFile(join(laptop.ctx.paths.notes(project.id),"notes.txt"),"utf8")).toBe("Director’s notes");
+  // The move can finish before the destination finishes copying the video into its
+  // default folder. A new move correctly refuses to snapshot a busy project.
+  await vi.waitFor(()=>expect(laptop.ctx.projectWorkPending(project.id)).toBe(false),{timeout:10000});
   const back=laptop.links.moves.start(project.id,studio.links.id);
   await vi.waitFor(()=>expect(back.state,back.error).toBe("done"),{timeout:10000});
   expect(studio.ctx.repos.projects.summaries().map(p=>p.name)).toEqual(["Documentary"]);
