@@ -155,8 +155,9 @@ export async function readBoundedJson(message: Pick<Request, "body">, maxBytes: 
 
 export async function readReply<T>(response: Response, maxBytes = 8 * 1024 * 1024): Promise<T> {
   if (!response.ok) {
-    const body = await readBoundedJson(response, 64 * 1024).catch(() => null) as { error?: { message?: string } } | null;
-    throw new HttpError(response.status, "linked_device", body?.error?.message ?? "The other device couldn’t finish the request.");
+    const body = await readBoundedJson(response, 64 * 1024).catch(() => null) as { error?: { code?: string; message?: string; details?: unknown } } | null;
+    const code = typeof body?.error?.code === "string" && body.error.code ? body.error.code : "linked_device";
+    throw new HttpError(response.status, code, body?.error?.message ?? "The other device couldn’t finish the request.", body?.error?.details);
   }
   return await readBoundedJson(response, maxBytes) as T;
 }

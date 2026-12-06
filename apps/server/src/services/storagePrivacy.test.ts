@@ -234,6 +234,45 @@ it("keeps an original just copied in with its source's old times while its impor
   expect(existsSync(copy)).toBe(false);
 });
 
+it("keeps tracked resumable linked transfers for a week and sweeps untracked device-sends orphans after a day", () => {
+  const paths = new Paths(join(sandbox, "library"));
+  paths.ensureRoot();
+  const sendsDir = join(paths.root, "device-sends");
+  mkdirSync(sendsDir, { recursive: true });
+  const trackedId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const orphanId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const trackedFile = join(sendsDir, `${trackedId}.part`);
+  const orphanFile = join(sendsDir, `${orphanId}.part`);
+  writeFileSync(trackedFile, "resumable");
+  writeFileSync(orphanFile, "orphan");
+  const deleted: string[] = [];
+  const ctx = {
+    paths,
+    db: {
+      prepare: (sql: string) => ({
+        get: (id?: string) => (sql.includes("linked_incoming_sends") && id === trackedId ? { 1: 1 } : undefined),
+        run: (id?: string) => { if (sql.includes("DELETE FROM linked_incoming_sends") && id) deleted.push(id); },
+      }),
+    },
+    log: () => {},
+  } as unknown as Ctx;
+
+  // Fresh files stay untouched.
+  expect(sweepLeftovers(ctx)).toBe(0);
+  expect(existsSync(trackedFile)).toBe(true);
+  expect(existsSync(orphanFile)).toBe(true);
+
+  // After 2 days: untracked orphan is removed, tracked resumable transfer stays intact.
+  expect(sweepLeftovers(ctx, Date.now() + 2 * 86_400_000)).toBe(1);
+  expect(existsSync(orphanFile)).toBe(false);
+  expect(existsSync(trackedFile)).toBe(true);
+
+  // After 8 days: abandoned tracked transfer is swept along with its row.
+  expect(sweepLeftovers(ctx, Date.now() + 8 * 86_400_000)).toBe(1);
+  expect(existsSync(trackedFile)).toBe(false);
+  expect(deleted).toEqual([trackedId]);
+});
+
 it("seeds regular skill files and skips symbolic and hard links", async () => {
   const seed = join(sandbox, "seed");
   const outside = join(sandbox, "other.txt");
