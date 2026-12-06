@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
-import { mapSpotAcrossTimelines, queueHolds, queueOrder, queueWait, queueWaits, requestTargetKey, taskSpotRange } from "./taskQueue.js";
+import { mapSpotAcrossTimelines, projectQueue, queueHolds, queueOrder, queueWait, queueWaits, requestTargetKey, taskSpotRange } from "./taskQueue.js";
 import type { Task } from "./tasks.js";
 
 const task = (id: string, state: Task["state"], minute: number, context: Partial<Task["context"]> = {}): Task => ({
@@ -432,12 +432,13 @@ it("never names a request that waits for the editor's answer as one Scarlet is w
   // A request about the whole video asked the editor a question; two more wait their turn behind it.
   const asking = task("asking", "waiting_for_user", 0);
   const next = task("next", "queued", 1), last = task("last", "queued", 2);
-  const holds = queueHolds([asking, next, last], []);
+  const queue = projectQueue([asking, last, next], []);
+  expect(queue.ordered()).toEqual([next, last]);
   // The next one waits for the editor's answer, which the queue says as such ("Answer Scarlet first").
-  expect(holds(next)).toBeUndefined();
-  expect(queueWait(next, [asking, next, last], [])).toEqual({ kind: "question", task: asking });
+  expect(queue.hold(next)).toBeUndefined();
+  expect(queue.wait(next)).toEqual({ kind: "question", task: asking });
   // The one after it starts after the next one.
-  expect(holds(last)).toEqual({ task: next, why: "whole-video", running: false });
+  expect(queue.hold(last)).toEqual({ task: next, why: "whole-video", running: false });
   // A run that is working is still the one it starts after, whoever else asks.
   const working = task("working", "running", 0, { layers: ["sound"] });
   const asks = task("asks", "waiting_for_user", 0, { layers: ["captions"] });

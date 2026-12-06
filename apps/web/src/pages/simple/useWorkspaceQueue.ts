@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { heldForFiles, locatedSpot, queueHolds, queueOrder, queueWaits, requestText, type FilesOnTheWay, type QueueHold, type QueueWait, type SpotRangeMapper, type Task } from "@scarlet/shared";
+import { heldForFiles, locatedSpot, projectQueue, requestText, type FilesOnTheWay, type QueueHold, type QueueWait, type SpotRangeMapper, type Task } from "@scarlet/shared";
 import type { Change, TimeRange } from "@scarlet/timeline";
 import { clock, pct } from "../../lib/format";
 import { waitingToStart } from "../../lib/requestRuns";
@@ -95,18 +95,12 @@ function requestStatus(task: Task, now: number, wait: Wait | undefined, files: F
 /** The engine decides which requests can start. Describe its answers once for both Working and the chat.
  * A resumed request keeps its original conversation, so it needs a status even when it has no queued bubble. */
 export function useWorkspaceQueue({ projectId, tasks, changes, rootOf, mapSpot, paused, pass, spots, cutName }: QueueOptions) {
-  const queued = useMemo(() => queueOrder(tasks, changes, mapSpot).filter(t => waitingToStart(t) && rootOf(t) === t.id),
-    [tasks, changes, mapSpot, rootOf]);
+  const queue = useMemo(() => projectQueue(tasks, changes, mapSpot), [tasks, changes, mapSpot]);
+  const queued = useMemo(() => queue.ordered().filter(t => waitingToStart(t) && rootOf(t) === t.id), [queue, rootOf]);
   const answeredPassId = pass && !pass.calls.some(c => c.state === "open") ? pass.change.id : undefined;
-  const blockers = useMemo(() => {
-    const waiting = tasks.filter(t => t.state === "queued");
-    if (!waiting.length) return new Map<string, { task: Task; hold?: QueueHold; wait?: Wait }>();
-    const holdOf = queueHolds(tasks, changes, mapSpot);
-    const waitOf = queueWaits(tasks, changes, mapSpot);
-    return new Map(waiting.map(task => [task.id, {
-      task, hold: holdOf(task), wait: describeWait(waitOf(task), answeredPassId),
-    }]));
-  }, [tasks, changes, mapSpot, answeredPassId]);
+  const blockers = useMemo(() => new Map(tasks.filter(t => t.state === "queued").map(task => [task.id, {
+    task, hold: queue.hold(task), wait: describeWait(queue.wait(task), answeredPassId),
+  }])), [tasks, queue, answeredPassId]);
 
   const first = queued[0];
   const nextQueuedId = !paused && first && !blockers.get(first.id)?.wait?.words ? first.id : undefined;
