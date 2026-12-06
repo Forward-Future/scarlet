@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { player } from "../../lib/player";
+import { isFastStreamSwapping } from "../../lib/fastFileStream";
 import { logId, logPlayRefusal, playbackLog } from "../../lib/playbackLog";
 import { usePlayerStore } from "../../stores/player";
 import type { JoinClock } from "../../lib/joinClock";
@@ -45,7 +46,8 @@ function watchFileStart(el: HTMLVideoElement) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retriedSeek: number | undefined;
   const cancel = () => clearTimeout(timer);
-  const ready = () => player.ownsPlayhead(el) && !document.hidden && !el.paused && !el.ended &&
+  const ready = () => player.ownsPlayhead(el) && !isFastStreamSwapping(el) && !el.currentSrc.startsWith("blob:") &&
+    !document.hidden && !el.paused && !el.ended &&
     !el.seeking && !el.error && el.readyState >= 3 && el.playbackRate > 0 && el.currentTime < el.duration;
   const check = () => {
     cancel();
