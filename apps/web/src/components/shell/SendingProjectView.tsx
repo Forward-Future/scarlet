@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import type { FileSend, FileSendItem } from "@scarlet/shared";
+import type { FileSend, FileSendItem, FileSendPhase } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
 import { clock } from "@scarlet/timeline";
 import { api, errorMessage } from "../../lib/client";
@@ -31,6 +31,8 @@ function combine(sends: FileSend[]): FileSend {
   const lead = sends.find(s => s.state === "failed") ?? sends.find(s => s.state === "sending") ?? sends[0]!;
   const items = sends.flatMap(s => s.items ?? [{ name: s.name, size: s.total, sent: s.sent, state: s.state === "failed" ? "failed" : s.state === "paused" ? "paused" : "sending" } satisfies FileSendItem]);
   const rate = sends.reduce((sum, s) => sum + (s.rate ?? 0), 0);
+  const reusedFiles = sends.reduce((sum, s) => sum + (s.reusedFiles ?? 0), 0);
+  const reusedBytes = sends.reduce((sum, s) => sum + (s.reusedBytes ?? 0), 0);
   return {
     ...lead,
     sent: sends.reduce((sum, s) => sum + s.sent, 0),
@@ -38,6 +40,7 @@ function combine(sends: FileSend[]): FileSend {
     rate: rate || undefined,
     files: items.length,
     items,
+    ...(reusedFiles > 0 && { reusedFiles, reusedBytes }),
   };
 }
 
@@ -55,7 +58,7 @@ function entriesOf(sends: FileSend[]): SendEntry[] {
   });
 }
 
-function Poster({ sendId, index, item, media }: { sendId: string; index: number; item: FileSendItem; media?: MediaAsset }) {
+function Poster({ sendId, index, item, media, phase }: { sendId: string; index: number; item: FileSendItem; media?: MediaAsset; phase?: FileSendPhase }) {
   const arrived = item.state === "done";
   const remoteSrc = arrived && media && media.kind !== "audio"
     ? api.frameUrl(media.id, media.duration ? Math.min(1, media.duration / 2) : 0, 640)
@@ -67,8 +70,10 @@ function Poster({ sendId, index, item, media }: { sendId: string; index: number;
   const [failedSrc, setFailedSrc] = useState<string>();
   const picture = !!src && src !== failedSrc;
   const share = item.size > 0 ? Math.min(item.sent / item.size, 1) : 0;
-  const busy = item.state === "finishing" || item.state === "downloading";
-  const tag = item.state === "sending" ? `${Math.floor(share * 100)}%`
+  const checking = item.state === "sending" && phase === "checking";
+  const busy = item.state === "finishing" || item.state === "downloading" || checking;
+  const tag = checking ? "Checking…"
+    : item.state === "sending" ? `${Math.floor(share * 100)}%`
     : item.state === "queued" ? "Queued"
       : item.state === "paused" ? "Paused"
         : item.state === "waiting" ? "Waiting"
@@ -79,8 +84,8 @@ function Poster({ sendId, index, item, media }: { sendId: string; index: number;
       {picture
         ? <img src={src} alt="" draggable={false} onError={() => setFailedSrc(src)} />
         : <span className="sending-poster-glyph" aria-hidden="true"><Icon name={glyphFor(item.name)} size={22} /></span>}
-      {item.state === "sending" && <span className="sending-poster-fill" style={{ "--share": share } as CSSProperties} aria-hidden="true" />}
-      {arrived && <span className="sending-poster-chip is-ready"><Icon name="check" size={10} /> Ready</span>}
+      {item.state === "sending" && !checking && <span className="sending-poster-fill" style={{ "--share": share } as CSSProperties} aria-hidden="true" />}
+      {arrived && <span className="sending-poster-chip is-ready"><Icon name="check" size={10} /> {item.reused ? "Already there" : "Ready"}</span>}
       {tag && <span className="sending-poster-chip is-state">{busy && <Spinner className="sending-poster-spin" />}{tag}</span>}
       {arrived && media?.duration ? <span className="sending-poster-chip is-length">{clock(media.duration)}</span> : null}
     </div>
@@ -151,7 +156,7 @@ export function SendingProjectView({ projectName, computer, sends, media }: {
           <ul className={`sending-project-grid${columns === 1 ? " is-single" : ""}`} style={{ "--columns": columns } as CSSProperties}>
             {entries.map(({ sendId, index, item }) => (
               <li key={`${sendId}-${index}-${item.name}`} className="sending-card">
-                <Poster sendId={sendId} index={index} item={item} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
+                <Poster sendId={sendId} index={index} item={item} phase={phase} media={item.state === "done" ? media.find(m => m.name === item.name) : undefined} />
                 <span className="sending-card-name" title={item.name}>{item.name}</span>
                 <span className="sending-card-meta tnum" title={item.error}>{itemMeta(item, phase, computer)}</span>
               </li>

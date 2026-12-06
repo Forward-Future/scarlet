@@ -12,6 +12,7 @@ import type { Announced } from "./arrivals.js";
 import { DeviceId, readReply } from "./transport.js";
 import { Id } from "./files.js";
 import { type DeviceLinks, jsonRequest } from "./links.js";
+import { tryReuseRemoteMedia } from "./mediaReuse.js";
 
 const RETRY_MS = 5_000;
 const STALL_MS = 8_000;
@@ -59,11 +60,13 @@ export async function fileUpload(file: string, { name = basename(file), signal, 
     "content-length": String(start.length + size + end.length) } };
 }
 
-interface Item { source: string; importId: string; size: number; done?: boolean; error?: string }
+interface Item { source: string; importId: string; size: number; done?: boolean; reused?: boolean; error?: string }
 interface Saved { id: string; projectId: string; destination: string; paused: boolean; items: Item[] }
 interface Job extends Saved {
   /** The other computer knows these are coming, so a request there waits for them. */
   announced: boolean;
+  /** True once the destination peer replied that it does not support `/media/reuse`. */
+  reuseUnsupported?: boolean;
   controller: AbortController;
   bell: EventEmitter;
   running: boolean;
@@ -124,8 +127,18 @@ export class FileSends {
           : phase === "finishing" ? "finishing"
           : phase === "downloading" ? "downloading"
           : "sending";
-        return { name, size: entry.size, sent, state: itemState, ...(entry.error && { error: entry.error }) };
+        return {
+          name,
+          size: entry.size,
+          sent,
+          state: itemState,
+          ...(entry.reused && { reused: true }),
+          ...(entry.error && { error: entry.error }),
+        };
       });
+      const reused = items.filter(i => i.done && i.reused);
+      const reusedFiles = reused.length;
+      const reusedBytes = reused.reduce((sum, i) => sum + i.size, 0);
       return {
         id, projectId, destination, state,
         ...(phase && { phase }),
@@ -137,6 +150,7 @@ export class FileSends {
         ...(state === "sending" && phase === "sending" && job.rate && { rate: job.rate }),
         ...(routeInfo && { route: routeInfo.route, ...(routeInfo.relay && { relay: routeInfo.relay }) }),
         items: fileItems,
+        ...(reusedFiles > 0 && { reusedFiles, reusedBytes }),
         ...(job.retries > 0 && { retries: job.retries }),
         ...(failed.length && { error: failed.map(i => `${itemName(i.source)}: ${i.error}`).join(" · ") }),
       };
@@ -288,12 +302,33 @@ export class FileSends {
     const attempt = new AbortController();
     const signal = AbortSignal.any([job.controller.signal, attempt.signal]);
     const link = isLink(item.source);
+    const initial = link ? undefined : await regularFile(item.source);
     job.phase = link ? "downloading" : "connecting";
     job.lastChunkAt = 0;
     job.announced ||= await this.announce(job);
     job.sample = { at: Date.now(), bytes: 0 };
     let refreshedRoute = false;
     try {
+      if (!link && !job.reuseUnsupported) {
+        const result = await tryReuseRemoteMedia(this.links, job.destination, job.projectId, item.source, {
+          importId: item.importId,
+          signal,
+          onChecking: () => { job.phase = "checking"; },
+          onSize: size => { item.size = size; },
+          beforeChunk: () => this.resumed(job, signal),
+        });
+        if (result.reused) {
+          item.reused = true;
+          job.waiting = false;
+          this.links.ctx.log(`[devices] send: reused "${itemName(item.source)}" (${item.size} bytes) already on destination`);
+          return;
+        }
+        if (result.unsupported) job.reuseUnsupported = true;
+        await this.resumed(job, signal);
+        const current = await regularFile(item.source);
+        if (current.size !== initial!.size || Math.abs(current.mtimeMs - initial!.mtimeMs) > 1) throw fileChanged();
+        job.phase = "connecting";
+      }
       const init = link ? { ...jsonRequest({ url: item.source, importId: item.importId }), signal }
         : await fileUpload(item.source, {
           signal,

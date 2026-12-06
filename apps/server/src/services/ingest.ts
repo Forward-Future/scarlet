@@ -93,7 +93,7 @@ export function resumeImportsInBackground(ctx: Ctx, projectId?: string): void {
 
 export type IngestSource =
   | { type: "upload"; path: string; hash: string; importId?: string }
-  | { type: "path"; path: string; importId?: string }
+  | { type: "path"; path: string; importId?: string; hash?: string }
   | { type: "url"; url: string; signal?: AbortSignal; importId?: string };
 
 /** Google Drive share links → direct download; other URLs unchanged. */
@@ -192,7 +192,7 @@ export async function ingestMedia(
   const mediaId = newId("med");
   let name = opts.name ?? "media";
   const mediaDir = ctx.paths.media(project.id);
-  let hash = source.type === "upload" ? source.hash : undefined;
+  let hash = source.type === "upload" || source.type === "path" ? source.hash : undefined;
   let onBytesRead: ((bytes: number) => void) | undefined;
   let linked = false;
   let linkedPath: string | undefined;
@@ -298,10 +298,21 @@ export async function ingestMedia(
     const deferHash = !hash && (kind === "video" || kind === "audio") && probe.duration > 0;
     if (!hash && !deferHash) hash = await ctx.render.hashFile(dest, onBytesRead, signal);
     signal.throwIfAborted();
+    let fingerprintStamp: MediaAsset["fingerprintStamp"];
+    if (source.type === "path" && source.hash) {
+      const st = await stat(dest);
+      fingerprintStamp = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
+    }
     // Videos transferred from another computer are also saved in Scarlet's default video folder (Movies/Scarlet or Videos/Scarlet)
     // so they remain available when creating or adding to other projects from another computer.
-    if (source.type === "upload" && opts.saveTransferredVideo && kind === "video" && ctx.repos.projects.header(project.id)) {
-      const saved = await saveTransferredVideoToDefaultFolder(ctx, dest, { name, hash, duration: probe.duration, signal });
+    if ((source.type === "upload" || source.type === "path") && opts.saveTransferredVideo && kind === "video" && ctx.repos.projects.header(project.id)) {
+      const saved = await saveTransferredVideoToDefaultFolder(ctx, dest, {
+        name,
+        hash,
+        duration: probe.duration,
+        allowMove: source.type === "upload",
+        signal,
+      });
       if (saved?.moved) {
         linked = true;
         linkedPath = saved.path;
@@ -317,6 +328,7 @@ export async function ingestMedia(
       path: linked ? dest : relPath,
       ...(linked && { storage: "linked" as const }),
       hash,
+      ...(fingerprintStamp && { fingerprintStamp }),
       preparation: deferHash ? { stage: "fingerprint", fraction: 0 } : undefined,
       previewClock: probe.previewClock,
       originalPlaybackType: probe.originalPlaybackType,

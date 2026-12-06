@@ -54,7 +54,7 @@ interface FolderVideoRecord {
   hash?: string;
 }
 
-interface AllowedRoot {
+export interface AllowedVideoFolderRoot {
   path: string;
   realPath: string;
   name: string;
@@ -83,12 +83,12 @@ function ensureMetaTable(ctx: Ctx) {
 }
 
 /** Whether `candidate` is equal to or strictly inside `root` (both canonicalized paths). */
-function isInsideDir(root: string, candidate: string): boolean {
+export function isInsideDir(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-function samePathKey(p: string, platform: NodeJS.Platform = process.platform): string {
+export function samePathKey(p: string, platform: NodeJS.Platform = process.platform): string {
   const normalized = resolve(p);
   return platform === "darwin" || platform === "win32" ? normalized.toLowerCase() : normalized;
 }
@@ -97,7 +97,7 @@ function folderVideoId(realPath: string): string {
   return "fv_" + createHash("sha256").update(realPath).digest("hex").slice(0, 24);
 }
 
-function resolveHomeDir(ctx: Pick<Ctx, "options" | "paths">): string {
+export function resolveHomeDir(ctx: Pick<Ctx, "options" | "paths">): string {
   const env = ctx.options.env;
   if (env?.HOME) return resolve(env.HOME);
   if (env?.USERPROFILE) return resolve(env.USERPROFILE);
@@ -389,7 +389,7 @@ export async function mirrorMovedProjectVideos(ctx: Ctx, projectId: string): Pro
   }
 }
 
-async function allowedRoots(ctx: Ctx): Promise<AllowedRoot[]> {
+export async function allowedVideoFolderRoots(ctx: Ctx): Promise<AllowedVideoFolderRoot[]> {
   const home = resolveHomeDir(ctx);
   const standards = new Map(standardVideoFoldersFor(home).map(s => [samePathKey(s.path), s.name]));
   const defPath = defaultVideoFolder(ctx);
@@ -402,7 +402,7 @@ async function allowedRoots(ctx: Ctx): Promise<AllowedRoot[]> {
     })),
   ];
 
-  const roots: AllowedRoot[] = [];
+  const roots: AllowedVideoFolderRoot[] = [];
   const seenReal = new Set<string>();
   for (const c of candidates) {
     if (!isAbsolute(c.path) || c.path.includes("\0")) continue;
@@ -426,7 +426,7 @@ export async function listFolderVideos(
   ctx: Ctx,
   opts: { signal?: AbortSignal; probeMissing?: boolean } = {},
 ): Promise<FolderVideoItem[]> {
-  const roots = await allowedRoots(ctx);
+  const roots = await allowedVideoFolderRoots(ctx);
   const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
   const seenFiles = new Set<string>();
   const records: FolderVideoRecord[] = [];
@@ -580,7 +580,7 @@ export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSig
   if (!info?.isFile()) return undefined;
   if (!(await isVideoFile(realPath))) return undefined;
 
-  const roots = await allowedRoots(ctx);
+  const roots = await allowedVideoFolderRoots(ctx);
   const matchedRoot = roots.find(r => isInsideDir(r.realPath, realPath));
   if (!matchedRoot) return undefined;
 
