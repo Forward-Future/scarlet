@@ -274,21 +274,26 @@ export function resolveLoudness(
   opts: RenderOptions,
   activeRange?: TimeRange,
 ): Promise<Timeline> {
-  // Every fragment uses the same opening sample. Measuring the fragment itself would turn
-  // quiet cuts up and loud cuts down. Don't start a separate measurement for every clip.
+  // Every fragment uses the same opening sample for master and track loudness (and a few active
+  // clip-level effects). Measuring the fragment itself would turn quiet cuts up and loud cuts down.
+  // Don't start a separate measurement for every clip across a whole track or video.
   return applyLevels(project, timeline, activeRange, opts.temporaryLevels
-    ? (scope, range) => range ? Promise.resolve(-70) : previewLevel(project, scope, cacheDir, opts)
+    ? (scope, range, kind, narrowedClip) => kind === "clip" && !narrowedClip
+      ? Promise.resolve(-70)
+      : previewLevel(project, scope, cacheDir, opts, range)
     : (scope, range) => measureLoudness(project, scope, cacheDir, opts, range));
 }
 
-/** Estimate master gain from up to ten seconds starting at the first audible clip. Keep the
- * sample small enough for a single graph, even in a densely cut opening. The silence value
- * leaves gain alone but keeps the peak limiter when there is no usable sample. */
-async function previewLevel(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions) {
+/** Estimate gain from up to ten seconds starting at the first audible clip of `timeline` (the
+ * whole mix, one track's scope, or one clip's scope). Keep the sample small enough for a single
+ * graph, even in a densely cut opening. The silence value leaves gain alone while keeping the
+ * peak limiter when there is no usable sample. */
+async function previewLevel(project: Project, timeline: Timeline, cacheDir: string, opts: RenderOptions, span?: TimeRange) {
   const audible = audibleTimeline(timeline, new Map(project.media.map(asset => [asset.id, asset])));
   let start = Infinity;
   for (const track of audible.tracks) for (const clip of track.clips) start = Math.min(start, clip.timelineIn);
-  const end = Math.min(start + 10, wholeVideo(project, timeline).end);
+  if (!Number.isFinite(start)) return -70;
+  const end = Math.min(start + 10, span?.end ?? wholeVideo(project, timeline).end);
   for (let length = end - start; length >= 0.4; length /= 2) {
     const range = { start, end: start + length };
     const sample = segmentTimelines(audible, [range])[0]!;
@@ -323,8 +328,10 @@ export async function loudnessReady(project: Project, timeline: Timeline, cacheD
   }
 }
 
+type LoudnessScopeKind = "clip" | "track" | "master";
+
 async function applyLevels(project: Project, timeline: Timeline, activeRange: TimeRange | undefined,
-  read: (scope: Timeline, range?: TimeRange) => Promise<number>): Promise<Timeline> {
+  read: (scope: Timeline, range: TimeRange | undefined, kind: LoudnessScopeKind, narrowedClip: boolean) => Promise<number>): Promise<Timeline> {
   const needsMaster = timeline.audioEffects?.some(isUnmeasuredLoudness) ?? false;
   const needsScoped = timeline.tracks.some(track =>
     track.kind !== "caption" && !track.muted && (
@@ -355,6 +362,10 @@ async function applyLevels(project: Project, timeline: Timeline, activeRange: Ti
     const resolveTrackLoudness = trackRelevant && (track.effects?.some(isUnmeasuredLoudness) ?? false);
     // Track loudness measures all audible clips on the track, so any clip loudness on that track must resolve first.
     const resolveClipIf = resolveTrackLoudness ? () => true : clipFilter;
+    const unmeasuredClips = !needsMaster && !resolveTrackLoudness && activeRange
+      ? audibleClips.filter(clip => resolveClipIf(clip) && clip.effects.some(isUnmeasuredLoudness)).length
+      : Infinity;
+    const narrowedClip = unmeasuredClips <= 4;
 
     let clipsChanged = false;
     const resolvedClips: Clip[] = [];
@@ -370,7 +381,7 @@ async function applyLevels(project: Project, timeline: Timeline, activeRange: Ti
           continue;
         }
         const scope = clipLoudnessScope(timeline, track, clip, [...nextEffects]);
-        const measured = scope ? await read(scope.timeline, scope.range) : -70;
+        const measured = scope ? await read(scope.timeline, scope.range, "clip", narrowedClip) : -70;
         nextEffects.push({ ...effect, params: { ...effect.params, measured } });
       }
       clipsChanged = true;
@@ -387,7 +398,7 @@ async function applyLevels(project: Project, timeline: Timeline, activeRange: Ti
           continue;
         }
         const scope = trackLoudnessScope(project, timeline, nextTrack, trackAudibleClips, [...nextTrackEffects]);
-        const measured = scope ? await read(scope.timeline, scope.range) : -70;
+        const measured = scope ? await read(scope.timeline, scope.range, "track", false) : -70;
         nextTrackEffects.push({ ...effect, params: { ...effect.params, measured } });
       }
       nextTrack = { ...nextTrack, effects: nextTrackEffects };
@@ -403,7 +414,7 @@ async function applyLevels(project: Project, timeline: Timeline, activeRange: Ti
     const resolvedMaster: Effect[] = [];
     for (const effect of nextTimeline.audioEffects) {
       resolvedMaster.push(isUnmeasuredLoudness(effect)
-        ? { ...effect, params: { ...effect.params, measured: await read({ ...nextTimeline, audioEffects: [...resolvedMaster] }) } }
+        ? { ...effect, params: { ...effect.params, measured: await read({ ...nextTimeline, audioEffects: [...resolvedMaster] }, undefined, "master", false) } }
         : effect);
     }
     nextTimeline = { ...nextTimeline, audioEffects: resolvedMaster };

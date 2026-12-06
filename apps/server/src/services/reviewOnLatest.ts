@@ -1,4 +1,5 @@
-import { contentHash, cutsLineUp, putBackPassages, reviewCopy, stillLeftOut, type Timeline } from "@scarlet/timeline";
+import { effectKind, isAudibleClip } from "@scarlet/render";
+import { contentHash, cutsLineUp, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type Timeline, type Track } from "@scarlet/timeline";
 import type { ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
@@ -12,8 +13,9 @@ const LAID = "Footage left out, for review, on the latest version";
 /**
  * The version a cut's review plays and shows is the latest video with the cut's footage put back, not the video as it
  * was when the cut was made: a screen and camera inset, a punch-in or a caption laid in since shows around it too
- * (2026-11-30). Its clock is the earlier version's, so where the cut is on it doesn't change. A version that can't be
- * read that way (a passage retimed since) stays as it was.
+ * (2026-11-30). Its clock is the earlier version's, so where the cut is on it doesn't change. Where `base`'s clock
+ * can't be rebuilt from `head` (for example a later passage moved or was retimed), `base` keeps its clips and clock
+ * while taking `head`'s latest master and track sound effects so switching between Before and After doesn't jump in volume.
  */
 export function reviewOnLatest(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
   read: (version: string) => Timeline | undefined): ThreadEdit[] {
@@ -108,13 +110,78 @@ function placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, c
   return result;
 }
 
+const audioEffectsOf = (effects: readonly Effect[] | undefined) =>
+  (effects ?? []).filter(e => effectKind(e.type) === "audio");
+
+const nonAudioEffectsOf = (effects: readonly Effect[] | undefined) =>
+  (effects ?? []).filter(e => effectKind(e.type) !== "audio");
+
+const trackAudibleMedia = (track: Track) => {
+  if (track.kind === "caption" || track.muted) return new Set<string>();
+  const ids = new Set<string>();
+  for (const clip of track.clips) {
+    if (isAudibleClip(clip)) ids.add(clip.mediaId);
+  }
+  return ids;
+};
+
+/**
+ * Carry `head`'s latest master and matching track audio effects onto `base` without moving any clips.
+ * Used when `reviewCopy` can't lay `head` onto `base`'s clock so `Before` keeps the same loudness and cleanup as `After`.
+ */
+function withLatestSound(base: Timeline, head: Timeline): Timeline | undefined {
+  const headTracks = head.tracks.map(track => ({
+    track,
+    media: trackAudibleMedia(track),
+    audio: audioEffectsOf(track.effects),
+  }));
+  const headById = new Map(headTracks.filter(t => t.media.size > 0).map(t => [t.track.id, t]));
+  const matchHeadTrack = (track: Track, media: Set<string>) => {
+    const direct = headById.get(track.id);
+    if (direct) return direct;
+    // Audio originally on a video track (e.g. v1) may have been split onto a dedicated audio track (e.g. a1).
+    const sharing = headTracks.filter(t => t.media.size > 0 && [...media].some(id => t.media.has(id)));
+    const preferred = sharing.filter(t => t.track.kind === "audio");
+    const candidates = preferred.length ? preferred : sharing;
+    if (!candidates.length) return undefined;
+    const first = stableStringify(candidates[0]!.audio);
+    return candidates.every(t => stableStringify(t.audio) === first) ? candidates[0] : undefined;
+  };
+
+  let changed = false;
+  const tracks = base.tracks.map(track => {
+    const media = trackAudibleMedia(track);
+    if (!media.size) return track;
+    const match = matchHeadTrack(track, media);
+    if (!match) return track;
+    if (stableStringify(audioEffectsOf(track.effects)) === stableStringify(match.audio)) return track;
+    changed = true;
+    const nextEffects = [...nonAudioEffectsOf(track.effects), ...structuredClone(match.audio)];
+    return { ...track, effects: nextEffects.length ? nextEffects : undefined };
+  });
+
+  const headMasterAudio = audioEffectsOf(head.audioEffects);
+  const masterChanged = stableStringify(audioEffectsOf(base.audioEffects)) !== stableStringify(headMasterAudio);
+  if (masterChanged) changed = true;
+  if (!changed) return undefined;
+
+  const nextMaster = masterChanged
+    ? [...nonAudioEffectsOf(base.audioEffects), ...structuredClone(headMasterAudio)]
+    : base.audioEffects;
+  return {
+    ...base,
+    tracks,
+    audioEffects: nextMaster?.length ? nextMaster : undefined,
+  };
+}
+
 function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, version: string, read: (version: string) => Timeline | undefined) {
   const key = JSON.stringify([projectId, version, head.version, fps]);
   if (copies.has(key)) return copies.get(key)!;
   let made: string | null = null;
   try {
     const base = read(version);
-    const copy = base && reviewCopy(base, head, fps);
+    const copy = base && (reviewCopy(base, head, fps) ?? withLatestSound(base, head));
     if (copy) made = copy === head ? head.version! : storeVersion(ctx, projectId, copy,
       { parent: head.version!, description: LAID }).version!;
   } catch (err) {

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { ThreadEdit } from "@scarlet/shared";
-import { timelineFromKeepRanges, type Timeline } from "@scarlet/timeline";
+import { makeMediaClip, reviewCopy, timelineFromKeepRanges, type Effect, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { reviewOnLatest } from "./reviewOnLatest.js";
 
@@ -46,4 +46,81 @@ it("leaves a cut on its own version's clock while the video round it only lost f
   const { ctx, read } = setUp(whole, head);
   const edits = [cut(0, 5, "whole-2", 5, 8), cut(1, 27, "whole-2", 30, 31)];
   expect(reviewOnLatest(ctx, "project", head, FPS, edits, read).map(e => e.beforeCut!.removed)).toEqual(edits.map(e => e.beforeCut!.removed));
+});
+
+it("carries latest master and track audio effects onto fallback Before review versions when reviewCopy cannot rebuild the clock", () => {
+  const base = version("sound-base", [[0, 20], [20, 60]]);
+  // Later edit cuts 5–8 s AND speeds up the 20–60 s clip so reviewCopy cannot keep base's clock,
+  // while the cut at 5 s still lines up on base's clock. Audio cleanup + leveling were added after the cut.
+  const head = version("sound-head", [[0, 5], [8, 20], [20, 60]]);
+  const retimed = head.tracks[0]!.clips[2]!;
+  if (retimed.kind === "media") retimed.speed = 2;
+  expect(reviewCopy(base, head, FPS)).toBeUndefined();
+
+  const trackAudio: Effect[] = [
+    { type: "eq", params: { lowCut: 80 }, enabled: true },
+    { type: "loudnorm", params: { i: -14, lra: 11, tp: -1.5 }, enabled: true },
+  ];
+  const masterAudio: Effect[] = [{ type: "limiter", params: { limitDb: -1 }, enabled: true }];
+  head.tracks[0]!.effects = trackAudio;
+  head.audioEffects = masterAudio;
+
+  const { ctx, insert, log, read } = setUp(base, head);
+  const edits = [cut(0, 5, "sound-base", 5, 8)];
+  const shown = reviewOnLatest(ctx, "project", head, FPS, edits, read);
+  expect(log).not.toHaveBeenCalled();
+
+  const before = shown[0]!.beforeCut!;
+  expect(before.version).not.toBe("sound-base");
+  expect(before.removed).toEqual({ start: 5, end: 8 });
+  expect(shown[0]!.savedCut).toEqual(edits[0]!.beforeCut);
+
+  const reviewTimeline = read(before.version)!;
+  expect(reviewTimeline.tracks[0]!.clips).toEqual(base.tracks[0]!.clips);
+  expect(reviewTimeline.tracks[0]!.effects).toEqual(trackAudio);
+  expect(reviewTimeline.audioEffects).toEqual(masterAudio);
+
+  // Repeated calls reuse the cached version without saving again.
+  const saves = insert.mock.calls.length;
+  expect(reviewOnLatest(ctx, "project", head, FPS, edits, read)).toEqual(shown);
+  expect(insert.mock.calls.length).toBe(saves);
+});
+
+it("matches audio effects when dialogue moved from a video track to a dedicated audio track while preserving video effects", () => {
+  const base = version("split-base", [[0, 20], [20, 60]]);
+  const colorLook: Effect = { type: "color", params: { contrast: 1.1 }, enabled: true };
+  base.tracks[0]!.effects = [colorLook];
+
+  const head = version("split-head", [[0, 5], [8, 20], [20, 60]]);
+  // Mute picture track audio and place dialogue + audio cleanup on a1; retime 20–60 s so reviewCopy falls back.
+  head.tracks[0]!.clips = head.tracks[0]!.clips.map((c, i) =>
+    c.kind === "media" ? { ...c, volume: 0, ...(i === 2 ? { speed: 2 } : {}) } : c);
+  head.tracks[0]!.effects = [colorLook];
+  const trackAudio: Effect[] = [{ type: "loudnorm", params: { i: -14 }, enabled: true }];
+  head.tracks[1]!.clips = [makeMediaClip("camera", 0, 5, 0), makeMediaClip("camera", 8, 20, 5)];
+  head.tracks[1]!.effects = trackAudio;
+  head.audioEffects = [{ type: "limiter", params: { limitDb: -1 }, enabled: true }];
+  expect(reviewCopy(base, head, FPS)).toBeUndefined();
+
+  const { ctx, read } = setUp(base, head);
+  const edits = [cut(0, 5, "split-base", 5, 8)];
+  const shown = reviewOnLatest(ctx, "project", head, FPS, edits, read);
+  const reviewTimeline = read(shown[0]!.beforeCut!.version)!;
+  expect(reviewTimeline.tracks[0]!.effects).toEqual([colorLook, ...trackAudio]);
+  expect(reviewTimeline.audioEffects).toEqual(head.audioEffects);
+});
+
+it("keeps base untouched on fallback when audio effects already match head", () => {
+  const base = version("same-sound-base", [[0, 20], [20, 60]]);
+  const head = version("same-sound-head", [[0, 5], [8, 20], [20, 60]]);
+  const retimed = head.tracks[0]!.clips[2]!;
+  if (retimed.kind === "media") retimed.speed = 2;
+  expect(reviewCopy(base, head, FPS)).toBeUndefined();
+
+  const { ctx, insert, read } = setUp(base, head);
+  const edits = [cut(0, 5, "same-sound-base", 5, 8)];
+  const shown = reviewOnLatest(ctx, "project", head, FPS, edits, read);
+  expect(shown[0]!.beforeCut!.version).toBe("same-sound-base");
+  expect(shown[0]!.savedCut).toBeUndefined();
+  expect(insert).not.toHaveBeenCalled();
 });

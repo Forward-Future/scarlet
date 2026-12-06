@@ -343,7 +343,10 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     const cache = path.join(dir, "nested");
     const before = JSON.stringify(timeline);
     const temporary = await resolveLoudness(project, timeline, cache, { mediaRoot: dir, temporaryLevels: true });
-    expect(temporary.tracks[1]!.effects?.map(e => e.params.measured)).toEqual([-20, -70]);
+    expect(temporary.tracks[1]!.effects?.[0]?.params.measured).toBe(-20);
+    expect(temporary.tracks[1]!.effects?.[1]?.params.measured).toBeGreaterThan(-70);
+    const clipEffect = temporary.tracks[1]!.clips[0]?.kind === "media" ? temporary.tracks[1]!.clips[0].effects[0] : undefined;
+    expect(clipEffect?.params.measured).toBe(-70);
     expect(temporary.audioEffects?.[0]?.params.measured).toBeGreaterThan(-70);
     expect(JSON.stringify(timeline)).toBe(before);
     expect(await loudnessReady(project, timeline, cache)).toBe(false);
@@ -478,4 +481,45 @@ describe("the whole mix's sound effects in the player and in the export", () => 
     // 2-pole Butterworth highpass at 80 Hz attenuates 40 Hz by ~12 dB.
     expect(level(orig, SR / 4, SR) - level(filtered, SR / 4, SR)).toBeGreaterThan(10);
   }, 30_000);
+
+  it("estimates track-level loudnorm before background measurement so temporary playback stays at target loudness", async () => {
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.effects = [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }];
+    // Quiet (-29 dB) speech-like track > 10 s so previewLevel uses only the opening sample while full measurement runs.
+    timeline.tracks[1]!.clips = [
+      makeMediaClip("tone", 3, 6, 0),
+      makeMediaClip("tone", 3, 6, 3),
+      makeMediaClip("tone", 3, 6, 12),
+    ];
+    const cache = path.join(dir, "track-temp-levels");
+    await fs.mkdir(cache, { recursive: true });
+    const earlyTemp = await samples(await renderSectionSound(project, timeline, { start: 0, end: 3 }, cache, { mediaRoot: dir, temporaryLevels: true }));
+    const lateTemp = await samples(await renderSectionSound(project, timeline, { start: 12, end: 15 }, cache, { mediaRoot: dir, temporaryLevels: true }));
+    expect(await loudnessReady(project, timeline, cache)).toBe(false);
+    // Both sections immediately play near -14 dB instead of falling back to 0 dB gain (~-29 dB).
+    expect(Math.abs(level(earlyTemp, SR / 2, 2.5 * SR) + 14)).toBeLessThan(2);
+    expect(Math.abs(level(lateTemp, SR / 2, 2.5 * SR) + 14)).toBeLessThan(2);
+    expect(Math.abs(level(earlyTemp, SR / 2, 2.5 * SR) - level(lateTemp, SR / 2, 2.5 * SR))).toBeLessThan(0.5);
+
+    await resolveLoudness(project, timeline, cache, { mediaRoot: dir });
+    expect(await loudnessReady(project, timeline, cache)).toBe(true);
+    const measured = await samples(await renderSectionSound(project, timeline, { start: 12, end: 15 }, cache, { mediaRoot: dir, temporaryLevels: false }));
+    expect(Math.abs(level(measured, SR / 2, 2.5 * SR) - level(lateTemp, SR / 2, 2.5 * SR))).toBeLessThan(1);
+  }, 60_000);
+
+  it("estimates narrowed clip-level loudnorm during temporary playback without measuring un-narrowed clips", async () => {
+    const timeline = emptyTimeline(project.id);
+    timeline.tracks[1]!.clips = [
+      makeMediaClip("tone", 3, 6, 0, { effects: [{ type: "loudnorm", params: { i: -14, tp: -1 }, enabled: true }] }),
+    ];
+    const cache = path.join(dir, "clip-temp-levels");
+    await fs.mkdir(cache, { recursive: true });
+    const whole = await resolveLoudness(project, timeline, cache, { mediaRoot: dir, temporaryLevels: true });
+    const wholeMeasured = whole.tracks[1]!.clips[0]?.kind === "media" ? whole.tracks[1]!.clips[0].effects[0]?.params.measured : undefined;
+    expect(wholeMeasured).toBe(-70);
+
+    const narrowed = await resolveLoudness(project, timeline, cache, { mediaRoot: dir, temporaryLevels: true }, { start: 0, end: 2 });
+    const narrowedMeasured = narrowed.tracks[1]!.clips[0]?.kind === "media" ? narrowed.tracks[1]!.clips[0].effects[0]?.params.measured : undefined;
+    expect(narrowedMeasured).toBeGreaterThan(-70);
+  }, 60_000);
 });
