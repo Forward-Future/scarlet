@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_COMMANDS, BUILT_IN_STYLE_SOUNDS, CLEAR_HEARD_MOST, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, builtInCommand, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillCommands, skillExtends, skillRuns, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -967,6 +967,35 @@ function requestRange(task: PromptContext["task"]): { start: number; end: number
 }
 
 /**
+ * Non-first-cut skills chosen by a `first-cut` request (for example a multi-pass workflow that calls the dialogue pass
+ * as step 1 alongside audio, framing, visuals, or polish). Non-empty means the request is broader than a standalone
+ * dialogue first cut, so its context must never tell the model to stop once dialogue checks clear.
+ */
+function broaderFirstCutSkills(task: NonNullable<PromptContext["task"]>, skills: readonly Skill[]): string[] {
+  const firstCutCommand = builtInCommand("first-cut").name;
+  const isFirstCutGuide = (s: Skill) => skillRuns(s).includes(firstCutCommand);
+  const c = task.context ?? {};
+  if (c.skillIds?.length) {
+    const selected = skills.filter(s => c.skillIds!.includes(s.id));
+    if (selected.length) {
+      const selectedBroader = selected.filter(s => !isFirstCutGuide(s));
+      const broader = selectedBroader.length ? selectedBroader : skills.filter(s => !isFirstCutGuide(s));
+      return [...new Set(broader.map(s => s.name))];
+    }
+  }
+  const builtIns = new Set(BUILT_IN_COMMANDS.map(cmd => cmd.name));
+  return [...new Set(
+    skillCommands(c.message ?? task.instruction)
+      .filter(cmd => cmd.name && !builtIns.has(cmd.name))
+      .flatMap(cmd => {
+        const match = skills.find(s => s.name.toLowerCase() === cmd.name);
+        if (match) return isFirstCutGuide(match) ? [] : [match.name];
+        return [cmd.name];
+      }),
+  )];
+}
+
+/**
  * Build the prompt split into a static, cache-stable `systemPrompt` prefix (identical across turns, resumes,
  * follow-ups and projects sharing the same skills/styles) and a volatile per-request `contextMessage` delivered in the
  * first user message. Keeping per-task paths, live timeline state, edit counts and chat history out of `systemPrompt`
@@ -1128,9 +1157,16 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
       ctxLines.push("- The editor chose local pause tightening. Only pause removals within this passage are in scope.");
       if (c.dialogueRange) ctxLines.push(`- Local passage: ${c.dialogueRange.start}–${c.dialogueRange.end} s on ${c.dialogueRange.version}.`);
     }
-    if (operation === "first-cut" && c.cutIndex === undefined && c.editIndex === undefined) {
-      ctxLines.push("- The editor chose a dialogue first cut. It is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
-      ctxLines.push(`- Before the pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. If you applied a cut whose audio join Scarlet warned it couldn't place cleanly (via unsureJoins "cut"), listen to that join or flag it if you couldn't verify it plays cleanly. A cut you already flagged or staged for them needs no second flag.`);
+    if (!ctx.handOff && operation === "first-cut" && c.cutIndex === undefined && c.editIndex === undefined) {
+      const broader = broaderFirstCutSkills(t, ctx.skills);
+      if (broader.length) {
+        const chosen = broader.map(name => `/${name}`).join(", ");
+        ctxLines.push(`- This request uses ${chosen}, which includes a dialogue first cut alongside other work. Complete the full scope of the editor's request and chosen ${broader.length === 1 ? "skill" : "skills"} — do not stop after the dialogue pass when they ask for more.`);
+        ctxLines.push("- When this request runs a dialogue first cut, that dialogue pass is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it.");
+      } else {
+        ctxLines.push("- The editor chose a dialogue first cut. The dialogue pass is done when dialogue_check_repeats on the current playback, within the requested scope, lists nothing you haven't settled: each repeat, silence, short piece, quiet phrase, divided sentence, join read back and picture it lists is cut or changed, kept with your reason, or staged for the editor when you doubt it. If the editor also asked for other edits in the same request, carry those out as well.");
+      }
+      ctxLines.push(`- Before the ${broader.length ? "dialogue " : ""}pass is done, read back what the video plays where your cuts took words out, and fix what reads wrong. Then flag, each with what could be wrong, the kinds of cut the editor asked to check, and no others: ${CHECK_IN_REASONS[ctx.checkIn ?? "balanced"]}. They asked for kinds of cut, not a number of them: when none is one of those, flag none. A doubt about how a cut sounds (a word cut off, a breath cut into, a repeat still playing) is yours to settle first: hear the edit there and fix the cut, and flag it only if it still plays wrong or you couldn't hear it. If you applied a cut whose audio join Scarlet warned it couldn't place cleanly (via unsureJoins "cut"), listen to that join or flag it if you couldn't verify it plays cleanly. A cut you already flagged or staged for them needs no second flag.`);
       const back = caps.videoFiles && caps.files ? "watch back the finished opening"
         : caps.audio || (caps.audioFiles && caps.files) ? "hear the finished opening"
         : "have a model that can watch or hear check the finished opening";
