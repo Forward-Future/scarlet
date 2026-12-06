@@ -46,6 +46,10 @@ function registryFor(ctx: Ctx): Map<string, FolderVideoRecord> {
   return map;
 }
 
+export function hasFolderMetaTable(ctx: Ctx): boolean {
+  return Boolean(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
+}
+
 function ensureMetaTable(ctx: Ctx) {
   if (metaTablesReady.has(ctx)) return;
   ctx.db.exec(`CREATE TABLE IF NOT EXISTS folder_video_meta (
@@ -480,11 +484,9 @@ export async function resolveFolderVideo(ctx: Ctx, id: string, signal?: AbortSig
   if (!(await isVideoFile(realPath))) return undefined;
 
   const roots = await allowedVideoFolderRoots(ctx);
-  const matchedRoot = roots.find(r => isInsideDir(r.realPath, realPath));
-  if (!matchedRoot) return undefined;
-
   const libraryReal = await realpath(ctx.paths.root).catch(() => ctx.paths.root);
-  if (insidePrivateLibrary(matchedRoot.realPath, libraryReal, realPath)) return undefined;
+  const matchedRoot = roots.find(r => isInsideDir(r.realPath, realPath) && !insidePrivateLibrary(r.realPath, libraryReal, realPath));
+  if (!matchedRoot) return undefined;
 
   return {
     ...rec,
