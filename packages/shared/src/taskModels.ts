@@ -3,6 +3,7 @@
  * request hands each piece of such work to that model (`hand_off`), and its edits join the request.
  */
 import { z } from "zod/v3";
+import { AgentEffort, AgentOptionId } from "./agents.js";
 
 /** A kind of work the editor named, what counts as it, and the model that does it. */
 export const TaskModelType = z.object({
@@ -12,6 +13,10 @@ export const TaskModelType = z.object({
   description: z.string().trim().max(300).default(""),
   /** "same": the chat's model does it, as with no task models. Otherwise one model as "agent:model" (`taskModelKey`). */
   model: z.string().regex(/^(same|[a-z]+:[^\s]*)$/).default("same"),
+  /** Optional thinking effort for this task's model (ignored when `model` is "same"). */
+  effort: AgentEffort.optional(),
+  /** Optional speed tier for this task's model (ignored when `model` is "same"). */
+  serviceTier: AgentOptionId.optional(),
 });
 export type TaskModelType = z.infer<typeof TaskModelType>;
 
@@ -28,13 +33,20 @@ export function taskModelKey(choice: { agent: string; model?: string }): string 
   return `${choice.agent}:${choice.model ?? ""}`;
 }
 
-/** The model a task type names, or none for "same". */
-export function taskModelChoice(type: Pick<TaskModelType, "model">): { agent: string; model?: string } | undefined {
+/** The model a task type names (with any chosen effort or speed), or none for "same". */
+export function taskModelChoice(
+  type: Pick<TaskModelType, "model"> & Partial<Pick<TaskModelType, "effort" | "serviceTier">>,
+): { agent: string; model?: string; effort?: AgentEffort; serviceTier?: AgentOptionId } | undefined {
   if (type.model === "same") return undefined;
   const at = type.model.indexOf(":");
   if (at <= 0) return undefined;
   const model = type.model.slice(at + 1);
-  return { agent: type.model.slice(0, at), ...(model && { model }) };
+  return {
+    agent: type.model.slice(0, at),
+    ...(model && { model }),
+    ...(type.effort && { effort: type.effort }),
+    ...(type.serviceTier && { serviceTier: type.serviceTier }),
+  };
 }
 
 /** A new type's id from its name, unlike the ids already taken. */
@@ -47,7 +59,7 @@ export function taskModelId(name: string, taken: readonly string[]): string {
 
 /** What a request heard back from the model it handed a piece of work to (`POST /projects/:id/hand-off`). */
 /** The model a hand-off runs on, with the name its host gives it when it has one. */
-export type HandOffModel = { agent: string; model?: string; label?: string };
+export type HandOffModel = { agent: string; model?: string; label?: string; effort?: AgentEffort; serviceTier?: AgentOptionId };
 
 export type HandOffResult =
   | { state: "done"; handoffId: string; summary: string; changeIds: string[]; by: HandOffModel }

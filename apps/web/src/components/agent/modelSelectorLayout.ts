@@ -20,7 +20,9 @@ export function placeModelSelector(menu: HTMLElement, anchor: HTMLElement, direc
   }
   const above = rect.top - 12;
   const below = window.innerHeight - rect.bottom - 12;
-  const up = direction === "up" ? above >= Math.min(300, below) : below < Math.min(300, above);
+  menu.style.maxHeight = "none";
+  const needed = Math.max(300, Math.min(menu.scrollHeight || 0, 440));
+  const up = direction === "up" ? above >= Math.min(needed, below) : below < Math.min(needed, above);
   menu.style.maxHeight = `${Math.max(80, up ? above : below)}px`;
   menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${up ? Math.max(8, rect.top - menu.offsetHeight - 6) : rect.bottom + 6}px`;

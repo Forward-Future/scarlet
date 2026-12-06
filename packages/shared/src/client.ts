@@ -5,7 +5,7 @@
 import type { FilesOnTheWay } from "./devices.js";
 import type { EditReviewRequest } from "./telemetry.js";
 import type { Listener, ListenResult, WatchResult } from "./capabilities.js";
-import type { HandOffResult } from "./taskModels.js";
+import type { HandOffModel, HandOffResult } from "./taskModels.js";
 import type { z } from "zod/v3";
 import { apiPathId, appendFields, ClientTransport, isMissingRouteError, ScarletApiError, withQuery } from "./clientTransport.js";
 import type { TranscriptSearchResult } from "./transcriptSearch.js";
@@ -682,7 +682,7 @@ export class ScarletClient extends ClientTransport {
   }
   task(taskId: string, events: "all" | "conversation" | "none" = "all") {
     return this.withResource("tasks", taskId, path => this.get<{ task: Task; events: TaskEvent[]; checksTaskAttempts?: true; listener?: Listener; watcher?: Listener;
-      taskModels?: Array<{ id: string; name: string; description?: string; by: { agent: string; model?: string; label?: string } }> }>(path + (events === "all" ? "" : "?events=" + events)));
+      taskModels?: Array<{ id: string; name: string; description?: string; by: HandOffModel }> }>(path + (events === "all" ? "" : "?events=" + events)));
   }
   waitForTranscription(taskId: string) {
     return this.withResource("tasks", taskId, path => this.get<{ task: Task; waited?: boolean }>(path + "?wait=transcript"));

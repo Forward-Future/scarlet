@@ -27,8 +27,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const choice = (agent: "claude" | "gemini" | "codex", model: string, label: string): ModelChoice =>
-  ({ key: `${agent}:${model}`, agent, model, name: model, label, profiles: [] });
+const choice = (agent: "claude" | "gemini" | "codex", model: string, label: string, extra: Partial<ModelChoice> = {}): ModelChoice =>
+  ({ key: `${agent}:${model}`, agent, model, name: model, label, profiles: [], ...extra });
 const choices = [choice("claude", "opus", "Opus 5.5"), choice("claude", "sonnet", "Sonnet 5"), choice("gemini", "gemini-3-pro", "Gemini 3 Pro")];
 const agent = (id: OnlineAgent["id"]): OnlineAgent => ({ id, models: [], modelLabels: {}, modelOptions: {}, hostNames: ["Studio Mac"] });
 const agents = [agent("claude"), agent("gemini"), agent("codex")];
@@ -85,23 +85,85 @@ it("opens on every model with Same as chat first, and on the chosen model's prov
   expect(container.querySelector('[aria-label="Models"] [aria-checked="true"]')!.getAttribute("aria-label")).toBe("Claude Code · Sonnet 5");
 });
 
-it("saves a model picked, Same as chat picked back, and nothing for the one already chosen", async () => {
+it("saves a model picked while staying open to tune effort, closes on Same as chat, and ignores picking the current model", async () => {
   const onChange = vi.fn();
   await show({ onChange });
   await open();
   await act(async () => byLabel("Gemini · Gemini 3 Pro").click());
-  expect(onChange).toHaveBeenLastCalledWith("gemini:gemini-3-pro");
-  expect(panel()).toBeNull();
-  expect(document.activeElement).toBe(trigger());
-  // Picking what's already chosen closes the selector without a save.
-  await open();
+  expect(onChange).toHaveBeenLastCalledWith({ model: "gemini:gemini-3-pro" });
+  // Stays open on model selection so thinking effort/speed can be adjusted right away, matching the main page's selector.
+  expect(panel()).not.toBeNull();
+  // Picking what's already chosen for Same as chat closes the selector without a save.
   const same = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(r => r.textContent?.startsWith("Same as chat"))!;
   await act(async () => same.click());
   expect(onChange).toHaveBeenCalledTimes(1);
-  await show({ value: "claude:opus", onChange });
+  expect(panel()).toBeNull();
+  expect(document.activeElement).toBe(trigger());
+  await show({ value: "claude:opus", effort: "high", onChange });
   await open();
+  await act(async () => byLabel("Claude Code · Opus 5.5").click());
+  expect(onChange).toHaveBeenCalledTimes(1);
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(r => r.textContent?.startsWith("Same as chat"))!.click());
-  expect(onChange).toHaveBeenLastCalledWith("same");
+  expect(onChange).toHaveBeenLastCalledWith({ model: "same" });
+  expect(panel()).toBeNull();
+});
+
+it("lets the editor select thinking effort and speed with the same tuning dock as the main page", async () => {
+  const tunedChoices = [
+    choice("claude", "opus", "Opus 5.5", {
+      defaultEffort: "high",
+      profiles: [{ efforts: [{ id: "low" }, { id: "high" }, { id: "max" }], defaultEffort: "high", speeds: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }],
+    }),
+    choice("codex", "gpt-6.2-sol", "gpt-6.2-sol", {
+      defaultEffort: "medium",
+      profiles: [{ efforts: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh", label: "Extra high" }], defaultEffort: "medium", speeds: [{ id: "priority", label: "Fast" }] }],
+    }),
+  ];
+  const onChange = vi.fn();
+  await show({ value: "codex:gpt-6.2-sol", choices: tunedChoices, onChange });
+  expect(trigger().textContent).toContain("gpt-6.2-sol");
+  expect(trigger().textContent).toContain("Medium");
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: Medium (provider default)");
+
+  await open();
+  // Collapsed dock summarizes current effort and speed.
+  const tuneBtn = byLabel("Tune gpt-6.2-sol options");
+  expect(tuneBtn.textContent).toContain("Medium");
+  expect(tuneBtn.textContent).toContain("Standard");
+  expect(container.querySelector('[aria-label="Effort"]')).toBeNull();
+
+  // Switching to another provider tab shows which model is being tuned above the dock.
+  await act(async () => byLabel("Claude Code").click());
+  expect(panel()!.textContent).toContain("gpt-6.2-sol");
+
+  // Expanding opens the Effort slider and Speed selector; choosing Effort and Speed saves them cleanly.
+  await act(async () => byLabel("Tune gpt-6.2-sol options").click());
+  const effortButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')];
+  expect(effortButtons.map(b => b.textContent)).toEqual(["Low", "Medium", "High", "Extra high"]);
+  const high = effortButtons.find(b => b.textContent === "High")!;
+  effortButtons.find(b => b.textContent === "Medium")!.focus();
+  await key(document.activeElement!, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(high);
+  await act(async () => high.click());
+  expect(onChange).toHaveBeenLastCalledWith({ model: "codex:gpt-6.2-sol", effort: "high" });
+
+  await show({ value: "codex:gpt-6.2-sol", effort: "high", choices: tunedChoices, onChange });
+  expect(trigger().textContent).toContain("High");
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: High");
+
+  const speedButtons = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Speed"] [role="radio"]')];
+  expect(speedButtons.map(b => b.textContent)).toEqual(["Standard", "Fast"]);
+  await act(async () => speedButtons[1]!.click());
+  expect(onChange).toHaveBeenLastCalledWith({ model: "codex:gpt-6.2-sol", effort: "high", serviceTier: "priority" });
+
+  await show({ value: "codex:gpt-6.2-sol", effort: "high", serviceTier: "priority", choices: tunedChoices, onChange });
+  expect(trigger().title).toBe("Codex · gpt-6.2-sol. Thinking effort: High, speed: Fast");
+
+  // Collapsing with Done folds the drawer back to the summary bar.
+  const doneBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Done"))!;
+  await act(async () => doneBtn.click());
+  expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("High");
+  expect(byLabel("Tune gpt-6.2-sol options").textContent).toContain("Fast");
 });
 
 it("keeps a saved model that isn't signed in chosen, right under Same as chat", async () => {

@@ -16,7 +16,10 @@ async function setup(taskModels: ServerSettings["taskModels"] = DEFAULT_TASK_MOD
   const host = buildDb().hosts[0]!;
   useHostsStore.setState({ status: "ready", hosts: [{ ...host, online: true, agents: [
     { id: "claude", installed: true, models: ["opus"], modelLabels: { opus: "Opus 5.5" } },
-    { id: "gemini", installed: true, models: ["gemini-3-pro"], modelLabels: { "gemini-3-pro": "Gemini 3 Pro" } },
+    {
+      id: "gemini", installed: true, models: ["gemini-3-pro"], modelLabels: { "gemini-3-pro": "Gemini 3 Pro" },
+      modelOptions: { "gemini-3-pro": { efforts: [{ id: "medium" }, { id: "high" }], defaultEffort: "medium", speeds: [] } },
+    },
   ] }] });
   useModelPreferences.setState({ hidden: [], favorites: [] });
   let saved: ServerSettings = { ...buildDb().settings, taskModels };
@@ -67,6 +70,17 @@ it("lists Cutting and Motion graphics, on the chat's model, and saves a model pi
     await act(async () => document.querySelector<HTMLElement>('[role=radio][aria-label="Gemini · Gemini 3 Pro"]')!.click());
     expect(update).toHaveBeenLastCalledWith({ taskModels: [DEFAULT_TASK_MODELS[0], { ...DEFAULT_TASK_MODELS[1], model: "gemini:gemini-3-pro" }] });
     expect(container.querySelector("#task-model-motion-graphics")!.textContent).toContain("Gemini 3 Pro");
+    // Selector stays open so the editor can adjust thinking effort right away, just like the main page's model selector.
+    expect(document.querySelector('[aria-label="Model selector"]')).not.toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Tune Gemini 3 Pro options"]')!.click());
+    const high = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Effort"] [role="radio"]')].find(b => b.textContent === "High")!;
+    await act(async () => high.click());
+    expect(update).toHaveBeenLastCalledWith({ taskModels: [DEFAULT_TASK_MODELS[0], { ...DEFAULT_TASK_MODELS[1], model: "gemini:gemini-3-pro", effort: "high" }] });
+    expect(container.querySelector("#task-model-motion-graphics")!.textContent).toContain("High");
+    // Switching back to Same as chat clears the saved effort and closes the selector.
+    const same = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Models"] [role="radio"]')].find(r => r.textContent?.startsWith("Same as chat"))!;
+    await act(async () => same.click());
+    expect(update).toHaveBeenLastCalledWith({ taskModels: DEFAULT_TASK_MODELS });
     expect(document.querySelector('[aria-label="Model selector"]')).toBeNull();
   } finally {
     await cleanup();
