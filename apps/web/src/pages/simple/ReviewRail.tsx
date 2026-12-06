@@ -263,8 +263,10 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
     if (selected && openRowKey) host.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [selected, openRowKey, open.working, open.done, open.low]);
 
-  // Show Scarlet's own dark floating tooltip with the full line on hover or keyboard focus of any edit row.
+  // Show Scarlet's own dark floating tooltip with the full line on hover or keyboard focus of one-line edit rows
+  // in the separate-columns layout. Cards in Edits and conversations have no card-level hover tooltip (2026-12-05).
   useEffect(() => {
+    if (combined) { setTip(null); return; }
     const el = host.current;
     if (!el) return;
     let showTimer = 0, coolTimer = 0;
@@ -342,15 +344,15 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       window.removeEventListener("resize", onDismiss);
       window.removeEventListener("blur", onDismiss);
     };
-  }, []);
+  }, [combined]);
 
   // Never leave a floating tooltip orphaned if its row unmounts (e.g. via K shortcut or live update).
   useEffect(() => {
-    setTip(cur => (cur && (nothing || !cur.row.isConnected) ? null : cur));
-  }, [nothing, need, optional, working, done, open.working, open.done, open.low]);
+    setTip(cur => (cur && (combined || nothing || !cur.row.isConnected) ? null : cur));
+  }, [combined, nothing, need, optional, working, done, open.working, open.done, open.low]);
 
   // A long step or elapsed time may be clipped or faded while hovering Stop. Keep the tooltip current while the pointer stays put.
-  const tipRow = tip?.row;
+  const tipRow = combined ? undefined : tip?.row;
   useEffect(() => {
     const workingRow = tipRow?.closest('.review-sec-body[aria-label="Working"]') ? tipRow : null;
     const step = tipRow?.querySelector(".review-work-step");
@@ -363,7 +365,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
 
   // Tie aria-describedby to the hovered/focused row while the tooltip is open, and clamp its horizontal edge in view.
   useLayoutEffect(() => {
-    if (!tip) { setTipLeft(null); return; }
+    if (!tip || combined) { setTipLeft(null); return; }
     const row = tip.row;
     const prev = row.getAttribute("aria-describedby");
     row.setAttribute("aria-describedby", tipId);
@@ -374,7 +376,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       if (prev === null) row.removeAttribute("aria-describedby");
       else row.setAttribute("aria-describedby", prev);
     };
-  }, [tip, tipId]);
+  }, [tip, tipId, combined]);
 
   const renderSectionList = (key: RailSection) => {
     const rows = combined && key === "done" ? doneInTimelineOrder(sections) : sections[key];
@@ -448,9 +450,9 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
             data-log-control={row.logControl}
             data-log-label={row.logLabel}
             disabled={!request && !row.open && !row.showInChat}
-            data-row-tip={tipText}
-            data-row-meta={tipMeta}
-            data-row-detail={tipDetail}
+            data-row-tip={combined ? undefined : tipText}
+            data-row-meta={combined ? undefined : tipMeta}
+            data-row-detail={combined ? undefined : tipDetail}
             aria-label={inlineWork ? undefined : applied ? `${ariaLabel}, applied` : ariaLabel}
             onClick={request ? event => openConversation(request.id, event.currentTarget) : letGo(() => {
               const fresh = freshRow(row.key);
@@ -535,8 +537,8 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
               return <li key={m.key} data-working={m.busy && !m.asks ? "busy" : undefined}>
               <button type="button" className={m.on ? "is-on" : !applied && m.decided ? "is-decided" : undefined} aria-current={m.on || undefined}
                 data-log-control="open-pass-item" data-log-label="Edit in a moment" disabled={!m.open}
-                data-row-tip={m.label} data-row-meta={subTipMeta}
-                data-row-detail={m.tipDetail ?? (m.title && m.title !== m.label ? m.title : undefined)}
+                data-row-tip={combined ? undefined : m.label} data-row-meta={combined ? undefined : subTipMeta}
+                data-row-detail={combined ? undefined : (m.tipDetail ?? (m.title && m.title !== m.label ? m.title : undefined))}
                 onClick={letGo(() => { const fresh = freshRow(row.key)?.moment?.subRows.find(s => s.key === m.key); fresh?.open?.(); })}
                 onPointerEnter={() => onHover?.(m.mark, m.hover)} onPointerLeave={() => onHover?.()}>
                 <span className="simple-pass-label">
@@ -628,7 +630,7 @@ export function ReviewRail({ conversations, projectId, store, open, onOpen, lowS
       {section("Working", "working", working)}
       {section("Done", "done", done)}
     </div>
-    {tip && !nothing && <div ref={tipEl} id={tipId} role="tooltip" className="review-rail-tip"
+    {!combined && tip && !nothing && <div ref={tipEl} id={tipId} role="tooltip" className="review-rail-tip"
       style={{ left: tipLeft ?? tip.left, ...(tip.top !== undefined ? { top: tip.top } : { bottom: tip.bottom }) }}>
       <span className="review-rail-tip-title">{tip.text}</span>
       {tip.meta && <span className="review-rail-tip-meta">{tip.meta}</span>}
