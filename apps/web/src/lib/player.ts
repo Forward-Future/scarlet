@@ -388,7 +388,8 @@ export const player = {
       ["waiting", clearReadiness],
       ["emptied", clearReadiness],
       ["play", onPlay],
-      ["pause", onPause],
+      // A quick resume can overtake a queued pause. It must not cancel playback or the shuttle speed.
+      ["pause", () => { if (el.paused) onPause(); }],
       ["ended", onEnded],
       ["loadedmetadata", onMeta],
       ["durationchange", onMeta],
@@ -575,7 +576,12 @@ export const player = {
     // A pause or a new source before playback began ends the attempt, which is ordinary. Anything else is a refusal.
     const el = video;
     if (!el) return;
-    const refused = (error: unknown) => logPlayRefusal(el, "transport", error);
+    const refused = (error: unknown) => {
+      // A pending start can fail without a pause event. A newer click may already be
+      // buffering on this same paused video, in which case its Play still owns the button.
+      if (el === video && !this.isPlaying()) usePlayerStore.getState().setPlaying(false);
+      logPlayRefusal(el, "transport", error);
+    };
     const at = usePlayerStore.getState().time;
     let buffer: TimeRange | undefined;
     if (el.paused && stream?.bufferThrough) {
@@ -599,8 +605,6 @@ export const player = {
         }).catch(error => {
           if (controller.signal.aborted) return;
           if (pendingPlay === controller) pendingPlay = undefined;
-          // An interrupted play can reject after a newer click has started buffering on this same paused video.
-          if (el === video && !isPlaying()) usePlayerStore.getState().setPlaying(false);
           refused(error);
         });
         return;
@@ -636,6 +640,15 @@ export const player = {
       return;
     }
     void el.play().catch(refused);
+  },
+  /** A reload pauses the element without a user pause. Put its resume through the normal
+   * cancelable metadata wait so Pause, a scrub, and a second read failure can supersede it. */
+  reloadFile(el: HTMLVideoElement, resume: boolean) {
+    if (!this.ownsPlayhead(el)) { el.load(); return; }
+    const play = resume || !!pendingPlay || (!el.paused && !el.ended);
+    cancelPendingPlay();
+    el.load();
+    if (play) this.play();
   },
   pause(resetRate = false) {
     const was = isPlaying();
@@ -785,6 +798,7 @@ export const player = {
   element() {
     return video;
   },
+  ownsPlayhead(el: HTMLVideoElement) { return el === video && !borrower; },
   /** Only the same paused file on the timeline's own clock can supply its exact drag picture. */
   scrubVideo(file: string) {
     if (!video?.paused || clock || stream || borrower || !usePlayerStore.getState().scrubGesture) return;
@@ -837,7 +851,7 @@ export const player = {
   /** A bounded file can naturally end before another clock sample. Honor the listen's stop
    * before deciding whether a stretched passage needs the rest of the timeline. */
   endOfWindow(el: HTMLVideoElement, end: number) {
-    if (el !== video || borrower) return false;
+    if (!this.ownsPlayhead(el)) return false;
     const view = clock ? clock.toView(end) : end;
     if (passage && !through && view >= passage.end - 0.5 / passage.fps) {
       stopAtEnd(passage.end);

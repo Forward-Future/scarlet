@@ -6,6 +6,7 @@ Add one line under today's date for each change an editor would notice. Leave ou
 
 ## December 5, 2026
 
+- Pausing and immediately playing again could leave a finished preview frozen on one frame. Scarlet now tries to resume from that frame automatically.
 - Clicking a part of the video that Scarlet is already preparing in the background gives that work priority while you wait.
 - When you start playing just before a section that is still being prepared, Scarlet gets it ready before starting so the picture and sound can keep going.
 - Clicking around the timeline right after Play or Pause keeps your choice. If the video has to reload, it picks up at the last place you clicked.

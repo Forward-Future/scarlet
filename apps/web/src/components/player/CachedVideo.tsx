@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { player } from "../../lib/player";
-import { logId, playbackLog } from "../../lib/playbackLog";
+import { logId, logPlayRefusal, playbackLog } from "../../lib/playbackLog";
 import { usePlayerStore } from "../../stores/player";
 import type { JoinClock } from "../../lib/joinClock";
 import { parkVideo } from "./parkVideo";
@@ -35,6 +35,49 @@ export function watchHdrPlayback(video: HTMLVideoElement, fallback: () => void) 
     clearInterval(timer);
     for (const event of events) video.removeEventListener(event, reset);
     document.removeEventListener("visibilitychange", reset);
+  };
+}
+
+// WebKit can report playing after a quick pause and resume, then freeze with the entire
+// file buffered. A seek to the same time doesn't release it. Restart the decoder in place,
+// without seeking, changing the review range, or polling through the rest of the video.
+function watchFileStart(el: HTMLVideoElement) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let retriedSeek: number | undefined;
+  const cancel = () => clearTimeout(timer);
+  const ready = () => player.ownsPlayhead(el) && !document.hidden && !el.paused && !el.ended &&
+    !el.seeking && !el.error && el.readyState >= 3 && el.playbackRate > 0 && el.currentTime < el.duration;
+  const check = () => {
+    cancel();
+    const { seeks } = usePlayerStore.getState();
+    if (!ready() || retriedSeek === seeks) return;
+    // A stuck clock can advance briefly before freezing. Sample after it settles, and
+    // give healthy starts (sometimes most of a second) time to show the next frame.
+    timer = setTimeout(() => {
+      const start = el.currentTime;
+      timer = setTimeout(() => {
+        if (!ready() || usePlayerStore.getState().seeks !== seeks || Math.abs(el.currentTime - start) >= 0.001) return;
+        retriedSeek = seeks;
+        playbackLog("file restart", { el: logId(el), at: el.currentTime });
+        el.pause();
+        void el.play().catch(error => logPlayRefusal(el, "monitor-resume", error));
+      }, 750);
+    }, 250);
+  };
+  const reset = () => { cancel(); retriedSeek = undefined; };
+  // Our own queued pause arrives after play. Only a real stop should allow another retry.
+  const pause = () => { if (el.paused) reset(); };
+  const events: [keyof HTMLMediaElementEventMap, () => void][] = [
+    ["playing", check], ["seeked", check], ["seeking", cancel], ["pause", pause],
+    ["waiting", cancel], ["emptied", reset], ["ended", reset],
+  ];
+  for (const [name, fn] of events) el.addEventListener(name, fn);
+  document.addEventListener("visibilitychange", check);
+  check(); // An already playing file can become visible without another media event.
+  return () => {
+    cancel();
+    document.removeEventListener("visibilitychange", check);
+    for (const [name, fn] of events) el.removeEventListener(name, fn);
   };
 }
 
@@ -73,7 +116,12 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
     if (parkedAt === undefined) {
       const { time, seeks } = usePlayerStore.getState();
       if (reloadAt.current?.seeks !== seeks) reloadAt.current = { time, seeks };
-      resume.current = resume.current || (!el.paused && !el.ended);
+      if (active && !hidden) {
+        const play = !!resume.current;
+        resume.current = false;
+        player.reloadFile(el, play);
+        return;
+      }
     } else setReparked(n => n + 1);
     el.load();
   };
@@ -116,6 +164,9 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
       if (!el.paused) el.pause();
     };
   }, [parkedAt, fps, start, end, duration, reparked]);
+  useLayoutEffect(() => {
+    if (active && !hidden && parkedAt === undefined) return watchFileStart(video.current!);
+  }, [active, hidden, parkedAt, url]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, parkedAt]);
   return <div hidden={hidden} className="absolute inset-0">
     <FramedVideo ref={video} src={url} parked={parkedAt !== undefined} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
@@ -126,13 +177,17 @@ export function CachedVideo({ url, label, hidden, active, autoPlay, joins, parke
       }}
       onLoadedMetadata={e => {
         if (parkedAt !== undefined) return;
+        const ownsPlayhead = player.ownsPlayhead(e.currentTarget);
+        if (reloadAt.current && (!active || hidden) && ownsPlayhead) player.pause();
         const saved = usePlayerStore.getState();
         // Ignore a failed decoder's jump to zero, but honor a newer seek while the file reopens.
         const time = reloadAt.current?.seeks === saved.seeks ? reloadAt.current.time : saved.time;
         reloadAt.current = undefined;
+        // The transport's pending Play also reads this clock when metadata arrives.
+        if (ownsPlayhead && time !== saved.time) saved.setTime(time);
         e.currentTarget.currentTime = Math.max(0, Math.min(player.mediaTime(time) - start, e.currentTarget.duration));
         e.currentTarget.playbackRate = saved.rate;
-        if (active && !hidden && resume.current) player.play();
+        if (ownsPlayhead && active && !hidden && resume.current) player.play();
         resume.current = false;
       }} />
     {failed && <button className="absolute inset-0 m-auto h-fit w-fit btn-ghost" onClick={() => { setFailed(false); reloaded.current = []; if (video.current) loadAgain(video.current, "retry"); }}>Retry</button>}
