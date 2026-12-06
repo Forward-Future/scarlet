@@ -29,7 +29,7 @@ import { FFMPEG } from "../render/ffmpeg.js";
 import { installRows, snapshot } from "./projectSnapshot.js";
 
 const clean:Array<()=>Promise<void>>=[];
-afterEach(async()=>{for(const f of clean.splice(0).reverse()) await f();});
+afterEach(async()=>{vi.restoreAllMocks(); for(const f of clean.splice(0).reverse()) await f();});
 
 /**
  * Stands in for the editor's Tailscale account, as scarlet-net sees it (its own Go tests run the real one): computers
