@@ -365,4 +365,55 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(editableImport.isError).toBe(true);
     expect(textOf(editableImport)).toContain("graphic_render");
   });
+
+  it("rejects bare transparent text, unbacked split screenshot strips, and multiply highlights on dark pages before adding media", async () => {
+    const work = await mkdtemp(join(dir, "legibility-"));
+    const darkShot = join(work, "dark-article.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x181818:s=320x180:d=1", "-frames:v", "1", darkShot]);
+    const call = await session({ ...agentCapabilities("claude"), files: true }, undefined, work);
+    const before = workspace.ctx.repos.projects.listMedia(projectId).length;
+
+    const transparentText = await call("graphic_render", {
+      html: `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+        <div style="position:absolute;left:20px;top:40px;color:#fff;font:700 18px Helvetica,Arial,sans-serif">Floating bare headline</div>
+      </body></html>`,
+      duration: 0.4,
+      fps: 5,
+    });
+    expect(transparentText.isError, textOf(transparentText)).toBe(true);
+    expect(textOf(transparentText)).toContain("transparent background");
+
+    await writeFile(join(work, "split-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:110px;top:24px;width:180px;height:36px;overflow:hidden">
+        <img src="dark-article.png" style="position:absolute;left:-20px;top:-10px;width:320px;height:180px">
+      </div>
+      <div style="position:absolute;left:110px;top:76px;width:180px;height:36px;overflow:hidden">
+        <img src="dark-article.png" style="position:absolute;left:-20px;top:-60px;width:320px;height:180px">
+      </div>
+    </body></html>`);
+    const splitUnbacked = await call("graphic_render", { path: "split-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
+    expect(splitUnbacked.isError, textOf(splitUnbacked)).toBe(true);
+    expect(textOf(splitUnbacked)).toContain("cropped strips");
+
+    await writeFile(join(work, "multiply-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
+      <div style="position:absolute;left:60px;top:30px;width:200px;height:120px;overflow:hidden">
+        <img src="dark-article.png" style="position:absolute;left:0;top:0;width:320px;height:180px">
+        <div style="position:absolute;left:16px;top:24px;width:140px;height:28px;background:#dcc4ff;mix-blend-mode:multiply"></div>
+      </div>
+    </body></html>`);
+    const invisibleHl = await call("graphic_render", { path: "multiply-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
+    expect(invisibleHl.isError, textOf(invisibleHl)).toBe(true);
+    expect(textOf(invisibleHl)).toContain("multiply/darken blending over a dark surface");
+    expect(workspace.ctx.repos.projects.listMedia(projectId)).toHaveLength(before);
+
+    await writeFile(join(work, "fixed-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
+      <div style="position:absolute;left:60px;top:30px;width:200px;height:120px;overflow:hidden">
+        <img src="dark-article.png" style="position:absolute;left:0;top:0;width:320px;height:180px">
+        <div style="position:absolute;left:16px;top:24px;width:140px;height:28px;background:#7c3aed;mix-blend-mode:screen"></div>
+      </div>
+    </body></html>`);
+    const fixed = await call("graphic_render", { path: "fixed-dark.html", width: 320, height: 180, duration: 0.4, fps: 5 });
+    expect(fixed.isError, textOf(fixed)).toBeFalsy();
+    await rm(work, { recursive: true });
+  });
 });
