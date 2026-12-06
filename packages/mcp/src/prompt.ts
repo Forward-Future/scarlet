@@ -4,7 +4,7 @@
  * provides context (timestamps, clip ids, notes, the change being revised)
  * and includes the applicable skills verbatim.
  */
-import { BUILT_IN_STYLE_SOUNDS, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
+import { BUILT_IN_STYLE_SOUNDS, FLAG_CHECK_MOST, CHECK_IN_REASONS, CHECK_IN_REPEAT_REASONS, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskDialogueOperation, agentCapabilities, changeEdits, extractGraphicSlots, namedTimelineEdits, skillExtends, type AgentCapabilities, type CheckIn, type LearnSession, type Listener, type PictureMark, type Skill, type StyleGuideAsset, type StyleGuideColorLook, type StyleGuideGraphic, type StyleGuideRecord, type StyleGuideSound, type StyleGuideTransition, type Task, type WorkspaceStateSummary } from "@scarlet/shared";
 import type { CaptionStyle, Change, Note, Project, Timeline, TimelineDiff } from "@scarlet/timeline";
 import { clipById, describeDiff, formatTimecode } from "@scarlet/timeline";
 import { summarizeProject } from "./analysis.js";
@@ -102,7 +102,7 @@ Review ${whole ? "the whole video" : "every stretch in `scope`"} on \`version\`,
 Skip what \`appliedEdits\` already flags (\`needsReview: true\`) or a To do in \`todos\` already covers, taste the skills and style leave open, and anything that looks and sounds right. Verify each problem on \`version\` before you report it, and give its time from what you heard or saw.
 
 Return only a JSON array, \`[]\` when nothing plays wrong and nothing is left to account for:
-{"start":123.4,"end":125.0,"changeId":"chg_...","spot":0,"check":"One short plain sentence telling the editor what plays wrong here"} for each problem; add "left":"<id>" when it is one of \`closingCheckLeft\`.
+{"start":123.4,"end":125.0,"changeId":"chg_...","spot":0,"check":"One short plain sentence telling the editor what plays wrong here, at most ${FLAG_CHECK_MOST} characters"} for each problem; add "left":"<id>" when it is one of \`closingCheckLeft\`.
 {"left":"<id>","fine":"What plays there, in a few words"} for each id in \`closingCheckLeft\` that plays right.
 
 - \`start\` and \`end\` are the few seconds on \`version\` where it plays.

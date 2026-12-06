@@ -1,5 +1,5 @@
 import { stripFrontmatter, type WatchReviewCheckContext } from "@scarlet/mcp/prompt";
-import { editFlagGroup, FlagEditRequest, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
+import { editFlagGroup, FLAG_CHECK_MOST, FlagEditRequest, isProjectEditTask, namedTimelineEdits, requestText, threadTimeline, type AgentId, type ClosingLeftover, type Task } from "@scarlet/shared";
 import { makeTimeMap, mergeRanges, newId, timelineDuration, type Marker, type Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
@@ -283,6 +283,15 @@ function parseFindings(summary: string | null): { findings: z.infer<typeof Findi
 
 type Flaggable = { start: number; end?: number; changeId?: string; spot?: number; check: string };
 
+/** A note that runs past what an edit's card holds, ended at a word so the rest of it still reaches the editor. */
+export function fitCheck(check: string) {
+  const text = check.trim().replace(/\s+/g, " ");
+  if (text.length <= FLAG_CHECK_MOST) return text;
+  const cut = text.slice(0, FLAG_CHECK_MOST - 1);
+  const word = cut.lastIndexOf(" ");
+  return `${(word > FLAG_CHECK_MOST / 2 ? cut.slice(0, word) : cut).replace(/[\s,;:–—-]+$/, "")}…`;
+}
+
 /**
  * Brings each problem to the editor in Needs review: on the edit named, else on the edit there, else as a To do at its
  * time. Returns how many were flagged and how many To dos were left.
@@ -297,10 +306,13 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
   const user = (task.createdBy.id && ctx.repos.users.get(task.createdBy.id)) || ctx.repos.users.primary() || { id: "editor", name: task.createdBy.name };
   let flagged = 0;
   const fallbackMarkers: Marker[] = [];
-  ctx.db.transaction(() => {
+  // A host's finish is one transaction already (`POST /tasks/:id/complete`): the flags are a part of it, which a
+  // failure undoes by itself, or a transaction of their own when nothing is open.
+  ctx.db.savepoint(() => {
     const current = resolveBranchHeader(ctx, task.projectId, branch.branch, branch.branchId);
     if (current.head !== project.head) return retry();
-    for (const item of items) {
+    for (const raw of items) {
+      const item = { ...raw, check: fitCheck(raw.check) };
       const startTime = Math.max(0, Math.min(duration, item.start));
       const endTime = Math.max(startTime, Math.min(duration, item.end ?? startTime));
       const range = { start: seconds(startTime), end: seconds(endTime) };
@@ -316,7 +328,8 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
           flagged++;
           break;
         } catch (error) {
-          if (!(error instanceof HttpError)) throw error;
+          // A note the edit can't take (a range outside it, a field it refuses) goes to the next try, then a To do.
+          if (!(error instanceof HttpError) && !(error instanceof z.ZodError)) throw error;
         }
       }
       if (done) continue;
@@ -334,7 +347,7 @@ function bringToEditor(ctx: Ctx, task: Task, by: Pick<Task, "agent" | "model">, 
         skipRender: true,
       }, undefined, undefined, { fold: true });
     }
-  }, "immediate")();
+  });
   return { flagged, todos: fallbackMarkers.length };
 }
 
