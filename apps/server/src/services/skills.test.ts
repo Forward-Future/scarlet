@@ -264,6 +264,7 @@ describe("the skills Scarlet comes with", () => {
       "frame-screen",
       "b-roll",
       "motion-graphics",
+      "find-sources",
       "split-edits",
       "punch-in",
       "transitions",
@@ -340,6 +341,29 @@ describe("the skills Scarlet comes with", () => {
       for (const chained of order) {
         expect(prompt.find(skill => skill.name === chained)!.content, `${name} -> ${chained}`).not.toContain("Read this workflow");
       }
+    }
+  });
+
+  it("installs find-sources as an opt-in Picture and graphics skill without chaining it into default workflows", () => {
+    seedSkillList(app.ctx, BUNDLED_SKILLS);
+    const library = app.ctx.repos.skills.select();
+    const findSources = library.find(skill => skill.name === "find-sources")!;
+    expect(findSources).toMatchObject({ name: "find-sources", enabled: true, source: "bundled", bundledName: "find-sources" });
+    expect(exampleSkill(findSources.content)).toBe(false);
+    expect(findSources.content).toContain("category: Picture and graphics");
+    expect(findSources.content).toMatch(/skip web searching/i);
+    expect(findSources.content).toContain("web_capture");
+    expect(assistantSkills([findSources], [], true)[0]?.content).toContain("Read this workflow");
+    const prompt = assistantSkills(library, [findSources.id], true);
+    expect(prompt.map(skill => skill.name)).toEqual(["b-roll", "motion-graphics", "find-sources"]);
+    for (const chained of ["b-roll", "motion-graphics", "find-sources"]) {
+      expect(prompt.find(skill => skill.name === chained)!.content).not.toContain("Read this workflow");
+    }
+    // Routine b-roll, motion-graphics, and starter workflows keep live web lookup opt-in.
+    for (const baseName of ["b-roll", "motion-graphics", "talking-head", "commentary", "video-essay"]) {
+      const base = library.find(skill => skill.name === baseName)!;
+      const basePrompt = assistantSkills(library.map(s => ({ ...s, enabled: true })), [base.id], true);
+      expect(basePrompt.map(skill => skill.name), baseName).not.toContain("find-sources");
     }
   });
 
@@ -716,7 +740,7 @@ describe("skills that the workflows replaced", () => {
   ].join("\n");
 
   it("ships the stock skills in skills/, and removes unedited copies of the rest on upgrade", async () => {
-    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "commentary", "dialogue-pass", "even-levels", "fit-length", "frame-screen", "highlight-reel", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "podcast", "product-demo", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "talking-head", "transitions", "tutorial", "video-essay", "vlog"]);
+    expect(app.ctx.repos.skills.select().map(skill => skill.name).sort()).toEqual(["add-captions", "b-roll", "clean-up-audio", "clips", "color-match", "commentary", "dialogue-pass", "even-levels", "find-sources", "fit-length", "frame-screen", "highlight-reel", "hook", "matt-talking-head", "motion-graphics", "multi-cam", "music-under-speech", "podcast", "product-demo", "punch-in", "short", "speed-through-waits", "split-edits", "sponsor-segue", "talking-head", "transitions", "tutorial", "video-essay", "vlog"]);
     const stock = createSkill(app.ctx, null, { name: "smooth-audio-cuts", scope: "team", content: smoothing }, { source: "bundled" });
     const run = uses([stock.id]);
     app.ctx.repos.tasks.put({ ...run, state: "done" });
