@@ -25,7 +25,7 @@ import type { KeepEditsRequest, UnkeepEditsRequest, KeptEdit, ApproveResponse, C
 import { KEPT_EDITS_PER_REQUEST } from "./reviewLimits.js";
 import type { ApproveLearningRequest, ReviseLearningRequest, Learning, SuggestLearningRequest } from "./learnings.js";
 import type { RecordTaskUsageRequest, UsageGroupBy, UsageResponse } from "./usage.js";
-import type { GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
+import type { GraphicRenderPending, GraphicRenderResponse, SaveStyleGuideRequest } from "./graphics.js";
 import type { ImportKitRequest, ImportKitResult, KitChoices, KitImport, KitPlan, KitPreference, UndoKitImportRequest } from "./kits.js";
 import type { Skill, SkillVersion, EditSkillRequest, SettleSkillConflictRequest, UpsertSkillRequest } from "./skills.js";
 import type {
@@ -745,6 +745,19 @@ export class ScarletClient extends ClientTransport {
   /** Draw a graphic from a page: `options` (GraphicRenderRequest), the page as `html`, and the files it links to as `asset`s. */
   renderGraphic(projectId: string, form: FormData) {
     return this.post<GraphicRenderResponse & { media?: MediaAsset }>(`/projects/${apiPathId(projectId)}/graphics`, form);
+  }
+  /** Start a graphic render with a bounded wait; returns the finished graphic or a pending job handle if still queued/rendering. */
+  startGraphicRender(projectId: string, form: FormData, waitSeconds: number) {
+    return this.post<(GraphicRenderResponse & { media?: MediaAsset }) | GraphicRenderPending>(
+      withQuery(`/projects/${apiPathId(projectId)}/graphics`, { wait: Math.max(0, Math.round(waitSeconds)) }),
+      form,
+    );
+  }
+  /** Wait for a previously queued or running graphic render job to finish. */
+  waitGraphicRender(projectId: string, jobId: string, waitSeconds = 0) {
+    return this.get<(GraphicRenderResponse & { media?: MediaAsset }) | GraphicRenderPending>(
+      withQuery(`/projects/${apiPathId(projectId)}/graphics/jobs/${apiPathId(jobId)}`, { wait: Math.max(0, Math.round(waitSeconds)) }),
+    );
   }
   /** A graphic Scarlet drew: its page, where it is, its files, size and timing. */
   graphic(projectId: string, mediaId: string) {

@@ -11,8 +11,8 @@ import type { Ctx } from "../context.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import { serveOriginal } from "../files.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
-import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, readDocument, removeStyleGuide, renderProjectGraphic,
-  saveAttachment, saveStyleGuide } from "../services/graphics.js";
+import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_PAGES, parseGraphicWaitMs, readDocument, removeStyleGuide, renderProjectGraphic,
+  saveAttachment, saveStyleGuide, startGraphicRenderJob, waitGraphicRenderJob } from "../services/graphics.js";
 import { publicWebAddress } from "../services/publicWeb.js";
 import { aboutWebVideo, readWebVideoPart, saveWebVideoPart, webVideoCaptions } from "../services/webVideo.js";
 import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
@@ -132,9 +132,26 @@ export function graphicRoutes(ctx: Ctx) {
         invalid: () => badRequest("bad_upload", "Incomplete or invalid upload.") });
     }
     if (!options) throw badRequest("missing_options", "multipart field `options` is required");
+    const waitMs = parseGraphicWaitMs(c.req.query("wait"));
+    const input = { options, html, assets, taskId: attempt?.taskId || undefined };
+    if (waitMs !== undefined) {
+      const outcome = await startGraphicRenderJob(ctx, project, input, c.var.user, check, waitMs, c.req.raw.signal, attempt);
+      if (!outcome.done) return c.json(outcome.pending, 202);
+      return c.json(outcome.result, outcome.result.media ? 201 : 200);
+    }
     const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
-    const result = await ctx.track(renderProjectGraphic(ctx, project, { options, html, assets, taskId: attempt?.taskId || undefined }, c.var.user, check, signal), project.id);
+    const result = await ctx.track(renderProjectGraphic(ctx, project, input, c.var.user, check, signal), project.id);
     return c.json(result, result.media ? 201 : 200);
+  });
+
+  r.get("/projects/:id/graphics/jobs/:jobId", async (c) => {
+    const id = c.req.param("id");
+    const attempt = requestAttempt(c.req.raw);
+    const project = resolveBranchProject(ctx, id, branchForAttempt(ctx, id, attempt));
+    const waitMs = parseGraphicWaitMs(c.req.query("wait")) ?? 0;
+    const outcome = await waitGraphicRenderJob(ctx, project.id, c.req.param("jobId"), waitMs, c.req.raw.signal);
+    if (!outcome.done) return c.json(outcome.pending, 202);
+    return c.json(outcome.result, outcome.result.media ? 201 : 200);
   });
 
   // -- pages from the web ----------------------------------------------------
