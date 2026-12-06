@@ -33,7 +33,6 @@ import {
   TransitionType,
   WritableTimeline,
   type Change,
-  type LouderDoubledSound,
   type Timeline,
   type TimelineOp,
   type TranscriptWord,
@@ -48,7 +47,7 @@ import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
 import { InsetFraming, InsetPresenter, syncPictureOps } from "./sync-layout.js";
 import { sourceRangeToTimeline, sourceToTimeline, timelineWords } from "./timeline-perception.js";
 import { expandDips, type DipReport } from "./music-dips.js";
-import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, layeredSoundFound, OPS_DOC, validateOps } from "./timeline-validation.js";
+import { DOUBLED_SOUND, doubledSoundText, FAST_RELEASE, fastReleases, introducedStretchedGraphics, layeredSoundFound, OPS_DOC, STRETCHED_GRAPHIC, stretchedGraphicText, validateOps } from "./timeline-validation.js";
 import { errorText, formatZodError, json, text, type ToolRegistrar } from "./tool-result.js";
 import { splitJoinEvidence, splitJoinLabel } from "./split-join.js";
 import { transitionOps } from "./transition.js";
@@ -194,10 +193,19 @@ ${OPS_DOC}`,
       // the save keeps it and lists what plays louder. It reads no audio, so it runs before any of the edit's edges are
       // measured and refuses sooner.
       let layered: ReturnType<typeof layeredSoundFound> = [];
-      const refuseDoubledSound = async (next: Timeline) => {
-        const doubled = await getProject()
-          .then(({ project }) => introducedDoubledSound(before, next, project.media))
-          .catch(without("failed to check the edit for sound it plays louder", [] as LouderDoubledSound[]));
+      const refuseClipIssues = async (next: Timeline) => {
+        const media = await getProject()
+          .then(({ project }) => project.media)
+          .catch(without("failed to check the edit against project media", null));
+        if (!media) return;
+        let stretched: ReturnType<typeof introducedStretchedGraphics> = [];
+        try { stretched = introducedStretchedGraphics(before, next, media); }
+        catch (err) { without("failed to check the edit for time-stretched graphics", [])(err); }
+        if (stretched.length) throw new Error(stretched.slice(0, 6).map(g => stretchedGraphicText(g)).join("; ") +
+          `${stretched.length > 6 ? `; and ${stretched.length - 6} more` : ""}. ${STRETCHED_GRAPHIC}`);
+        let doubled: ReturnType<typeof introducedDoubledSound> = [];
+        try { doubled = introducedDoubledSound(before, next, media); }
+        catch (err) { without("failed to check the edit for sound it plays louder", [])(err); }
         if (layeredSound) { layered = layeredSoundFound(doubled); return; }
         if (doubled.length) throw new Error(doubled.slice(0, 6).map(d => doubledSoundText(d, next)).join("; ") +
           `${doubled.length > 6 ? `; and ${doubled.length - 6} more` : ""}. ${DOUBLED_SOUND}`);
@@ -281,7 +289,7 @@ ${OPS_DOC}`,
         body.ops = v.ops as TimelineOp[];
         // Dry-run against the pinned base before deriving the picture from the synchronized clips.
         const placed = applyOps(before ?? emptyTimeline(projectId), body.ops);
-        await refuseDoubledSound(placed);
+        await refuseClipIssues(placed);
         // Dialogue removed here skips the edge placement and checks of dialogue_apply_cuts. Three removals on one pass
         // came this way, and an edge inside a sounding word is the clipped word the editor sends back. Each all-track
         // ripple is measured on the timeline it applies to, in order.
@@ -331,7 +339,7 @@ ${OPS_DOC}`,
           return errorText(`Invalid timeline:\n${formatZodError(parsed.error)}`);
         }
         body.timeline = parsed.data;
-        await refuseDoubledSound(parsed.data);
+        await refuseClipIssues(parsed.data);
         await refuseEdgesInSound(before, parsed.data);
         if (inset) body.timeline = applyOps(parsed.data, syncPictureOps((await getProject()).project, parsed.data, await insetLayout(parsed.data)));
       }

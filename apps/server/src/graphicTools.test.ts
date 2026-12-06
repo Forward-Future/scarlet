@@ -104,6 +104,18 @@ describe.skipIf(!hasChrome())("graphics", () => {
       { op: "addClip", trackId: "v9", clip: { id: "lt1", kind: "media", mediaId: result.mediaId, sourceIn: 0, sourceOut: 1, timelineIn: 0 } },
     ] });
     expect(placed.isError, textOf(placed)).toBeFalsy();
+
+    const stretched = await call("timeline_propose", { intent: "requested", description: "Stretch Daniel lower third",
+      reason: "Test refusing graphic time-stretch.", ops: [
+      { op: "addTrack", track: { id: "v10", kind: "video", name: "Graphics", clips: [] } },
+      { op: "addClip", trackId: "v10", clip: { id: "lt_bad", kind: "media", mediaId: result.mediaId, sourceIn: 0, sourceOut: 1, timelineIn: 2, speed: 0.7 } },
+    ] });
+    expect(stretched.isError).toBe(true);
+    expect(textOf(stretched)).toContain("rendered graphic");
+
+    const lowFps = await call("graphic_render", { html: PAGE.replace("{{Name}}", "Smooth"), duration: 0.5, fps: 2, name: "Smooth" });
+    expect(lowFps.isError, textOf(lowFps)).toBeFalsy();
+    expect(JSON.parse(textOf(lowFps))).toMatchObject({ fps: 10, problems: [expect.stringContaining("10 fps")] });
   });
 
   it("gives no pictures to a harness that can't see them, and doesn't add a graphic with a missing font", async () => {

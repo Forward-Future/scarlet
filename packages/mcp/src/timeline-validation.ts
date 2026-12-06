@@ -45,6 +45,81 @@ export function newClipEdges(before: Timeline | null, next: Timeline, media: Rea
 
 export const DOUBLED_SOUND = "Nothing was saved. Copies of one moment in sync add up in the mix, so that stretch would play louder than the edit started. Make the change named for it, which turns down the copy the edit added or changed, and another when that one alone can't, over that stretch alone and leaves the mix the edit started from everywhere else, and propose the edit again with that change. Pass layeredSound: true instead when the layering is meant.";
 
+export interface StretchedGraphic {
+  clipId: string;
+  mediaId: string;
+  name?: string;
+  speed?: number;
+  hasSpeedKeyframes?: boolean;
+}
+
+function graphicSpeedSignature(clip: MediaClip): string | null {
+  if (clip.freezeFrame) return null;
+  const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
+  const hasKeyframes = (clip.speedKeyframes?.length ?? 0) > 0;
+  if (!speedOff && !hasKeyframes) return null;
+  return JSON.stringify([clip.mediaId, speedOff ? clip.speed : 1, hasKeyframes ? clip.speedKeyframes : null]);
+}
+
+/**
+ * Rendered motion graphics whose playback speed was newly altered (`speed !== 1` or `speedKeyframes`) compared to
+ * `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation stutter; re-render
+ * at the target duration or trim `sourceIn`/`sourceOut` instead. Reversing at 1× speed plays every frame cleanly and
+ * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal.
+ */
+export function introducedStretchedGraphics(
+  before: Timeline | null,
+  next: Timeline,
+  media: ReadonlyArray<{ id: string; kind?: string; name?: string }>,
+): StretchedGraphic[] {
+  const graphics = new Map(media.filter(m => m.kind === "graphic").map(m => [m.id, m] as const));
+  if (!graphics.size) return [];
+  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>();
+  if (before) {
+    for (const track of before.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind !== "media" || !graphics.has(clip.mediaId)) continue;
+        const sig = graphicSpeedSignature(clip);
+        if (!sig) continue;
+        let spans = priorByMedia.get(clip.mediaId);
+        if (!spans) priorByMedia.set(clip.mediaId, spans = []);
+        spans.push({ start: clip.sourceIn, end: clip.sourceOut, sig });
+      }
+    }
+  }
+  const found: StretchedGraphic[] = [];
+  for (const track of next.tracks) {
+    for (const clip of track.clips) {
+      if (clip.kind !== "media") continue;
+      const asset = graphics.get(clip.mediaId);
+      if (!asset) continue;
+      const sig = graphicSpeedSignature(clip);
+      if (!sig) continue;
+      const priorSpans = priorByMedia.get(clip.mediaId);
+      if (priorSpans?.some(p => p.sig === sig && clip.sourceIn >= p.start - 1e-3 && clip.sourceOut <= p.end + 1e-3)) continue;
+      const speedOff = clip.speed !== undefined && Math.abs(clip.speed - 1) > 1e-3;
+      found.push({
+        clipId: clip.id,
+        mediaId: clip.mediaId,
+        ...(asset.name && { name: asset.name }),
+        ...(speedOff && { speed: clip.speed }),
+        ...((clip.speedKeyframes?.length ?? 0) > 0 && { hasSpeedKeyframes: true }),
+      });
+    }
+  }
+  return found;
+}
+
+export function stretchedGraphicText(g: StretchedGraphic): string {
+  const parts = [
+    g.speed !== undefined ? `speed ${+g.speed.toFixed(3)}×` : undefined,
+    g.hasSpeedKeyframes ? "speedKeyframes" : undefined,
+  ].filter(Boolean);
+  return `clip ${g.clipId} (${g.name ?? g.mediaId}) sets ${parts.join(" and ")} on a rendered graphic`;
+}
+
+export const STRETCHED_GRAPHIC = "Nothing was saved. Time-stretching a rendered motion graphic skips or repeats its frames and makes its animation stutter. Re-render the graphic with graphic_render at the exact target duration (or trim sourceIn/sourceOut to shorten a steady hold) and place it at speed 1 instead.";
+
 /** The louder stretches a save keeps because the model meant the layering (`layeredSound`), for its result. */
 export function layeredSoundFound(doubled: readonly LouderDoubledSound[]) {
   const r = (n: number) => +n.toFixed(3);
@@ -105,7 +180,7 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 
 Clip fields:
 - volume is linear gain (1 = unchanged, 0 = mute). Fades (audioFadeIn/Out, videoFadeIn/Out) are seconds. volumeKeyframes: [{time, db, ease}] move a media clip's level over time, db on top of volume, with time in seconds from the clip's start and ease as for keyframes; the level holds the first key's db before it and the last's after it.
-- speed plays a clip faster/slower at pitch (keeps sourceIn/Out, clips after don't move). speedKeyframes: [{time, speed (0.1–32), ease}] ramp smoothly; reverse: true plays backward; freezeFrame: true holds sourceIn silently. To speed up a stretch in sync: splitClip each track at both ends, set speed/speedKeyframes on the middle, then rippleDelete from start + new length to old end.
+- speed plays a video or audio clip faster/slower at pitch (keeps sourceIn/Out, clips after don't move); rendered motion graphics must stay at speed 1 (re-render with graphic_render at the target duration instead). speedKeyframes: [{time, speed (0.1–32), ease}] ramp smoothly; reverse: true plays backward; freezeFrame: true holds sourceIn silently. To speed up a stretch in sync: splitClip each track at both ends, set speed/speedKeyframes on the middle, then rippleDelete from start + new length to old end.
 - blendMode (media/color): normal | screen | multiply | overlay | add.
 - transform: replaces whole transform. x/y canvas fractions from center, scale 1 fits cropped source, rotation deg CW, cropLeft/Right/Top/Bottom source fractions, cornerRadius 0–0.5, flipX/flipY mirror, borderWidth (0–40) + borderColor, shadow (true or {blur, offsetX, offsetY, opacity, color}). keyframes: [{time, transform?, mask?, ease}] animate x/y/scale/rotation/crops & mask (ease: linear | easeIn/Out/InOut | hold | cubicIn/Out/InOut | expoIn/Out/InOut | [x1,y1,x2,y2]). Animated crop trims edges in place; for full-frame zooms/pans use timeline_framing.
 - mask: alpha mask across stacked video tracks (mask:null removes). Shapes: linear {progress 0..1, angle deg}, circle {centerX, centerY, radius 0..2}, rect {x, y, width, height, cornerRadius 0..0.5}; plus feather 0..0.5, invert bool.
