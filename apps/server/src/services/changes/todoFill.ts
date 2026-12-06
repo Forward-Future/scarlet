@@ -1,4 +1,4 @@
-import { isAddRequest, type ProposeChangeRequest, type Task } from "@scarlet/shared";
+import { editMarkerIds, isAddRequest, unlistedTodoMarkers, type ProposeChangeRequest, type Task } from "@scarlet/shared";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../../context.js";
 import { runAttemptIds, runRoot } from "../runAttempts.js";
@@ -19,8 +19,14 @@ export function todoMarkerOf(change: Change, spot: number): string | undefined {
   });
   // A save of to-dos alone lists one edit a to-do, in the order it left them (propose.ts).
   if (todos.length && todos.length === ops.length) return todos[spot]?.id;
-  const range = change.timelineEdits?.[spot]?.range;
+  const unlisted = unlistedTodoMarkers(change).find(t => t.spot === spot);
+  if (unlisted) return unlisted.id;
+  const named = change.timelineEdits;
+  const range = named?.[spot]?.range;
   if (!range) return undefined;
+  const ids = editMarkerIds(change, named.map(e => e.range))[spot] ?? [];
+  const matching = todos.filter(t => ids.includes(t.id));
+  if (matching.length === 1) return matching[0]!.id;
   const on = todos.filter(m => m.start <= range.end + 1e-6 && m.end >= range.start - 1e-6);
   return on.length === 1 ? on[0]!.id : undefined;
 }

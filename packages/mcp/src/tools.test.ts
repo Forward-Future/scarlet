@@ -1301,7 +1301,9 @@ describe("hand_off", () => {
         .toBe("gemini-3-pro is still working on it (handoffId hand-task). Carry on with the rest of the request, then call hand_off again with this handoffId for what it saved.");
       expect(sent("/projects/prj_test/hand-off")[0]!.body).toEqual({ taskId: "edit-task", type: "Motion graphics", brief: "Lower third for Ana from 5 s to 9 s" });
       answer = { state: "done", handoffId: "hand-task", summary: "Saved chg_1.", changeIds: ["chg_1"], by: { agent: "gemini", model: "gemini-3-pro" } };
-      expect(JSON.parse(textOf(await ok(c, "hand_off", { handoffId: "hand-task" })))).toMatchObject({ by: "gemini-3-pro", saved: ["chg_1"], said: "Saved chg_1." });
+      const done = JSON.parse(textOf(await ok(c, "hand_off", { handoffId: "hand-task" }))) as { by: string; saved: string[]; said: string; next?: string };
+      expect(done).toMatchObject({ by: "gemini-3-pro", saved: ["chg_1"], said: "Saved chg_1." });
+      expect(done.next).toContain("edit_flag");
       const told = mock.requests.filter(r => r.path.endsWith("/tasks/edit-task/events") && (r.body as { text?: string }).text?.startsWith("Handed"));
       expect(told.map(r => (r.body as { text: string }).text)).toEqual(["Handed motion graphics to gemini-3-pro."]);
     } finally { await c.close(); }

@@ -238,6 +238,37 @@ it("takes a rejected to-do's marker off with no model and leaves the change's ot
   expect(reject).toThrow("This edit can’t be put back as it was.");
 });
 
+it("takes an unlisted to-do marker from an already-saved mixed change off without reverting the clip edit", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  ctx.repos.projects.putMedia(project.id, { id: "camera", name: "interview.mov", kind: "video", path: "camera.mov" }, "ready");
+  const first = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 30 }, { start: 30, end: 60 }]), { parent: null });
+  const clip = first.tracks.find(t => t.kind === "video")!.clips[1]!;
+  // Pre-fix mixed change: updated a clip AND added a todo marker, but only listed the clip in timelineEdits.
+  const ops = [
+    { op: "updateClip" as const, clipId: clip.id, patch: { transform: { x: 0, y: 0, scale: 1.15, rotation: 0 } } },
+    { op: "addMarker" as const, marker: { id: "mk_sponsor", time: 30, kind: "todo" as const, text: "Drop the sponsor integration clip here.", resolved: false } },
+  ];
+  const marked = storeVersion(ctx, project.id, applyOps(first, ops), { parent: first.version, changeId: "chg_mixed" });
+  ctx.repos.changes.put({
+    id: "chg_mixed", projectId: project.id, description: "Placed segue and marked sponsor slot",
+    author: { type: "agent", id: "gemini", name: "gemini" }, state: "approved", noteIds: [], renders: [], ranges: [],
+    fromVersion: first.version, toVersion: marked.version, appliedOnto: first.version, appliedVersion: marked.version, ops,
+    timelineEdits: [{ label: "Placed sponsor segue", range: { start: 30, end: 60 } }],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  });
+  ctx.repos.projects.update(project.id, { head: marked.version });
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+
+  // Rejecting only the unlisted todo marker (spot 1) removes only the marker and keeps the clip framing intact.
+  const todoReject = { changeId: "chg_mixed", spot: 1, label: "Drop the sponsor integration clip here.", range: { start: 28.5, end: 31.5 }, marker: true };
+  const { project: after, change } = rejectEdits(ctx, user, project.id, "thread", [todoReject], marked.version, branch);
+  expect(change).toMatchObject({ rejects: true, timelineEdits: [{ replaces: { changeId: "chg_mixed", spot: 1 } }] });
+  const now = ctx.repos.versions.get(project.id, after.head!)!.timeline;
+  expect(now.markers).toEqual([]);
+  expect(now.tracks.find(t => t.kind === "video")!.clips.map(c => c.kind === "media" && c.transform?.scale)).toEqual([undefined, 1.15]);
+});
+
 it("keeps the cuts a built video left out when its one named edit is rejected", () => {
   const { ctx } = app;
   const user = localUser(ctx);

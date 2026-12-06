@@ -1,5 +1,5 @@
 import { resolveLutFile } from "@scarlet/render";
-import { boundedRippleOps, cutAnchorOn, cutScope, driftOp, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, type ProposeChangeRequest, type User } from "@scarlet/shared";
+import { addedTodoMarkers, boundedRippleOps, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOpInPlace,
   applyOps,
@@ -335,6 +335,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   // A name the model gave one to-do alone stays; any other row is the start of its to-do, and its card says it in full.
   const todos = body.ops?.length ? body.ops.flatMap(op =>
     op.op === "addMarker" && op.marker.kind === "todo" && !op.marker.resolved && op.marker.text.trim() ? [op.marker] : []) : [];
+  const openTodos = body.ops?.length ? addedTodoMarkers(body.ops as Array<Record<string, unknown>>) : [];
   if (todos.length && todos.length === body.ops?.length) {
     const named = body.timelineEdits ?? [];
     const spanOf = (marker: (typeof todos)[number]) => {
@@ -356,7 +357,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     const normalized = todos.map((marker, i) => {
       const m = spanOf(marker);
       const edit = own[i];
-      if (!edit) return { label: rowWords(marker.text), range: m };
+      if (!edit) return { label: todoRowLabel(marker.text), range: m };
       // Preserve a marker's explicit range when the named edit only pinned its start point.
       if (m.end > m.start && edit.range.end <= edit.range.start + 1e-6) return { ...edit, range: m };
       return edit;
@@ -374,7 +375,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     const reason = body.reason ?? named.find(edit => edit.reason)?.reason;
     const check = named.find(edit => edit.check)?.check;
     const replaces = named.find(edit => edit.replaces)?.replaces;
-    body = { ...body, timelineEdits: [{ label: rowWords(body.description), range: { start: inTime.start, end: Math.min(inTime.end, ends) },
+    body = { ...body, timelineEdits: [{ label: todoRowLabel(body.description), range: { start: inTime.start, end: Math.min(inTime.end, ends) },
       ...(reason && { reason }), ...(check && { check }), ...(replaces && { replaces }) }] };
   }
   // A uniform whole-video sweep (such as removing 30 sound effects or adjusting levels/effects/styles across 3+ clips)
@@ -419,9 +420,39 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     // One moment, one edit: edits this save makes over the same stretch are one row, so the editor hears it once
     // (`mergeSameMomentEdits`). A to-do stays the editor's own row. The model's save result says so (`sameMoment` in
     // packages/mcp/src/propose-pipeline.ts).
-    const todoTimes = (body.ops ?? []).flatMap(op => op.op === "addMarker" && op.marker.kind === "todo" ? [op.marker.time] : []);
-    const merged = mergeSameMomentEdits(body.timelineEdits, edit => todoTimes.some(time => Math.abs(time - edit.range.start) < 1e-3));
+    const todoSpans = openTodos.map(t => ({ start: Math.min(t.range.start, ends), end: Math.min(t.range.end, ends) }));
+    const merged = mergeSameMomentEdits(body.timelineEdits, edit => todoSpans.some(span =>
+      Math.abs(span.start - edit.range.start) < 1e-3 && Math.abs(span.end - edit.range.end) < 1e-3));
     if (merged.length < body.timelineEdits.length) body = { ...body, timelineEdits: merged };
+  }
+  // A mixed save (e.g. placing a sponsor segue clip AND adding an unresolved todo marker for the sponsor integration)
+  // must still give every unresolved to-do marker its own dedicated row in timelineEdits so it surfaces in Needs review
+  // instead of being swallowed by the clip edit.
+  if (openTodos.length && body.ops?.length && todos.length < body.ops.length && body.timelineEdits?.length) {
+    const probe = {
+      id: changeId, projectId: project.id, fromVersion, toVersion: stored.version, description: body.description,
+      author, noteIds: [], ranges: diff.ranges, timelineEdits: body.timelineEdits, state: "approved" as const,
+      renders: [], ops: body.ops as Array<Record<string, unknown>>, createdAt: "", updatedAt: "",
+    };
+    const ranges = body.timelineEdits.map(e => e.range);
+    const clocks = { before: base, after: stored, fps: project.settings.fps };
+    const classified = classifyEdits(probe, ranges, clocks);
+    const covered = new Set<string>();
+    if (classified.markers.some(Boolean)) {
+      const idsBySpot = editMarkerIds(probe, ranges, clocks);
+      for (let i = 0; i < ranges.length; i++) {
+        if (classified.markers[i] && classified.kinds[i] === "other") {
+          for (const id of idsBySpot[i] ?? []) covered.add(id);
+        }
+      }
+    }
+    const extra = openTodos
+      .filter(todo => !covered.has(todo.id))
+      .map(todo => ({
+        label: todo.label,
+        range: { start: Math.min(todo.range.start, ends), end: Math.min(todo.range.end, ends) },
+      }));
+    if (extra.length) body = { ...body, timelineEdits: [...body.timelineEdits, ...extra] };
   }
   const threadId = sourceTask ? threadOf(sourceTask) : changeId;
   const replacements = new Set<string>();
@@ -429,9 +460,10 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     if (!replaces) continue;
     const previous = ctx.repos.changes.get(replaces.changeId);
     // An empty list names no edit. The editor's list then shows the change by its cuts or ranges, as with no list at all.
-    const count = previous && (previous.appliedReview?.joins.length ?? previous.approvedSpots?.length ??
+    const baseCount = previous ? (previous.appliedReview?.joins.length ?? previous.approvedSpots?.length ??
       (previous.timelineEdits?.length ? previous.timelineEdits.length + (previous.leftOut?.joins.length ?? 0) : undefined) ??
-      previous.cutReasons?.length ?? previous.ranges.length);
+      previous.cutReasons?.length ?? previous.ranges.length) : undefined;
+    const count = previous && baseCount !== undefined ? baseCount + unlistedTodoMarkers(previous).length : baseCount;
     const key = JSON.stringify([replaces.changeId, replaces.spot]);
     // Any approved edit in the same project can be revised by a later request (for example a follow-up in the chat
     // updating earlier B-roll To-dos or graphics); the replaced edit leaves its earlier request's list once applied.
@@ -533,14 +565,6 @@ export function notifyReady(ctx: Ctx, change: Change) {
     projectId: change.projectId,
     link: reviewItemPath(change.projectId, change.id),
   });
-}
-
-/** A to-do's words as its row's: whole when they fit on a row's two lines in the chat, else up to the last word that does. */
-function rowWords(text: string, max = 72): string {
-  const words = text.trim().replace(/\s+/g, " ");
-  if (words.length <= max) return words;
-  const cut = words.slice(0, max - 1);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max >> 1)).replace(/[\s,;:.]+$/, "")}\u2026`;
 }
 
 /** Normalized full description for a collapsed whole-video sweep row (fits schema max, shown in full on hover). */
