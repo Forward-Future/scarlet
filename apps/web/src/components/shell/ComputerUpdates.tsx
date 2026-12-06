@@ -4,7 +4,7 @@ import type { useAppUpdate } from "../../lib/appUpdate";
 import { cachedComputer } from "../../lib/linkedDevices";
 import type { UpdateStatusText, useLocalUpdateCheck } from "../../lib/localUpdateCheck";
 import { canUpdate, waitingForUpdate, type useOtherComputersUpdate } from "../../lib/otherComputersUpdate";
-import { ComputerIcon } from "../ui/ComputerIcon";
+import { ComputerIcon, ConnectedDot } from "../ui/ComputerIcon";
 
 export type UpdateTargets = {
   local: ReturnType<typeof useAppUpdate>;
@@ -23,10 +23,14 @@ function ComputerRow({ device, here, installed, nextVersion, status, warn, worki
   const ready = typeof status !== "string";
   const targetVersion = (ready ? status.readyVersion : null) ?? nextVersion ?? null;
   const clamped = progress != null ? Math.max(0, Math.min(100, progress)) : undefined;
+  const connected = !here && device.unavailable !== "offline" && device.unavailable !== "reconnecting";
   return <div className="computer-update-row">
-    <ComputerIcon device={device} size={18} connected={!here && device.unavailable !== "offline" && device.unavailable !== "reconnecting"} />
+    <ComputerIcon device={device} size={18} />
     <div className="computer-update-details">
-      <strong className="computer-update-name">{unnamed ? "This computer" : device.name}</strong>
+      <strong className="computer-update-name">
+        <span className="min-w-0">{unnamed ? "This computer" : device.name}</span>
+        {connected && <ConnectedDot />}
+      </strong>
       <div className="computer-update-info">
         <span className="whitespace-nowrap">{installed}{targetVersion && <span className="computer-update-next whitespace-nowrap"> → v{targetVersion}</span>}</span>
         {here && !unnamed && <span className="whitespace-nowrap">This computer</span>}

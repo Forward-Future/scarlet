@@ -212,6 +212,9 @@ it("shows the computer badge without a green dot when connected, and shows an of
   await act(async () => { root.render(<ProjectInfoPill />); });
   expect(el.querySelector(".project-info-trigger .project-info-dot.is-bad")).not.toBeNull();
   expect(el.querySelector(".project-info-menu .project-info-dot.is-bad")).not.toBeNull();
+  expect(el.querySelector(".project-info-device")?.firstElementChild?.classList.contains("project-info-device-name")).toBe(true);
+  expect(el.querySelector(".project-info-menu-device")?.firstElementChild?.classList.contains("project-info-menu-device-name")).toBe(true);
+  expect(el.querySelector(".project-info-menu-device-detail .project-info-dot.is-bad")).not.toBeNull();
   expect(el.querySelector(".project-info-menu-device")?.textContent).toBe("Mac Studio·Offline");
   expect(el.querySelector(".project-info-menu-device .computer-icon")?.getAttribute("title")).toBe("Mac Studio");
 });

@@ -163,6 +163,9 @@ it("shows idle, offline and unknown versions and only offers live updates", asyn
   expect(container.textContent).toContain("Last known v1.3.0Offline");
   expect([...container.querySelectorAll(".computer-update-row")].map(row => !!row.querySelector(".computer-connected")))
     .toEqual([false, true, false, true, true]);
+  expect(container.querySelector(".computer-update-row .computer-icon .computer-connected")).toBeNull();
+  expect([...container.querySelectorAll(".computer-update-row")].map(row => !!row.querySelector(".computer-update-name .computer-connected")))
+    .toEqual([false, true, false, true, true]);
   expect(container.textContent).toContain("Older MacVersion unavailable");
   expect(container.textContent).toContain("Desktopv1.2.0No update ready");
   expect(named("Update Mac mini")).toBeNull();

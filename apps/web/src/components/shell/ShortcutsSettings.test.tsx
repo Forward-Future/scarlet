@@ -85,6 +85,9 @@ it("records a new shortcut, resolves conflicts with Swap or Replace, and resets 
   expect(useShortcutsStore.getState().bindings.revise).toBe("X");
   expect(useShortcutsStore.getState().bindings.reject).toBe("R");
   expect(el.querySelector("#shortcut-preset")?.textContent).toContain("(Custom)");
+  const modName = row("revise").querySelector(".shortcuts-row-name")!;
+  expect(modName.firstElementChild?.classList.contains("shortcuts-mod-dot")).toBe(false);
+  expect(modName.lastElementChild?.classList.contains("shortcuts-mod-dot")).toBe(true);
 
   // Reset just Revise restores R and cleanly puts swapped Reject back on X.
   await click(row("revise").querySelector<HTMLButtonElement>(".shortcuts-row-reset")!);

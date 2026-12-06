@@ -139,8 +139,8 @@ export function ProjectInfoPill() {
           <>
             <span className="project-info-sep" aria-hidden>·</span>
             <span className="project-info-device">
-              {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
               <span className="project-info-device-name"><ComputerIcon device={badge} size={12} />{badge.name}</span>
+              {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
             </span>
           </>
         )}
@@ -154,16 +154,20 @@ export function ProjectInfoPill() {
           <div className="project-info-menu-head">
             <div className="project-info-menu-title" title={project.name}>{project.name}</div>
             <div className="project-info-menu-device">
-              {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
               <span className="project-info-menu-device-name" title={computer.device?.name}>
                 {computer.device && <ComputerIcon device={computer.device} size={13} />}{computer.device?.name ?? "This computer"}
               </span>
-              {computer.detail && (
+              {computer.detail ? (
                 <>
                   <span className="project-info-menu-device-sep" aria-hidden>·</span>
-                  <span className="project-info-menu-device-detail">{computer.detail}</span>
+                  <span className="project-info-menu-device-detail">
+                    {showOfflineDot && <span className="project-info-dot is-bad" aria-hidden />}
+                    {computer.detail}
+                  </span>
                 </>
-              )}
+              ) : showOfflineDot ? (
+                <span className="project-info-dot is-bad" aria-hidden />
+              ) : null}
             </div>
           </div>
 

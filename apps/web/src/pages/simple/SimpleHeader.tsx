@@ -1,6 +1,6 @@
 import { activeDevice } from "../../lib/client";
 import { cachedComputer } from "../../lib/linkedDevices";
-import { ComputerIcon } from "../../components/ui/ComputerIcon";
+import { ComputerIcon, ConnectedDot } from "../../components/ui/ComputerIcon";
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { UpdateShortcut, useUpdateMenu } from "../../components/shell/UpdateButton";
@@ -86,7 +86,12 @@ function MoreMenu({ projectName, menuSays, toLearn, transcript, setTranscript, s
       {projectName && <>
         <div className="simple-menu-project" title={projectName}>{projectName}</div>
         {/* A project from a linked Mac says where it lives here, keeping the header's room for the model's name. */}
-        {computer && <div className="simple-menu-device">On <ComputerIcon device={computer} size={12} connected={connected} />{computer.name}</div>}
+        {computer && <div className="simple-menu-device">
+          <span className="shrink-0">On </span>
+          <ComputerIcon device={computer} size={12} />
+          <span className="min-w-0 truncate">{computer.name}</span>
+          {connected && <ConnectedDot />}
+        </div>}
         <div role="separator" className="my-1 border-t border-line" />
       </>}
       <CachingMenuItem close={close} />

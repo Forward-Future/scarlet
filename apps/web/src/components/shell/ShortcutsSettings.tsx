@@ -392,8 +392,8 @@ export function ShortcutsSettings() {
                     <div className="shortcuts-row-main">
                       <div className="shortcuts-row-label">
                         <span className="shortcuts-row-name">
-                          {isModified && <span className="shortcuts-mod-dot" title="Customized" aria-hidden />}
                           <span>{action.what}</span>
+                          {isModified && <span className="shortcuts-mod-dot" title="Customized" aria-hidden />}
                         </span>
                         {action.detail && <span className="shortcuts-row-detail"><span className="dot-sep" aria-hidden="true">· </span>{action.detail}</span>}
                         {movedByPreset && <span className="shortcuts-preset-tag">J/K/L</span>}

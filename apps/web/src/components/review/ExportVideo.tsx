@@ -387,7 +387,7 @@ function ExportForm({ current, hasCut, initialRange, onClose }: { current: Proje
               {exportedCurrentEdit && <span className="shrink-0 text-ok"><Icon name="check" /></span>}
               <span className="min-w-0 flex-1 truncate" title={exported.path} data-log-private>{fileBaseName(exported.path)}</span>
               {!exportedCurrentEdit && <span className="shrink-0 text-dim">Earlier version</span>}
-              {exported.device ? <small>{connected && <ConnectedDot />} {exported.device}</small> : <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
+              {exported.device ? <small className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"><span>{exported.device}</span>{connected && <ConnectedDot />}</small> : <button type="button" className="btn-quiet shrink-0 py-1 px-2 text-[12px]" data-log-control="reveal-export"
                 onClick={() => { setRevealError(""); void desktop.revealPath(exported.path).catch(e => setRevealError(errorMessage(e))); }}>
                 Show in folder
               </button>}
