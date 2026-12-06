@@ -3,8 +3,8 @@ import type { StyleGuideGraphic } from "@scarlet/shared";
 interface TickerBackdropSpec {
   /** Repeating uppercase keyword or phrase slowly scrolling across the backdrop. */
   tickerText: string;
-  /** CSS region styling: right ~28% FF Charcoal rail, full-bleed FF Charcoal stage, or right 1/3 FF Charcoal split column (beside 2/3 camera). */
-  mode: "rail-right" | "full" | "split-right";
+  /** CSS region styling: right ~30% (1/3) overlapping FF Charcoal fluted rail or full-bleed FF Charcoal stage. */
+  mode: "rail-right" | "full";
   /** Row count filling the 1080px height. */
   rows?: number;
 }
@@ -54,11 +54,22 @@ function buildTickerMarkup(spec: TickerBackdropSpec): string {
         </div>
       </div>`;
   }).join("\n      ");
+  const fluteCols = spec.mode === "full" ? 16 : 8;
+  const fluteMarkup = Array.from({ length: fluteCols }, (_, i) =>
+    `<div class="ff-flute" data-flute="${i}"><div class="ff-ribbon"></div></div>`,
+  ).join("");
+  const seamMarkup = spec.mode === "rail-right"
+    ? `<div class="ff-seam"><div class="ff-seam-prism" id="ff-seam-prism"></div></div>`
+    : "";
   return `<div class="ff-backdrop is-${spec.mode}" id="ff-backdrop" aria-hidden="true">
+    <div class="ff-glow ff-glow-warm" id="ff-glow-warm"></div>
+    <div class="ff-glow ff-glow-violet" id="ff-glow-violet"></div>
+    <div class="ff-flutes" id="ff-flutes">${fluteMarkup}</div>
     <div class="ff-ticker-grid">
       ${rowMarkup}
     </div>
     <div class="ff-steps"></div>
+    ${seamMarkup}
   </div>`;
 }
 
@@ -121,7 +132,7 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     overflow: hidden;
   }
 
-  /* Forward Future architectural Charcoal backdrops with sparing FF Orange edge lines */
+  /* Forward Future architectural Charcoal backdrops with subtle moving smoked flutes and spectrum seam line */
   .ff-backdrop {
     position: absolute;
     top: 0;
@@ -130,41 +141,15 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     will-change: transform, opacity;
   }
   .ff-backdrop.is-rail-right {
-    left: 1384px;
-    width: 536px;
-    background: linear-gradient(180deg, #1b1b1c 0%, var(--ff-charcoal) 100%);
-    box-shadow: -28px 0 64px rgba(0, 0, 0, 0.52);
-  }
-  .ff-backdrop.is-rail-right::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 4px;
-    background: var(--ff-orange);
-    z-index: 3;
-  }
-  .ff-backdrop.is-split-right {
-    left: 1280px;
-    width: 640px;
-    background: linear-gradient(180deg, #171718 0%, var(--ff-charcoal) 100%);
-    box-shadow: -24px 0 60px rgba(0, 0, 0, 0.5);
-  }
-  .ff-backdrop.is-split-right::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 4px;
-    background: var(--ff-orange);
-    z-index: 3;
+    left: 1344px;
+    width: 576px;
+    background: var(--ff-charcoal);
+    box-shadow: -24px 0 58px rgba(0, 0, 0, 0.48);
   }
   .ff-backdrop.is-full {
     left: 0;
     width: 1920px;
-    background: radial-gradient(circle at 22% 18%, #1a1820 0%, var(--ff-charcoal) 62%);
+    background: var(--ff-charcoal);
   }
   .ff-backdrop.is-full::before {
     content: "";
@@ -172,35 +157,101 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     left: 0;
     right: 0;
     top: 0;
-    height: 4px;
-    background: var(--ff-orange);
+    height: 3px;
+    background: linear-gradient(90deg, rgba(204, 165, 255, 0.72) 0%, rgba(192, 216, 216, 0.68) 12%, rgba(253, 243, 186, 0.72) 22%, rgba(255, 80, 51, 0.85) 36%, rgba(255, 80, 51, 0.35) 100%);
     z-index: 3;
   }
 
-  /* Signature stepped corner triangle in FF Orange (sparing, clean, clear of scrolling text) */
+  /* Super subtle ambient warmth & smoked vertical flutes echoing Forward Future Brand Guidelines pp. 35–38 */
+  .ff-glow {
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 0;
+    will-change: transform;
+  }
+  .ff-glow-warm {
+    left: 22%;
+    top: -200px;
+    width: 118%;
+    height: 780px;
+    background: radial-gradient(ellipse at center, rgba(255, 80, 51, 0.105) 0%, rgba(255, 80, 51, 0.032) 44%, transparent 72%);
+  }
+  .ff-glow-violet {
+    left: -18%;
+    top: 400px;
+    width: 108%;
+    height: 760px;
+    background: radial-gradient(ellipse at center, rgba(204, 165, 255, 0.065) 0%, rgba(192, 216, 216, 0.022) 45%, transparent 72%);
+  }
+  .ff-flutes {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .ff-flute {
+    position: relative;
+    flex: 1 1 0;
+    height: 100%;
+    overflow: hidden;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0%, rgba(255, 255, 255, 0.003) 20%, rgba(0, 0, 0, 0) 64%, rgba(0, 0, 0, 0.17) 96%, rgba(255, 255, 255, 0.011) 100%);
+  }
+  .ff-ribbon {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 960px;
+    will-change: transform;
+  }
+  .ff-backdrop.is-full .ff-ribbon {
+    opacity: 0.62;
+  }
+
+  /* Forward Future vertical spectrum seam line along the overlapping 1/3 rail (Brand Guidelines p. 60) */
+  .ff-seam {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 3px;
+    height: 1080px;
+    overflow: hidden;
+    z-index: 3;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(255, 80, 51, 0.34) 0%, rgba(255, 80, 51, 0.68) 46%, rgba(255, 80, 51, 0.30) 100%);
+  }
+  .ff-seam-prism {
+    position: absolute;
+    left: 0;
+    top: 40px;
+    width: 3px;
+    height: 380px;
+    background: linear-gradient(180deg, transparent 0%, rgba(204, 165, 255, 0.94) 18%, rgba(192, 216, 216, 0.92) 34%, rgba(253, 243, 186, 0.95) 52%, rgba(255, 80, 51, 0.98) 70%, transparent 100%);
+    will-change: transform;
+  }
+
+  /* Signature stepped corner in understated FF Orange (sparing, clean, clear of scrolling text) */
   .ff-steps {
     position: absolute;
     right: 0;
     bottom: 0;
     pointer-events: none;
     z-index: 2;
-    background: var(--ff-orange);
+    background: linear-gradient(315deg, rgba(255, 80, 51, 0.24) 0%, rgba(255, 80, 51, 0.09) 62%, rgba(204, 165, 255, 0.04) 100%);
     clip-path: polygon(100% 0, 100% 100%, 0 100%, 0 84%, 17% 84%, 17% 68%, 34% 68%, 34% 52%, 51% 52%, 51% 36%, 68% 36%, 68% 20%, 84% 20%, 84% 0);
   }
   .ff-backdrop.is-rail-right .ff-steps {
-    width: 204px;
-    height: 188px;
-  }
-  .ff-backdrop.is-split-right .ff-steps {
-    width: 196px;
-    height: 180px;
+    width: 176px;
+    height: 162px;
   }
   .ff-backdrop.is-full .ff-steps {
-    width: 292px;
-    height: 268px;
+    width: 248px;
+    height: 228px;
   }
 
-  /* Seamlessly looping slow-scrolling mono uppercase background text, masked cleanly away from the stepped corner */
+  /* Seamlessly looping whisper-quiet mono uppercase background text, masked cleanly away from the stepped corner */
   .ff-ticker-grid {
     position: absolute;
     inset: -8px 0;
@@ -208,26 +259,22 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     flex-direction: column;
     justify-content: space-between;
     padding: 26px 0;
-    z-index: 0;
+    z-index: 1;
   }
   .ff-backdrop.is-rail-right .ff-ticker-grid {
-    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 196px, #000 284px);
-    mask-image: linear-gradient(315deg, transparent 0px, transparent 196px, #000 284px);
-  }
-  .ff-backdrop.is-split-right .ff-ticker-grid {
-    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 188px, #000 276px);
-    mask-image: linear-gradient(315deg, transparent 0px, transparent 188px, #000 276px);
+    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 172px, #000 256px);
+    mask-image: linear-gradient(315deg, transparent 0px, transparent 172px, #000 256px);
   }
   .ff-backdrop.is-full .ff-ticker-grid {
-    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 274px, #000 384px);
-    mask-image: linear-gradient(315deg, transparent 0px, transparent 274px, #000 384px);
+    -webkit-mask-image: linear-gradient(315deg, transparent 0px, transparent 234px, #000 340px);
+    mask-image: linear-gradient(315deg, transparent 0px, transparent 234px, #000 340px);
   }
   .ff-ticker-row {
     width: 100%;
     overflow: hidden;
     white-space: nowrap;
     font-family: var(--ff-mono);
-    font-size: 25px;
+    font-size: 24px;
     font-weight: 500;
     letter-spacing: 0.16em;
     line-height: 1;
@@ -246,10 +293,10 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     flex: none;
   }
   .ff-ticker-row.is-primary {
-    color: rgba(250, 248, 247, 0.14);
+    color: rgba(250, 248, 247, 0.065);
   }
   .ff-ticker-row.is-secondary {
-    color: rgba(204, 165, 255, 0.16);
+    color: rgba(204, 165, 255, 0.075);
   }
 
   /* Crisp sharp-cornered FF Light editorial card (0px radius, 8px grid, sparing FF Orange vertical accent line) */
@@ -550,8 +597,34 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
   const EXIT_DUR = ${exitDuration};
 
   const backdrop = document.getElementById("ff-backdrop");
+  const glowWarm = document.getElementById("ff-glow-warm");
+  const glowViolet = document.getElementById("ff-glow-violet");
+  const seamPrism = document.getElementById("ff-seam-prism");
   const card = document.getElementById("ff-card");
   const hlLines = Array.from(document.querySelectorAll(".ff-hl-line"));
+
+  // Prepare subtle moving Forward Future smoked vertical flutes
+  const fluteSpecs = [
+    ["rgba(255,80,51,.10)", "rgba(255,162,115,.032)", 0.48, 0.2, 220, 40],
+    ["rgba(204,165,255,.072)", "rgba(255,80,51,.026)", 0.39, 1.5, 200, 120],
+    ["rgba(255,80,51,.078)", "rgba(253,243,186,.026)", 0.54, 2.7, 240, -40],
+    ["rgba(192,216,216,.052)", "rgba(204,165,255,.042)", 0.35, 3.9, 185, 150],
+    ["rgba(255,80,51,.108)", "rgba(204,165,255,.034)", 0.46, 5.0, 230, 20],
+    ["rgba(255,162,115,.064)", "rgba(255,80,51,.034)", 0.42, 0.8, 210, 160],
+    ["rgba(204,165,255,.080)", "rgba(192,216,216,.028)", 0.52, 2.1, 225, -20],
+    ["rgba(255,80,51,.090)", "rgba(253,243,186,.028)", 0.40, 3.4, 205, 100],
+  ];
+  const fluteRibbons = [];
+  if (backdrop) {
+    const ribbonEls = Array.from(backdrop.querySelectorAll(".ff-ribbon"));
+    for (let i = 0; i < ribbonEls.length; i++) {
+      const sp = fluteSpecs[i % fluteSpecs.length];
+      ribbonEls[i].style.top = sp[5] + "px";
+      ribbonEls[i].style.background =
+        "linear-gradient(180deg,transparent 0%,transparent 12%," + sp[1] + " 32%," + sp[0] + " 50%," + sp[1] + " 68%,transparent 88%,transparent 100%)";
+      fluteRibbons.push([ribbonEls[i], sp[2], sp[3], sp[4]]);
+    }
+  }
 
   // Prepare seamlessly looping slow-scrolling ticker tracks (even if edited to a short phrase)
   const rowMeta = [];
@@ -577,8 +650,8 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
         cycle,
         dir: i % 2 === 0 ? -1 : 1,
         baseOffset: (i * 173) % cycle,
-        // Gentle, unmistakable slow horizontal scroll (28–42 px/s at 1080p)
-        speed: 28 + (i % 3) * 7,
+        // Super subtle slow horizontal drift (22–34 px/s at 1080p)
+        speed: 22 + (i % 3) * 6,
       });
     }
   }
@@ -592,21 +665,30 @@ function buildEditorialCardHtml(opts: EditorialCardPageOptions): string {
     const exitStart = Math.max(0.9, DURATION - EXIT_DUR);
     const exitP = EXIT_DUR > 0 && t > exitStart ? easeInCubic((t - exitStart) / EXIT_DUR) : 0;
 
-    // 1. Backdrop entrance + continuous seamless slow horizontal ticker scroll (holds to the cut unless EXIT_DUR > 0)
+    // 1. Backdrop entrance + super subtle deterministic fluted drift & slow ticker (holds to the cut unless EXIT_DUR > 0)
     if (backdrop) {
       if (BACKDROP_MODE === "rail-right") {
         const bgIn = easeOutCubic(t / 0.34);
-        const shift = (1 - bgIn) * 560 + exitP * 560;
-        backdrop.style.transform = "translate3d(" + shift.toFixed(2) + "px, 0, 0)";
-        backdrop.style.opacity = String(clamp01(bgIn * 1.4) * (1 - exitP));
-      } else if (BACKDROP_MODE === "split-right") {
-        const bgIn = easeOutCubic(t / 0.34);
-        const shift = (1 - bgIn) * 660 + exitP * 660;
+        const shift = (1 - bgIn) * 580 + exitP * 580;
         backdrop.style.transform = "translate3d(" + shift.toFixed(2) + "px, 0, 0)";
         backdrop.style.opacity = String(clamp01(bgIn * 1.4) * (1 - exitP));
       } else {
         const bgIn = easeOutCubic(t / 0.28);
         backdrop.style.opacity = String(bgIn * (1 - exitP * 0.85));
+      }
+      if (glowWarm) {
+        glowWarm.style.transform = "translate3d(" + (Math.sin(t * 0.42) * 38).toFixed(2) + "px," + (Math.cos(t * 0.32) * 58).toFixed(2) + "px,0)";
+      }
+      if (glowViolet) {
+        glowViolet.style.transform = "translate3d(" + (Math.cos(t * 0.35) * 32).toFixed(2) + "px," + (Math.sin(t * 0.28) * 50).toFixed(2) + "px,0)";
+      }
+      for (let i = 0; i < fluteRibbons.length; i++) {
+        const item = fluteRibbons[i];
+        const y = Math.sin(t * item[1] + item[2]) * item[3] + Math.cos(t * item[1] * 0.53 + item[2] * 1.7) * (item[3] * 0.32);
+        item[0].style.transform = "translate3d(0," + y.toFixed(2) + "px,0)";
+      }
+      if (seamPrism) {
+        seamPrism.style.transform = "translate3d(0," + (Math.sin(t * 0.48) * 140 + 60).toFixed(2) + "px,0)";
       }
       for (let i = 0; i < rowMeta.length; i++) {
         const m = rowMeta[i];
@@ -671,13 +753,13 @@ function buildXStatsMarkup(sample: { replies: string; reposts: string; likes: st
 
 /**
  * Ready-to-use, editable Forward Future HTML motion graphic templates for tweets, social posts, and articles.
- * Anchored in FF Charcoal & FF Light with FF Violet as primary brand accent, slow-scrolling subtle mono background text,
- * and FF Orange used sparingly as small precision sparks.
- * Covers all four dynamic framing options:
- * - Side-rail overlapping cards (speaker left, FF Charcoal slow-scrolling rail + FF Violet edge right, FF Light card bridging the seam)
- * - Full-screen editorial stages (full-bleed FF Charcoal slow-scrolling backdrop + subtle stepped corner + centered FF Light card with live highlight)
- * - 2/3 – 1/3 split screen (2/3 live speaker camera on the left beside a clean 1/3 FF Charcoal graphic column on the right)
- * - Picture-in-Picture floating card over live camera (FF Light plate with FF Violet leading rail)
+ * Anchored in FF Charcoal & FF Light with a light sprinkling of Forward Future brand design: dark smoked vertical
+ * flutes with super subtle ambient movement, vertical Forward Future spectrum seam line, understated stepped corner,
+ * and whisper-quiet scrolling mono ticker text.
+ * Covers three dynamic framing options:
+ * - Overlapping 1/3 side-rail cards (speaker left, right 1/3 FF Charcoal moving fluted rail + spectrum seam, card bridging the seam so it reads larger)
+ * - Background-free over-the-shoulder floating card directly over live camera (no background panel)
+ * - Full-screen editorial stages (for longer readings or dense passages that genuinely need the whole frame)
  */
 export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
   {
@@ -689,8 +771,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "right rail",
-    usageRule: "Overlap an FF Light tweet card across a slow-scrolling FF Charcoal right rail with sparing FF Orange vertical seam and corner triangle while the speaker stays on the left",
+    placement: "right 1/3 rail (overlapping)",
+    usageRule: "Overlap a large FF Light tweet card across the subtle moving Forward Future 1/3 fluted right rail while the speaker stays on the left",
     html: buildEditorialCardHtml({
       title: "Forward Future side-rail tweet",
       duration: 6,
@@ -699,9 +781,9 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       enterX: 80,
       cardCss: `
         .ff-card {
-          left: 1144px;
+          left: 1112px;
           top: 50%;
-          width: 704px;
+          width: 752px;
           padding: 36px 40px 36px;
         }
       `,
@@ -809,8 +891,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "right rail",
-    usageRule: "Overlap an FF Light article clipping across a slow-scrolling FF Charcoal right rail beside the left-framed speaker",
+    placement: "right 1/3 rail (overlapping)",
+    usageRule: "Overlap a large FF Light article clipping across the subtle moving Forward Future 1/3 fluted right rail beside the left-framed speaker",
     html: buildEditorialCardHtml({
       title: "Forward Future side-rail article",
       duration: 7,
@@ -819,9 +901,9 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       enterX: 80,
       cardCss: `
         .ff-card {
-          left: 1136px;
+          left: 1112px;
           top: 50%;
-          width: 712px;
+          width: 752px;
           padding: 36px 40px 32px;
         }
         .ff-hl-wrap { margin-top: 20px; }
@@ -908,63 +990,6 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     }),
   },
   {
-    id: "gfx_ff_split_card",
-    name: "2/3–1/3 split card",
-    kind: "graphic",
-    editableText: true,
-    duration: 7,
-    width: 1920,
-    height: 1080,
-    hasAlpha: true,
-    placement: "1/3 right split",
-    usageRule: "2/3 live speaker camera on the left beside a clean 1/3 FF Charcoal kinetic graphic column with slow-scrolling background text on the right",
-    html: buildEditorialCardHtml({
-      title: "Forward Future 2/3-1/3 split card",
-      duration: 7,
-      backdrop: { tickerText: "FORWARD FUTURE // KEY FINDINGS", mode: "split-right", rows: 11 },
-      centerY: true,
-      enterX: 64,
-      cardCss: `
-        .ff-card {
-          left: 1316px;
-          top: 50%;
-          width: 568px;
-          padding: 34px 36px 30px;
-        }
-        .ff-pub-name { font-size: 22px; }
-        .ff-dateline { font-size: 13px; }
-        .ff-rule { margin-bottom: 22px; }
-        .ff-headline { font-size: 32px; line-height: 1.12; margin-bottom: 14px; }
-        .ff-byline { font-size: 14px; margin-bottom: 18px; padding-bottom: 14px; }
-        .ff-excerpt { font-size: 23px; line-height: 1.44; }
-        .ff-hl-wrap { margin-top: 20px; gap: 8px; }
-        .ff-hl-line { font-size: 22px; line-height: 1.38; padding: 3px 10px 4px; margin-left: -10px; }
-        .ff-foot { margin-top: 22px; padding-top: 14px; font-size: 13px; }
-      `,
-      cardHtml: `
-        <header class="ff-masthead">
-          <div class="ff-mast-left">
-            <div class="ff-pub-name" data-slot="publication">The Signal</div>
-            <div class="ff-dateline" data-slot="dateline">DEC. 2, 2026 // FIELD NOTES</div>
-          </div>
-          <span class="ff-kind-tag"><span class="ff-kind-dot"></span><span data-slot="tag">ARTICLE</span></span>
-        </header>
-        <div class="ff-rule"></div>
-        <h1 class="ff-headline" data-slot="headline">Why 2/3 speaker framing holds attention longer</h1>
-        <div class="ff-byline" data-slot="byline" data-slot-optional>By Jordan Ellis // Editorial Desk</div>
-        <p class="ff-excerpt" data-slot="excerpt">Keeping the speaker large in two-thirds of the frame preserves eye contact while the right third carries the proof.</p>
-        <div class="ff-hl-wrap" data-slot-lines="highlight" data-slot-optional>
-          <span class="ff-hl-line">Viewers stayed through 84% of segments</span>
-          <span class="ff-hl-line">when the speaker led the 2/3 split.</span>
-        </div>
-        <footer class="ff-foot">
-          <span data-slot="footerLeft" data-slot-optional>THESIGNAL.PRESS</span>
-          <span data-slot="footerRight" data-slot-optional>DATA STUDY</span>
-        </footer>
-      `,
-    }),
-  },
-  {
     id: "gfx_ff_pip_card",
     name: "PiP floating card",
     kind: "graphic",
@@ -973,8 +998,8 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
     width: 1920,
     height: 1080,
     hasAlpha: true,
-    placement: "top right",
-    usageRule: "Lightweight floating FF Light card with sparing FF Orange vertical leading bar directly over uninterrupted live camera",
+    placement: "over speaker shoulder (no background)",
+    usageRule: "Float an FF Light post, quote, or headline card directly over the speaker's shoulder on uninterrupted live camera with no background panel",
     html: buildEditorialCardHtml({
       title: "Forward Future PiP floating card",
       duration: 5,
@@ -983,9 +1008,9 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       enterY: 16,
       cardCss: `
         .ff-card {
-          right: 72px;
-          top: 120px;
-          width: 664px;
+          right: 64px;
+          top: 108px;
+          width: 688px;
           padding: 32px 38px 32px;
         }
         .ff-body { font-size: 29px; line-height: 1.38; }

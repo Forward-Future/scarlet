@@ -555,7 +555,6 @@ it("seeds the @newsroom-cards built-in style with its six dynamic tweet and arti
         expect.objectContaining({ id: "gfx_ff_full_tweet", editableText: true, hasAlpha: false }),
         expect.objectContaining({ id: "gfx_ff_rail_article", editableText: true, hasAlpha: true }),
         expect.objectContaining({ id: "gfx_ff_full_article", editableText: true, hasAlpha: false }),
-        expect.objectContaining({ id: "gfx_ff_split_card", editableText: true, hasAlpha: true }),
         expect.objectContaining({ id: "gfx_ff_pip_card", editableText: true, hasAlpha: true }),
       ]),
       colorLook: expect.objectContaining({ name: "Broadcast Neutral" }),

@@ -4,7 +4,7 @@ import { NEWSROOM_CARD_GRAPHICS } from "./newsroomCardTemplates";
 
 describe("NEWSROOM_CARD_GRAPHICS", () => {
   it("validates every Forward Future template against StyleGuideGraphic and keeps unique ids and names", () => {
-    expect(NEWSROOM_CARD_GRAPHICS).toHaveLength(6);
+    expect(NEWSROOM_CARD_GRAPHICS).toHaveLength(5);
     const ids = new Set<string>();
     const names = new Set<string>();
     for (const g of NEWSROOM_CARD_GRAPHICS) {
@@ -31,14 +31,16 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     const byId = new Map(NEWSROOM_CARD_GRAPHICS.map(g => [g.id, g]));
     expect(byId.get("gfx_ff_rail_tweet")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("background: transparent;");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("is-rail-right");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-flute");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-seam-prism");
+    expect(byId.get("gfx_ff_rail_tweet")?.html).toContain("ff-ticker-track");
     expect(byId.get("gfx_ff_full_tweet")?.hasAlpha).toBe(false);
     expect(byId.get("gfx_ff_full_tweet")?.html).toContain("background: var(--ff-charcoal);");
     expect(byId.get("gfx_ff_rail_article")?.hasAlpha).toBe(true);
+    expect(byId.get("gfx_ff_rail_article")?.html).toContain("is-rail-right");
     expect(byId.get("gfx_ff_full_article")?.hasAlpha).toBe(false);
-    expect(byId.get("gfx_ff_split_card")?.hasAlpha).toBe(true);
-    expect(byId.get("gfx_ff_split_card")?.placement).toBe("1/3 right split");
-    expect(byId.get("gfx_ff_split_card")?.html).toContain("is-split-right");
-    expect(byId.get("gfx_ff_split_card")?.html).toContain("ff-ticker-track");
+    expect(byId.get("gfx_ff_split_card")).toBeUndefined();
     expect(byId.get("gfx_ff_pip_card")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-backdrop"');
   });
