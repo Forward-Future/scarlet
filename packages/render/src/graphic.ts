@@ -576,23 +576,418 @@ const IMAGE_SAMPLES = String.raw`(() => {
   return samples;
 })()`;
 
-type CheckImages = (samples: GraphicImageSample[]) => void;
+/** Legibility problems spotted on a rendered graphic frame: bare text, unbacked split crops, or invisible highlights. */
+export interface GraphicLegibilitySample {
+  /** Visible text with no solid or frosted backing card, pill, or panel behind it. */
+  unbackedText: Array<{ text: string }>;
+  /** Multiple clipped strips from the same screenshot floating with transparent gaps and no backing panel or card. */
+  unbackedImageStrips: Array<{ path: string; count: number }>;
+  /** Highlight bar or mark that blends into its underlying surface (multiply over dark, or near-invisible contrast). */
+  invisibleHighlights: Array<{ reason: "multiply-on-dark" | "low-contrast"; surfaceLum: number; blendMode: string }>;
+}
 
-async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChange = false, check?: CheckImages): Promise<boolean> {
+const LEGIBILITY_SAMPLES = String.raw`(() => {
+  const unbackedText = [];
+  const unbackedImageStrips = [];
+  const invisibleHighlights = [];
+  const parseColor = (str) => {
+    if (!str || str === "transparent" || str === "none") return { r: 0, g: 0, b: 0, a: 0 };
+    let m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(str);
+    if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+    m = /^rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i.exec(str);
+    if (m) {
+      let a = 1;
+      if (m[4] !== undefined) a = m[4].endsWith("%") ? parseFloat(m[4]) / 100 : +m[4];
+      return { r: +m[1], g: +m[2], b: +m[3], a };
+    }
+    m = /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i.exec(str);
+    if (m) {
+      let a = 1;
+      if (m[4] !== undefined) a = m[4].endsWith("%") ? parseFloat(m[4]) / 100 : +m[4];
+      return { r: +m[1] * 255, g: +m[2] * 255, b: +m[3] * 255, a };
+    }
+    return { r: 0, g: 0, b: 0, a: 0 };
+  };
+  const lum = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const styles = new Map();
+  const getStyle = (el) => {
+    let s = styles.get(el);
+    if (!s) { s = getComputedStyle(el); styles.set(el, s); }
+    return s;
+  };
+  const effOps = new Map();
+  const getEffOp = (el) => {
+    if (effOps.has(el)) return effOps.get(el);
+    let op = 1;
+    for (let p = el; p; p = p.parentElement) {
+      const s = getStyle(p);
+      if (s.display === "none") { op = 0; break; }
+      const v = parseFloat(s.opacity);
+      if (Number.isFinite(v)) op *= v;
+      if (!(op > 0)) { op = 0; break; }
+    }
+    effOps.set(el, op);
+    return op;
+  };
+  const getZ = (el) => {
+    for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
+      const s = getStyle(p);
+      if (s.zIndex !== "auto") {
+        const n = parseInt(s.zIndex, 10);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+    return 0;
+  };
+  const ancestorClippedBox = (el, baseRect) => {
+    const r = baseRect || el.getBoundingClientRect();
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = getStyle(p);
+      if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+      const c = p.getBoundingClientRect();
+      // Ignore viewport-sized stage wrappers so edge-sliding entrances still report their true off-screen fraction.
+      if (c.left <= 0 && c.top <= 0 && c.right >= innerWidth && c.bottom >= innerHeight) continue;
+      if (s.overflowX !== "visible") { left = Math.max(left, c.left); right = Math.min(right, c.right); }
+      if (s.overflowY !== "visible") { top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom); }
+    }
+    if (right <= left || bottom <= top) return null;
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  };
+  const clippedBox = (el, baseRect) => {
+    const a = ancestorClippedBox(el, baseRect);
+    if (!a) return null;
+    const left = Math.max(0, a.left), top = Math.max(0, a.top);
+    const right = Math.min(innerWidth, a.right), bottom = Math.min(innerHeight, a.bottom);
+    if (right <= left || bottom <= top) return null;
+    const w = right - left, h = bottom - top;
+    return { left, top, right, bottom, width: w, height: h, inView: (w * h) / (a.width * a.height) };
+  };
+  const overlapArea = (a, b) => {
+    const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    return w > 0 && h > 0 ? w * h : 0;
+  };
+  const overlapRatio = (inner, outer) => {
+    const area = inner.width * inner.height;
+    return area > 0 ? overlapArea(inner, outer) / area : 0;
+  };
+  const bgImageInfo = (s) => {
+    const bi = s.backgroundImage;
+    if (!bi || bi === "none") return { backed: false, fill: null };
+    const sz = (s.backgroundSize || "").trim();
+    if (/^0(?:%|px|em|rem)?(?:\s|$)/i.test(sz)) return { backed: false, fill: null };
+    if (/url\(/i.test(bi)) return { backed: true, fill: null };
+    const stops = bi.match(/rgba?\([^)]+\)|color\([^)]+\)/gi) || [];
+    let best = null;
+    for (const st of stops) {
+      const c = parseColor(st);
+      if (!best || c.a > best.a) best = c;
+    }
+    return { backed: Boolean(best && best.a >= 0.55), fill: best };
+  };
+
+  const all = [document.documentElement, ...(document.body ? [document.body, ...document.body.querySelectorAll("*")] : [])];
+  const orderOf = new Map();
+  const backers = [];
+  const visibleImages = [];
+  const viewportBox = { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight };
+  let rootBacked = false;
+
+  for (let idx = 0; idx < all.length; idx++) {
+    const el = all[idx];
+    if (!el) continue;
+    orderOf.set(el, idx);
+    const s = getStyle(el);
+    if (s.display === "none" || s.visibility !== "visible") continue;
+    const effOp = getEffOp(el);
+    if (effOp < 0.15) continue;
+    const tag = el.tagName.toUpperCase();
+    const isRoot = el === document.documentElement || el === document.body;
+    const bgClipText = s.backgroundClip === "text" || s.webkitBackgroundClip === "text";
+    const bgc = parseColor(s.backgroundColor);
+    const bgi = bgImageInfo(s);
+
+    if (isRoot) {
+      if (!bgClipText && (bgc.a >= 0.55 || bgi.backed)) {
+        if (effOp >= 0.55) rootBacked = true;
+        backers.push({ el, order: idx, z: 0, box: viewportBox, effOp, isImage: false, rgb: bgc.a >= 0.55 ? bgc : bgi.fill });
+      }
+      continue;
+    }
+
+    if (tag === "IMG") {
+      if (el.naturalWidth && el.naturalHeight) {
+        const box = clippedBox(el);
+        if (box && box.width >= 2 && box.height >= 2) {
+          const full = el.getBoundingClientRect();
+          let sx = full.width / el.naturalWidth, sy = full.height / el.naturalHeight;
+          if (s.objectFit === "contain") sx = sy = Math.min(sx, sy);
+          if (s.objectFit === "cover") sx = sy = Math.max(sx, sy);
+          if (s.objectFit === "none") sx = sy = 1;
+          if (s.objectFit === "scale-down") sx = sy = Math.min(1, sx, sy);
+          const drawW = el.naturalWidth * sx, drawH = el.naturalHeight * sy;
+          const offX = (full.width - drawW) / 2, offY = (full.height - drawH) / 2;
+          const info = { el, order: idx, z: getZ(el), box, full, sx, sy, drawW, drawH, offX, offY, effOp, url: el.currentSrc || el.src || "" };
+          visibleImages.push(info);
+          backers.push({ el, order: idx, z: info.z, box, effOp, isImage: true, rgb: null });
+        }
+      }
+      continue;
+    }
+
+    if (tag === "CANVAS" || tag === "VIDEO") {
+      const box = clippedBox(el);
+      if (box) backers.push({ el, order: idx, z: getZ(el), box, effOp, isImage: true, rgb: null });
+      continue;
+    }
+
+    if (el instanceof SVGElement) {
+      if (/^(RECT|POLYGON|PATH|CIRCLE|ELLIPSE)$/i.test(tag)) {
+        const fill = parseColor(s.fill);
+        const fop = parseFloat(s.fillOpacity);
+        const a = fill.a * (Number.isFinite(fop) ? fop : 1);
+        if (a >= 0.55) {
+          const box = clippedBox(el);
+          if (box && box.width >= 4 && box.height >= 4) {
+            backers.push({ el, order: idx, z: getZ(el), box, effOp, isImage: false, rgb: fill });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!bgClipText && (bgc.a >= 0.55 || bgi.backed)) {
+      const box = clippedBox(el);
+      if (box && box.width >= 4 && box.height >= 4) {
+        backers.push({ el, order: idx, z: getZ(el), box, effOp, isImage: false, rgb: bgc.a >= 0.55 ? bgc : bgi.fill });
+      }
+    }
+  }
+
+  const isBehind = (b, el) => {
+    if (b.el === el || b.el.contains(el)) return true;
+    if (el.contains(b.el)) return false;
+    const tz = getZ(el), to = orderOf.get(el) ?? 0;
+    return b.z < tz || (b.z === tz && b.order < to);
+  };
+
+  // 1. Bare / transparent text with no backing card, pill, or panel behind it.
+  if (!rootBacked && document.body) {
+    const seen = new Set();
+    const range = document.createRange();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (unbackedText.length >= 5) break;
+      const text = (node.textContent || "").trim();
+      if (!text) continue;
+      const el = node.parentElement;
+      if (!el) continue;
+      const tag = el.tagName.toUpperCase();
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE" || tag === "TITLE") continue;
+      const s = getStyle(el);
+      if (s.visibility !== "visible") continue;
+      const effOp = getEffOp(el);
+      if (effOp < 0.15) continue;
+      const ink = el instanceof SVGElement ? parseColor(s.fill) : parseColor(s.color);
+      if (ink.a < 0.05) continue;
+      let rect;
+      if (el instanceof SVGElement) rect = el.getBoundingClientRect();
+      else { range.selectNodeContents(node); rect = range.getBoundingClientRect(); }
+      const box = clippedBox(el, rect);
+      if (!box || box.width < 2 || box.height < 2 || box.inView < 0.5) continue;
+      const backed = backers.some(b => b.effOp >= effOp * 0.5 && isBehind(b, el) && overlapRatio(box, b.box) >= 0.7);
+      if (!backed) {
+        const snippet = text.slice(0, 60);
+        if (!seen.has(snippet)) { seen.add(snippet); unbackedText.push({ text: snippet }); }
+      }
+    }
+  }
+
+  // 2. Detached clipped strips of the same screenshot floating over transparent canvas with gaps and no backing panel.
+  if (!rootBacked && visibleImages.length >= 2) {
+    const groups = new Map();
+    for (const im of visibleImages) {
+      if (!im.url || /\.svg(?:[?#]|$)/i.test(im.url)) continue;
+      if (im.effOp < 0.25 || im.box.width < 30 || im.box.height < 12 || im.box.inView < 0.5) continue;
+      const cropped = im.box.width < im.drawW - 4 || im.box.height < im.drawH - 4;
+      if (!cropped) continue;
+      let g = groups.get(im.url);
+      if (!g) { g = []; groups.set(im.url, g); }
+      g.push(im);
+    }
+    for (const [url, tiles] of groups) {
+      if (tiles.length < 2) continue;
+      const gaps = [];
+      const byY = [...tiles].sort((a, b) => a.box.top - b.box.top);
+      for (let i = 0; i < byY.length - 1; i++) {
+        const a = byY[i], b = byY[i + 1];
+        const l = Math.max(a.box.left, b.box.left), r = Math.min(a.box.right, b.box.right);
+        if (b.box.top > a.box.bottom + 1 && r - l > 8) {
+          gaps.push({ box: { left: l, top: a.box.bottom, right: r, bottom: b.box.top, width: r - l, height: b.box.top - a.box.bottom }, a, b });
+        }
+      }
+      const byX = [...tiles].sort((a, b) => a.box.left - b.box.left);
+      for (let i = 0; i < byX.length - 1; i++) {
+        const a = byX[i], b = byX[i + 1];
+        const t = Math.max(a.box.top, b.box.top), d = Math.min(a.box.bottom, b.box.bottom);
+        if (b.box.left > a.box.right + 1 && d - t > 8) {
+          gaps.push({ box: { left: a.box.right, top: t, right: b.box.left, bottom: d, width: b.box.left - a.box.right, height: d - t }, a, b });
+        }
+      }
+      if (!gaps.length) continue;
+      const unbackedGap = gaps.some(({ box, a, b }) => {
+        const minOp = Math.min(a.effOp, b.effOp);
+        return !backers.some(bk => !bk.isImage && bk.effOp >= minOp * 0.5 && isBehind(bk, a.el) && isBehind(bk, b.el) && overlapRatio(box, bk.box) >= 0.35);
+      });
+      if (unbackedGap) {
+        let p = url;
+        try { p = new URL(url).pathname; } catch {}
+        unbackedImageStrips.push({ path: p, count: tiles.length });
+      }
+    }
+  }
+
+  // 3. Invisible highlights: multiply/darken over dark surfaces, or near-invisible contrast on explicit highlight elements.
+  const sampleImageRgb = (im, box) => {
+    try {
+      const l = Math.max(box.left, im.box.left), t = Math.max(box.top, im.box.top);
+      const r = Math.min(box.right, im.box.right), d = Math.min(box.bottom, im.box.bottom);
+      if (r <= l || d <= t || !(im.sx > 0) || !(im.sy > 0)) return null;
+      const sx = Math.max(0, Math.min(im.el.naturalWidth - 1, (l - (im.full.left + im.offX)) / im.sx));
+      const sy = Math.max(0, Math.min(im.el.naturalHeight - 1, (t - (im.full.top + im.offY)) / im.sy));
+      const sw = Math.max(1, Math.min(im.el.naturalWidth - sx, (r - l) / im.sx));
+      const sh = Math.max(1, Math.min(im.el.naturalHeight - sy, (d - t) / im.sy));
+      let canvas = window.__scarletSampleCanvas;
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        canvas.width = 24;
+        canvas.height = 8;
+        window.__scarletSampleCanvas = canvas;
+      }
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.clearRect(0, 0, 24, 8);
+      ctx.drawImage(im.el, sx, sy, sw, sh, 0, 0, 24, 8);
+      const data = ctx.getImageData(0, 0, 24, 8).data;
+      const px = [];
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] >= 200) px.push([data[i], data[i + 1], data[i + 2], lum(data[i], data[i + 1], data[i + 2])]);
+      }
+      if (!px.length) return null;
+      px.sort((a, b) => a[3] - b[3]);
+      const mid = px[px.length >> 1];
+      return { r: mid[0], g: mid[1], b: mid[2] };
+    } catch { return null; }
+  };
+
+  const sampleSurfaceRgb = (el, box) => {
+    for (let i = visibleImages.length - 1; i >= 0; i--) {
+      const im = visibleImages[i];
+      if (im.el === el || el.contains(im.el)) continue;
+      if (!isBehind(im, el)) continue;
+      if (overlapRatio(box, im.box) >= 0.5) {
+        const sampled = sampleImageRgb(im, box);
+        if (sampled) return sampled;
+      }
+    }
+    for (let i = backers.length - 1; i >= 0; i--) {
+      const bk = backers[i];
+      if (bk.el === el || bk.isImage || !bk.rgb) continue;
+      if (isBehind(bk, el) && overlapRatio(box, bk.box) >= 0.5) return bk.rgb;
+    }
+    return null;
+  };
+
+  const composite = (surf, fill, alpha, bm) => {
+    const a = Math.max(0, Math.min(1, alpha));
+    const ch = (s, f) => {
+      if (bm === "multiply") return s * (1 - a) + (s * f / 255) * a;
+      if (bm === "screen") return 255 - (255 - s) * (255 - f * a) / 255;
+      if (bm === "darken") return Math.min(s, s * (1 - a) + f * a);
+      if (bm === "lighten") return Math.max(s, s * (1 - a) + f * a);
+      return s * (1 - a) + f * a;
+    };
+    return { r: ch(surf.r, fill.r), g: ch(surf.g, fill.g), b: ch(surf.b, fill.b) };
+  };
+
+  const hlClassRe = /(?:^|\s|[-_])(mark|hl|hl-line|highlight|highlighter)(?:$|\s|[-_])/i;
+  for (let idx = 0; idx < all.length; idx++) {
+    if (invisibleHighlights.length >= 4) break;
+    const el = all[idx];
+    if (!el || el === document.documentElement || el === document.body) continue;
+    const tag = el.tagName.toUpperCase();
+    if (tag === "IMG" || tag === "SVG" || tag === "CANVAS" || tag === "VIDEO" || tag === "SCRIPT" || tag === "STYLE") continue;
+    const s = getStyle(el);
+    if (s.visibility !== "visible" || s.display === "none") continue;
+    const effOp = getEffOp(el);
+    if (effOp < 0.25) continue;
+    const box = clippedBox(el);
+    if (!box || box.width < 12 || box.height < 4) continue;
+
+    const bgc = parseColor(s.backgroundColor);
+    const bgi = bgImageInfo(s);
+    const fill = bgc.a >= 0.01 ? bgc : bgi.fill;
+    if (!fill || fill.a < 0.01) continue;
+
+    const bm = s.mixBlendMode || "normal";
+    if ((bm === "multiply" || bm === "darken" || bm === "color-burn") && fill.a >= 0.25 && Math.max(fill.r, fill.g, fill.b) >= 140) {
+      const surf = sampleSurfaceRgb(el, box);
+      if (surf) {
+        const sl = lum(surf.r, surf.g, surf.b);
+        if (sl < 95) {
+          invisibleHighlights.push({ reason: "multiply-on-dark", surfaceLum: Math.round(sl), blendMode: bm });
+          continue;
+        }
+      }
+    }
+
+    const isExplicitMark = tag === "MARK" || (typeof el.className === "string" && hlClassRe.test(el.className));
+    if (isExplicitMark && effOp >= 0.85) {
+      const hasLine = parseFloat(s.borderBottomWidth) >= 2 || parseFloat(s.borderTopWidth) >= 2 || parseFloat(s.borderLeftWidth) >= 2;
+      if (hasLine) continue;
+      const surf = sampleSurfaceRgb(el, box);
+      if (surf) {
+        const out = composite(surf, fill, fill.a * effOp, bm);
+        const lDelta = Math.abs(lum(out.r, out.g, out.b) - lum(surf.r, surf.g, surf.b));
+        const rgbDelta = Math.max(Math.abs(out.r - surf.r), Math.abs(out.g - surf.g), Math.abs(out.b - surf.b));
+        if (lDelta < 22 && rgbDelta < 28) {
+          invisibleHighlights.push({ reason: "low-contrast", surfaceLum: Math.round(lum(surf.r, surf.g, surf.b)), blendMode: bm });
+        }
+      }
+    }
+  }
+
+  return { unbackedText, unbackedImageStrips, invisibleHighlights };
+})()`;
+
+type CheckImages = (samples: GraphicImageSample[]) => void;
+type CheckLegibility = (sample: GraphicLegibilitySample) => void;
+interface FrameChecks {
+  images?: CheckImages;
+  legibility?: CheckLegibility;
+}
+
+async function seekFrame(browser: Browser, page: CdpPage, ms: number, detectChange = false, checks?: FrameChecks): Promise<boolean> {
   const seek = `window.__scarletFrame(${fnum(ms, 3)}, true, ${detectChange})`;
-  if (!check) return evaluate<boolean>(browser, page, seek);
+  if (!checks?.images && !checks?.legibility) return evaluate<boolean>(browser, page, seek);
   // Inspect in the same trip as the seek when the frame changes, so even short swaps between preview times are covered.
-  const res = await evaluate<{ changed: boolean; samples?: GraphicImageSample[] }>(
+  const fields = [
+    "changed",
+    ...(checks.images ? [`samples: ${IMAGE_SAMPLES}`] : []),
+    ...(checks.legibility ? [`legibility: ${LEGIBILITY_SAMPLES}`] : []),
+  ].join(", ");
+  const res = await evaluate<{ changed: boolean; samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample }>(
     browser,
     page,
-    `${seek}.then(changed => (changed || !${detectChange}) ? { changed, samples: ${IMAGE_SAMPLES} } : { changed })`,
+    `${seek}.then(changed => (changed || !${detectChange}) ? { ${fields} } : { changed })`,
   );
-  if (res.samples) check(res.samples);
+  if (res.samples) checks.images?.(res.samples);
+  if (res.legibility) checks.legibility?.(res.legibility);
   return res.changed;
 }
 
-async function frameAt(browser: Browser, page: CdpPage, ms: number, check?: CheckImages): Promise<Buffer> {
-  await seekFrame(browser, page, ms, false, check);
+async function frameAt(browser: Browser, page: CdpPage, ms: number, checks?: FrameChecks): Promise<Buffer> {
+  await seekFrame(browser, page, ms, false, checks);
   return captureFrame(browser, page);
 }
 
@@ -624,6 +1019,8 @@ export interface GraphicRenderOptions extends GraphicPageOptions {
   scale?: number;
   /** Inspect placed pictures on the actual render, without seeking a worker out of order. */
   checkImages?: CheckImages;
+  /** Inspect text backing surfaces, split-crop backgrounds, and highlight visibility on rendered frames. */
+  checkLegibility?: CheckLegibility;
   onProgress?: (fraction: number) => void;
 }
 
@@ -931,6 +1328,10 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       { browser: firstBrowser, page: await openGraphicPage(firstBrowser, url, size, opts.signal) },
     ];
     const { missing: missingFonts, installed: installedFonts } = await prepare(firstBrowser, slots[0]!.page);
+    const checkLegibility = missingFonts.length ? undefined : opts.checkLegibility;
+    const frameChecks: FrameChecks | undefined = opts.checkImages || checkLegibility
+      ? { images: opts.checkImages, legibility: checkLegibility }
+      : undefined;
     const probeProblems: string[] = [];
     let page0Dirty = false;
     // A page with nothing that moves is one picture held for its length: a photo or a title card. Drawing each of its
@@ -942,7 +1343,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
     const maybeStill = (total > 2 || (opts.autoFormat && total >= 1)) &&
       await evaluate<boolean>(firstBrowser, slots[0]!.page, STILL).catch(() => false);
     if (maybeStill) {
-      const first = await frameAt(firstBrowser, slots[0]!.page, 0, opts.checkImages);
+      const first = await frameAt(firstBrowser, slots[0]!.page, 0, frameChecks);
       drawn = 1;
       page0Dirty = true;
       if (total === 1) {
@@ -985,7 +1386,15 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
       let needPixelSamples = firstMode === "backdrop";
       page0Dirty = true;
       if (rootOpaque && !prefetched.has(0)) {
-        if (opts.checkImages) opts.checkImages(await evaluate<GraphicImageSample[]>(firstBrowser, slots[0]!.page, IMAGE_SAMPLES));
+        if (frameChecks) {
+          const fields = [
+            ...(frameChecks.images ? [`samples: ${IMAGE_SAMPLES}`] : []),
+            ...(frameChecks.legibility ? [`legibility: ${LEGIBILITY_SAMPLES}`] : []),
+          ].join(", ");
+          const inspected = await evaluate<{ samples?: GraphicImageSample[]; legibility?: GraphicLegibilitySample }>(firstBrowser, slots[0]!.page, `({ ${fields} })`);
+          if (inspected.samples) frameChecks.images?.(inspected.samples);
+          if (inspected.legibility) frameChecks.legibility?.(inspected.legibility);
+        }
         prefetched.set(0, await captureFrame(firstBrowser, slots[0]!.page));
         drawn++;
       }
@@ -1160,7 +1569,7 @@ export async function renderGraphic(opts: GraphicRenderOptions): Promise<Graphic
               heldCount = 1;
               continue;
             }
-            const changed = await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, pageSynced && heldPng !== undefined, opts.checkImages);
+            const changed = await seekFrame(slot.browser, slot.page, (i / opts.fps) * 1000, pageSynced && heldPng !== undefined, frameChecks);
             pageSynced = true;
             if (!changed && heldPng !== undefined) {
               heldCount++;
