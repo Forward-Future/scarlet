@@ -157,7 +157,8 @@ describe.skipIf(!hasChrome())("taking a page's picture", () => {
 
   it("takes the whole page down to the height allowed, after any redirect, with its words and headings", async () => {
     const capture = await capturePage({ url: `${base}/moved`, width: 400, height: 300, fullPage: true, maxHeight: 1000 });
-    expect(capture).toMatchObject({ title: "Field notes", url: `${base}/article`, width: 400, height: 1000 });
+    expect(capture).toMatchObject({ title: "Field notes", url: `${base}/article`, width: 400, height: 1000, cssWidth: 400 });
+    expect(capture.typography?.headingFontPx).toBeGreaterThanOrEqual(24);
     expect(capture.text).toContain("Words a reader sees.");
     expect(capture.quotes).toBeUndefined();
     expect(capture.png.readUInt32BE(16)).toBe(400);

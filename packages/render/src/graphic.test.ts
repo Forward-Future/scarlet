@@ -680,6 +680,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       return {
         unbackedText: seen.flatMap(s => s.unbackedText),
         unbackedImageStrips: seen.flatMap(s => s.unbackedImageStrips),
+        skinnyImageCrops: seen.flatMap(s => s.skinnyImageCrops),
         invisibleHighlights: seen.flatMap(s => s.invisibleHighlights),
       };
     };
@@ -700,7 +701,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
     const backed = await inspect("backed-card", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
       <div style="position:absolute;left:24px;top:40px;padding:8px 12px;background:rgba(16,16,16,0.86);color:#fff;font:700 20px Helvetica,Arial,sans-serif">Readable card</div>
     </body></html>`);
-    expect(backed).toEqual({ unbackedText: [], unbackedImageStrips: [], invisibleHighlights: [] });
+    expect(backed).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [] });
 
     // 4. Detached multi-strip dark screenshot crops floating over transparent + multiply highlight over dark -> both caught!
     const brokenFloat = await inspect("broken-float", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
@@ -739,7 +740,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         window.scarletSeek(0);
       </script>
     </body></html>`);
-    expect(fixedRail).toEqual({ unbackedText: [], unbackedImageStrips: [], invisibleHighlights: [] });
+    expect(fixedRail).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [] });
 
     // 6. Multiply highlight over a light page -> clean!
     const lightHighlight = await inspect("light-hl", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
@@ -748,7 +749,7 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
         <div style="position:absolute;left:10px;top:20px;width:140px;height:24px;background:#dcc4ff;mix-blend-mode:multiply"></div>
       </div>
     </body></html>`);
-    expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], invisibleHighlights: [] });
+    expect(lightHighlight).toEqual({ unbackedText: [], unbackedImageStrips: [], skinnyImageCrops: [], invisibleHighlights: [] });
 
     // 7. Barely-visible faint <mark> over a dark card -> caught as low-contrast!
     const faintMark = await inspect("faint-mark", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
@@ -757,5 +758,21 @@ describe.skipIf(!hasChrome())("drawing a graphic", () => {
       </div>
     </body></html>`);
     expect(faintMark.invisibleHighlights).toContainEqual(expect.objectContaining({ reason: "low-contrast" }));
+
+    // 8. Skinny headline-only horizontal strip sliced from a full webpage screenshot -> caught!
+    const skinnyStrip = await inspect("skinny-strip", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:160px;top:72px;width:140px;height:24px;overflow:hidden">
+        <img src="dark-page.png" style="position:absolute;left:-60px;top:-40px;width:320px;height:180px">
+      </div>
+    </body></html>`);
+    expect(skinnyStrip.skinnyImageCrops).toContainEqual(expect.objectContaining({ width: 140, height: 24 }));
+
+    // 9. Uncropped wide banner logo (full source height shown) -> clean!
+    const bannerPng = path.join(dir, "wide-banner.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x222222:s=200x30:d=1", "-frames:v", "1", bannerPng]);
+    const uncroppedBanner = await inspect("uncropped-banner", `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <img src="wide-banner.png" style="position:absolute;left:100px;top:70px;width:160px;height:24px">
+    </body></html>`);
+    expect(uncroppedBanner.skinnyImageCrops).toEqual([]);
   });
 });

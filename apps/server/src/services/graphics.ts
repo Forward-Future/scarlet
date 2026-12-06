@@ -379,8 +379,8 @@ async function computeGraphicRenderHash(
   params: { width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[] },
 ): Promise<string> {
   const hash = createHash("sha256");
-  // Earlier renders predate the background and highlight legibility checks.
-  hash.update("scarlet-graphic-v3\0");
+  // Earlier renders predate the skinny headline-strip, background, and highlight legibility checks.
+  hash.update("scarlet-graphic-v4\0");
   hash.update(JSON.stringify(params));
   hash.update("\0");
   hash.update(html);
@@ -465,7 +465,7 @@ function checkSourcePictures(check: SourcePictureCheck, outputScale: number, sam
   throw badRequest("graphic_capture_too_small", `${sizes.join(". ")}. Use the original image, save a full-resolution frame with media_frame (with path) or { mediaId, t, area }, or recapture the page at high resolution with web_capture. Otherwise show a wider crop or use a smaller layout. Enlarging the file won't restore detail.`);
 }
 
-/** Reject bare transparent text, detached unbacked screenshot strips, and invisible highlights before adding the graphic. */
+/** Reject bare transparent text, detached unbacked screenshot strips, skinny headline-only ribbons, and invisible highlights before adding the graphic. */
 function checkGraphicLegibility(sample: GraphicLegibilitySample) {
   const issues: string[] = [];
   let code = "";
@@ -479,6 +479,12 @@ function checkGraphicLegibility(sample: GraphicLegibilitySample) {
     const first = sample.unbackedImageStrips[0]!;
     const name = basename(picturePath(first.path)) || "the screenshot";
     issues.push(`${first.count} cropped strips from ${name} float over a transparent background with gaps between them and no backing card or panel. Place split crops on a backing card, side-rail panel, or full-screen stage (or keep a single intact card crop).`);
+  }
+  if (sample.skinnyImageCrops?.length) {
+    code ||= "graphic_skinny_crop";
+    const first = sample.skinnyImageCrops[0]!;
+    const name = basename(picturePath(first.path)) || "the screenshot";
+    issues.push(`${name} is cropped into a thin horizontal strip (${first.width}×${first.height} px, ${first.aspect}:1) from a much taller page. A narrow headline-only ribbon reads too small and loses article context. Frame a fuller article card (publication masthead/header, headline, and opening lines) and for web articles recapture with web_capture at a narrower width (480–560 CSS px, leaving scale omitted for 4× sharpness) so the text renders large and easy to read.`);
   }
   if (sample.invisibleHighlights.length) {
     code ||= "graphic_invisible_highlight";
