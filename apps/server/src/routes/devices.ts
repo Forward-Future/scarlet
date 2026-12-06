@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { indexedFrameInput, logConversionOf } from "@scarlet/render";
 import type { HandoffResponse } from "@scarlet/shared";
 import { Hono } from "hono";
 import { z } from "zod/v3";
@@ -8,12 +10,14 @@ import { devices, jsonRequest } from "../devices/links.js";
 import { fileUpload } from "../devices/sends.js";
 import { DeviceId } from "../devices/transport.js";
 import { Id } from "../devices/files.js";
-import { badRequest } from "../errors.js";
-import { jsonBody } from "./util.js";
+import { badRequest, notFound } from "../errors.js";
+import { AnalysisCache } from "../services/analysisCache.js";
+import { jsonBody, optionalNumberParam } from "./util.js";
 
 export function deviceRoutes(ctx:Ctx) {
   const r = new Hono<AppEnv>();
   const progress = new Map<string,number>();
+  const sendThumbs = new AnalysisCache<Buffer>(buf => buf.length, 16 * 1024 * 1024, 3);
   r.get("/", async c => c.json(await devices(ctx).view()));
   // Signing in opens Tailscale's page in the browser; the same account on each computer links them.
   r.post("/sign-in", async c => c.json(await devices(ctx).signIn()));
@@ -65,6 +69,40 @@ export function deviceRoutes(ctx:Ctx) {
   });
   r.put("/sends/:id", async c => c.json(devices(ctx).sends.pause(c.req.param("id"), (await jsonBody(c, z.object({ paused: z.boolean() }))).paused)));
   r.delete("/sends/:id", c => c.json(devices(ctx).sends.cancel(c.req.param("id"))));
+  // Thumbnail frame for a local file still being sent to another computer, decoded directly from this computer's disk.
+  r.get("/sends/:id/items/:index/frame", async c => {
+    const rawIndex = c.req.param("index");
+    if (!/^\d+$/.test(rawIndex)) throw badRequest("bad_index", "Invalid file index.");
+    const file = devices(ctx).sends.itemSource(c.req.param("id"), Number(rawIndex));
+    if (!file) throw notFound("Transfer file");
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) throw notFound("source file");
+    const w = Math.max(40, Math.min(960, Math.round(optionalNumberParam(c.req.query("w"), "w") ?? 480)));
+    const probed = await ctx.render.probeMedia(file, c.req.raw.signal).catch(() => undefined);
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+    if (probed?.kind === "audio") throw notFound("Transfer frame");
+    const still = probed?.kind === "image";
+    const t = still || !probed ? 0 : Math.min(2, (probed.duration ?? 4) / 2);
+    const hdr = probed?.color?.hdr;
+    const log = still ? undefined : logConversionOf(probed?.color);
+    const key = JSON.stringify([file, info.size, info.mtimeMs, w, t, hdr ?? null, log ?? null, still]);
+    try {
+      const bytes = await sendThumbs.get(
+        key,
+        async signal => {
+          const indexedMp4 = probed && !still ? await indexedFrameInput(file, probed, signal) : undefined;
+          return ctx.render.extractFrame(file, t, { width: w, format: "jpeg", signal, hdr, log, indexedMp4, fps: probed?.fps, still });
+        },
+        { signal: c.req.raw.signal },
+      );
+      return new Response(new Uint8Array(bytes), {
+        headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" },
+      });
+    } catch (error) {
+      if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
+  });
   r.delete("/moves/:source/:id", async c => {
     const links=devices(ctx), id=z.string().uuid().parse(c.req.param("id")), source=c.req.param("source");
     return source===links.id ? c.json(links.moves.cancel(id)) : links.request(DeviceId.parse(source),"/move/cancel/" + id,{method:"POST"});

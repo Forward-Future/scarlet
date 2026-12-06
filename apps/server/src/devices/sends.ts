@@ -143,6 +143,14 @@ export class FileSends {
     });
   }
 
+  /** The local file on this computer for one item in an active send, or undefined for links or unknown sends. */
+  itemSource(id: string, index: number): string | undefined {
+    const job = this.jobs.get(id);
+    if (!job || !Number.isInteger(index) || index < 0 || index >= job.items.length) return undefined;
+    const source = job.items[index]!.source;
+    return isLink(source) ? undefined : source;
+  }
+
   async start(destination: string, projectId: string, sources: string[]) {
     Id.parse(projectId); DeviceId.parse(destination);
     if (!this.links.peers().some(p => p.id === destination)) throw notFound("Linked computer");

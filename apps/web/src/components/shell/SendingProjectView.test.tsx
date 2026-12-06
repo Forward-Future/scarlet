@@ -10,6 +10,7 @@ const changeFileSend = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../../lib/linkedDevices", () => ({ changeFileSend, cachedComputer: () => ({ name: "Mac Studio" }) }));
 vi.mock("../../lib/client", () => ({
   api: { frameUrl: (id: string) => `frame:${id}` },
+  localApi: () => ({ fileUrl: (path: string, params?: Record<string, unknown>) => `local:${path}?w=${params?.w}` }),
   errorMessage: (e: unknown) => String(e),
 }));
 const { SendingProjectView } = await import("./SendingProjectView");
@@ -54,7 +55,9 @@ it("fills the window with each file on its way, its overall progress, and Pause 
   expect(first!.querySelector("img")!.getAttribute("src")).toBe("frame:m1");
   expect(first!.querySelector(".is-ready")!.textContent).toContain("Ready");
   expect(first!.querySelector(".is-length")!.textContent).toBe("2:05");
-  // The one on its way fills as it goes; the next waits.
+  // The video on its way shows its local preview thumbnail and fills as it goes; the audio item stays a glyph.
+  expect(second!.querySelector("img")!.getAttribute("src")).toBe("local:/devices/sends/s1/items/1/frame?w=640");
+  expect(second!.querySelector(".sending-poster")!.classList.contains("has-picture")).toBe(true);
   expect(second!.querySelector(".is-state")!.textContent).toBe("25%");
   expect(second!.querySelector<HTMLElement>(".sending-poster-fill")!.style.getPropertyValue("--share")).toBe("0.25");
   expect(second!.querySelector(".sending-card-meta")!.textContent).toBe("25% · 1.00 GB of 4.00 GB");
@@ -87,6 +90,11 @@ it("reads several sends to one project as one", async () => {
     items: [{ name: "d.mp4", size: 2 * GB, sent: 0, state: "queued" }] };
   await show([send, other]);
   expect(cards()).toHaveLength(4);
+  expect(cards()[3]!.querySelector("img")!.getAttribute("src")).toBe("local:/devices/sends/s2/items/0/frame?w=640");
+  // Falls back cleanly to the icon glyph if a local preview frame fails to load.
+  await act(async () => { cards()[3]!.querySelector("img")!.dispatchEvent(new Event("error")); });
+  expect(cards()[3]!.querySelector("img")).toBeNull();
+  expect(cards()[3]!.querySelector(".sending-poster-glyph")).not.toBeNull();
   expect(el.querySelector('[role="status"]')!.textContent).toBe("40% · 4.00 GB of 10.00 GB · 17.1 MB/s · About 6 min left · Local network");
   await press("Pause");
   expect(changeFileSend).toHaveBeenCalledWith("PUT", "s1", { paused: true });

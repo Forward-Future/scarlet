@@ -1563,3 +1563,66 @@ it("reports live librarySync state across synced, syncing, out-of-sync, poke, an
   await laptop.links.library.sync();
   expect(laptop.links.library.status().state).toBe("synced");
 }, 30_000);
+
+it("serves cached local preview thumbnails for visual items while a file send is active", async () => {
+  const { studio, laptop } = await paired();
+  const { project } = await studio.client.createProject({ name: "Transfer Thumbs" });
+
+  // Build a real short video, still image, and audio-only file on the sending computer.
+  const video = join(laptop.root, "clip.mp4");
+  const still = join(laptop.root, "still.png");
+  const audio = join(laptop.root, "voice.wav");
+  execFileSync(FFMPEG, ["-y", "-f", "lavfi", "-i", "color=c=0x2266aa:s=320x180:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", video], { stdio: "ignore" });
+  execFileSync(FFMPEG, ["-y", "-f", "lavfi", "-i", "color=c=0xdd6622:s=160x90:d=0.1", "-frames:v", "1", still], { stdio: "ignore" });
+  execFileSync(FFMPEG, ["-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "1", audio], { stdio: "ignore" });
+
+  const startRes = await fetch(laptop.baseUrl + "/api/devices/sends", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ destination: studio.links.id, projectId: project.id, sources: [video, still, audio, "https://example.com/clip.mp4"] }),
+  });
+  expect(startRes.status).toBe(202);
+  const { sends } = await startRes.json() as { sends: FileSend[] };
+  const sendId = sends[0]!.id;
+  await fetch(laptop.baseUrl + "/api/devices/sends/" + sendId, {
+    method: "PUT",
+    headers: { authorization: "Bearer " + laptop.token, "content-type": "application/json" },
+    body: JSON.stringify({ paused: true }),
+  });
+
+  const extractSpy = vi.spyOn(laptop.ctx.render, "extractFrame");
+  const frameUrl = (index: string | number, w = 320) =>
+    `${laptop.baseUrl}/api/devices/sends/${sendId}/items/${index}/frame?token=${encodeURIComponent(laptop.token)}&w=${w}`;
+
+  // Video item returns a real JPEG thumbnail, cached across repeated requests.
+  const videoRes = await fetch(frameUrl(0, 320));
+  expect(videoRes.status).toBe(200);
+  expect(videoRes.headers.get("content-type")).toBe("image/jpeg");
+  expect(videoRes.headers.get("cache-control")).toBe("private, max-age=3600");
+  const videoBytes = Buffer.from(await videoRes.arrayBuffer());
+  expect(videoBytes.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+  expect(extractSpy).toHaveBeenCalledTimes(1);
+
+  const cachedRes = await fetch(frameUrl(0, 320));
+  expect(cachedRes.status).toBe(200);
+  expect(Buffer.from(await cachedRes.arrayBuffer())).toEqual(videoBytes);
+  expect(extractSpy).toHaveBeenCalledTimes(1);
+
+  // Still image returns a real JPEG thumbnail.
+  const stillRes = await fetch(frameUrl(1, 320));
+  expect(stillRes.status).toBe(200);
+  expect(Buffer.from(await stillRes.arrayBuffer()).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+
+  // Audio, URL, out-of-range, and invalid index return 404/400 cleanly.
+  expect((await fetch(frameUrl(2))).status).toBe(404);
+  expect((await fetch(frameUrl(3))).status).toBe(404);
+  expect((await fetch(frameUrl(99))).status).toBe(404);
+  expect((await fetch(frameUrl("nope"))).status).toBe(400);
+
+  // Once cancelled, the transfer thumbnail endpoint returns 404.
+  await fetch(laptop.baseUrl + "/api/devices/sends/" + sendId, {
+    method: "DELETE",
+    headers: { authorization: "Bearer " + laptop.token },
+  });
+  expect((await fetch(frameUrl(0))).status).toBe(404);
+}, 30_000);
