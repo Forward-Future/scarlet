@@ -416,4 +416,47 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(fixed.isError, textOf(fixed)).toBeFalsy();
     await rm(work, { recursive: true });
   });
+
+  it("renders a floating photo card template with data-slot-src, soft edge scrim, and backed nameplate", async () => {
+    const work = await mkdtemp(join(dir, "floating-photo-"));
+    const photo = join(work, "portrait.png");
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=240x300", "-frames:v", "1", photo]);
+    const { styleGuide } = await api.createStyleGuide({ name: "photo-cards", instructions: "Float photos over a soft dark side fade." });
+    const html = `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div id="scrim" style="position:absolute;inset:0;background:linear-gradient(90deg,rgba(8,8,10,0) 54%,rgba(8,8,10,0.82) 100%)"></div>
+      <figure id="card" style="position:absolute;right:12px;top:18px;width:82px;height:102px;margin:0;border-radius:6px;overflow:hidden;background:#101010;box-shadow:0 8px 20px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.24)">
+        <img data-slot-src="photo" src="data:image/svg+xml;utf8,%3Csvg/%3E" style="width:100%;height:100%;object-fit:cover;display:block" />
+        <figcaption style="position:absolute;left:0;right:0;bottom:0;padding:12px 8px 6px;background:linear-gradient(180deg,rgba(16,16,16,0),rgba(16,16,16,.96))">
+          <div data-slot="name" style="color:#FAF8F7;font:700 12px Helvetica,Arial,sans-serif">Sample Name</div>
+          <div data-slot="subtitle" data-slot-optional style="color:rgba(250,248,247,.74);font:500 9px Helvetica,Arial,sans-serif">Role</div>
+        </figcaption>
+      </figure>
+      <script>
+        const DURATION = 1;
+        const EXIT_DUR = 0;
+        window.scarletSeek = (t) => {
+          const p = Math.min(1, Math.max(0, t / 0.3));
+          document.getElementById("scrim").style.opacity = String(p);
+          document.getElementById("card").style.transform = "translate3d(" + ((1 - p) * 16).toFixed(2) + "px,0,0)";
+        };
+      </script>
+    </body></html>`;
+    await api.updateStyleGuide(styleGuide.id, {
+      graphics: [{ id: "gfx_photo", name: "Floating photo card", kind: "graphic", editableText: true, hasAlpha: true, duration: 1, width: 320, height: 180, html }],
+    });
+    const call = await session(agentCapabilities("claude"), undefined, work);
+    const rendered = await call("graphic_render", {
+      styleGuideId: styleGuide.id,
+      graphicId: "gfx_photo",
+      fields: { photo: { path: photo }, name: "Elon Musk", subtitle: "" },
+    });
+    expect(rendered.isError, textOf(rendered)).toBeFalsy();
+    const out = JSON.parse(textOf(rendered));
+    const savedHtml = await readFile(out.source, "utf8");
+    expect(savedHtml).toContain('data-slot-src="photo" src="picture-1/portrait.png"');
+    expect(savedHtml).toContain("Elon Musk");
+    expect(savedHtml).toMatch(/data-slot="subtitle"[^>]*display:none !important/);
+    expect(out.fadesOut).toBeUndefined();
+    await rm(work, { recursive: true });
+  });
 });

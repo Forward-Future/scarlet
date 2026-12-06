@@ -4,7 +4,7 @@ import { NEWSROOM_CARD_GRAPHICS } from "./newsroomCardTemplates";
 
 describe("NEWSROOM_CARD_GRAPHICS", () => {
   it("validates every Forward Future template against StyleGuideGraphic and keeps unique ids and names", () => {
-    expect(NEWSROOM_CARD_GRAPHICS).toHaveLength(5);
+    expect(NEWSROOM_CARD_GRAPHICS).toHaveLength(6);
     const ids = new Set<string>();
     const names = new Set<string>();
     for (const g of NEWSROOM_CARD_GRAPHICS) {
@@ -43,16 +43,41 @@ describe("NEWSROOM_CARD_GRAPHICS", () => {
     expect(byId.get("gfx_ff_split_card")).toBeUndefined();
     expect(byId.get("gfx_ff_pip_card")?.hasAlpha).toBe(true);
     expect(byId.get("gfx_ff_pip_card")?.html).not.toContain('id="ff-backdrop"');
+    expect(byId.get("gfx_ff_pip_card")?.html).toContain('id="ff-scrim"');
+    expect(byId.get("gfx_ff_floating_photo")?.hasAlpha).toBe(true);
+    expect(byId.get("gfx_ff_floating_photo")?.html).toContain("background: transparent;");
+    expect(byId.get("gfx_ff_floating_photo")?.html).toContain('id="ff-scrim"');
+    expect(byId.get("gfx_ff_floating_photo")?.html).toContain('data-slot-src="photo"');
   });
 
   it("declares reusable data-slot bindings on every card so agents instantiate templates without rewriting HTML", () => {
     const byId = new Map(NEWSROOM_CARD_GRAPHICS.map(g => [g.id, g]));
     for (const g of NEWSROOM_CARD_GRAPHICS) {
       const slots = extractGraphicSlots(g.html!);
-      expect(slots.length).toBeGreaterThanOrEqual(8);
-      expect(slots.map(s => s.name)).toContain("tag");
-      expect(slots.map(s => s.name)).toContain("highlight");
+      if (g.id === "gfx_ff_floating_photo") {
+        expect(slots.map(s => s.name)).toEqual(["photo", "name", "subtitle", "exitDuration"]);
+      } else {
+        expect(slots.length).toBeGreaterThanOrEqual(8);
+        expect(slots.map(s => s.name)).toContain("tag");
+        expect(slots.map(s => s.name)).toContain("highlight");
+      }
     }
+
+    const photoCard = byId.get("gfx_ff_floating_photo")!;
+    const photoFilled = instantiateGraphicTemplate(photoCard.html!, {
+      duration: 6,
+      fields: {
+        photo: "picture-1/portrait.png",
+        name: "Elon Musk",
+        subtitle: "",
+      },
+    });
+    expect(photoFilled.unknownFields).toEqual([]);
+    expect(photoFilled.html).toContain('data-slot-src="photo" src="picture-1/portrait.png"');
+    expect(photoFilled.html).toContain('<div class="ff-photo-name" data-slot="name">Elon Musk</div>');
+    expect(photoFilled.html).toContain('<div class="ff-photo-sub" data-slot="subtitle" data-slot-optional style="display:none !important"></div>');
+    expect(photoFilled.html).toContain("const DURATION = 6;");
+    expect(photoFilled.html).toContain("const EXIT_DUR = 0;");
 
     const article = byId.get("gfx_ff_full_article")!;
     const instantiated = instantiateGraphicTemplate(article.html!, {
