@@ -23,7 +23,7 @@ it("omits a notification button", async () => {
   }
 });
 
-it.each([false, true])("keeps window actions clean at rest and shows the update status hover card and anchored popover when ready (inSettings=%s)", async inSettings => {
+it.each([false, true])("keeps window actions clean at rest and opens the anchored update popover on click without a hover card (inSettings=%s)", async inSettings => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktop, "updateChangelog").mockResolvedValue("");
   const status = vi.spyOn(updateStatus, "useUpdateStatus").mockReturnValue({ ready: null, building: null });
@@ -39,9 +39,6 @@ it.each([false, true])("keeps window actions clean at rest and shows the update 
     expect(button.title).toBe("");
     await act(async () => { button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
     expect(document.querySelector(".button-tip")).toBeNull();
-    expect(document.querySelector(".update-hover-card")?.textContent).toContain("Update ready");
-    expect(document.querySelector(".update-hover-card")?.textContent).toContain("v1.5.0");
-    await act(async () => { button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
     expect(document.querySelector(".update-hover-card")).toBeNull();
     await act(async () => button.click());
     expect(document.querySelector('.update-popover[role="dialog"] h2')?.textContent).toBe("Scarlet updates");

@@ -26,13 +26,9 @@ it("shows a release downloading by how much of it is here, then restarts into it
     const popover = () => document.querySelector<HTMLElement>('.update-popover[role="dialog"]')!;
     expect(button().textContent).toBe("Updating 42%");
     expect(button().getAttribute("aria-description")).toBe("Downloading Scarlet v0.2.0 · 42%");
-    // Hovering shows version transition and live progress bar.
+    // Hovering stays quiet; clicking opens the anchored popover with the live row progress bar and target version.
     await act(async () => { button().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
-    const hover = document.querySelector<HTMLElement>(".update-hover-card")!;
-    expect(hover.textContent).toContain("Downloading Scarlet");
-    expect(hover.textContent).toContain(`v${__SCARLET_VERSION__}→v0.2.0`);
-    expect(hover.textContent).toContain("42%");
-    // Clicking opens the anchored popover with the live row progress bar and target version.
+    expect(document.querySelector(".update-hover-card")).toBeNull();
     await act(async () => button().click());
     expect(popover().textContent).toContain("→ v0.2.0");
     expect(popover().querySelector<HTMLElement>('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("42");
