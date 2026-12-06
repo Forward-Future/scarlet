@@ -5,7 +5,7 @@
  * minimal reference implementation and for tests that stub rendering.
  */
 import { previewPictures, previewSound } from "../services/previewPictures.js";
-import { stat } from "node:fs/promises";
+import { copyFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import * as R from "@scarlet/render";
 import { originalPlaybackType } from "../files.js";
@@ -120,6 +120,18 @@ export const scarletRenderAdapter: RenderAdapter = {
           signal: opts.signal,
         })
       : timeline;
+    if (opts.audioOnly) {
+      try {
+        const { warnings } = await R.renderRangeAudio(project, resolved, range, outputPath, {
+          mediaRoot: opts.mediaRoot, signal: opts.signal, onProgress: opts.onProgress,
+        });
+        for (const warning of warnings) opts.onWarning?.(warning);
+        return;
+      } catch (error) {
+        if (opts.signal?.aborted) throw error;
+        opts.onWarning?.("Could not render just the sound. Trying the video preview.");
+      }
+    }
     const { warnings, captionFallback } = await R.renderRange(project, resolved, range, outputPath, {
       pictureSource: opts.quality === "preview" ? opts.pictureSource ?? previewPictures(opts.mediaRoot) : undefined,
       mediaRoot: opts.mediaRoot,
@@ -153,6 +165,21 @@ export const scarletRenderAdapter: RenderAdapter = {
     const wholeMix = R.hasLoudnessEffects(timeline) || R.masterSoundEffects(timeline).length > 0;
     const used = opts.sectionSources ?? rangeSources(timeline, wholeMix ? undefined : opts.exportRange);
     const inputs = await cacheInputs(project, opts.mediaRoot, used);
+    if (opts.audioOnly && opts.exportRange) {
+      // On whole playback sections the preview uses this continuous program mix, including
+      // effects that need samples outside the window. Give the queue its own disposable file.
+      try {
+        const sound = await R.renderProgramAudio(inputs, timeline, cacheDir, {
+          mediaRoot: opts.mediaRoot, signal: opts.signal, quality: opts.quality, exportRange: opts.exportRange,
+          concurrency: 1, onMixWarning: opts.onWarning,
+        });
+        await copyFile(sound, outputPath);
+        return;
+      } catch (error) {
+        if (opts.signal?.aborted) throw error;
+        opts.onWarning?.("Could not copy the mixed sound. Trying the video preview.");
+      }
+    }
     const { encoder, rendered, warnings, captionFallback } = await R.renderFullCached(inputs, timeline, cacheDir, outputPath, {
       temporaryLevels: opts.temporaryLevels,
       exportHeight: opts.exportHeight,

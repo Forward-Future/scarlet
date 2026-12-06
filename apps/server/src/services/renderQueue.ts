@@ -370,6 +370,7 @@ export class RenderQueue {
     const candidates = this.ctx.repos.renders.select(`project_id = ? AND version = ? AND state = 'done'
       AND kind IN ('full', 'playback', 'segment') AND json_extract(json, '$.quality') = 'preview'
       AND json_extract(json, '$.hdrPreview') IS NULL
+      AND json_extract(json, '$.audioOnly') IS NULL
       AND json_extract(json, '$.height') >= ?
       AND (kind = 'full' OR (json_extract(json, '$.range.start') <= ? AND json_extract(json, '$.range.end') >= ?))`,
       [project.id, version, minHeight, range.start, range.end],
@@ -414,6 +415,14 @@ export class RenderQueue {
     if (!project) throw new Error(`project ${input.projectId} not found`);
     const kept = owner && destination && destination !== "youtube" ? { ...destination, owner } : undefined;
     if (project.mediaPaused && isFullPreview(input) && !(owner && destination)) throw conflict("media_paused", "Resume caching to cache this edit.");
+    if (input.audioOnly) {
+      if (input.kind !== "segment" || input.quality !== "preview" || !input.range || destination)
+        throw new Error("Only a preview range can be auditioned.");
+      // A finished preview of this exact window already contains the requested sound.
+      const key = this.renderContentKey(project, { ...input, audioOnly: undefined });
+      const ready = key && this.cachedPreview(key);
+      if (ready) return ready;
+    }
     const format = renderOutputFormat(this.ctx, project, input);
     const key = this.keyFor(project, input, format);
     const previewContentKey = this.renderContentKey(project, input, format);
@@ -475,6 +484,7 @@ export class RenderQueue {
       kind: input.kind,
       quality: input.quality,
       ...(input.hdrPreview && { hdrPreview: true }),
+      ...(input.audioOnly && { audioOnly: true }),
       exportOptions: input.exportOptions,
       export: kept,
       projectSettings: project.settings,
@@ -889,7 +899,7 @@ export class RenderQueue {
       // A cut review still plans its section boundaries on the original timeline.
       const timeline = render.kind === "playback" ? scope.timeline : entry.timeline;
       read = scope.sourceIds;
-      if (!render.hdrPreview && (render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, read);
+      if (!render.audioOnly && !render.hdrPreview && (render.quality ?? "preview") === "preview" && render.kind !== "export" && !this.preparingOnly(id)) prepareSourceProxies(this.ctx, read);
       const dir = this.ctx.paths.renders(project.id);
       mkdirSync(dir, { recursive: true });
       const uniqueOutput = render.demandPid || render.kind === "full" || render.kind === "export" || ((render.kind === "segment" || render.kind === "playback") && render.quality === "preview");
@@ -934,6 +944,7 @@ export class RenderQueue {
       let captionFallback = false;
       const onCaptionFallback = () => { captionFallback = true; };
       const opts = { onCaptionFallback, mediaRoot: this.ctx.paths.media(project.id), lutRoots, fontDirs, chromePath, quality: render.quality ?? "preview", height: render.height, hwaccel: render.hwaccel, onProgress, onWarning, signal,
+        ...(render.audioOnly && { audioOnly: true }),
         ...(render.hdrPreview && { hdrPreview: true }),
         ...(render.temporaryLevels && { temporaryLevels: true }) } as const;
       if (render.kind === "full" || render.kind === "export") {

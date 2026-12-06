@@ -26,6 +26,12 @@ class Helper extends EventEmitter {
 }
 
 const spawned = vi.hoisted(() => ({ helpers: [] as Helper[], fail: undefined as Error | undefined }));
+const machine = vi.hoisted(() => ({ cores: 4, gib: 8 }));
+vi.mock("node:os", async importOriginal => ({
+  ...await importOriginal<typeof import("node:os")>(),
+  availableParallelism: () => machine.cores,
+  totalmem: () => machine.gib * 1024 ** 3,
+}));
 vi.mock("node:child_process", () => ({
   spawn: (_program: string, args: string[]) => {
     if (spawned.fail) throw spawned.fail;
@@ -36,8 +42,10 @@ vi.mock("node:child_process", () => ({
 }));
 
 const fillers = (wav: string): AudioRequest => ({ kind: "fillers", wav, model: "fillers.onnx", origin: 0 });
+const screen = (frames: string): AudioRequest => ({ kind: "screenText", frames, width: 32, height: 32,
+  finder: "finder.onnx", reader: "reader.onnx", letters: "letters.txt" });
 const wavs = (helper: Helper) => helper.sent.map(message => message.wav);
-/** The helper is one per process, so each test gets its own copy of the module. */
+/** Each test gets its own queues. */
 const load = async () => (await import("./audioWorker.js")).audioWorker;
 
 beforeEach(() => {
@@ -45,10 +53,68 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   spawned.helpers.length = 0;
   spawned.fail = undefined;
+  machine.cores = 4;
+  machine.gib = 8;
 });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("the audio helper's queue", () => {
+  it("uses at most one extra helper for screen text and can stop it without interrupting speech", async () => {
+    machine.cores = 16;
+    machine.gib = 32;
+    const worker = await load();
+    const stop = new AbortController();
+    const screenRead = worker.request(screen("1"), { signal: stop.signal });
+    const next = worker.request(screen("2"));
+    const speech = worker.request(fillers("speech"));
+    expect(spawned.helpers).toHaveLength(2);
+    const [reader, speechReader] = spawned.helpers;
+    expect(reader!.sent.map(m => m.id)).toEqual([0]);
+    expect(speechReader!.sent.map(m => m.id)).toEqual([2]);
+    stop.abort(new Error("stopped"));
+    expect(reader!.killed).toEqual(["SIGKILL"]);
+    expect(speechReader!.killed).toEqual([]);
+    reader!.emit("exit", null, "SIGKILL");
+    await expect(screenRead).rejects.toThrow("stopped");
+    speechReader!.reply({ id: 2, result: "heard" });
+    spawned.helpers[2]!.reply({ id: 1, result: "read" });
+    expect(await Promise.all([next, speech])).toEqual(["read", "heard"]);
+  });
+
+  it.each([[4, 32], [16, 8]])("shares one helper on %i cores and %i GiB, taking turns without reordering screen frames", async (cores, gib) => {
+    machine.cores = cores;
+    machine.gib = gib;
+    const worker = await load();
+    const jobs = [screen("1"), screen("2"), screen("3"), fillers("a"), fillers("b")].map(m => worker.request(m));
+    expect(spawned.helpers).toHaveLength(1);
+    const helper = spawned.helpers[0]!;
+    for (const id of [0, 3, 1, 4, 2]) {
+      expect(helper.sent.at(-1)!.id).toBe(id);
+      helper.reply({ id, result: id });
+    }
+    expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("skips cancelled and still-background reads but lets a promoted read take the next turn", async () => {
+    const worker = await load();
+    const { editorFirst } = await import("../services/editorFirst.js");
+    const stop = new AbortController();
+    let waiting = false;
+    const jobs = [worker.request(screen("1")), worker.request(screen("2")),
+      editorFirst.run(() => true, () => worker.request(fillers("background"))),
+      editorFirst.run(() => !waiting, () => worker.request(fillers("promoted")))];
+    const cancelled = worker.request(fillers("cancelled"), { signal: stop.signal });
+    stop.abort(new Error("stopped"));
+    await expect(cancelled).rejects.toThrow("stopped");
+    waiting = true;
+    const helper = spawned.helpers[0]!;
+    for (const id of [0, 3, 1, 2]) {
+      expect(helper.sent.at(-1)!.id).toBe(id);
+      helper.reply({ id, result: id });
+    }
+    expect(await Promise.all(jobs)).toEqual([0, 1, 2, 3]);
+  });
+
   it("starts one helper on the first request and gives it one request at a time, in order", async () => {
     const worker = await load();
     expect(spawned.helpers).toEqual([]);

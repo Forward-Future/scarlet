@@ -402,6 +402,8 @@ const ExportSave = z.object({
 });
 
 export const Render = z.object({
+  /** An internal audition. Never offer its file to a picture viewer. */
+  audioOnly: z.literal(true).optional(),
   hdrPreview: z.literal(true).optional(),
   exportOptions: ExportOptions.optional(),
   /** A desktop export still owed to the editor. It outlives the engine, unlike other owned renders. */

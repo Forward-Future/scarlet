@@ -8,7 +8,7 @@ import type { Clip, Effect, MediaAsset, MediaClip, Timeline, TimeRange } from "@
 import { effectKind, escapeFilterPath } from "./effects.js";
 import { fnum } from "./exec.js";
 import { FRAME_SLACK, clipPlacement, fillsFrames, fittedLayerSize, type FrameAspect, type Placement } from "./graphTransform.js";
-import { hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isMovingAsset, matchesCanvasFormat, parseRate, sampleAspectRatio, type ProbeResult } from "./probe.js";
+import { hasIndexedAvc, hasIndexedClock, isQuickTimeAvc, verifiedQuickTimeIndex, isMovingAsset, matchesCanvasFormat, parseRate, sampleAspectRatio, storedAsShown, type FfprobeOutput, type ProbeResult } from "./probe.js";
 import type { TransitionMotion } from "./transitions.js";
 
 export interface SharedPictureRead {
@@ -252,16 +252,29 @@ export async function collectCanvasCovers(
   return covers.reverse();
 }
 
+/** Check the layer before its transform. Each shortcut also checks the transform it supports. */
+export function opaqueOriginal(clip: MediaClip, asset: MediaAsset, trackEffects?: readonly Effect[]): boolean {
+  return asset.kind === "video" && asset.hasAlpha === false && clip.speed === 1 && clip.opacity === 1 &&
+    (!clip.blendMode || clip.blendMode === "normal") && !clip.reverse && !clip.freezeFrame && !clip.speedKeyframes?.length &&
+    !clip.keyframes?.length && !clip.videoFadeIn && !clip.videoFadeOut && !clip.mask &&
+    !clip.effects.some(e => e.enabled !== false && effectKind(e.type) !== "audio") &&
+    !trackEffects?.some(e => e.enabled !== false && effectKind(e.type) !== "audio");
+}
+
+/** The canvas still supplies the clock and frame tags. Only replace its pixels with an opaque layer of the same size. */
+export function opaqueCanvasSource(probe: ProbeResult | undefined, width: number, height: number): boolean {
+  if (!probe || probe.videoStreamCount !== 1 || probe.videoCodec !== "h264" || probe.videoCodecTag !== "avc1" ||
+      probe.width !== width || probe.height !== height || !storedAsShown(probe) || probe.hasAlpha ||
+      probe.pixFmt !== "yuv420p" || probe.color?.hdr || sampleAspectRatio(probe) !== 1) return false;
+  const stream = (probe.raw as FfprobeOutput | undefined)?.streams?.find(s => s.codec_type === "video");
+  return !!stream && stream.field_order === "progressive" && (!stream.color_range || stream.color_range === "tv") &&
+    (!stream.color_space || stream.color_space === "bt709");
+}
+
 /** A single opaque original can bypass the compositor when its unmodified frames occupy the entire section. */
 export function directExportPicture(clip: MediaClip, p: Placement, asset: MediaAsset, probe: ProbeResult | undefined,
   width: number, height: number, fps: number, duration: number, trackEffects?: readonly Effect[]): boolean {
-  if (asset.kind !== "video" || asset.hasAlpha !== false || asset.fps !== fps || clip.speed !== 1 || clip.opacity !== 1 ||
-      (clip.blendMode && clip.blendMode !== "normal") || clip.reverse || clip.freezeFrame || clip.speedKeyframes?.length ||
-      clip.keyframes?.length || clip.videoFadeIn || clip.videoFadeOut ||
-      clip.effects.some(e => e.enabled && effectKind(e.type) !== "audio") ||
-      trackEffects?.some(e => e.enabled !== false && effectKind(e.type) !== "audio") ||
-      p.pos !== 0 || Math.abs(p.vis - duration) > 1e-7) return false;
-  if (clip.transform || clip.mask) return false;
+  if (clip.transform || !opaqueOriginal(clip, asset, trackEffects) || asset.fps !== fps || p.pos !== 0 || Math.abs(p.vis - duration) > 1e-7) return false;
   if (!probe || asset.color?.hdr || probe.color?.hdr || !matchesCanvasFormat(probe) || probe.width !== width || probe.height !== height || probe.videoStreamCount !== 1 ||
       probe.videoCodec !== "h264" || probe.videoCodecTag !== "avc1" || !probe.formatName?.split(",").includes("mov") ||
       probe.previewClock?.startPts !== 0 || probe.videoStart !== 0 || probe.fps !== fps || !probe.videoTimeBase ||

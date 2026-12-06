@@ -392,6 +392,34 @@ function clockWav(seconds: number, quiet: Array<[number, number]> = []) {
   return wav;
 }
 
+it("checkpoints a whole silent recording once, but respects cancellation, saved windows and custom adapters", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-silence-"));
+  try {
+    const wav = clockWav(6, [[0, 6]]);
+    const extract = vi.spyOn(ffmpeg, "extractWav").mockImplementation(async (_file, path) => writeFile(path, wav));
+    const read = vi.spyOn(WhisperCppProvider.prototype, "transcribeWav").mockResolvedValue({ language: "en", segments: [] });
+    const whisper = new WhisperCppProvider({ binary: "whisper", skipSilentRecordings: true, language: "auto" });
+    const save = vi.fn(), onProgress = vi.fn();
+    const input = { path: "screen.mov", tmpDir: dir, duration: 7, checkpoint: { through: 0, result: { segments: [] }, save }, onProgress };
+    expect(await whisper.transcribe(input)).toEqual({ segments: [] });
+    expect(read).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledExactlyOnceWith(6, { segments: [] }, 1);
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith(1);
+
+    const stop = new AbortController();
+    extract.mockImplementationOnce(async (_file, path) => { await writeFile(path, wav); stop.abort(new Error("cancelled")); });
+    await expect(whisper.transcribe({ ...input, signal: stop.signal })).rejects.toThrow("cancelled");
+    expect(save).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+
+    await whisper.transcribe({ ...input, checkpoint: { ...input.checkpoint, through: 3 } });
+    expect(read).toHaveBeenCalledOnce();
+    await new WhisperCppProvider({ binary: "custom" }).transcribe(input);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await readdir(dir)).toEqual([]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 /**
  * Whisper reading a window of a clockWav: a word for each whole second it heard, said at that second, except that it
  * leaves out the first word it hears and finishes the window with a word nobody said, as it does when the audio stops

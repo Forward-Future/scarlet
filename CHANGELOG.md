@@ -12,6 +12,10 @@ Add one line under today's date for each change an editor would notice. Leave ou
 - Problems Scarlet's own check finds in a dialogue edit now always reach Needs review, instead of sometimes being left in silently.
 - Scarlet now listens to the cuts it makes in your dialogue before it finishes, and reads the notes and outline shown in your screen recording.
 - Graphics handed to another model now follow your style, even when the request describes a layout the style doesn't have.
+- Scarlet checks lip sync sooner by looking first at the parts of the recording it needs.
+- Scarlet skips transcribing completely silent audio and can check speech while reading a screen recording on computers with enough memory and processing power.
+- Scarlet checks full-frame shots sooner and can review the sound of an edit without waiting for its picture, including the first and last sounds you asked it to check.
+- Exporting full-size camera shots takes less processing, including when another picture sits over them.
 - Removed the separate update hover preview card so clicking Update Scarlet opens one clean popover.
 - Screenshots pulled from recordings for motion graphics now always stay at full resolution, and custom graphics check screenshot sharpness before rendering.
 - Edit thumbnails in the edits list and revising bar now show the entire video frame, including the video behind transparent graphics and overlays.

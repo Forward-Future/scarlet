@@ -86,6 +86,8 @@ export interface RenderOptions {
   concurrency?: number;
   /** Cache directory for measured loudness files when rendering a standalone range. */
   loudnessCacheDir?: string;
+  /** Only the sound will be read. Adapters may still render the picture. */
+  audioOnly?: boolean;
   /**
    * For a preview: where a recording's pictures are read from instead of its original. Default: its preview copy, when
    * its clock matches the original's frame for frame.

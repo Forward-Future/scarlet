@@ -140,6 +140,19 @@ describe("face tracks", () => {
     expect(spans.map(s => [s.start, s.end])).toEqual([[0, 60], [120, 180]]);
   });
 
+  it("keeps the original span end when the picture stops before the recording ends", () => {
+    const samples = frames(40, 50, () => [at(0.4)]);
+    const { spans } = faceTracks([
+      { start: 40, end: 50, samples },
+      { start: 50, end: 60, samples: [] },
+      { start: 60, end: 70, samples: [] },
+    ]);
+    expect(spans.map(s => [s.start, s.end])).toEqual([[40, 60]]);
+    // A gap inside the minute still ends the reading.
+    const partial = faceTracks([{ start: 0, end: 10, samples: frames(0, 10, () => [at(0.4)]) }, { start: 20, end: 30, samples: [] }]);
+    expect(partial.spans.map(s => s.end)).toEqual([10]);
+  });
+
   it("keeps a frame's faces compactly", () => {
     expect(faceSample(1.23456, [{ box: [0.12345, 0.2, 0.3, 0.4], score: 0.9345, yaw: -12, eyes: [0.21156, 0.28] }]))
       .toEqual({ at: 1.235, faces: [[0.123, 0.2, 0.3, 0.4, 0.93, -12, 0.212, 0.28, null]] });
