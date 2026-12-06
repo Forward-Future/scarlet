@@ -6,13 +6,8 @@ import { createProject } from "@scarlet/timeline";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createApp } from "../app.js";
 import { defaultVideoFolder, writeFolderVideoMeta } from "../services/videoFolders.js";
-import {
-  computeLocalSha256,
-  findLocalMatches,
-  inspectLocalFile,
-  quickFingerprint,
-  readCachedFingerprint,
-} from "./existingMedia.js";
+import { findLocalMatches } from "./existingMedia.js";
+import { computeLocalSha256, inspectLocalFile, quickFingerprint, readCachedFingerprint } from "./fileFingerprints.js";
 
 let sandbox: string;
 let homeDir: string;
@@ -178,6 +173,27 @@ it("matches existing raw videos across active projects, trashed projects, Scarle
   expect(afterDisable).toEqual({ status: "missing" });
 });
 
+it("matches audio by content in video folders while skipping hidden folders and app bundles", async () => {
+  const { ctx } = workspace;
+  const root = defaultVideoFolder(ctx);
+  const queries = [];
+  for (const folder of ["Recordings", ".hidden", "Editor.APP"]) {
+    const dir = join(root, folder);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "take.wav");
+    const bytes = Buffer.from(folder);
+    writeFileSync(file, bytes);
+    const { size, quickHash } = await quickFingerprint(file);
+    queries.push({ size, quickHash, sha256: sha256Of(bytes) });
+  }
+
+  expect(await findLocalMatches(ctx, queries)).toMatchObject([
+    { status: "matched", inDefaultFolder: true, ownedByProject: false },
+    { status: "missing" },
+    { status: "missing" },
+  ]);
+});
+
 it("enforces privacy boundaries: ignores private library files, escaping symlinks, and path-traversal names", async () => {
   const { ctx } = workspace;
   const secretDir = join(sandbox, "secret");
@@ -233,4 +249,26 @@ it("invalidates cached fingerprints when a local file is modified in place", asy
   expect(fp2.sha256).toBeUndefined();
   const sha2 = await computeLocalSha256(ctx, file, fp2);
   expect(sha2).toBe(sha256Of(v2));
+});
+
+it("doesn't cache a full hash if the source changes or the sender cancels during a read", async () => {
+  const { ctx } = workspace;
+  const file = join(sandbox, "recording.mp4");
+  writeFileSync(file, makeLargeBytes(7));
+  const original = await inspectLocalFile(ctx, file);
+  await expect(computeLocalSha256(ctx, file, original, {
+    beforeChunk: async () => {
+      const later = new Date(original.mtimeMs + 5_000);
+      utimesSync(file, later, later);
+    },
+  })).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, original.realPath, original)?.sha256).toBeUndefined();
+
+  const current = await inspectLocalFile(ctx, file);
+  const stop = new AbortController();
+  await expect(computeLocalSha256(ctx, file, current, {
+    signal: stop.signal,
+    beforeChunk: async () => stop.abort(),
+  })).rejects.toMatchObject({ name: "AbortError" });
+  expect(readCachedFingerprint(ctx, current.realPath, current)?.sha256).toBeUndefined();
 });

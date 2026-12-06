@@ -96,6 +96,23 @@ it("saves videos transferred from a linked computer into Scarlet's default video
   expect(JSON.stringify(body)).not.toContain(sandbox);
 });
 
+it("lists an in-folder video link once and stops after six levels of subfolders", async () => {
+  const { ctx } = workspace;
+  const root = defaultVideoFolder(ctx);
+  const sixth = join(root, "1", "2", "3", "4", "5", "6");
+  mkdirSync(join(sixth, "7"), { recursive: true });
+  writeFileSync(join(sixth, "visible.mp4"), "video");
+  writeFileSync(join(sixth, "7", "too-deep.mp4"), "video");
+  writeFileSync(join(sixth, "audio.wav"), "audio");
+  const original = join(sixth, "original.mov");
+  writeFileSync(original, "video");
+  // Files in the root are visited before subfolders. The link supplies the display name.
+  symlinkSync(original, join(root, "linked.mov"));
+
+  const videos = await listFolderVideos(ctx, { probeMissing: false });
+  expect(videos.map(v => v.name).sort()).toEqual(["linked.mov", "visible.mp4"]);
+});
+
 it("lists videos from enabled extra folders, serves thumbnails, imports by folderVideoId, and enforces folder boundaries and guards", async () => {
   const { ctx } = workspace;
   const defFolder = defaultVideoFolder(ctx);
