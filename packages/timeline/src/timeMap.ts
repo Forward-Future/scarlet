@@ -1,11 +1,12 @@
 /** Source-anchored time mapping between timeline versions. */
 import type { TimeRange } from "./schemaBase.js";
-import type { MediaClip, Timeline, Track } from "./timelineSchema.js";
-import { clipEnd, mainFootage, mergeRanges, sourceAt, sourceToTimeline, timelineDuration } from "./time.js";
+import type { Clip, MediaClip, Timeline, Track } from "./timelineSchema.js";
+import { clipEnd, mainFootage, mergeRanges, sourceAt, sourceToTimeline, subtractRanges, timelineDuration } from "./time.js";
 import { firstIndex, indexBySource, intervalCandidates } from "./intervals.js";
 import { plays } from "./audible.js";
 import { sameJson } from "./ids.js";
 import { MAX_PICTURE_OFFSET } from "./pictureSync.js";
+import { straightenJoinFades } from "./putBack.js";
 
 export const REBASE_EPS = 1e-6;
 
@@ -118,6 +119,140 @@ export function makeTimeMap(a: Timeline, b: Timeline, fps = 30): TimeMap {
   return sameTracks(a, b) ? (t) => t : sourceTimeMap(a, b, fps);
 }
 
+function isActiveClip(track: Track, clip: Clip): boolean {
+  if (clip.enabled === false) return false;
+  if (track.kind === "audio") return !track.muted;
+  if (!track.hidden) return true;
+  return clip.kind === "media" && !track.muted && clip.volume > 0;
+}
+
+function activeDuration(tl: Timeline): number {
+  let max = 0;
+  let any = false;
+  for (const track of tl.tracks) {
+    for (const clip of track.clips) {
+      if (!isActiveClip(track, clip)) continue;
+      any = true;
+      const end = clipEnd(clip);
+      if (end > max) max = end;
+    }
+  }
+  return any ? max : timelineDuration(tl);
+}
+
+function activeMedia(tl: Timeline): Placed[] {
+  const active: Placed[] = [];
+  const all: Placed[] = [];
+  for (const track of tl.tracks) {
+    if (track.kind !== "video" && track.kind !== "audio") continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== "media" || clip.enabled === false) continue;
+      all.push({ track, clip });
+      if (isActiveClip(track, clip)) active.push({ track, clip });
+    }
+  }
+  return active.length ? active : all;
+}
+
+/**
+ * Stretches of `before` (in `before`'s clock) whose visible/audible footage is no longer played anywhere in `after`
+ * (plus any pure-silence gaps in `before` within its active duration). Straightens join audio crossfades first so
+ * crossfade overhangs trimmed when a clip moves never register as removed footage.
+ */
+export function unplayedRanges(before: Timeline, after: Timeline, fps = 30): TimeRange[] {
+  if (sameTracks(before, after)) return [];
+  const halfFrame = 0.5 / fps;
+  const beforeStraight: Timeline = { ...before, tracks: straightenJoinFades(before, fps) };
+  const afterStraight: Timeline = { ...after, tracks: straightenJoinFades(after, fps) };
+  const beforeEnd = activeDuration(beforeStraight);
+  if (beforeEnd <= REBASE_EPS) return [];
+  const syncBefore = pictureSyncOffsets(beforeStraight);
+  const syncAfter = pictureSyncOffsets(afterStraight);
+  const syncedSource = (clip: MediaClip, isVideo: boolean, sync: ReadonlyMap<MediaClip, number>) => {
+    const off = isVideo ? (sync.get(clip) ?? 0) : 0;
+    return off ? { mediaId: clip.mediaId, sourceIn: clip.sourceIn - off, sourceOut: clip.sourceOut - off } : clip;
+  };
+  const afterPlaced = activeMedia(afterStraight);
+  const afterVideo = indexBySource(
+    afterPlaced.filter(x => x.track.kind === "video"),
+    x => syncedSource(x.clip, true, syncAfter),
+    halfFrame,
+  );
+  const afterAudio = indexBySource(
+    afterPlaced.filter(x => x.track.kind === "audio" || (x.track.kind === "video" && !x.track.muted && x.clip.volume > 0)),
+    x => syncedSource(x.clip, x.track.kind === "video", syncAfter),
+    halfFrame,
+  );
+  const afterFreezes = new Map<string, Placed[]>();
+  for (const item of afterPlaced) {
+    if (!item.clip.freezeFrame) continue;
+    const key = `${item.track.kind}:${item.clip.mediaId}`;
+    const list = afterFreezes.get(key);
+    if (list) list.push(item);
+    else afterFreezes.set(key, [item]);
+  }
+  const beforePlaced = activeMedia(beforeStraight);
+  const beforeSourceById = new Map<string, TimeRange>();
+  for (const { track, clip } of beforePlaced) {
+    const off = track.kind === "video" ? (syncBefore.get(clip) ?? 0) : 0;
+    beforeSourceById.set(`${track.kind}:${clip.id}`, { start: clip.sourceIn - off, end: clip.sourceOut - off });
+  }
+  const mediaSpans: TimeRange[] = [];
+  const unplayed: TimeRange[] = [];
+  for (const { track, clip: x } of beforePlaced) {
+    const xStart = x.timelineIn;
+    const xEnd = clipEnd(x);
+    if (xEnd - xStart <= REBASE_EPS) continue;
+    mediaSpans.push({ start: xStart, end: xEnd });
+    const covered: TimeRange[] = [];
+    if (x.freezeFrame) {
+      const matches = afterFreezes.get(`${track.kind}:${x.mediaId}`) ?? [];
+      if (matches.some(y => (y.clip.id === x.id || !beforeSourceById.has(`${track.kind}:${y.clip.id}`)) && sameFrame(x.sourceIn, y.clip.sourceIn, fps))) {
+        covered.push({ start: xStart, end: xEnd });
+      }
+    } else {
+      const isVideo = track.kind === "video";
+      const offX = isVideo ? (syncBefore.get(x) ?? 0) : 0;
+      const xIn = x.sourceIn - offX;
+      const xOut = x.sourceOut - offX;
+      const lookup = (isVideo ? afterVideo : afterAudio).get(x.mediaId);
+      for (const y of lookup?.(xIn, xOut) ?? []) {
+        if (y.clip.freezeFrame) continue;
+        const offY = y.track.kind === "video" ? (syncAfter.get(y.clip) ?? 0) : 0;
+        const yIn = y.clip.sourceIn - offY;
+        const yOut = y.clip.sourceOut - offY;
+        // A surviving clip in `before` with the same ID claims its own source range; only the remainder of `y`
+        // (e.g. when `before` split `y` into `y` + `y_r`) can account for a different clip `x`.
+        const claimed = y.clip.id !== x.id ? beforeSourceById.get(`${track.kind}:${y.clip.id}`) : undefined;
+        const available = claimed ? subtractRanges([{ start: yIn, end: yOut }], [claimed]) : [{ start: yIn, end: yOut }];
+        for (const piece of available) {
+          const lo = Math.max(xIn, piece.start);
+          const hi = Math.min(xOut, piece.end);
+          if (hi - lo <= REBASE_EPS) continue;
+          const a = sourceToTimeline(x, Math.min(Math.max(lo + offX, x.sourceIn), x.sourceOut));
+          const b = sourceToTimeline(x, Math.min(Math.max(hi + offX, x.sourceIn), x.sourceOut));
+          const s = Math.min(a, b);
+          const e = Math.max(a, b);
+          if (e - s > REBASE_EPS) covered.push({ start: s, end: e });
+        }
+      }
+    }
+    const missing = covered.length
+      ? subtractRanges([{ start: xStart, end: xEnd }], mergeRanges(covered, halfFrame))
+      : [{ start: xStart, end: xEnd }];
+    for (const r of missing) {
+      if (r.end - r.start > halfFrame) unplayed.push(r);
+    }
+  }
+  const gaps = mediaSpans.length
+    ? subtractRanges([{ start: 0, end: beforeEnd }], mergeRanges(mediaSpans, halfFrame))
+    : [{ start: 0, end: beforeEnd }];
+  for (const g of gaps) {
+    if (g.end - g.start > halfFrame) unplayed.push(g);
+  }
+  return mergeRanges(unplayed, halfFrame);
+}
+
 /**
  * Each stretch of `before` that `after` no longer plays, in `before`'s clock, with the time on `after` where its two
  * sides now join. It reads the two versions alone, for a change that saved the video and not the steps that made it.
@@ -126,19 +261,40 @@ export function makeTimeMap(a: Timeline, b: Timeline, fps = 30): TimeMap {
 export function removedJoins(before: Timeline, after: Timeline, fps = 30): Array<{ at: number; removed: TimeRange }> {
   if (sameTracks(before, after)) return [];
   const back = sourceTimeMap(after, before, fps);
-  const total = timelineDuration(after);
-  const edges = [0, total];
-  for (const kind of ["video", "audio"] as const) for (const { clip } of mediaOn(after, kind)) edges.push(clip.timelineIn, clipEnd(clip));
+  const beforeEnd = activeDuration(before);
+  const afterEnd = activeDuration(after);
+  const edges = [0, afterEnd];
+  for (const { clip } of activeMedia(after)) edges.push(clip.timelineIn, clipEnd(clip));
   edges.sort((a, b) => a - b);
-  const joins: Array<{ at: number; removed: TimeRange }> = [];
+  const candidates: Array<{ at: number; start: number; end: number }> = [];
   let last = -Infinity;
   for (const at of edges) {
     if (at <= last + REBASE_EPS) continue;
     last = at;
     // Nothing plays before the start or after the end, so a trim there runs to the edge of the earlier version.
     const start = at <= REBASE_EPS ? 0 : back(at, "left");
-    const end = at >= total - REBASE_EPS ? timelineDuration(before) : back(at, "right");
-    if (start !== null && end !== null && end - start > 0.5 / fps) joins.push({ at, removed: { start, end } });
+    const end = at >= afterEnd - REBASE_EPS ? beforeEnd : back(at, "right");
+    if (start !== null && end !== null && end - start > 0.5 / fps) candidates.push({ at, start, end });
+  }
+  if (!candidates.length) return [];
+  const unplayed = unplayedRanges(before, after, fps);
+  if (!unplayed.length) return [];
+  const frame = 1 / fps;
+  const joins: Array<{ at: number; removed: TimeRange }> = [];
+  for (const { at, start, end } of candidates) {
+    for (const gap of unplayed) {
+      if (gap.end <= start + REBASE_EPS) continue;
+      if (gap.start >= end - REBASE_EPS) break;
+      const from = Math.max(start, gap.start);
+      const to = Math.min(end, gap.end);
+      if (to - from <= 0.5 / fps) continue;
+      // Only removals anchored to an edge of this join belong to this join; a cut buried inside a
+      // reordered block that still plays on both sides belongs to its own join elsewhere on `after`.
+      if (from > start + frame && to < end - frame) continue;
+      // A single cut sitting beside a moved clip can border both the clip's new edge and its old edge.
+      if (joins.some(prev => Math.abs(prev.removed.start - from) <= frame && Math.abs(prev.removed.end - to) <= frame)) continue;
+      joins.push({ at, removed: { start: from, end: to } });
+    }
   }
   return joins;
 }
