@@ -1017,13 +1017,17 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       if (askedEvents?.project !== cur.id) askedEvents = { project: cur.id, scopes: {} };
       if (askedEvents.scopes[taskId] !== "all") askedEvents.scopes[taskId] = scope;
       const initialTask = cur.tasks.find(t => t.id === taskId);
+      const initialHandOff = cur.handOffs?.find(t => t.id === taskId);
       const request = api.task(taskId, scope).then(({ task, events }) => {
         if (epoch !== projectLoad) return;
         patch(cur.id, d => {
           if (d.taskEventScopes?.[taskId] === "all" && scope === "conversation") return {};
+          const helper = isHandOff(task) || isListenCheck(task);
           return {
-            tasks: d.tasks.find(t => t.id === taskId) === initialTask && JSON.stringify(initialTask) !== JSON.stringify(task)
-              ? upsert(d.tasks, task) : d.tasks,
+            ...(!helper && d.tasks.find(t => t.id === taskId) === initialTask && JSON.stringify(initialTask) !== JSON.stringify(task)
+              ? { tasks: upsert(d.tasks, task) } : {}),
+            ...(helper && d.handOffs?.find(t => t.id === taskId) === initialHandOff && JSON.stringify(initialHandOff) !== JSON.stringify(task)
+              ? { handOffs: upsert(d.handOffs ?? [], task) } : {}),
             taskEvents: { ...d.taskEvents, [taskId]: mergeTaskEvents(events, d.taskEvents[taskId] ?? []) },
             taskEventScopes: { ...d.taskEventScopes, [taskId]: scope },
           };
