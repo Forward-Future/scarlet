@@ -395,6 +395,16 @@ describe.skipIf(!hasChrome())("graphics", () => {
     expect(splitUnbacked.isError, textOf(splitUnbacked)).toBe(true);
     expect(textOf(splitUnbacked)).toContain("cropped strips");
 
+    await writeFile(join(work, "skinny-headline.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:transparent">
+      <div style="position:absolute;left:160px;top:72px;width:140px;height:24px;overflow:hidden">
+        <img src="dark-article.png" style="position:absolute;left:-60px;top:-40px;width:320px;height:180px">
+      </div>
+    </body></html>`);
+    const skinnyStrip = await call("graphic_render", { path: "skinny-headline.html", width: 320, height: 180, duration: 0.4, fps: 5 });
+    expect(skinnyStrip.isError, textOf(skinnyStrip)).toBe(true);
+    expect(textOf(skinnyStrip)).toContain("thin horizontal strip");
+    expect(textOf(skinnyStrip)).toContain("480–560 CSS px");
+
     await writeFile(join(work, "multiply-dark.html"), `<!doctype html><html><body style="margin:0;width:320px;height:180px;background:#101010">
       <div style="position:absolute;left:60px;top:30px;width:200px;height:120px;overflow:hidden">
         <img src="dark-article.png" style="position:absolute;left:0;top:0;width:320px;height:180px">

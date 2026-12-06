@@ -232,11 +232,11 @@ export function registerGraphics(deps: GraphicsDeps) {
   // A run launched with its harness's own tools, as every request is, captures pages into its task folder.
   if (deps.caps.shell) tool(
     "web_capture",
-    "Open a page on the web in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320. For an image inside a post, use the original file when the post shows only a thumbnail. Leave `scale` omitted so captures stay at full 4× crispness! Feel free to capture public posts, articles, announcements, docs or charts from the web even when they also appear in a screen recording, whenever a fresh capture looks cleaner (no cursor, browser tabs or desktop chrome) or fits a beside-the-speaker layout better — for an overlapping 1/3 rail or floating over-the-shoulder card beside the speaker, a narrower CSS `width` (around 550–700 px with `scale` omitted so it stays 4× sharp) wraps text cleanly instead of shrinking a wide desktop screenshot. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale. The page gets a moment after it loads for what it draws late. Use it for B-roll of an article, a post or a site: pass `{ path }` to a saved style graphic in `graphic_render` (or link it in a custom page), or bring it in with `asset_add` with `source { url, capture: this file, region: the part you used }`, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters).",
+    "Open a page on the web in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320. For an image inside a post, use the original file when the post shows only a thumbnail. Leave `scale` omitted so captures stay at full 4× crispness! Feel free to capture public posts, articles, announcements, docs or charts from the web even when they also appear in a screen recording, whenever a fresh capture looks cleaner (no cursor, browser tabs or desktop chrome) or fits a beside-the-speaker layout better — for an article, press release, or blog post in an overlapping 1/3 rail or floating over-the-shoulder card beside the speaker, ALWAYS pass a narrow CSS `width` (480–560 px, leaving `scale` omitted so it stays 4× sharp) so the publication header, headline, and opening lines wrap into a balanced card with large, easy-to-read text instead of shrinking a wide desktop page or slicing out a thin headline-only strip. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale. The page gets a moment after it loads for what it draws late. Use it for B-roll of an article, a post or a site: pass `{ path }` to a saved style graphic in `graphic_render` (or link it in a custom page), or bring it in with `asset_add` with `source { url, capture: this file, region: the part you used }`, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, its CSS width and measured headline/body font sizes, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters).",
     {
       url: z.string().describe("The page's web address"),
       locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view."),
-      width: z.number().int().min(320).max(3840).optional().describe("Browser width in CSS pixels; default 1920"),
+      width: z.number().int().min(320).max(3840).optional().describe("Browser width in CSS pixels; default 1920. For articles, press releases, or posts shown beside the speaker in a floating or side-rail card, use 480–560 so the headline and body text render large and readable."),
       height: z.number().int().min(240).max(4000).optional().describe("Browser height in CSS pixels; default 1080"),
       scale: z.number().min(1).max(4).optional().describe("Pixels drawn per CSS pixel, 1 to 4; default 4, which over 1920 × 1080 is 8K (7680 × 4320)"),
       fullPage: z.boolean().optional().describe("The whole page down to its end, not the window alone"),
@@ -244,15 +244,44 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
     async ({ url, width, height, scale, fullPage, path, locate }) => {
       type Box = { left: number; top: number; right: number; bottom: number };
-      const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; scale?: number;
+      type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number };
+      const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
+        typography?: Typography;
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][] }> }>(
         `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }) });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
       const saved = await deps.writeArtifact(path ?? `capture-${host}-${Date.now()}.png`, Buffer.from(shot.png, "base64"));
-      return json({ path: saved, width: shot.width, height: shot.height, ...(shot.scale && shot.scale !== 1 && { scale: shot.scale }), title: shot.title, url: shot.url,
+      const cssWidth = shot.cssWidth;
+      const typ = shot.typography;
+      let readabilityNote: string | undefined;
+      if (cssWidth && cssWidth >= 800 && typ && (typ.bodyFontPx || typ.headingFontPx)) {
+        const col = Math.max(typ.contentWidth ?? cssWidth, 320);
+        const cardScale = 780 / col;
+        const estBody = typ.bodyFontPx ? Math.round(typ.bodyFontPx * cardScale) : undefined;
+        const estHead = typ.headingFontPx ? Math.round(typ.headingFontPx * cardScale) : undefined;
+        if ((estBody !== undefined && estBody < 22) || (estHead !== undefined && estHead < 38)) {
+          const measured = [
+            typ.headingFontPx ? `headline ${typ.headingFontPx}px` : "",
+            typ.bodyFontPx ? `body ${typ.bodyFontPx}px` : "",
+          ].filter(Boolean).join(", ");
+          const scaled = [
+            estHead !== undefined ? `~${estHead}px headline` : "",
+            estBody !== undefined ? `~${estBody}px body` : "",
+          ].filter(Boolean).join(" / ");
+          readabilityNote = `Captured at ${cssWidth}px desktop width (${measured} CSS across a ~${col}px column), which shrinks to ${scaled} inside a ~780px card beside the speaker. For an article card beside the speaker, recapture with width: 480–560 (leaving scale omitted for 4× sharpness) so the masthead, headline, and opening lines fill a fuller card with large, readable text.`;
+        }
+      }
+      return json({
+        path: saved, width: shot.width, height: shot.height,
+        ...(cssWidth && { cssWidth }),
+        ...(shot.scale && shot.scale !== 1 && { scale: shot.scale }),
+        ...(typ && { typography: typ }),
+        ...(readabilityNote && { readabilityNote }),
+        title: shot.title, url: shot.url,
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
-        ...(shot.quotes && { quotes: shot.quotes }), text: shot.text });
+        ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,
+      });
     },
   );
 

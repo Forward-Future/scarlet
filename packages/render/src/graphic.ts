@@ -579,12 +579,14 @@ const IMAGE_SAMPLES = String.raw`(() => {
   return samples;
 })()`;
 
-/** Legibility problems spotted on a rendered graphic frame: bare text, unbacked split crops, or invisible highlights. */
+/** Legibility problems spotted on a rendered graphic frame: bare text, unbacked split crops, skinny headline strips, or invisible highlights. */
 export interface GraphicLegibilitySample {
   /** Visible text with no solid or frosted backing card, pill, or panel behind it. */
   unbackedText: Array<{ text: string }>;
   /** Multiple clipped strips from the same screenshot floating with transparent gaps and no backing panel or card. */
   unbackedImageStrips: Array<{ path: string; count: number }>;
+  /** Screenshot cropped into a thin horizontal headline-only strip that reads too small and loses article context. */
+  skinnyImageCrops: Array<{ path: string; width: number; height: number; aspect: number; sourceHeightFraction: number }>;
   /** Highlight bar or mark that blends into its underlying surface (multiply over dark, or near-invisible contrast). */
   invisibleHighlights: Array<{ reason: "multiply-on-dark" | "low-contrast"; surfaceLum: number; blendMode: string }>;
 }
@@ -592,6 +594,7 @@ export interface GraphicLegibilitySample {
 const LEGIBILITY_SAMPLES = String.raw`(() => {
   const unbackedText = [];
   const unbackedImageStrips = [];
+  const skinnyImageCrops = [];
   const invisibleHighlights = [];
   const parseColor = (str) => {
     if (!str || str === "transparent" || str === "none") return { r: 0, g: 0, b: 0, a: 0 };
@@ -851,6 +854,45 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
+  // 2b. Single-source screenshots sliced into an ultra-thin horizontal ribbon (e.g. a narrow headline-only strip cut from a full webpage).
+  if (visibleImages.length) {
+    const croppedByUrl = new Map();
+    for (const im of visibleImages) {
+      if (!im.url || im.url.startsWith("data:") || /\.svg(?:[?#]|$)/i.test(im.url)) continue;
+      if (im.effOp < 0.25 || im.box.width < 30 || im.box.height < 12 || im.box.inView < 0.5) continue;
+      if (!(im.drawH > 0) || im.box.height >= im.drawH - 4) continue;
+      let g = croppedByUrl.get(im.url);
+      if (!g) { g = []; croppedByUrl.set(im.url, g); }
+      g.push(im);
+    }
+    for (const [url, tiles] of croppedByUrl) {
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      let sourceHeightFraction = 0;
+      for (const t of tiles) {
+        left = Math.min(left, t.box.left);
+        top = Math.min(top, t.box.top);
+        right = Math.max(right, t.box.right);
+        bottom = Math.max(bottom, t.box.bottom);
+        sourceHeightFraction += t.box.height / t.drawH;
+      }
+      const w = right - left, h = bottom - top;
+      sourceHeightFraction = Math.min(1, sourceHeightFraction);
+      if (w <= 0 || h <= 0) continue;
+      const aspect = w / h;
+      if (w / innerWidth >= 0.20 && h / innerHeight < 0.22 && aspect >= 3.2 && sourceHeightFraction < 0.28) {
+        let p = url;
+        try { p = new URL(url).pathname; } catch {}
+        skinnyImageCrops.push({
+          path: p,
+          width: Math.round(w),
+          height: Math.round(h),
+          aspect: Math.round(aspect * 10) / 10,
+          sourceHeightFraction: Math.round(sourceHeightFraction * 1000) / 1000,
+        });
+      }
+    }
+  }
+
   // 3. Invisible highlights: multiply/darken over dark surfaces, or near-invisible contrast on explicit highlight elements.
   const sampleImageRgb = (im, box) => {
     try {
@@ -960,7 +1002,7 @@ const LEGIBILITY_SAMPLES = String.raw`(() => {
     }
   }
 
-  return { unbackedText, unbackedImageStrips, invisibleHighlights };
+  return { unbackedText, unbackedImageStrips, skinnyImageCrops, invisibleHighlights };
 })()`;
 
 type CheckImages = (samples: GraphicImageSample[]) => void;
@@ -1701,6 +1743,15 @@ export interface PageCaptureOptions {
   signal?: AbortSignal;
 }
 
+export interface PageCaptureTypography {
+  /** Largest visible h1–h3 font size in CSS pixels. */
+  headingFontPx?: number;
+  /** Character-weighted median visible body text font size in CSS pixels. */
+  bodyFontPx?: number;
+  /** Character-weighted median visible article/text column width in CSS pixels. */
+  contentWidth?: number;
+}
+
 export interface PageCapture {
   png: Buffer;
   /** The page's title and address once it loaded, after any redirect. */
@@ -1711,8 +1762,12 @@ export interface PageCapture {
   /** The picture's size, in pixels: the window's (or the page's) CSS size times `scale`. */
   width: number;
   height: number;
+  /** The browser layout width in CSS pixels. */
+  cssWidth?: number;
   /** Pixels drawn per CSS pixel. */
   scale: number;
+  /** Measured CSS font sizes and text column width of the captured page. */
+  typography?: PageCaptureTypography;
   /** The page's headings and the part of the picture each sits in, as fractions of it. */
   headings: Array<{ text: string; box: { left: number; top: number; right: number; bottom: number } }>;
   /** Each occurrence has one box per line, in fractions of the saved picture. */
@@ -1792,14 +1847,53 @@ const QUOTE_BOXES = String.raw`(phrases, width, height) => {
   });
 }`;
 
-/** What a loaded page says of itself: its title, words, height and headings, measured in its own pixels. */
+/** What a loaded page says of itself: its title, words, height, headings, and typography, measured in CSS pixels. */
 const PAGE_FACTS = String.raw`(() => {
   const height = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-  const headings = [...document.querySelectorAll("h1, h2, h3")].slice(0, 40).map(h => {
+  const headingEls = [...document.querySelectorAll("h1, h2, h3")].slice(0, 40).map(h => {
     const r = h.getBoundingClientRect();
-    return { text: (h.innerText || "").trim().slice(0, 300), left: r.left + scrollX, top: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY };
+    const fs = parseFloat(getComputedStyle(h).fontSize);
+    return {
+      text: (h.innerText || "").trim().slice(0, 300),
+      left: r.left + scrollX, top: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY,
+      fontSize: Number.isFinite(fs) && fs > 0 ? fs : 0,
+    };
   }).filter(h => h.text && h.right > h.left && h.bottom > h.top);
-  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings };
+  const headings = headingEls.map(({ fontSize: _fs, ...rest }) => rest);
+  const headingSizes = headingEls.map(h => h.fontSize).filter(n => n > 0);
+  const headingFontPx = headingSizes.length ? Math.round(Math.max(...headingSizes) * 10) / 10 : undefined;
+  const mainRoot = document.querySelector("article, main, [role='main']") || document.body;
+  const samples = [];
+  if (mainRoot) {
+    for (const el of mainRoot.querySelectorAll("p, li, blockquote")) {
+      if (el.closest("nav, header, footer, aside")) continue;
+      const txt = (el.innerText || "").trim();
+      if (txt.length < 30) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 120 || r.height < 10) continue;
+      const s = getComputedStyle(el);
+      if (s.display === "none" || s.visibility !== "visible") continue;
+      const fs = parseFloat(s.fontSize);
+      if (Number.isFinite(fs) && fs >= 8) samples.push({ fs, w: r.width, weight: Math.min(txt.length, 400) });
+      if (samples.length >= 60) break;
+    }
+  }
+  const wMedian = (arr, pick) => {
+    if (!arr.length) return undefined;
+    const sorted = [...arr].sort((a, b) => pick(a) - pick(b));
+    const total = sorted.reduce((sum, x) => sum + x.weight, 0);
+    let acc = 0;
+    for (const x of sorted) { acc += x.weight; if (acc >= total / 2) return pick(x); }
+    return pick(sorted[sorted.length - 1]);
+  };
+  const bodyRaw = wMedian(samples, x => x.fs);
+  const colRaw = wMedian(samples, x => x.w);
+  const bodyFontPx = bodyRaw ? Math.round(bodyRaw * 10) / 10 : undefined;
+  const contentWidth = colRaw ? Math.round(Math.min(innerWidth, colRaw)) : undefined;
+  const typography = (headingFontPx || bodyFontPx || contentWidth)
+    ? { ...(headingFontPx && { headingFontPx }), ...(bodyFontPx && { bodyFontPx }), ...(contentWidth && { contentWidth }) }
+    : undefined;
+  return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : "").slice(0, 20000), height, headings, ...(typography && { typography }) };
 })()`;
 
 /** The most pixels one page capture holds: an 8K window is 33 million, so this leaves room for a long page at 8K. */
@@ -1838,6 +1932,7 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       await browser.send("Emulation.setDefaultBackgroundColorOverride", {}, page.sessionId);
       await within(new Promise(resolve => setTimeout(resolve, 1500)), 5000, "", opts.signal);
       const facts = await evaluate<{ title: string; url: string; text: string; height: number;
+        typography?: PageCaptureTypography;
         headings: Array<{ text: string; left: number; top: number; right: number; bottom: number }> }>(browser, page, PAGE_FACTS);
       const wanted = opts.fullPage ? Math.max(opts.height, Math.min(Math.ceil(facts.height), opts.maxHeight ?? 12_000)) : opts.height;
       // A whole page too long for one picture at this scale is drawn a little less sharp, in quarter steps, rather
@@ -1876,7 +1971,8 @@ export async function capturePage(opts: PageCaptureOptions): Promise<PageCapture
       // The picture's own size, from its header: what Chrome drew, which a page can't talk it out of.
       const drawn = png.length >= 24 ? { width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : undefined;
       return { png, title: facts.title, url: facts.url, text: facts.text, ...(quotes && { quotes }),
-        width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used), scale: used, headings };
+        width: drawn?.width ?? Math.round(opts.width * used), height: drawn?.height ?? Math.round(height * used),
+        cssWidth: opts.width, scale: used, ...(facts.typography && { typography: facts.typography }), headings };
     });
   } finally {
     await proxy?.close();

@@ -1102,18 +1102,18 @@ export const NEWSROOM_CARD_GRAPHICS: StyleGuideGraphic[] = [
       enterY: 16,
       cardCss: `
         .ff-card {
-          right: 64px;
-          top: 108px;
-          width: 688px;
-          padding: 32px 38px 32px;
+          right: 56px;
+          top: 96px;
+          width: 760px;
+          padding: 36px 42px 34px;
           box-shadow:
             0 36px 86px rgba(0, 0, 0, 0.74),
             0 10px 26px rgba(0, 0, 0, 0.50),
             0 0 0 1px rgba(255, 255, 255, 0.16);
         }
-        .ff-body { font-size: 29px; line-height: 1.38; }
-        .ff-hl-wrap { margin-top: 20px; }
-        .ff-hl-line { font-size: 27px; }
+        .ff-body { font-size: 32px; line-height: 1.38; }
+        .ff-hl-wrap { margin-top: 22px; }
+        .ff-hl-line { font-size: 30px; }
       `,
       cardHtml: `
         <header class="ff-masthead">

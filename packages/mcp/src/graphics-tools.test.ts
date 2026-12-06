@@ -355,6 +355,24 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url: "x" })).path).toMatch(/capture-page-\d+\.png$/);
   });
 
+  it("warns when a wide desktop article capture would shrink text too small beside the speaker, and stays quiet at narrow article width", async () => {
+    const url = "https://example.com/article";
+    routes["POST /projects/prj_1/web-captures"] = (init) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { width?: number };
+      const w = parsed.width ?? 1920;
+      const col = Math.min(w - 40, 960);
+      return { ...shot(url), cssWidth: w, scale: 4, typography: { headingFontPx: 36, bodyFontPx: 16, contentWidth: col } };
+    };
+    const c = await connect();
+    const wide = firstJson(await call(c, "web_capture", { url }));
+    expect(wide.cssWidth).toBe(1920);
+    expect(wide.typography).toEqual({ headingFontPx: 36, bodyFontPx: 16, contentWidth: 960 });
+    expect(wide.readabilityNote).toContain("width: 480–560");
+    const narrow = firstJson(await call(c, "web_capture", { url, width: 520 }));
+    expect(narrow.cssWidth).toBe(520);
+    expect(narrow.readabilityNote).toBeUndefined();
+  });
+
   it("is not offered to a harness without a shell", async () => {
     const c = await connect({ capabilities: bare });
     const names = await tools(c);
