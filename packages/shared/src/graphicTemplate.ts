@@ -2,7 +2,7 @@
  * Declarative slot discovery and server-side instantiation for saved HTML style-guide graphics.
  *
  * Keeps editing agents from copying or rewriting 25 KB HTML templates from scratch:
- * 1. Explicit `data-slot="name"` / `data-slot-lines="name"` / `data-slot-toggle="name"` attributes.
+ * 1. Explicit `data-slot="name"` / `data-slot-lines="name"` / `data-slot-toggle="name"` / `data-slot-src="name"` attributes.
  * 2. Simple `{{SlotName}}` mustache placeholders outside `<style>` / `<script>`.
  * 3. Backwards-compatible fallback selectors for saved Forward Future / newsroom card HTML templates
  *    (`.ff-ticker-set`, `.ff-pub-name`, `.ff-dateline`, `.ff-kind-tag`, `.ff-kicker`, `.ff-headline`,
@@ -113,6 +113,10 @@ function readAttr(attrsRaw: string, attrName: string): string | undefined {
   const m = re.exec(attrsRaw);
   if (!m) return undefined;
   return decodeHtmlEntities(m[1] ?? m[2] ?? m[3] ?? "");
+}
+
+function hasAttr(attrsRaw: string, attrName: string): boolean {
+  return new RegExp(`(?:^|\\s)${attrName}(?:\\s*=|\\s|$)`, "i").test(attrsRaw);
 }
 
 function parseClasses(attrsRaw: string): Set<string> {
@@ -266,6 +270,7 @@ interface DiscoveredBinding {
     | { mode: "kind-tag"; el: HtmlElementSpan }
     | { mode: "lines"; el: HtmlElementSpan }
     | { mode: "toggle"; el: HtmlElementSpan }
+    | { mode: "src"; el: HtmlElementSpan }
     | { mode: "mustache"; token: string }
     | { mode: "script-const"; constName: "HL_START" | "HL_END" | "EXIT_DUR" }
   >;
@@ -319,14 +324,14 @@ function discoverBindings(html: string): {
     return b;
   };
 
-  // 1. Explicit declarative attributes: data-slot, data-slot-lines, data-slot-toggle
+  // 1. Explicit declarative attributes: data-slot, data-slot-lines, data-slot-toggle, data-slot-src
   for (const el of elements) {
     const slotLines = readAttr(el.attrsRaw, "data-slot-lines")?.trim();
     if (slotLines) {
       const lines = el.children.length
         ? el.children.map(c => stripTagsToText(html.slice(c.openEnd, c.closeStart))).filter(Boolean)
         : stripTagsToText(html.slice(el.openEnd, el.closeStart)).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const b = ensure(slotLines, "lines", lines, readAttr(el.attrsRaw, "data-slot-optional") !== undefined);
+      const b = ensure(slotLines, "lines", lines, hasAttr(el.attrsRaw, "data-slot-optional"));
       b.targets.push({ mode: "lines", el });
       continue;
     }
@@ -339,12 +344,21 @@ function discoverBindings(html: string): {
       continue;
     }
 
+    const slotSrc = readAttr(el.attrsRaw, "data-slot-src")?.trim();
+    if (slotSrc) {
+      const sample = readAttr(el.attrsRaw, "src") ?? "";
+      const cleanSample = sample.startsWith("data:") ? "(sample image)" : sample;
+      const b = ensure(slotSrc, "text", cleanSample, hasAttr(el.attrsRaw, "data-slot-optional"));
+      b.targets.push({ mode: "src", el });
+      continue;
+    }
+
     const slotName = readAttr(el.attrsRaw, "data-slot")?.trim();
     if (slotName) {
       const sample = stripTagsToText(html.slice(el.openEnd, el.closeStart));
-      const uppercase = readAttr(el.attrsRaw, "data-slot-uppercase") !== undefined || el.parent?.classes.has("ff-ticker-set");
+      const uppercase = hasAttr(el.attrsRaw, "data-slot-uppercase") || el.parent?.classes.has("ff-ticker-set");
       const paragraphs = el.tag === "p";
-      const b = ensure(slotName, "text", sample, readAttr(el.attrsRaw, "data-slot-optional") !== undefined);
+      const b = ensure(slotName, "text", sample, hasAttr(el.attrsRaw, "data-slot-optional"));
       b.targets.push({ mode: "element", el, uppercase, paragraphs });
     }
   }
@@ -507,6 +521,17 @@ function removeDisplayNoneFromOpenTag(openTag: string): string {
   return openTag.slice(0, m.index) + replacement + openTag.slice(m.index + m[0].length);
 }
 
+function setSrcOnOpenTag(openTag: string, escapedSrc: string): string {
+  const srcRe = /(\s)(src\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/i;
+  const m = srcRe.exec(openTag);
+  if (m) {
+    return openTag.slice(0, m.index) + `${m[1]}${m[2]}"${escapedSrc}"` + openTag.slice(m.index + m[0].length);
+  }
+  const selfClose = /\s*\/\s*>$/.exec(openTag);
+  const insertAt = selfClose ? selfClose.index : openTag.length - 1;
+  return openTag.slice(0, insertAt) + ` src="${escapedSrc}"` + openTag.slice(insertAt);
+}
+
 function isEmptyFieldValue(value: GraphicFieldInputValue): boolean {
   if (typeof value === "string") return value.trim().length === 0;
   if (Array.isArray(value)) return value.every(v => v.trim().length === 0);
@@ -633,6 +658,21 @@ export function instantiateGraphicTemplate(
           : addDisplayNoneToOpenTag(openTag);
         if (updated !== openTag) {
           edits.push({ start: target.el.start, end: target.el.openEnd, replacement: updated });
+        }
+        continue;
+      }
+
+      if (target.mode === "src") {
+        const str = (Array.isArray(rawValue) ? rawValue.join(" ") : String(rawValue)).trim();
+        const openTag = templateHtml.slice(target.el.start, target.el.openEnd);
+        if (!str) {
+          edits.push({ start: target.el.start, end: target.el.openEnd, replacement: addDisplayNoneToOpenTag(openTag) });
+        } else {
+          const shown = removeDisplayNoneFromOpenTag(openTag);
+          const updated = setSrcOnOpenTag(shown, escapeGraphicHtml(str));
+          if (updated !== openTag) {
+            edits.push({ start: target.el.start, end: target.el.openEnd, replacement: updated });
+          }
         }
         continue;
       }
