@@ -46,7 +46,7 @@ function api(method: string, path: string, body: unknown, headers: Record<string
     headers: { Authorization: `Bearer ${accessToken(ctx)}`, "Content-Type": "application/json", ...headers } });
 }
 
-it("starts every editor with Cutting and Motion graphics left with the chat's model, so nothing is handed off", () => {
+it("starts every editor with Motion graphics left with the main model, so nothing is handed off", () => {
   expect(ctx.settings().taskModels).toEqual(DEFAULT_TASK_MODELS);
   hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);
   expect(handOffTypes(ctx, request())).toEqual([]);
@@ -110,8 +110,8 @@ it("says plainly when the work is the request's own or its model isn't signed in
   const host = hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, models: ["gemini-3-pro"] }]);
   const claude = request("claude");
   expect(claimTask(ctx, host, claude.id)?.state).toBe("claimed");
-  expect(await handOff(ctx, claude.id, { type: "Cutting", brief: "Cut the pauses" }, 0)).toMatchObject({ state: "unavailable" });
-  await expect(handOff(ctx, claude.id, { type: "Color", brief: "Grade it" }, 0)).rejects.toThrow(/They have: Cutting, Motion graphics/);
+  expect(await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a title" }, 0)).toMatchObject({ state: "unavailable" });
+  await expect(handOff(ctx, claude.id, { type: "Color", brief: "Grade it" }, 0)).rejects.toThrow(/They have: Motion graphics/);
   ctx.repos.settings.update({ taskModels: graphics("codex:gpt-6.2-sol") });
   expect(await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a title" }, 0)).toMatchObject({ state: "unavailable", reason: expect.stringContaining("isn't signed in") });
   ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
